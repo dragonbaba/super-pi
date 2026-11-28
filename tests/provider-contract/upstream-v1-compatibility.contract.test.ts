@@ -145,6 +145,7 @@ for (const grammar of [true, false]) for (const origin of ["same", "different-mo
 		assert.ok(replay && "call_id" in replay);
 		assert.equal(replay.type, grammar ? "custom_tool_call" : "function_call");
 		assert.equal(replay.call_id, "call_fixture");
+		assert.equal("status" in replay && replay.status, "completed");
 		const expectedPrefix = grammar ? "ctc_" : "fc_";
 		if (origin === "same" && prefix === expectedPrefix) assert.equal(replay.id, `${prefix}fixture`);
 		else if (origin === "foreign" && !grammar) assert.ok(replay.id?.startsWith("fc_"));

@@ -50,6 +50,7 @@ for (const scenario of [
 	{ provider: "fixture", status: 400, error: undefined, overflow: false },
 	{ provider: "fixture", status: 413, error: undefined, overflow: false },
 	{ provider: "fixture", status: 400, error: "Invalid parameter: strict", overflow: false },
+	{ provider: "fixture", status: 400, error: "plugin_request_too_large", overflow: false },
 	{ provider: "fixture", status: 503, error: "Service unavailable", overflow: false },
 	{ provider: "fixture", status: 429, error: "Rate limit: too many tokens", overflow: false },
 	{ provider: "cerebras", status: 400, error: undefined, overflow: true },

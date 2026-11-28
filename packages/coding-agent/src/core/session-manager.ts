@@ -454,23 +454,13 @@ export function buildContextEntries(
 	byId?: Map<string, SessionEntry>,
 ): SessionEntry[] {
 	const path = buildSessionPath(entries, leafId, byId);
-	let compaction: CompactionEntry | null = null;
-
-	for (const entry of path) {
-		if (entry.type === "compaction") {
-			compaction = entry;
-		}
-	}
-
-	if (!compaction) {
-		return path;
-	}
-
-	const compactionIdx = path.findIndex((entry) => entry.id === compaction.id);
+	let compactionIdx = path.length - 1;
+	while (compactionIdx >= 0 && path[compactionIdx].type !== "compaction") compactionIdx--;
 	if (compactionIdx < 0) {
 		return path;
 	}
 
+	const compaction = path[compactionIdx] as CompactionEntry;
 	const contextEntries: SessionEntry[] = [compaction];
 	if (!compaction.retainedTail) {
 		let foundFirstKept = false;
@@ -480,7 +470,7 @@ export function buildContextEntries(
 			if (foundFirstKept) contextEntries.push(entry);
 		}
 	}
-	contextEntries.push(...path.slice(compactionIdx + 1));
+	for (let i = compactionIdx + 1; i < path.length; i++) contextEntries.push(path[i]);
 	return contextEntries;
 }
 

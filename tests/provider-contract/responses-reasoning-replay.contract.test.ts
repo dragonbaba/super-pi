@@ -29,7 +29,7 @@ test(`${adapter.api} reasoning parser to next wire: ${kind}, ${scene}`,async t=>
     ? {type:"reasoning",id:"rs_fixture",summary:[],encrypted_content:"synthetic_opaque"}
     : {type:"reasoning",id:"rs_fixture",content:[{type:"reasoning_text",text:"synthetic reasoning"}]};
   const message={type:"message",id:"msg_fixture",role:"assistant",phase:"commentary",content:[{type:"output_text",text:"Inspecting fixture",annotations:[]}]};
-  const call={type:"function_call",id:"fc_fixture",call_id:"call_fixture",name:"inspect_fixture",arguments:"{}"};
+  const call={type:"function_call",id:"fc_fixture",call_id:"call_fixture",name:"inspect_fixture",arguments:"{}",status:"completed"};
   const events=[
     {type:"response.output_item.added",output_index:0,item:{type:"reasoning",id:reasoning.id}},
     {type:"response.output_item.done",output_index:0,item:reasoning},
@@ -70,6 +70,7 @@ test(`${adapter.api} reasoning parser to next wire: ${kind}, ${scene}`,async t=>
   else assert.equal(replay,undefined);
   const output=nextBody.input.find((item:any)=>item.type==="function_call_output");
   assert.equal(output.call_id,nextBody.input.find((item:any)=>item.type==="function_call").call_id);
+  assert.equal(nextBody.input.find((item:any)=>item.type==="function_call").status,call.status);
   if(scene==="default"||scene==="reload"||scene==="disabled")assert.equal(nextBody.input.find((item:any)=>item.type==="message"&&item.role==="assistant").phase,"commentary");
 });
 

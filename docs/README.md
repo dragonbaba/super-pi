@@ -14,6 +14,7 @@
 - [Coding-agent 说明](../packages/coding-agent/README.md)：全屏退出、Windows PowerShell、扩展观察者和运行时细节。
 - [模型能力参考](model-capabilities.md)：模型输入模态、工具调用、推理、上下文、缓存和 provider 能力。
 - [DeepSeek 思考模式的历史回传](evidence/deepseek-thinking-history.md)覆盖带工具的连续请求与模型切换边界。
+- [Pi 1.7 回放与压缩](evidence/pi-170-replay-compaction.md)记录工具调用回放、压缩判定和长会话恢复的变更及验证。
 - [分支摘要配置](branch-summaries.md)：输出额度、历史输入预留、推理预算和空结果处理。
 - [自动压缩百分比](auto-compaction.md)：默认 85%，按供应商和模型保存文本百分比，统一触发、记账和状态栏阈值。
 
