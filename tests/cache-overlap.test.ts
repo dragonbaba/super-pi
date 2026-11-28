@@ -7,6 +7,7 @@ import { Container } from "@super-pi/tui";
 import { AgentSession } from "../packages/coding-agent/src/core/agent-session.ts";
 import { collectCacheOverlapEstimates, computeCacheOverlapTotals, detectCacheOverlapEstimate } from "../packages/coding-agent/src/core/cache-stats.ts";
 import { SessionManager, type SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
+import { getCacheTurnProfile, latestCodexRequestSummary } from "../packages/coding-agent/src/core/cache-turn-profile.ts";
 import { InteractiveMode } from "../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
 import { FooterComponent } from "../packages/coding-agent/src/modes/interactive/components/footer.ts";
 import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
@@ -21,6 +22,20 @@ function entries(...messages: AssistantMessage[]): SessionEntry[] {
 	return messages.map((message, i) => ({ type: "message", message, id: String(i), parentId: i ? String(i - 1) : null, timestamp: "fixture" }));
 }
 const bound = (value: number) => ({ uncachedOverlapUpperBound: value });
+
+test("follow-up percentiles use normalized reported usage and adjacent input lengths on the current route", () => {
+	const items = entries(message(9000), message(2000, 8000, 100), message(1500, 8000), message(3000, 7500));
+	assert.deepEqual(getCacheTurnProfile(items), { count: 3, uncachedMedian: 2100, uncachedP95: 3000, growthMedian: 1000 });
+	assert.equal(getCacheTurnProfile(entries(message(9000), message(9100))), undefined);
+	const changed = { ...message(1500, 8000), responseModel: "new-deployment" };
+	assert.equal(getCacheTurnProfile([...items, ...entries(changed)]), undefined);
+	const suffix = entries(changed, { ...changed, usage: message(150, 8000, 50).usage });
+	for (const boundary of ["model_change", "compaction", "branch_summary"]) {
+		assert.deepEqual(getCacheTurnProfile([...items, { type: boundary } as SessionEntry, ...suffix]),
+			{ count: 1, uncachedMedian: 200, uncachedP95: 200, growthMedian: -1300 });
+	}
+	assert.equal(getCacheTurnProfile([...items, ...entries({ ...changed, stopReason: "aborted" })]), undefined);
+});
 
 test("same-length unrelated prompts have only a length bound, with no invented cost or cause", () => {
 	const prior = message(0, 40_000), current = message(40_000);
@@ -71,6 +86,15 @@ test("zero, invalid usage and failed responses cut the comparison segment", () =
 	}
 });
 
+test("only the current branch response supplies persisted Codex request diagnostics", () => {
+	const trace = { adapterBuild: "a".repeat(64), transport: "websocket-full", instructions: "top-level", history: "changed", firstChangedItem: 7 } as const;
+	const assistant = { ...message(500), api: "openai-codex-responses", codexRequestTrace: trace } as const;
+	assert.match(latestCodexRequestSummary(entries(assistant))!, /history changed at input item 7, adapter a{16}$/);
+	assert.equal(latestCodexRequestSummary(entries(assistant, message(600))), undefined);
+	assert.equal(latestCodexRequestSummary([...entries(assistant), { type: "compaction" } as SessionEntry]), undefined);
+	assert.equal(latestCodexRequestSummary(entries({ ...assistant, codexRequestTrace: { ...trace, adapterBuild: "\\x1b[31m" } })), undefined);
+});
+
 test("compaction and branch summaries reset bounds; tools leave valid observations intact", () => {
 	for (const type of ["compaction", "branch_summary"] as const) {
 		assert.equal(detectCacheOverlapEstimate([...entries(message(0, 40_000)), { type } as SessionEntry], message(40_000)), undefined);
@@ -105,16 +129,59 @@ function uiFixture(messages: AssistantMessage[]) {
 }
 function plain(chat: Container): string { return chat.render(200).join("\n").replace(/\x1b\[[0-9;]*m/g, ""); }
 
-test("optional notice and session command explicitly label bounds and preserve token-weighted rates", () => {
+test("an incoming question or permission request dismisses statistics and keeps its own answer", async () => {
+	for (const kind of ["question", "permission"]) {
+		const { mode, chat, footer } = uiFixture([]);
+		try {
+			let hides = 0;
+			mode.editor = { getText: () => "" };
+			mode.ui.terminal = { rows: 24, columns: 88 };
+			mode.ui.showOverlay = () => ({ hide() { hides++; } });
+			const stats = mode.handleSessionCommand();
+			await Promise.resolve();
+			const answer = mode.showExtensionSelector("Continue?", ["Yes", "No"], { kind, details: "Scope" }, kind);
+			assert.ok(mode.extensionSelector, "the incoming dialog must open");
+			await stats;
+			assert.equal(hides, 1);
+			await mode.handleSessionCommand();
+			const dialog = mode.extensionSelector;
+			dialog.render(88);
+			dialog.handleInput("\x1b[B");
+			dialog.render(88);
+			dialog.handleInput("\r");
+			assert.equal(await answer, "No");
+			assert.equal(hides, 2);
+			assert.equal(chat.children.length, 0);
+		} finally { footer.dispose(); }
+	}
+});
+
+test("session overlay shows weighted rates and closes on Escape without adding transcript rows", async () => {
 	const { manager, mode, chat, footer } = uiFixture([message(0, 10_000)]);
 	try {
 		const current = message(90_000);
 		mode.maybeShowCacheMissNotice(current);
 		assert.equal(chat.children.length, 0, "10k bound is below optional notice threshold");
 		manager.appendMessage(current);
-		mode.handleSessionCommand();
-		const output = plain(chat);
+		let panel: { render(width: number): string[]; handleInput(data: string): void } | undefined;
+		mode.editor = { getText: () => "" };
+		mode.ui.terminal = { rows: 48, columns: 88 };
+		mode.ui.showOverlay = (component: typeof panel) => {
+			panel = component;
+			return { hide() { panel = undefined; } };
+		};
+		const closed = mode.handleSessionCommand();
+		await Promise.resolve();
+		assert.ok(panel);
+		const output = panel.render(88).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+		panel.handleInput("\x1b");
+		await closed;
+		assert.equal(panel, undefined);
+		assert.equal(chat.children.length, 0);
 		assert.match(output, /Cached: 10,000 \(10\.0%\)/);
+		assert.match(output, /Current branch, same-route follow-ups: 1/);
+		assert.match(output, /Uncached input \(tokens\): median 90,000, p95 90,000/);
+		assert.match(output, /Net prompt growth \(tokens\): median 80,000/);
 		assert.match(output, /Uncached overlap upper bound: 10,000 tokens \(1 turn; repeated content unverified\)/);
 		assert.doesNotMatch(output, /re-billed|miss|idle|expired|\$/i);
 		assert.match(footer.render(200).join("\n"), /CH0\.0%/, "footer remains the latest turn, not cumulative ratio");

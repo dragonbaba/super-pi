@@ -1,3 +1,5 @@
+import { CODEX_ADAPTER_BUILD } from "./codex-adapter-build.ts";
+import type { CodexRequestTrace } from "../types.ts";
 import type * as NodeOs from "node:os";
 import type * as NodeZlib from "node:zlib";
 import type {
@@ -179,6 +181,7 @@ export interface OpenAICodexWebSocketDebugStats {
 // Configuration
 // ============================================================================
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
+const DEFAULT_CODEX_INSTRUCTIONS = "You are a helpful assistant.";
 const X_CODEX_ROUTING_HINT_HEADER = "x-codex-routing-hint";
 const X_CODEX_BETA_FEATURES_HEADER = "x-codex-beta-features";
 const REMOTE_COMPACTION_V2_FEATURE = "remote_compaction_v2";
@@ -562,6 +565,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             const responseItems = convertAssistantResponseItems(model, output, grammarToolInputProperties);
             recordSuccessfulDispatch(owner, cacheSessionId, body, body, sseHeaders, "sse", responseItems, model, options, output.responseId);
             options.signal?.throwIfAborted();
+            output.codexRequestTrace = requestTrace(body, "sse");
             stream.push({ type: "done", reason: output.stopReason, message: output });
             stream.end();
         }
@@ -610,8 +614,13 @@ export function buildOpenAICodexRequestBody(
 		wireContext,
 		(model.compat?.supportsToolSearch ?? false) && capabilities.deferredTools,
 	);
+    // These Codex models append top-level instructions after the cacheable input.
+    const cacheableInstructions = model.provider === "openai-codex" &&
+        (model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol") &&
+        capabilities.reasoning.mode !== "none" && model.compat?.supportsDeveloperRole !== false &&
+        resolveCodexUrl(model.baseUrl) === DEFAULT_CODEX_BASE_URL + "/codex/responses";
     const messages = convertResponsesMessages(model, wireContext, CODEX_TOOL_CALL_PROVIDERS, {
-        includeSystemPrompt: false,
+        includeSystemPrompt: cacheableInstructions,
         grammarToolInputProperties,
         deferredTools: toolPlacement.deferred,
         toolOptions: {
@@ -624,7 +633,7 @@ export function buildOpenAICodexRequestBody(
         model: model.id,
         store: false,
         stream: true,
-		instructions: wireContext.systemPrompt || "You are a helpful assistant.",
+		instructions: cacheableInstructions ? DEFAULT_CODEX_INSTRUCTIONS : wireContext.systemPrompt || DEFAULT_CODEX_INSTRUCTIONS,
         input: messages,
         text: { verbosity: options?.textVerbosity || "low" },
 		...(capabilities.reasoning.mode !== "none" ? { include: ["reasoning.encrypted_content"] } : {}),
@@ -1797,8 +1806,20 @@ function jsonValuesEqual(a: unknown, b: unknown): boolean {
 function responseInputsEqual(a: ResponseInput | undefined, b: ResponseInput | undefined): boolean {
     return jsonValuesEqual(a ?? [], b ?? []);
 }
+function leadingDeveloperItem(body: RequestBody) {
+    const first = body.input?.[0];
+    return first && "role" in first && first.role === "developer" ? first : undefined;
+}
+function requestTrace(body: RequestBody, transport: CodexRequestTrace["transport"]): CodexRequestTrace {
+    return { adapterBuild: CODEX_ADAPTER_BUILD, transport, instructions: leadingDeveloperItem(body) ? "leading-developer" : body.instructions ? "top-level" : "absent", history: "unavailable" };
+}
+function effectiveCodexInstructions(body: RequestBody) {
+    const developer = leadingDeveloperItem(body);
+    return developer ? [body.instructions ?? null, developer] : body.instructions ?? null;
+}
 function requestBodiesMatchExceptInput(a: RequestBody, b: RequestBody): boolean {
-    return jsonValuesEqual(requestBodyWithoutInput(a), requestBodyWithoutInput(b));
+    return jsonValuesEqual(requestBodyWithoutInput(a), requestBodyWithoutInput(b)) &&
+        jsonValuesEqual(leadingDeveloperItem(a), leadingDeveloperItem(b));
 }
 function normalizedHeadersForCommitment(headers: Headers): Array<[string, string]> {
     const values: Array<[string, string]> = [];
@@ -1817,7 +1838,8 @@ function createSuccessfulDispatchCommitment(
     responseItems: ResponseInput,
     responseId?: string,
 ): SuccessfulDispatchCommitment | undefined {
-    const instructionsHash = sha256Json(actualBody.instructions ?? null);
+    const instructions = effectiveCodexInstructions(fullBody);
+    const instructionsHash = sha256Json(instructions);
     const inputHash = sha256Json(fullBody.input ?? []);
     const responseItemsHash = sha256Json(responseItems);
     const toolsHash = sha256Json(actualBody.tools ?? []);
@@ -1873,7 +1895,7 @@ function createSuccessfulDispatchCommitment(
         serviceTierHash,
         headersHash,
         actualBodyHash,
-        instructionsBytes: requestBodyUtf8Bytes(typeof actualBody.instructions === "string" ? actualBody.instructions : JSON.stringify(actualBody.instructions ?? null)),
+        instructionsBytes: requestBodyUtf8Bytes(typeof instructions === "string" ? instructions : JSON.stringify(instructions)),
         toolOrderHash,
         toolIdentifierSetHash,
         toolCount: actualBody.tools?.length ?? 0,
@@ -1952,12 +1974,14 @@ function convertAssistantResponseItems(
     }
     return responseItems;
 }
-function getCachedWebSocketInputDelta(body: RequestBody, continuation: CachedWebSocketContinuationState): ResponseInput | undefined {
+function getCachedWebSocketInputDelta(body: RequestBody, continuation: CachedWebSocketContinuationState, trace: CodexRequestTrace): ResponseInput | undefined {
     if (!requestBodiesMatchExceptInput(body, continuation.lastRequestBody)) {
+        trace.history = "settings-changed";
         return undefined;
     }
     const currentInput = body.input ?? [];
     if (continuation.compactionBoundary) {
+        trace.history = "compaction";
         const responseItems = continuation.lastResponseItems;
         let matchedBoundary;
         const lastStart = currentInput.length - responseItems.length;
@@ -1970,15 +1994,19 @@ function getCachedWebSocketInputDelta(body: RequestBody, continuation: CachedWeb
         }
         return matchedBoundary === undefined ? undefined : currentInput.slice(matchedBoundary);
     }
-    const baseline = [...(continuation.lastRequestBody.input ?? []), ...continuation.lastResponseItems];
-    if (currentInput.length < baseline.length) {
-        return undefined;
+    const previous = continuation.lastRequestBody.input ?? [];
+    const response = continuation.lastResponseItems;
+    const length = previous.length + response.length;
+    for (let i = 0; i < length; i++) {
+        const prior = i < previous.length ? previous[i] : response[i - previous.length];
+        if (i >= currentInput.length || !jsonValuesEqual(currentInput[i] ?? null, prior ?? null)) {
+            trace.history = "changed";
+            trace.firstChangedItem = i + 1;
+            return undefined;
+        }
     }
-    const prefix = currentInput.slice(0, baseline.length);
-    if (!responseInputsEqual(prefix, baseline)) {
-        return undefined;
-    }
-    return currentInput.slice(baseline.length);
+    trace.history = "prefix-retained";
+    return currentInput.slice(length);
 }
 const NO_RESPONSE_CONTINUATION_MATCH = -1;
 const AMBIGUOUS_RESPONSE_CONTINUATION_MATCH = -2;
@@ -2058,7 +2086,7 @@ function getCompactionWebSocketInputDelta(
         return undefined;
     return currentInput.slice(boundary);
 }
-function buildCachedWebSocketRequestBody(entry: CachedWebSocketConnection, body: RequestBody): RequestBody {
+function buildCachedWebSocketRequestBody(entry: CachedWebSocketConnection, body: RequestBody, trace: CodexRequestTrace): RequestBody {
     const continuation = entry.continuation;
     if (!continuation) {
         return body;
@@ -2068,7 +2096,7 @@ function buildCachedWebSocketRequestBody(entry: CachedWebSocketConnection, body:
         !isJsonCompatiblePlainData(continuation.lastResponseItems)) {
         throw new InvalidContinuationPayloadError();
     }
-    const delta = getCachedWebSocketInputDelta(body, continuation);
+    const delta = getCachedWebSocketInputDelta(body, continuation, trace);
     if (!delta || !continuation.lastResponseId) {
         if (continuation.compactionBoundary) {
             throw new PostCompactionContinuationError();
@@ -2123,7 +2151,8 @@ async function processWebSocketStream(owner: CodexTransportOwner,
     try {
         options?.signal?.throwIfAborted();
         owner.assertCurrent();
-        const requestBody = useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, fullBody) : fullBody;
+        const trace = requestTrace(fullBody, "websocket-full");
+        const requestBody = useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, fullBody, trace) : fullBody;
         const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(owner, cacheSessionId) : undefined;
         if (stats) {
             stats.requests++;
@@ -2166,8 +2195,10 @@ async function processWebSocketStream(owner: CodexTransportOwner,
         }
         else {
             const responseItems = convertAssistantResponseItems(model, output, grammarToolInputProperties);
-            recordSuccessfulDispatch(owner, cacheSessionId, fullBody, requestBody, headers, requestBody.previous_response_id ? "websocket-delta" : "websocket-full", responseItems, model, options, output.responseId);
+            trace.transport = requestBody.previous_response_id ? "websocket-delta" : "websocket-full";
+            recordSuccessfulDispatch(owner, cacheSessionId, fullBody, requestBody, headers, trace.transport, responseItems, model, options, output.responseId);
             options?.signal?.throwIfAborted();
+            output.codexRequestTrace = trace;
             if (useCachedContext && entry && output.responseId) {
                 entry.continuation = {
                     lastRequestBody: fullBody,
@@ -2214,7 +2245,7 @@ function compareCompactionToSuccessfulDispatch(
     const priorInput = input.slice(0, commitment.inputItems);
     const responseEnd = commitment.inputItems + commitment.responseItems;
     const priorResponseItems = input.slice(commitment.inputItems, responseEnd);
-    const compactionInstructionsHash = requiredSha256Json(body.instructions ?? null);
+    const compactionInstructionsHash = requiredSha256Json(effectiveCodexInstructions(body));
     const compactionInputPrefixHash = requiredSha256Json(priorInput);
     const compactionResponseItemsHash = requiredSha256Json(priorResponseItems);
     const compactionToolsHash = requiredSha256Json(body.tools ?? []);

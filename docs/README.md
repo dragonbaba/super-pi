@@ -9,9 +9,11 @@
 - [项目首页（English）](../README.md)：定位、快速开始、认证、模型选择、目标项目启动方式和边界。
 - [项目首页（简体中文）](../README.zh-CN.md)：中文对等版本。
 - [本地构建](building.md)：统一入口、依赖顺序、并发控制、失败处理和实测结果。
+- [Kimi 与 OpenCode Go 离线构建修复](evidence/offline-kimi-opencode-catalog-2026-11-19.md) 记录模型目录刷新后的编译错误、修复及验证。
 - [沙箱路径与网络](execution-environments.md#路径网络与工具安装)：工作区绝对路径、来宾 cwd、全局网络开关和依赖安装。
 - [Coding-agent 说明](../packages/coding-agent/README.md)：全屏退出、Windows PowerShell、扩展观察者和运行时细节。
 - [模型能力参考](model-capabilities.md)：模型输入模态、工具调用、推理、上下文、缓存和 provider 能力。
+- [DeepSeek 思考模式的历史回传](evidence/deepseek-thinking-history.md)覆盖带工具的连续请求与模型切换边界。
 - [分支摘要配置](branch-summaries.md)：输出额度、历史输入预留、推理预算和空结果处理。
 - [自动压缩百分比](auto-compaction.md)：默认 85%，按供应商和模型保存文本百分比，统一触发、记账和状态栏阈值。
 
@@ -29,13 +31,16 @@
 
 ## 工具、权限和项目上下文
 
-- [Codemode 使用说明](codemode.md)：脚本调用、树状卡片、原始输出与结构化数据读取、读取与修改、失败处理、工具发现和分支存储。
+- [宿主机跨工作区写入和 Auto 审核](execution-environments.md)涵盖相邻 worktree、Git 操作及显式元数据文件编辑。
+
+- [Codemode 使用说明](codemode.md)：脚本调用、逐题回改与自定义回答、树状卡片、原始输出与结构化数据读取、读取与修改、失败处理、工具发现和分支存储。
 - [CodeMode 源码运行边界](evidence/codemode-runtime-source-boundary-2026-11-17.md)：取消独立源码字符拦截，保留 VM、时间、协议和取消边界，验证完整长脚本与失败后的下一次执行。
 - [自动压缩百分比验证](evidence/auto-compaction-percentage-2026-11-17.md)：供应商/模型隔离保存、触发边界、缓存前缀及查询/footer 分配和释放证据。
 - [压缩边界与保留尾部](evidence/compaction-request-boundaries-2026-11-18.md)：失败长脚本的边界精简、自动压缩预览预算、请求用量代次、失败后的停止与恢复及跨供应商前缀验证。
 - [压缩后恢复历史](evidence/resume-compacted-history-2026-11-18.md)：恢复完整当前分支的界面历史，保留摘要、避免重复尾部，并验证归档和模型请求不变。
 - [批量目录保留受保护元数据](evidence/file-batch-protected-retention-2026-11-18.md)：继续普通后代、报告保留路径、校验沙箱回执，并消除旧会话中重复的子调用错误。
 - [CodeMode 输出数据契约](evidence/codemode-output-contract-2026-11-17.md)：执行事实与展示/解析错误分离，原始捕获和 MCP 数据分页，完成项不重放及引用生命周期。
+- [CodeMode 批读示例与模型对照](evidence/codemode-batch-guidance-2026-11-19.md) 记录下一轮可见的正文、部分失败和三文件任务的实测轮次。
 - [CodeMode 独立批量调用](evidence/codemode-independent-batch-2026-11-17.md)：逐项完成、只汇总失败诊断，保留普通权限/取消/调度和成功项不重试。
 - [命令入口与重复预检退役](evidence/command-interface-retirement-2026-11-17.md)：移除重复 rg/Git 前端、参数解析和路径预检，统一使用原生检索与普通 shell。
 - [恢复会话后的当前工具契约](evidence/current-tool-contracts-2026-11-17.md)：历史名称精确查找、停止重复发现、隔离临时快照索引，并保留固定请求前缀与已完成结果。
@@ -51,10 +56,12 @@
 - [搜索工具解析与重复探测](evidence/search-tool-resolution-2026-11-16.md)：按可执行文件元数据解析 rg/fd，去除版本探测子进程，保留真实搜索验证并指导模型复用环境事实。
 - [子代理执行期限与编排指引](evidence/subagent-lifetime-2026-11-16.md)：移除总执行计时器，保留等待/通信/清理边界；用现有纠偏、检查点和完成通知复用成功成果。
 - [子代理后台接纳与完成唤醒](evidence/subagent-background-admission-2026-11-18.md)：后台条件、前台调用和空闲主代理唤醒验证。
-- [Computer use 能力核实](evidence/computer-use-assessment-2026-11-16.md)：浏览器、MCP 与 Windows 验收探针的实际范围；桌面驱动及后续 provider 适配仍待实现。
+- [Codex Astra 与 Sol 的指令缓存](evidence/codex-cacheable-instructions.md)记录真实路由对照、适配器指纹、相邻请求诊断、续接及压缩回归。
+- [Windows 桌面操作](windows-computer-use.md) 包含驱动配置、按需发现、窗口选择和会话交接。另见[驱动对比与单屏验收](evidence/windows-computer-use-2026-11-19.md)和[早期能力核实](evidence/computer-use-assessment-2026-11-16.md)。
 - [脚本输出与缓存诊断](evidence/session-script-cache-2026-11-16.md)：区分成功命令与截断 JSON 后处理错误，修正记忆查询误激活浏览器；显示记录的缓存用量和响应绑定的客户端变化。
 - [固定工具入口与按需契约](evidence/tool-prefix-guidance-2026-11-16.md)：稳定普通本地/MCP 工具前缀，区分注册名与脚本别名，明确发现状态、当前契约和其他缓存边界；对照 Codex、Claude 与 OpenCode。
 - [跨 provider 工具前缀矩阵](evidence/provider-prefix-matrix-2026-11-16.md)：全部十类 API 的实际发送回归，稳定工具与规则顺序、能力和 Skills 提示，覆盖真实替换及 MCP 刷新。
+- [连续请求的缓存用量](evidence/cache-turn-profile.md)说明 `/session` 浮层的浏览方式，以及未命中输入与输入净增长的统计范围。
 - [复制/移动的缺失父目录](evidence/post-review-file-parents-2026-11-13.md)：复用 write 的建目录身份清单、共享父目录和失败回执。
 - [文件复制/删除/移动、CodeGraph 退役与记忆批量清理计划](file-ops-codegraph-memory-cleanup-plan.md)：按 B → A → C 交付；B 在 #296、A 在 #297 已审核、通过原有 CI 并合并，见[B 的证据](evidence/codegraph-retirement-2026-11-12.md)和[A 的证据](evidence/file-operations-v3-2026-11-13.md)。C 的批量清理实现及本机验证见[C 的证据](evidence/memory-bulk-cleanup-2026-11-13.md)，最终交付状态见[PR #298](https://github.com/dragonbaba/super-pi/pull/298)。当前文件工具接口见[会话权限与沙箱](execution-environments.md#文件结果的完整性)。
 - [任务历史持久化](task-history-persistence-plan.md)：有界记录、重启后的中断状态及不自动重跑的恢复边界。
@@ -62,12 +69,12 @@
 - [Project Context](../packages/project-context/README.md)：项目身份、`AGENTS.md` 导航、根目录 `.spignore` 和轻量索引状态。
 - [LSP](../packages/lsp/README.md)：诊断、source fix 和符号导航的配置与边界；[冷启动导航就绪验证](evidence/post-review-lsp-readiness-2026-11-14.md)说明加载信号、超时标注与源码定义。
 - [LSP 提示与测试稳定性](evidence/lsp-hints-cli-budgets-2026-11-14.md)：完整参数传递链清理、保留 MXC 清理等待、有界启动/关闭预算及动态 read 提示预算断言。
-- [Tool classification](../packages/tool-classification/README.md)：初始工具面、延迟工具搜索和按需激活。
+- [工具分类](../packages/tool-classification/README.md)涵盖首轮顶层工具、按需发现和 Plan 模式的工具范围。[离线验证记录](evidence/stable-direct-controls.md)
 - [SearXNG 网页搜索](web-search.md) 支持自动连接 Windows 本机实例或手动指定自建 JSON API，再通过 `tool_search` 发现 `web_search`。[验证记录](evidence/searxng-web-search-2026-11-18.md)覆盖 Codemode、查询复用和 Windows 多会话退出。
 - [Dynamic instructions](../packages/dynamic-instructions/README.md)：工作区规则和 Skills catalog 的增量更新。
 - [Goal mode](../packages/goal/README.md)：持续目标、预算、暂停/恢复和实验队列。
 - [Plan mode](../packages/plan-mode/README.md)：只读探索、结构化提问、计划确认和实现交接。
-- [MCP bridge](../packages/mcp-bridge/README.md)：stdio、Streamable HTTP、SSE、配置和可信 server 边界。
+- [MCP bridge](../packages/mcp-bridge/README.md)：服务与工具名目录、精确发现、stdio、Streamable HTTP、SSE 和可信 server 边界。
 - [Memory](../packages/memory/README.md)：项目/全局记忆、会话搜索、Skills 和人工审阅的记忆提取流程；普通工具操作的确认方式取决于入口。[审核后扫描竞态与无用符号修复](evidence/post-review-memory-scan-2026-11-13.md)记录后续验证。
 - [记忆添加取消语义](evidence/memory-add-cancellation-2026-11-14.md)：排队与发布前取消、FIFO 保留、提交后的真实结果与索引对账。
 

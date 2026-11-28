@@ -4,6 +4,10 @@ Super Pi 默认通过 Codemode 执行普通工具。模型直接调用 `codemode
 
 ## 基本调用与树状卡片
 
+已授权的 Git 和文件操作可直接执行。遇到尚未满足的前置条件时，先报告事实并完成其余可做的步骤。只有用户的决定会改变后续执行时才调用 `ask_user`。单题使用 `question`，同时需要决定的独立事项可以放入一次调用的 `questions` 数组（1–3 题，每题有独立 ID）。依赖前一个答案的追问留到下一轮。每题可提供 2–3 个具体方案，界面在末尾追加「自定义回答…」。开放题直接填写文字。
+
+终端用 ↑↓ 选择，进入自定义选项后直接输入。Enter 保存本题，最后一题的 Enter 提交整组。多题时 Esc 返回上一题并保留草稿，第一题按 Esc 停留原处；单题按 Esc 取消。提交前的选择和输入只留在面板内。旧单题调用仍返回 `{id?, text}`，组调用返回 `{answers: [{questionId, id?, text}]}`。RPC 沿用 select/input 请求逐题收集，返回修改时可沿用已填写的答复。
+
 `code` 是非空 JavaScript 字符串，不设独立字符硬上限；结构化参数与原生源码调用一致。完整源码交给 VM 编译和执行，不自动截断或拆分。沿用 256 MiB QuickJS 堆上限和现有执行时间、取消及桥接配额，语法或资源失败报告实际结果，成功子调用绝不自动重放。VM 堆上限不代表整个 Node 进程的内存上限，桥接参数、返回值和 store 配额也不是源码上限。脚本保持为工具调用和小型变换，文件内容使用文件工具。
 
 VM 解析失败时，工具结果和折叠卡片会显示失败原因与「脚本尚未开始执行」。如果 QuickJS 提供位置，结果会标出原脚本的行和 UTF-8 字节列。展开卡片可查看短源码片段。`String.raw` 模板仍以反引号为边界。嵌入含有反引号的 Python 或 Markdown 时，可以用普通 JavaScript 字符串逐行拼接。
@@ -85,8 +89,13 @@ const result = await batch([
   { tool: "read", args: { path: "package.json" } },
   { tool: "read", args: { path: "README.md" } },
 ]);
-text(result.summary); // { completed, failed, failures: [{ index, tool, ref, error }] }
+if (result.summary.failed) text(result.summary);
+for (const item of result.results) {
+  if (!item.result.isError) await show(item.result.ref);
+}
 ```
+
+已知要对照哪些文件或区间时，一次读取，把判断所需的正文一起展示给模型。若路径和精确替换内容已知，可在同一脚本批读并核对唯一匹配，再调用一次 `file_batch({operations})`，每个文件一个 `{operation:"edit",path,edits:[{oldText,newText}]}`。宿主已记录原生读取的版本，精确替换省略 `snapshot`；沙箱读取返回 `result.details.sandbox === true` 时，每项另传该文件的 `result.details.snapshot`。遇到不熟悉的工具，可在一次 `describeTools` 中查询多个名称。
 
 每项使用普通 `callTool` 桥接、权限、调度、取消和既有调用预算。描述符的 `review: true` 仅传递该项通常的风险审查请求。取消、权限失效、结果未知、要求验证和观察/日志错误仍会失败或停止，不能把这些状态当作普通失败继续。`completed` 表示工具调用完成；命令是否通过仍须检查其真实退出码或应用状态。`Promise.all`、`Promise.allSettled` 和合法 JavaScript 保持标准语义；`batch` 不解析命令，不推断依赖，不授予额外权限。独立 CodeMode 库宿主须提供 `callTool` 才能使用此助手。
 

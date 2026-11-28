@@ -79,6 +79,7 @@ import {
 	collectCacheOverlapEstimates,
 	computeCacheOverlapTotals,
 } from "../../core/cache-stats.ts";
+import { getCacheTurnProfile, latestCodexRequestSummary } from "../../core/cache-turn-profile.ts";
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
@@ -132,6 +133,7 @@ import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
+import { TypeScriptPaintQueue } from "./components/typescript-paint.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
@@ -145,6 +147,8 @@ import { EarendilAnnouncementComponent } from "./components/earendil-announcemen
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
+import { InteractionPanel } from "./components/interaction-panel.ts";
+import { sanitizeDialogChoice, sanitizeDialogText } from "./components/selector-text.ts";
 import { FooterComponent, formatTokens } from "./components/footer.ts";
 import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
@@ -599,6 +603,7 @@ export class InteractiveMode {
 	private lastStatusText: Text | undefined = undefined;
 
 	// Streaming message tracking
+	private codePaintQueue?: TypeScriptPaintQueue;
 	private streamingComponent: AssistantMessageComponent | undefined = undefined;
 	private streamingMessage: AssistantMessage | undefined = undefined;
 	private streamingItem: RetainedItem | undefined = undefined;
@@ -752,7 +757,7 @@ export class InteractiveMode {
 	private extensionSelectorOverlay: OverlayHandle | undefined;
  private extensionSelectorCancel: (() => void) | undefined;
 	private extensionInputCancel: (() => void) | undefined;
-	private extensionSelector: ExtensionSelectorComponent | undefined = undefined;
+	private extensionSelector: ExtensionSelectorComponent | InteractionPanel | undefined = undefined;
 	private extensionInput: ExtensionInputComponent | undefined = undefined;
 	private extensionEditor: ExtensionEditorComponent | undefined = undefined;
 	private activeLoginDialog: LoginDialogComponent | undefined = undefined;
@@ -780,6 +785,7 @@ export class InteractiveMode {
 	private modelLookupGeneration = 0;
 	private modelLookupTimedOutGeneration = 0;
 	private activeExtensionCustomCancel: (() => void) | undefined = undefined;
+	private sessionInfoCancel?: () => void;
 	private extensionTerminalInputSubscriptions = new Set<{
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
 		unsubscribe: () => void;
@@ -867,11 +873,13 @@ export class InteractiveMode {
 		this.options = { ...options };
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
+			this.codePaintQueue?.retire();
 			this.clearCacheOverlapCursor();
 			this.resetExtensionUI();
 		});
 		let draftSessionId = this.sessionManager.getSessionId();
 		this.runtimeHost.setRebindSession(async () => {
+			await this.closeCodePaintQueue();
 			// Budget revisions belong to one AgentSession. A replacement starts at
 			// zero; explicit configuration made by its factory stays pending (> 0).
 			this.toolResultBudgetUiGeneration = 0;
@@ -2918,6 +2926,10 @@ export class InteractiveMode {
 
 	private createExtensionUIContext(extensionUiGeneration = this.extensionUiGeneration): ExtensionUIContext {
 		return {
+			questionPage: (page, opts) => this.extensionUiGeneration !== extensionUiGeneration
+				? Promise.resolve(undefined)
+				: this.openExtensionSelector({ ...opts, kind: "question" }, "question", page.title,
+					(finish) => InteractionPanel.forQuestion(page, this.ui.terminal, finish)),
 			select: (title, options, opts) => this.extensionUiGeneration !== extensionUiGeneration
 				? Promise.resolve(undefined)
 				: this.showExtensionSelector(title, options, opts, opts?.kind),
@@ -3030,14 +3042,33 @@ export class InteractiveMode {
 		blockedKind: "question" | "permission" = "question",
 		statusTitle = title,
 	): Promise<string | undefined> {
+		return this.openExtensionSelector<string>(opts, blockedKind, statusTitle, (finish, onAbort) => {
+			if (opts?.kind === "question") {
+				let body = theme.bold(sanitizeDialogText(title));
+				if (opts.details) body += "\n" + theme.fg("muted", sanitizeDialogText(opts.details));
+				return new InteractionPanel(body, options.map(sanitizeDialogChoice), this.ui.terminal,
+					index => finish(index === undefined ? undefined : options[index]));
+			}
+			return new ExtensionSelectorComponent(title, options, finish, onAbort,
+				{ tui: this.ui, details: opts?.details, onToggleToolsExpanded: () => this.toggleToolOutputExpansion() });
+		});
+	}
+
+	private openExtensionSelector<T>(
+		opts: ExtensionUISelectOptions | undefined,
+		blockedKind: "question" | "permission",
+		statusTitle: string,
+		create: (finish: (value?: T) => void, cancel: () => void) => ExtensionSelectorComponent | InteractionPanel,
+	): Promise<T | undefined> {
+		if (!opts?.signal?.aborted) this.dismissSessionInfo();
 		return new Promise((resolve, reject) => {
 			if (opts?.signal?.aborted || this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeExtensionCustomCancel || this.activeSelectorToken) {
 				resolve(undefined);
 				return;
 			}
 			let settled = false;
-			let component: ExtensionSelectorComponent | undefined;
-			const finish = (value?: string) => {
+			let component: ExtensionSelectorComponent | InteractionPanel | undefined;
+			const finish = (value?: T) => {
 				if (settled) return;
 				settled = true;
 				opts?.signal?.removeEventListener("abort", onAbort);
@@ -3050,12 +3081,13 @@ export class InteractiveMode {
 			const onAbort = () => finish();
 			opts?.signal?.addEventListener("abort", onAbort, { once: true });
 			try {
-				component = new ExtensionSelectorComponent(title, options, finish, onAbort,
-					{ tui: this.ui, details: opts?.details, onToggleToolsExpanded: () => this.toggleToolOutputExpansion() });
+				component = create(finish, onAbort);
 				this.extensionSelector = component;
 				this.extensionSelectorCancel = onAbort;
 				this.programStatus?.setBlocked("extension-dialog", blockedKind, statusTitle);
-    if (opts?.details !== undefined) {
+    if (opts?.kind === "question") {
+     this.extensionSelectorOverlay = this.ui.showOverlay(component, { width: 88, maxHeight: "100%", anchor: "bottom-center" });
+    } else if (opts?.details !== undefined) {
      // A full-terminal overlay is outside the shrinkable fullscreen editor dock.
      // Its actual allocation equals the terminal dimensions used by the selector.
      this.extensionSelectorOverlay = this.ui.showOverlay(component, { width: "100%", maxHeight: "100%", margin: 0 });
@@ -3128,6 +3160,7 @@ export class InteractiveMode {
 		placeholder?: string,
 		opts?: ExtensionUIDialogOptions,
 	): Promise<string | undefined> {
+		if (!opts?.signal?.aborted) this.dismissSessionInfo();
 		return new Promise((resolve, reject) => {
 			if (opts?.signal?.aborted || this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeExtensionCustomCancel || this.activeSelectorToken) {
 				resolve(undefined);
@@ -3416,6 +3449,7 @@ export class InteractiveMode {
 	 * Show a multi-line editor for extensions (with Ctrl+G support).
 	 */
 	private showExtensionEditor(title: string, prefill?: string): Promise<string | undefined> {
+		this.dismissSessionInfo();
   if (this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeExtensionCustomCancel) return Promise.resolve(undefined);
 		return new Promise((resolve) => {
 			this.extensionEditor = new ExtensionEditorComponent(
@@ -4043,8 +4077,8 @@ export class InteractiveMode {
 				return;
 			}
 			if (text === "/session") {
-				this.handleSessionCommand();
 				this.editor.setText("");
+				await this.handleSessionCommand();
 				return;
 			}
 			if (text === "/changelog") {
@@ -4284,6 +4318,7 @@ export class InteractiveMode {
 						this.outputPad,
 						this.getMarkdownTransformers(),
 					);
+					this.enableStreamingCodePaint(this.streamingComponent);
 					this.streamingMessage = event.message;
 					this.streamingComponent.updateContent(this.streamingMessage, true);
 					this.streamingItemVersion = 1;
@@ -5401,6 +5436,23 @@ export class InteractiveMode {
 			completed: true,
 		});
 	}
+
+	private async closeCodePaintQueue(): Promise<void> {
+		const queue = this.codePaintQueue;
+		this.codePaintQueue = undefined;
+		await queue?.close();
+	}
+
+	private enableStreamingCodePaint(component: AssistantMessageComponent): void {
+		const queue = this.codePaintQueue ??= new TypeScriptPaintQueue();
+		component.enableCodePaint(queue, this.repaintCompletedCode);
+	}
+
+	private readonly repaintCompletedCode = (component: AssistantMessageComponent): void => {
+		if (!this.chatContainer.invalidateRetainedChild(component)) return;
+		component.invalidate();
+		this.ui.requestRender();
+	};
 
 	private addStreamingTranscriptItem(): void {
 		if (!this.streamingComponent) return;
@@ -8226,11 +8278,19 @@ export class InteractiveMode {
 		} catch (error) { this.showError(error instanceof Error ? error.message : String(error)); }
 	}
 
-	private handleSessionCommand(): void {
+	private dismissSessionInfo(): void {
+		if (this.sessionInfoCancel && this.sessionInfoCancel === this.activeExtensionCustomCancel) this.cancelActiveExtensionCustom();
+	}
+
+	private async handleSessionCommand(): Promise<void> {
+		if (this.activeExtensionCustomCancel || this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeSelectorToken) return;
 		const stats = this.session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
 		const entries = this.sessionManager.getEntries();
 		const cacheOverlap = computeCacheOverlapTotals(entries);
+		const branch = this.sessionManager.getBranch();
+		const turnProfile = getCacheTurnProfile(branch);
+		const codexTrace = latestCodexRequestSummary(branch);
 
 		// Cost/token totals per provider/model actually used (e.g. OpenRouter `auto`
 		// resolves to a concrete responseModel). Usage without model attribution is
@@ -8269,6 +8329,12 @@ export class InteractiveMode {
 			const turns = cacheOverlap.estimatedTurns === 1 ? "1 turn" : `${cacheOverlap.estimatedTurns} turns`;
 			info += `${theme.fg("dim", "Uncached overlap upper bound:")} ${formatLocaleInteger(cacheOverlap.uncachedOverlapUpperBound)} tokens (${turns}; repeated content unverified)\n`;
 		}
+		if (codexTrace) info += `  Last Codex request: ${codexTrace}\n`;
+		if (turnProfile) {
+			info += `${theme.fg("dim", "Current branch, same-route follow-ups:")} ${turnProfile.count}\n`;
+			info += `  Uncached input (tokens): median ${formatLocaleInteger(turnProfile.uncachedMedian)}, p95 ${formatLocaleInteger(turnProfile.uncachedP95)}\n`;
+			info += `  Net prompt growth (tokens): median ${formatLocaleInteger(turnProfile.growthMedian)}\n`;
+		}
 
 		if (stats.cost > 0) {
 			info += `\n${theme.bold("Cost")}\n`;
@@ -8280,9 +8346,16 @@ export class InteractiveMode {
 			}
 		}
 
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new Text(info, 1, 0));
-		this.ui.requestRender();
+		const closed = this.showExtensionCustom<void>((tui, _theme, _bindings, done) =>
+			new InteractionPanel(info.trimEnd(), [], tui.terminal, () => done()),
+		{ overlay: true, overlayOptions: { width: 88, maxHeight: "100%" } });
+		const cancel = this.activeExtensionCustomCancel;
+		this.sessionInfoCancel = cancel;
+		try {
+			await closed;
+		} finally {
+			if (this.sessionInfoCancel === cancel) this.sessionInfoCancel = undefined;
+		}
 	}
 
 	private handleChangelogCommand(): void {
@@ -8707,6 +8780,8 @@ export class InteractiveMode {
 		if (unsubscribe) {
 			release(this, unsubscribe);
 		}
+		try { await this.closeCodePaintQueue(); }
+		catch (error) { if (!cleanupFailed) { cleanupFailed = true; cleanupError = error; } }
 		try {
 			if (this.isInitialized) {
 				await this.stopInteractiveTui();
