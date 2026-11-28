@@ -1,15 +1,26 @@
 import type { BetaContentBlockParam, BetaMessageParam, BetaTool } from "@anthropic-ai/sdk/resources/beta/messages/messages.js";
 import type { AnthropicContextCheckpoint, Context, Message, Model, Tool } from "../types.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { isCopilotEndpoint } from "./github-copilot-headers.ts";
 
 export const INLINE_TOOLS_BETA = "inline-tools-2026-09-15";
+const ANTHROPIC_ENDPOINT = /^https:\/\/api\.anthropic\.com(?:\/|$)/i;
+const COPILOT_INLINE_MODELS = /^claude-(?:opus-(?:4[.-]8|5(?:[.-]5)?)|(?:sonnet|haiku)-5[.-]5|(?:fable|mythos)-5(?:[.-][12])?)(?:-\d{8})?$/;
+const MANAGED_EFFORT_MODELS = /^claude-(?:opus-5(?:[.-]5)?|(?:sonnet|haiku)-5[.-]5|(?:fable|mythos)-5[.-][12])(?:-\d{8})?$/;
 const SUPPORTED_MODELS = new Set([
 	"claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
 	"claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
 ]);
 
 export function defaultSupportsInlineTools(model: Model<"anthropic-messages">): boolean {
-	return model.provider === "anthropic" && SUPPORTED_MODELS.has(model.id);
+	return (model.provider === "anthropic" && SUPPORTED_MODELS.has(model.id)) ||
+		(model.provider === "github-copilot" && isCopilotEndpoint(model.baseUrl) && COPILOT_INLINE_MODELS.test(model.id));
+}
+
+export function defaultSupportsAnthropicEffort(model: Model<"anthropic-messages">): boolean {
+	return MANAGED_EFFORT_MODELS.test(model.id) &&
+		((model.provider === "anthropic" && ANTHROPIC_ENDPOINT.test(model.baseUrl)) ||
+		(model.provider === "github-copilot" && isCopilotEndpoint(model.baseUrl)));
 }
 
 const PLACEHOLDER_NAME = "__pi_deferred_placeholder__";

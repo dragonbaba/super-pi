@@ -95,6 +95,7 @@ type _AiAssistantMessageFieldsAccountedFor = Assert<
 		| "model"
 		| "responseModel"
 		| "responseId"
+		| "providerThinkingLevel"
 		| "codexRequestTrace" // Local request diagnostics stay server-side.
 		| "diagnostics"
 		| "usage"

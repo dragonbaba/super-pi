@@ -1,5 +1,10 @@
 import type { Message } from "../types.ts";
 
+const COPILOT_ENDPOINT = /^https:\/\/api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com(?:\/|$)/i;
+export function isCopilotEndpoint(baseUrl: string): boolean {
+	return COPILOT_ENDPOINT.test(baseUrl);
+}
+
 // Copilot expects X-Initiator to indicate whether the request is user-initiated
 // or agent-initiated (e.g. follow-up after assistant/tool messages).
 export function inferCopilotInitiator(messages: Message[]): "user" | "agent" {

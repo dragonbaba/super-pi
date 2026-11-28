@@ -58,7 +58,7 @@ import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
-import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.ts";
+import { convertResponsesMessages, convertResponsesTools, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
 export interface OpenAICodexResponsesOptions extends StreamOptions {
@@ -377,10 +377,13 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
 					? undefined
 					: options?.sessionId;
             const codexSessionId = clampOpenAIPromptCacheKey(cacheSessionId);
-            let body = buildOpenAICodexRequestBody(model, context, options, codexSessionId, grammarToolInputProperties);
+            let body = buildOpenAICodexRequestBody(model, context, options, codexSessionId, grammarToolInputProperties, output);
             const nextBody = await options?.onPayload?.(body, model, options);
             if (nextBody !== undefined) {
                 body = nextBody as OpenAICodexRequestBody;
+            }
+            if (options?.onPayload && output.providerThinkingLevel !== undefined) {
+                output.providerThinkingLevel = effectiveResponsesEffort(body.input, body.reasoning?.effort);
             }
             options.signal?.throwIfAborted();
             const requestServiceTier = body.service_tier;
@@ -605,6 +608,7 @@ export function buildOpenAICodexRequestBody(
     options: OpenAICodexResponsesOptions | undefined,
     cacheSessionId: string | undefined,
     grammarToolInputProperties: ReadonlyMap<string, string> = createGrammarToolInputProperties(context.tools, model.compat?.supportsOpenAIGrammarTools ?? false),
+    output?: AssistantMessage,
 ): OpenAICodexRequestBody {
 	const capabilities = getModelCapabilities(model);
     const supportsStrictMode = (model.compat?.supportsStrictMode ?? true) && capabilities.strictToolSchema;
@@ -615,11 +619,16 @@ export function buildOpenAICodexRequestBody(
 		(model.compat?.supportsToolSearch ?? false) && capabilities.deferredTools,
 	);
     // These Codex models append top-level instructions after the cacheable input.
-    const cacheableInstructions = model.provider === "openai-codex" &&
+    const officialCodex = model.provider === "openai-codex" && resolveCodexUrl(model.baseUrl) === DEFAULT_CODEX_BASE_URL + "/codex/responses";
+    const cacheableInstructions = officialCodex &&
         (model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol") &&
-        capabilities.reasoning.mode !== "none" && model.compat?.supportsDeveloperRole !== false &&
-        resolveCodexUrl(model.baseUrl) === DEFAULT_CODEX_BASE_URL + "/codex/responses";
+        capabilities.reasoning.mode !== "none" && model.compat?.supportsDeveloperRole !== false;
+    const selected = options?.reasoningEffort;
+    const effort = capabilities.reasoning.mode === "none" || selected === undefined ? undefined :
+        selected === "none" ? (model.thinkingLevelMap?.off ?? "none") : (model.thinkingLevelMap?.[selected] ?? selected);
+    const effortHistory: ResponsesEffortHistory | undefined = effort && supportsResponsesEffortUpdates(model, officialCodex) ? { current: effort } : undefined;
     const messages = convertResponsesMessages(model, wireContext, CODEX_TOOL_CALL_PROVIDERS, {
+        effort: effortHistory,
         includeSystemPrompt: cacheableInstructions,
         grammarToolInputProperties,
         deferredTools: toolPlacement.deferred,
@@ -655,16 +664,9 @@ export function buildOpenAICodexRequestBody(
             supportsOpenAIGrammarTools,
         });
     }
-	if (capabilities.reasoning.mode !== "none" && options?.reasoningEffort !== undefined) {
-        const effort = options.reasoningEffort === "none"
-            ? (model.thinkingLevelMap?.off ?? "none")
-            : (model.thinkingLevelMap?.[options.reasoningEffort] ?? options.reasoningEffort);
-        if (effort !== null) {
-            body.reasoning = {
-                effort,
-                summary: options.reasoningSummary ?? "auto",
-            };
-        }
+    if (effort !== undefined) {
+        body.reasoning = { effort: effortHistory?.initial ?? effort, summary: options?.reasoningSummary ?? "auto" };
+        if (output && effortHistory) output.providerThinkingLevel = effort;
     }
     return body;
 }

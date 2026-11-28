@@ -29,6 +29,14 @@ The authority fields are independent: `parallelTools`, `strictToolSchema`, `prev
 
 `streamedToolArguments` is observational metadata describing how tool-call arguments arrive in response streams. It is not a request gate and does not cause a protocol field to be sent.
 
+## Conversation-local thinking effort
+
+Supported GPT-6 Responses models on the official OpenAI, Codex and Copilot endpoints keep the first selected wire effort in the request and add a `configuration_update` when the level changes. Supported Claude models on Anthropic and Copilot use adaptive thinking and per-message effort markers. The assistant reply records the wire effort for history replay, including after a session reload. Older replies without that metadata keep their existing representation.
+
+Set `compat.supportsMidConvoEffort` in the model definition to override endpoint detection for a compatible gateway. Copilot Claude models that support inline tool updates also retain the original tool declarations during discovery. Reported cache-read tokens still come from the provider response.
+
+The separate OpenAI public WebSocket transport in the server-compaction extension selects effort in each `response.create`. Its HTTP fallback and the Codex adapter preserve configuration updates when substituting remote history.
+
 ## Unknown models
 
 Unknown IDs no longer copy an arbitrary sibling model. A fallback is created only when the provider has an explicit API or exactly one catalog API. It uses:

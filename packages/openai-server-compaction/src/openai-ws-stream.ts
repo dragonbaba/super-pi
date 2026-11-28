@@ -10,7 +10,6 @@ import { addAbortListener, setMaxListeners } from "node:events";
 import {
   calculateCost,
   createAssistantMessageEventStream,
-  setOwnProperty,
   type AssistantMessage,
   type AssistantMessageEvent,
   type AssistantMessageEventStream,
@@ -31,6 +30,7 @@ import { requestScope } from "./request-scope.ts";
 import {
   isDirectOpenAIResponsesModel,
   modelKey,
+  applyRemoteHistoryPayloadPatch,
   thinkingLevelToResponsesReasoning,
 } from "./openai.ts";
 import {
@@ -616,10 +616,10 @@ export function selectInputItemsForContinuation(params: {
   const { context, model, session, currentModelKey, remoteCompactionState, previousResponseId } = params;
 
   if (remoteCompactionState && remoteCompactionState.modelKey === currentModelKey) {
-    return normalizeResponseItemsForPrompt(
-      remoteCompactionState.explicitHistory,
-      model,
-    ) as Array<InputItem | Record<string, unknown>>;
+    // This transport selects effort in response.create; a stored HTTP effort marker must not override it.
+    return applyRemoteHistoryPayloadPatch({
+      payload: {}, explicitHistory: normalizeResponseItemsForPrompt(remoteCompactionState.explicitHistory, model),
+    }).input as Array<InputItem | Record<string, unknown>>;
   }
 
   if (previousResponseId && session.lastContextLength > 0) {
@@ -749,19 +749,10 @@ export async function prepareHttpFallbackPayload(params: {
   let payloadObj = { ...(patched as Record<string, unknown>) };
   const currentModelKey = modelKey(params.model);
   if (params.remoteCompactionState?.modelKey === currentModelKey) {
-    const remotePayload: Record<string, unknown> = {};
-    const payloadKeys = Object.keys(payloadObj);
-    for (let index = 0; index < payloadKeys.length; index++) {
-      const key = payloadKeys[index]!;
-      if (key !== "input" && key !== "previous_response_id") {
-        setOwnProperty(remotePayload, key, payloadObj[key]);
-      }
-    }
-    remotePayload.input = normalizeResponseItemsForPrompt(
-      params.remoteCompactionState.explicitHistory,
-      params.model,
-    ) as unknown[];
-    payloadObj = remotePayload;
+    payloadObj = applyRemoteHistoryPayloadPatch({
+      payload: payloadObj,
+      explicitHistory: normalizeResponseItemsForPrompt(params.remoteCompactionState.explicitHistory, params.model),
+    });
   } else if (
     typeof payloadObj.previous_response_id === "string" &&
     params.continuationState?.modelKey === currentModelKey &&
@@ -771,7 +762,10 @@ export async function prepareHttpFallbackPayload(params: {
     const newMessages = params.context.messages.slice(params.continuationState.contextLength);
     // An empty delta is still preferable to accidentally replaying full input
     // together with previous_response_id.
-    payloadObj.input = convertMessagesToInputItems(newMessages, params.model) as unknown[];
+    const delta = convertMessagesToInputItems(newMessages, params.model) as unknown[];
+    const tail = Array.isArray(payloadObj.input) ? payloadObj.input.at(-1) : undefined;
+    if (tail?.type === "configuration_update") delta.push(tail);
+    payloadObj.input = delta;
   }
   return payloadObj;
 }
