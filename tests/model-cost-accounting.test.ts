@@ -67,7 +67,10 @@ test("calculateCost ignores placeholder base and tier rates when cost is unknown
 });
 
 test("unknown OpenRouter router rates never produce negative or non-zero calculated cost", () => {
-	for (const id of ["auto", "openrouter/auto", "openrouter/auto-beta", "openrouter/fusion"]) {
+	for (const id of [
+		"auto", "openrouter/auto", "openrouter/auto-beta", "openrouter/fusion",
+		"openrouter/auto-code", "openrouter/pareto-code", "typesafe/jev-router",
+	]) {
 		const router = model(id);
 		assert.equal(router.costKnown, false, id);
 		assert.deepEqual(router.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, id);
