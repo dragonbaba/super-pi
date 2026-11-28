@@ -44,6 +44,7 @@ import {
 	resolveJsonSchemaStrictSampling,
 } from "./constrained-sampling.ts";
 import { transformMessages } from "./transform-messages.ts";
+import { isCopilotEndpoint } from "./github-copilot-headers.ts";
 
 // =============================================================================
 // Utilities
@@ -123,6 +124,7 @@ export interface OpenAIResponsesStreamOptions {
 }
 
 export interface ConvertResponsesMessagesOptions {
+	effort?: ResponsesEffortHistory;
 	includeSystemPrompt?: boolean;
 	grammarToolInputProperties?: ReadonlyMap<string, string>;
 	deferredTools?: ReadonlyMap<string, Tool>;
@@ -134,6 +136,44 @@ export interface ConvertResponsesToolsOptions {
 	supportsStrictMode?: boolean;
 	supportsOpenAIGrammarTools?: boolean;
 	deferLoading?: boolean;
+}
+
+export interface ResponsesEffortHistory {
+	current: string;
+	initial?: string;
+	previous?: string;
+}
+
+const MID_CONVERSATION_EFFORT_MODELS = new Set([
+	"gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol",
+]);
+const OPENAI_ENDPOINT = /^https:\/\/api\.openai\.com(?:\/|$)/i;
+
+export function supportsResponsesEffortUpdates(model: Model<"openai-responses" | "openai-codex-responses">, officialCodex = false): boolean {
+	return model.compat?.supportsMidConvoEffort ?? (MID_CONVERSATION_EFFORT_MODELS.has(model.id) &&
+		(officialCodex || (model.provider === "openai" && OPENAI_ENDPOINT.test(model.baseUrl)) ||
+			(model.provider === "github-copilot" && isCopilotEndpoint(model.baseUrl))));
+}
+
+function appendResponsesEffort(input: ResponseInput, state: ResponsesEffortHistory, effort: string): void {
+	if (state.previous === effort) return;
+	state.previous = effort;
+	if (state.initial === undefined) state.initial = effort;
+	else {
+		// The installed SDK predates this Responses input item.
+		input.push({ type: "configuration_update", reasoning: { effort } } as unknown as ResponseInputItem);
+	}
+}
+
+/** Payload hooks may replace or edit the request, including its last effort marker. */
+export function effectiveResponsesEffort(input: unknown, baseline: string | null | undefined): string | undefined {
+	if (Array.isArray(input)) {
+		for (let i = input.length - 1; i >= 0; i--) {
+			const item = input[i];
+			if (item?.type === "configuration_update") return typeof item.reasoning?.effort === "string" ? item.reasoning.effort : undefined;
+		}
+	}
+	return baseline ?? undefined;
 }
 
 // =============================================================================
@@ -308,6 +348,9 @@ export function convertResponsesMessages<TApi extends Api>(
 				}
 			}
 			if (output.length === 0) continue;
+			if (options?.effort && isSameModel && typeof assistantMsg.providerThinkingLevel === "string") {
+				appendResponsesEffort(messages, options.effort, assistantMsg.providerThinkingLevel);
+			}
 			messages.push(...output);
 		} else if (msg.role === "toolResult") {
 			const [callId] = msg.toolCallId.split("|");
@@ -360,6 +403,7 @@ export function convertResponsesMessages<TApi extends Api>(
 		msgIndex++;
 	}
 
+	if (options?.effort) appendResponsesEffort(messages, options.effort, options.effort.current);
 	return messages;
 }
 

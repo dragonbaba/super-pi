@@ -54,7 +54,7 @@ import { isAnthropicStrictUnsupportedKeyword } from "./anthropic-strict-schema.t
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext, CONTEXT_SAFETY_TOKENS } from "./simple-options.ts";
 import { transformMessages } from "./transform-messages.ts";
-import { defaultSupportsInlineTools, INLINE_TOOLS_BETA, createInlineToolPlaceholder, inlineDeclarationSignature,
+import { defaultSupportsAnthropicEffort, defaultSupportsInlineTools, INLINE_TOOLS_BETA, createInlineToolPlaceholder, inlineDeclarationSignature,
 	insertInlineToolUpdates, prepareInlineToolHistory } from "./anthropic-inline-tools.ts";
 
 /**
@@ -144,12 +144,15 @@ export type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type AnthropicThinkingDisplay = "summarized" | "omitted";
 
 const FINE_GRAINED_TOOL_STREAMING_BETA = "fine-grained-tool-streaming-2025-05-14";
+const MID_CONVERSATION_OUTPUT_CONFIG_BETA = "mid-conversation-output-config-2026-07-01";
+const THINKING_BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
 const INTERLEAVED_THINKING_BETA = "interleaved-thinking-2025-05-14";
 
 function getAnthropicCompat(
 	model: Model<"anthropic-messages">,
 ): Required<Omit<AnthropicMessagesCompat, "forceAdaptiveThinking">> {
 	return {
+		supportsMidConvoEffort: model.compat?.supportsMidConvoEffort ?? defaultSupportsAnthropicEffort(model),
 		supportsEagerToolInputStreaming: model.compat?.supportsEagerToolInputStreaming ?? true,
 		supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? true,
 		sendSessionAffinityHeaders: model.compat?.sendSessionAffinityHeaders ?? false,
@@ -569,7 +572,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			assertAnthropicClientAuth(client);
 			const checkpoint: { value?: AnthropicContextCheckpoint | null } = {};
 			let params = buildParams(model, context, options, checkpoint);
-			if (params.betas?.includes(INLINE_TOOLS_BETA)) {
+			if (params.betas?.length) {
 				// The beta endpoint replaces the client default header with params.betas.
 				const defaults = (client as unknown as { _options?: { defaultHeaders?: ConstructorParameters<typeof Headers>[0] } })._options?.defaultHeaders;
 				const activeBetas = new Headers(defaults).get("anthropic-beta");
@@ -581,6 +584,10 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			if (nextParams !== undefined) {
 				params = nextParams as MessageCreateParamsStreaming;
 			}
+			if (params.betas?.includes(MID_CONVERSATION_OUTPUT_CONFIG_BETA)) {
+				const last = params.messages.at(-1) as EffortMessage | undefined;
+				if (last?.role === "system" && typeof last.output_config?.effort === "string") output.providerThinkingLevel = last.output_config.effort;
+			}
 			if (declarationSignature !== undefined && declarationSignature !== inlineDeclarationSignature(params)) checkpoint.value = null;
 			observeAnthropicEffectiveDispatch(options, model, params);
 			const requestOptions = {
@@ -589,7 +596,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				maxRetries: 0,
 			};
 			const response = await retryProviderRequest(
-				() => params.betas?.includes(INLINE_TOOLS_BETA)
+				() => params.betas?.length
 					? client.beta.messages.create({ ...params, stream: true }, requestOptions).asResponse()
 					: client.messages.create({ ...params, stream: true } as Anthropic.MessageCreateParamsStreaming, requestOptions).asResponse(),
 				{
@@ -1090,12 +1097,15 @@ function buildParams(
 	const wireContext = contextForModelCapabilities(model, context);
 	const transformedMessages = transformMessages(wireContext.messages, model, normalizeToolCallId);
 	const nativeEnabled = capabilities.toolCalling && compat.supportsMidConvoSystemMessages && compat.supportsMidConvoToolChanges;
+	const effort = compat.supportsMidConvoEffort && capabilities.reasoning.mode === "adaptive" && options?.thinkingEnabled ?
+		options.effort ?? "high" : undefined;
+	const effortModel = effort ? model : undefined;
 	const nativeHistory = nativeEnabled ? prepareInlineToolHistory(model, { ...wireContext, messages: transformedMessages },
 		`${compat.supportsEagerToolInputStreaming}:${compat.supportsStrictTools && capabilities.strictToolSchema}`,
 		tools => convertTools(structuredClone(tools), compat.supportsEagerToolInputStreaming, compat.supportsStrictTools && capabilities.strictToolSchema)) : undefined;
 	const positions = nativeHistory ? new Map<Message, number>() : undefined;
 	const nativeMessages = nativeHistory ? insertInlineToolUpdates(
-		convertMessages(transformedMessages, cacheControl, compat.allowEmptySignature, undefined, undefined, positions),
+		convertMessages(transformedMessages, cacheControl, compat.allowEmptySignature, undefined, undefined, positions, effortModel),
 		positions!, nativeHistory) : undefined;
 	const inline = nativeMessages ? nativeHistory : undefined;
 	if (checkpoint) checkpoint.value = inline ? inline.checkpoint :
@@ -1121,6 +1131,8 @@ function buildParams(
 			compat.allowEmptySignature,
 			deferredToolNames,
 			normalizeToolName,
+			undefined,
+			effortModel,
 		),
 		max_tokens: clampMaxTokensToContext(model, context, options?.maxTokens ?? model.maxTokens),
 		stream: true,
@@ -1188,8 +1200,15 @@ function buildParams(
 			const display: AnthropicThinkingDisplay = options.thinkingDisplay ?? "summarized";
 			if (capabilities.reasoning.mode === "adaptive") {
 				// Adaptive thinking: Claude decides when and how much to think.
-				params.thinking = { type: "adaptive", display };
-				if (options.effort) {
+				if (effort) {
+					params.thinking = { type: "adaptive", display, block_binding: { prefix_mismatch_behavior: "drop_block" } };
+					params.output_config = { effort: "low" };
+					(params.betas ??= []).push(MID_CONVERSATION_OUTPUT_CONFIG_BETA, THINKING_BINDING_CONTROLS_BETA);
+					params.messages.push(effortMessage(effort));
+				} else {
+					params.thinking = { type: "adaptive", display };
+				}
+				if (!effort && options.effort) {
 					// The Anthropic SDK types can lag newly supported effort values such as "xhigh".
 					params.output_config =
 						options.effort === "xhigh"
@@ -1271,6 +1290,16 @@ function convertToolResult(
 	};
 }
 
+type EffortMessage = MessageParam & { output_config: { effort: AnthropicEffort } };
+
+function effortMessage(effort: AnthropicEffort): EffortMessage {
+	return { role: "system", content: [], output_config: { effort } };
+}
+
+function isAnthropicEffort(value: unknown): value is AnthropicEffort {
+	return value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max";
+}
+
 function convertMessages(
 	transformedMessages: Message[],
 	cacheControl?: CacheControlEphemeral,
@@ -1278,6 +1307,7 @@ function convertMessages(
 	deferredToolNames: ReadonlySet<string> = new Set(),
 	normalizeToolName: (name: string) => string = (name) => name,
 	assistantPositions?: Map<Message, number>,
+	effortModel?: Model<"anthropic-messages">,
 ): MessageParam[] {
 	const params: MessageParam[] = [];
 	const loadedToolNames = new Set<string>();
@@ -1379,6 +1409,8 @@ function convertMessages(
 			}
 			if (blocks.length === 0) continue;
 			assistantPositions?.set(msg, params.length);
+			if (effortModel && msg.provider === effortModel.provider && msg.model === effortModel.id && msg.api === effortModel.api &&
+				isAnthropicEffort(msg.providerThinkingLevel)) params.push(effortMessage(msg.providerThinkingLevel));
 			params.push({
 				role: "assistant",
 				content: blocks,

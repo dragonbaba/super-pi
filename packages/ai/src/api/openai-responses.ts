@@ -32,7 +32,7 @@ import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { OPENAI_RESPONSES_SAMPLING_RESERVED_KEYS } from "./openai-sampling-reserved.ts";
-import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.ts";
+import { convertResponsesMessages, convertResponsesTools, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
 import { buildBaseOptions, clampMaxTokensToContext, resolveSamplingParams } from "./simple-options.ts";
 
 const OPENAI_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
@@ -74,6 +74,7 @@ function resolveCacheRetention(cacheRetention?: CacheRetention, env?: ProviderEn
 
 function getCompat(model: Model<"openai-responses">): Required<OpenAIResponsesCompat> {
 	return {
+		supportsMidConvoEffort: supportsResponsesEffortUpdates(model),
 		supportsDeveloperRole: model.compat?.supportsDeveloperRole ?? true,
 		sessionAffinityFormat: model.compat?.sessionAffinityFormat ?? detectSessionAffinityFormat(model),
 		supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? true,
@@ -148,10 +149,13 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				compat.supportsOpenAIGrammarTools,
 			);
 			const client = createClient(model, context, apiKey, options?.headers, observeRequestBody(options?.fetch, options?.onRequestBodyBytes), cacheSessionId);
-			let params = buildOpenAIResponsesRequestBody(model, context, options, compat, grammarToolInputProperties);
+			let params = buildOpenAIResponsesRequestBody(model, context, options, compat, grammarToolInputProperties, output);
 			const nextParams = await options?.onPayload?.(params, model, options);
 			if (nextParams !== undefined) {
 				params = nextParams as ResponseCreateParamsStreaming;
+			}
+			if (options?.onPayload && output.providerThinkingLevel !== undefined) {
+				output.providerThinkingLevel = effectiveResponsesEffort(params.input, params.reasoning?.effort);
 			}
 			const requestServiceTier = params.service_tier;
 			observeOpenAIResponsesEffectiveDispatch(options, model, params);
@@ -302,12 +306,18 @@ export function buildOpenAIResponsesRequestBody(
 		context.tools,
 		compat.supportsOpenAIGrammarTools,
 	),
+	output?: AssistantMessage,
 ) {
 	const capabilities = getModelCapabilities(model);
 	const supportsStrictMode = compat.supportsStrictMode && capabilities.strictToolSchema;
 	const wireContext = contextForModelCapabilities(model, context);
 	const toolPlacement = splitDeferredTools(wireContext, compat.supportsToolSearch && capabilities.deferredTools);
+	const thinkingLevel = clampThinkingLevel(model, options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : "off"));
+	const effort = thinkingLevel !== "off" ? (model.thinkingLevelMap?.[thinkingLevel] ?? thinkingLevel) :
+		model.provider !== "github-copilot" && model.thinkingLevelMap?.off !== null ? (model.thinkingLevelMap?.off ?? "none") : undefined;
+	const effortHistory: ResponsesEffortHistory | undefined = effort && compat.supportsMidConvoEffort && capabilities.reasoning.mode !== "none" ? { current: effort } : undefined;
 	const messages = convertResponsesMessages(model, wireContext, OPENAI_TOOL_CALL_PROVIDERS, {
+		effort: effortHistory,
 		grammarToolInputProperties,
 		deferredTools: toolPlacement.deferred,
 		toolOptions: {
@@ -351,19 +361,16 @@ export function buildOpenAIResponsesRequestBody(
 		params.tool_choice = options.toolChoice;
 	}
 
-	const thinkingLevel = clampThinkingLevel(model, options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : "off"));
 	if (capabilities.reasoning.mode !== "none") {
-		if (thinkingLevel !== "off") {
-			const effort = model.thinkingLevelMap?.[thinkingLevel] ?? thinkingLevel;
+		if (effort !== undefined) {
 			params.reasoning = {
-				effort: effort as NonNullable<typeof params.reasoning>["effort"],
-				summary: options?.reasoningSummary || "auto",
+				effort: (effortHistory?.initial ?? effort) as NonNullable<typeof params.reasoning>["effort"],
 			};
-			params.include = ["reasoning.encrypted_content"];
-		} else if (model.provider !== "github-copilot" && model.thinkingLevelMap?.off !== null) {
-			params.reasoning = {
-				effort: (model.thinkingLevelMap?.off ?? "none") as NonNullable<typeof params.reasoning>["effort"],
-			};
+			if (thinkingLevel !== "off") {
+				params.reasoning.summary = options?.reasoningSummary || "auto";
+				params.include = ["reasoning.encrypted_content"];
+			}
+			if (output && effortHistory) output.providerThinkingLevel = effort;
 		}
 		if (model.provider === "xai") params.include = ["reasoning.encrypted_content"];
 	}
