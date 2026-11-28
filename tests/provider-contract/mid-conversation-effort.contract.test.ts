@@ -6,6 +6,8 @@ import { stream as responses } from "../../packages/ai/src/api/openai-responses.
 import { stream as anthropic } from "../../packages/ai/src/api/anthropic-messages.ts";
 import type { Context, Model, StreamFunction } from "../../packages/ai/src/types.ts";
 import { codexModel, codexToken, sseFrames, textEvents } from "../helpers/responses-sse-fixture.ts";
+import { applyRemoteHistoryPayloadPatch } from "../../packages/openai-server-compaction/src/openai.ts";
+import { postCompactionResponseItems, reconstructRemoteCompactionStateFromBranch } from "../../packages/openai-server-compaction/src/remote-compaction.ts";
 
 for (const [provider, baseUrl, run] of [
 	["openai-codex", "https://chatgpt.com/backend-api", codex],
@@ -37,7 +39,31 @@ for (const [provider, baseUrl, run] of [
 	for (let i = 1; i < bodies.length; i++) assert.deepEqual(bodies[i].input.slice(0, bodies[i - 1].input.length), bodies[i - 1].input);
 });
 
-test("Copilot Claude keeps tool declarations and top-level effort stable across new selections", async () => {
+test("Codex replacement history restores the selected effort across the following turn", () => {
+	const modelKey = "openai-codex:openai-codex-responses:gpt-6.2-sol";
+	const artifact = { type: "compaction", encrypted_content: "fixture" };
+	const details = { provider: "openai-responses-compaction", version: 2, modelKey, replacementHistory: [artifact] };
+	const entries: any[] = [{ type: "compaction", id: "summary", details }];
+	const update = { type: "configuration_update", reasoning: { effort: "low" } };
+	const original = { reasoning: { effort: "high" }, input: [{ role: "user", content: "continue" }, update] };
+	const live: unknown[] = [artifact];
+	for (const level of ["high", "low", "low"]) {
+		entries.push({ type: "message", message: { role: "assistant", provider: "openai-codex", api: "openai-codex-responses",
+			model: "gpt-6.2-sol", providerThinkingLevel: level, stopReason: "stop", content: [{ type: "text", text: "OK" }] } });
+		const state = reconstructRemoteCompactionStateFromBranch({ branchEntries: entries })!;
+		live.push(...postCompactionResponseItems(entries.at(-1).message, false, modelKey));
+		for (const explicitHistory of [live, state.explicitHistory]) {
+			const patched = applyRemoteHistoryPayloadPatch({ payload: original, explicitHistory });
+			const items = patched.input as any[];
+			assert.deepEqual(items[0], artifact);
+			assert.equal(items.filter(i => i.type === "configuration_update").length, 1);
+			assert.equal(items[2]?.reasoning?.effort, "low");
+		}
+	}
+});
+
+for (const override of ["none", "append", "top-level"] as const)
+test(`Copilot Claude effort and inline declarations with ${override} override`, async () => {
 	const model: Model<"anthropic-messages"> = { ...codexModel, id: "claude-opus-5.5", provider: "github-copilot",
 		api: "anthropic-messages", baseUrl: "https://api.individual.githubcopilot.com", reasoning: true, compat: { forceAdaptiveThinking: true } };
 	const tool = { name: "one", description: "One", parameters: { type: "object" as const, properties: {} } };
@@ -46,6 +72,14 @@ test("Copilot Claude keeps tool declarations and top-level effort stable across 
 	for (const effort of ["high", "low"] as const) {
 		context.messages.push({ role: "user", content: "Continue", timestamp: 1 });
 		const reply = await anthropic(model, context, { apiKey: "offline", maxRetries: 0, thinkingEnabled: true, effort,
+			onPayload: (input) => {
+				const body = input as any;
+				if (effort === "high" && override === "append") body.messages.push({ role: "user", content: "continue" });
+				if (effort === "high" && override === "top-level") {
+					body.messages.pop();
+					body.output_config.effort = "medium";
+				}
+			},
 			fetch: async (input, init) => {
 				const req = new Request(input, init);
 				assert.match(req.headers.get("anthropic-beta") ?? "", /mid-conversation-output-config/);
@@ -61,13 +95,13 @@ test("Copilot Claude keeps tool declarations and top-level effort stable across 
 			},
 		}).result();
 		assert.equal(reply.stopReason, "stop", reply.errorMessage);
-		assert.equal(reply.providerThinkingLevel, effort);
+		assert.equal(reply.providerThinkingLevel, effort === "high" && override === "top-level" ? "medium" : effort);
 		context.messages.push(JSON.parse(JSON.stringify(reply)));
 		context.tools = [tool, { ...tool, name: "two" }];
 	}
-	assert.deepEqual(bodies[0].tools, bodies[1].tools);
+	if (override === "none") assert.deepEqual(bodies[0].tools, bodies[1].tools);
 	assert.equal(bodies[1].thinking.block_binding.prefix_mismatch_behavior, "drop_block");
-	assert.deepEqual(bodies.map(body => body.output_config.effort), ["low", "low"]);
-	assert.deepEqual(bodies[1].messages.filter((m: any) => m.output_config).map((m: any) => m.output_config.effort), ["high","low"]);
-	assert.ok(bodies[1].messages.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === "tool_addition")));
+	assert.deepEqual(bodies.map(body => body.output_config.effort), [override === "top-level" ? "medium" : "low", "low"]);
+	assert.deepEqual(bodies[1].messages.filter((m: any) => m.output_config).map((m: any) => m.output_config.effort), [override === "top-level" ? "medium" : "high","low"]);
+	if (override === "none") assert.ok(bodies[1].messages.some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === "tool_addition")));
 });

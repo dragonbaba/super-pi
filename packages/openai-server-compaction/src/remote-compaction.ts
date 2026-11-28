@@ -610,6 +610,17 @@ export function messageToPortableResponseItems(message: AgentMessage | Message):
   return messageToResponseItems(message, true);
 }
 
+/** The portable journal projection drops provider-private items. Effort is a public setting of this model. */
+export function postCompactionResponseItems(message: AgentMessage, portable: boolean, targetKey?: string): ResponseItem[] {
+  const items = messageToResponseItems(message, portable);
+  if (items.length && message.role === "assistant" && (message.api === "openai-codex-responses" || message.api === "openai-responses") &&
+    typeof message.providerThinkingLevel === "string" && message.stopReason !== "error" && message.stopReason !== "aborted" &&
+    targetKey === modelKey({ provider: message.provider, api: message.api, id: message.model })) {
+    items.unshift({ type: "configuration_update", reasoning: { effort: message.providerThinkingLevel } });
+  }
+  return items;
+}
+
 function cloneResponseItem(item: ResponseItem): ResponseItem {
   return JSON.parse(JSON.stringify(item)) as ResponseItem;
 }
@@ -1683,7 +1694,7 @@ export function reconstructRemoteCompactionStateFromBranch(params: {
     const message = branchEntryMessage(params.branchEntries[index]);
     if (!message) continue;
 
-    const items = messageToPortableResponseItems(message);
+    const items = postCompactionResponseItems(message, true, latestDetails.modelKey);
     if (items.length === 0) continue;
 
     if (message.role === "assistant") {

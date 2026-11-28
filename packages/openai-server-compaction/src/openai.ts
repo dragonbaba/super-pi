@@ -176,10 +176,39 @@ export function applyRemoteHistoryPayloadPatch(params: {
   }
   // Codex compaction retains user items and the artifact. The current request
   // still owns its leading developer instructions, including after a restart.
-  const first = Array.isArray(params.payload.input) ? params.payload.input[0] : undefined;
-  nextPayload.input = isRecord(first) && first.role === "developer"
-    ? [first, ...params.explicitHistory] : params.explicitHistory;
+  const original = Array.isArray(params.payload.input) ? params.payload.input : [];
+  const first = original[0];
+  let input: unknown[] | undefined = isRecord(first) && first.role === "developer" ? [first] : undefined;
+  // The regular builder owns the active setting, even when its history is replaced.
+  // A request with no effort items has no transitions to replay.
+  let requested: string | undefined;
+  for (let i = original.length - 1; i >= 0; i--) {
+    requested = effortOfConfigurationUpdate(original[i]);
+    if (requested !== undefined) break;
+  }
+  let previous = isRecord(params.payload.reasoning) ? params.payload.reasoning.effort : undefined;
+  for (let i = 0; i < params.explicitHistory.length; i++) {
+    const item = params.explicitHistory[i];
+    const effort = effortOfConfigurationUpdate(item);
+    if (effort !== undefined) {
+      if (requested === undefined || previous === effort) {
+        input ??= params.explicitHistory.slice(0, i);
+        continue;
+      }
+      previous = effort;
+    }
+    input?.push(item);
+  }
+  if (requested !== undefined && previous !== requested) {
+    (input ??= params.explicitHistory.slice()).push({ type: "configuration_update", reasoning: { effort: requested } });
+  }
+  nextPayload.input = input ?? params.explicitHistory;
   return nextPayload;
+}
+
+function effortOfConfigurationUpdate(item: unknown): string | undefined {
+  return isRecord(item) && item.type === "configuration_update" && isRecord(item.reasoning) &&
+    typeof item.reasoning.effort === "string" ? item.reasoning.effort : undefined;
 }
 
 export function extractResponsesReasoningConfig(payload: unknown): ResponsesReasoningConfig | undefined {

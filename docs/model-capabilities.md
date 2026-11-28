@@ -35,6 +35,8 @@ Supported GPT-6 Responses models on the official OpenAI, Codex and Copilot endpo
 
 Set `compat.supportsMidConvoEffort` in the model definition to override endpoint detection for a compatible gateway. Copilot Claude models that support inline tool updates also retain the original tool declarations during discovery. Reported cache-read tokens still come from the provider response.
 
+The separate OpenAI public WebSocket transport in the server-compaction extension selects effort in each `response.create`. Its HTTP fallback and the Codex adapter preserve configuration updates when substituting remote history.
+
 ## Unknown models
 
 Unknown IDs no longer copy an arbitrary sibling model. A fallback is created only when the provider has an explicit API or exactly one catalog API. It uses:

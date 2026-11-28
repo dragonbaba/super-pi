@@ -155,7 +155,9 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				params = nextParams as ResponseCreateParamsStreaming;
 			}
 			if (options?.onPayload && output.providerThinkingLevel !== undefined) {
-				output.providerThinkingLevel = effectiveResponsesEffort(params.input, params.reasoning?.effort);
+				// A delta inherits earlier configuration items from the prior response.
+				const inherited = params.previous_response_id ? output.providerThinkingLevel : params.reasoning?.effort;
+				output.providerThinkingLevel = effectiveResponsesEffort(params.input, inherited);
 			}
 			const requestServiceTier = params.service_tier;
 			observeOpenAIResponsesEffectiveDispatch(options, model, params);

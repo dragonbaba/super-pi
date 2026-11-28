@@ -580,13 +580,21 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			}
 			const declarationSignature = options?.onPayload && params.betas?.includes(INLINE_TOOLS_BETA)
 				? inlineDeclarationSignature(params) : undefined;
+			const managedEffort = params.betas?.includes(MID_CONVERSATION_OUTPUT_CONFIG_BETA);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
 				params = nextParams as MessageCreateParamsStreaming;
 			}
-			if (params.betas?.includes(MID_CONVERSATION_OUTPUT_CONFIG_BETA)) {
-				const last = params.messages.at(-1) as EffortMessage | undefined;
-				if (last?.role === "system" && typeof last.output_config?.effort === "string") output.providerThinkingLevel = last.output_config.effort;
+			if (managedEffort && params.thinking?.type === "adaptive") {
+				let effective = params.output_config?.effort;
+				for (let i = params.messages.length - 1; i >= 0; i--) {
+					const message = params.messages[i] as EffortMessage;
+					if (message.role === "system" && isAnthropicEffort(message.output_config?.effort)) {
+						effective = message.output_config.effort;
+						break;
+					}
+				}
+				if (isAnthropicEffort(effective)) output.providerThinkingLevel = effective;
 			}
 			if (declarationSignature !== undefined && declarationSignature !== inlineDeclarationSignature(params)) checkpoint.value = null;
 			observeAnthropicEffectiveDispatch(options, model, params);

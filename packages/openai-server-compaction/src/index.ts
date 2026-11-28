@@ -51,8 +51,7 @@ import {
   callRemoteCompactionEndpoint,
   extractRemoteCompactionUsage,
   generateBestEffortLocalSummary,
-  messageToResponseItems,
-  messageToPortableResponseItems,
+  postCompactionResponseItems,
   messagesToResponseItems,
   normalizeResponseItemsForPrompt,
   PORTABLE_SUMMARY_MAX_TOKENS,
@@ -577,7 +576,7 @@ function extendRemoteHistoryIfCompatible(runtimeState: CompactionState, params: 
   if (!remoteState || !params.model) return;
   const compatible = remoteState.modelKey === modelKey(params.model) && remoteState.requestScope === scope &&
     (params.message.role !== "assistant" || messageMatchesModel(params.message, params.model));
-  const items = compatible ? messageToResponseItems(params.message) : messageToPortableResponseItems(params.message);
+  const items = postCompactionResponseItems(params.message, !compatible, compatible ? remoteState.modelKey : undefined);
   if (items.length === 0 || !runtimeState.markMessageProcessed(params.sessionId, params.message as object)) return;
 
   runtimeState.setRemoteCompactionState(params.sessionId, {

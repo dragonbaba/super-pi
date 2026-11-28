@@ -49,7 +49,8 @@ test("Haiku 5.5 is available offline with adaptive metadata and official tiered 
 	for (const reasoning of ["xhigh", "max"] as const) {
 		const wire = await payload(model, { reasoning });
 		assert.equal(wire.thinking.type, "adaptive");
-		assert.equal(wire.output_config.effort, reasoning);
+		assert.equal(wire.output_config.effort, "low");
+		assert.deepEqual(wire.messages.at(-1), { role: "system", content: [], output_config: { effort: reasoning } });
 		assert.equal(wire.thinking.budget_tokens, undefined);
 		assert.equal(wire.temperature, undefined);
 	}
