@@ -21,3 +21,20 @@ test("review: proxy final metadata preserves checkpoints without contaminating b
 		for await (const event of events) if ("partial" in event) assert.equal(event.partial.anthropicContext, undefined);
 	}
 });
+
+test("proxy preserves final provider effort in the next request and keeps delta events independent", async t => {
+	const model = { id: "claude-opus-5", api: "anthropic-messages", provider: "anthropic" } as Model<"anthropic-messages">;
+	const options = { proxyUrl: "https://fixture.invalid", authToken: "fixture" };
+	const history: AssistantMessage[][] = [];
+	t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+		history.push(JSON.parse(String(init.body)).context.messages);
+		return new Response('data: {"type":"start"}\ndata: {"type":"done","reason":"stop","usage":{},"providerThinkingLevel":"high"}\n');
+	});
+	const first = streamProxy(model, { messages: [] }, options);
+	const reply = await first.result();
+	for await (const event of first) {
+		if ("partial" in event) assert.equal(event.partial.providerThinkingLevel, undefined);
+	}
+	await streamProxy(model, { messages: [reply] }, options).result();
+	assert.equal(history[1][0].providerThinkingLevel, "high");
+});

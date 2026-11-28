@@ -515,7 +515,8 @@ const agent = new Agent({
 ```
 
 Proxy servers using `ProxyAssistantMessageEvent` should forward
-`event.message.anthropicContext` and `event.message.rawStopReason` on `done`
+`event.message.anthropicContext`, `event.message.rawStopReason`, and
+`event.message.providerThinkingLevel` on `done`
 events when present. The client stores them only in the final message, keeping
 queued partial events free of checkpoint schemas. This preserves Anthropic inline
 tool history and paused-turn boundaries across proxied requests. Older servers

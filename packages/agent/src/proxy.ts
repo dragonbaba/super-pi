@@ -68,6 +68,7 @@ export type ProxyAssistantMessageEvent =
 			usage: AssistantMessage["usage"];
 			/** Forward from the provider's final message; omit on legacy servers. */
 			anthropicContext?: AssistantMessage["anthropicContext"];
+			providerThinkingLevel?: AssistantMessage["providerThinkingLevel"];
 			rawStopReason?: AssistantMessage["rawStopReason"];
 	  }
 	| {
@@ -398,13 +399,16 @@ function processProxyEvent(
 			return undefined;
 		}
 
-		case "done":
+		case "done": {
 			releaseProxyTools(partial, toolParsers, true);
 			partial.stopReason = proxyEvent.reason;
 			partial.usage = proxyEvent.usage;
-			return { type: "done", reason: proxyEvent.reason, message:
-				proxyEvent.anthropicContext === undefined && proxyEvent.rawStopReason === undefined ? partial :
-					{ ...partial, anthropicContext: proxyEvent.anthropicContext, rawStopReason: proxyEvent.rawStopReason } };
+			const { anthropicContext, rawStopReason, providerThinkingLevel } = proxyEvent;
+			const message = anthropicContext === undefined && rawStopReason === undefined && providerThinkingLevel === undefined
+				? partial
+				: { ...partial, anthropicContext, rawStopReason, providerThinkingLevel };
+			return { type: "done", reason: proxyEvent.reason, message };
+		}
 
 		case "error":
 			releaseProxyTools(partial, toolParsers);
