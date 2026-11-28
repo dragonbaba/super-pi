@@ -37,6 +37,16 @@ async function* replay(events: readonly unknown[]) {
 	for (const event of events) yield event as never;
 }
 
+test("completed responses record removal counts without retaining reasoning item data", async () => {
+	const output = responsesOutput();
+	const removed = { type: "reasoning", action: "removed", id: "private-item" };
+	await processResponsesStream(replay([{ ...completed, response: { ...completed.response, input_transformations: [
+		{ ...removed, reason: "turn_boundary" }, { ...removed, reason: "prefix_mismatch" },
+		{ ...removed, reason: "organization_mismatch" }, null,
+	] } }]), output, sink, model);
+	assert.deepEqual(output.diagnostics?.[0]?.details, { prefixMismatch: 1, other: 1 });
+});
+
 // A completed response may only hand the agent tool calls whose output_item.done arrived.
 for (const [name, events, unfinished] of [
 	["function_call without output_item.done", [

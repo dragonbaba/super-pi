@@ -29,6 +29,7 @@ import type {
 	Usage,
 } from "../types.ts";
 import { getModelCapabilities } from "../model-capabilities.ts";
+import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { stringifyToolArguments } from "../utils/json-parse.ts";
@@ -277,8 +278,9 @@ export function convertResponsesMessages<TApi extends Api>(
 					const canReplayNamespace = isSameModel || options?.deferredTools?.has(toolCall.name) === true;
 
 					if (customInputProperty !== undefined) {
-						output.push({
+						const replayedCall = {
 							type: "custom_tool_call",
+							status: "completed",
 							id: itemId,
 							call_id: callId,
 							name: toolCall.name,
@@ -288,10 +290,12 @@ export function convertResponsesMessages<TApi extends Api>(
 							...(canReplayNamespace && toolCall.namespace !== undefined
 								? { namespace: toolCall.namespace }
 								: {}),
-						} satisfies ResponseOutputItem);
+						} satisfies ResponseOutputItem & { status: "completed" };
+						output.push(replayedCall);
 					} else {
 						output.push({
 							type: "function_call",
+							status: "completed",
 							id: itemId,
 							call_id: callId,
 							name: toolCall.name,
@@ -612,6 +616,7 @@ function finalizeResponse<TApi extends Api>(
 	options?: OpenAIResponsesStreamOptions,
 ): void {
 	backfillReasoningSignatures(response.output ?? [], reasoningBlocksById);
+	recordReasoningRemovals(output, (response as { input_transformations?: unknown }).input_transformations);
 	if (response?.id) {
 		output.responseId = response.id;
 	}
@@ -654,6 +659,23 @@ function finalizeResponse<TApi extends Api>(
 			output.stopReason = "toolUse";
 			break;
 		}
+	}
+}
+
+// Store counts at response completion. A provider can report the same prior items every turn.
+function recordReasoningRemovals(output: AssistantMessage, transformations: unknown): void {
+	if (!Array.isArray(transformations)) return;
+	let prefixMismatch = 0;
+	let other = 0;
+	for (const change of transformations) {
+		if (change?.type !== "reasoning" || change.action !== "removed" || typeof change.reason !== "string") continue;
+		if (change.reason === "prefix_mismatch") prefixMismatch++;
+		else if (change.reason !== "turn_boundary") other++;
+	}
+	if (prefixMismatch || other) {
+		appendAssistantMessageDiagnostic(output, {
+			type: "openai_input_transformations", timestamp: Date.now(), details: { prefixMismatch, other },
+		});
 	}
 }
 

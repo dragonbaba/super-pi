@@ -5,7 +5,7 @@ import type { AgentMessage } from "../packages/agent/src/types.ts";
 import type { AssistantMessage, ToolResultMessage } from "../packages/ai/src/types.ts";
 import { condenseFailedCodemodeAttempts } from "../packages/coding-agent/src/core/compaction/failed-attempts.ts";
 import { normalizeUnconsumedCompaction } from "../packages/coding-agent/src/core/compaction/normalize-checkpoint.ts";
-import { SessionManager, buildSessionContext } from "../packages/coding-agent/src/core/session-manager.ts";
+import { SessionManager, buildContextEntries, buildSessionContext, type SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
 import { getUsageCostBreakdown } from "../packages/coding-agent/src/core/usage-totals.ts";
 import { convertToLlm } from "../packages/coding-agent/src/core/messages.ts";
 import { epochAssistant } from "./helpers/compaction-epoch-fixture.ts";
@@ -15,6 +15,18 @@ import { DefaultResourceLoader } from "../packages/coding-agent/src/core/resourc
 import { SettingsManager } from "../packages/coding-agent/src/core/settings-manager.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 import { serializeConversation } from "../packages/coding-agent/src/core/compaction/utils.ts";
+
+test("a long post-compaction branch preserves every selected entry in order", () => {
+	const timestamp = new Date(0).toISOString();
+	const entries: SessionEntry[] = [{ type: "compaction", id: "0", parentId: null, timestamp,
+		summary: "summary", firstKeptEntryId: "", tokensBefore: 0, retainedTail: [] }];
+	for (let i = 1; i <= 150_000; i++) {
+		entries.push({ type: "custom", id: String(i), parentId: entries[i - 1].id, customType: "marker", timestamp });
+	}
+	const selected = buildContextEntries(entries);
+	assert.equal(selected.length, entries.length);
+	for (let i = 0; i < selected.length; i++) assert.equal(selected[i], entries[i]);
+});
 
 function pair(): [AssistantMessage, ToolResultMessage] {
 	const call = epochAssistant(512307, 1);
