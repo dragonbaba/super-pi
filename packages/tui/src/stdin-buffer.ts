@@ -268,6 +268,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	private readonly escapeTimeoutMs: number;
 	private pasteMode: boolean = false;
 	private pasteBuffer: string = "";
+	private pasteTail = "";
 	private pendingKittyPrintableCodepoint: number | undefined;
 
 	constructor(options: StdinBufferOptions = {}) {
@@ -305,24 +306,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		this.buffer += str;
 
 		if (this.pasteMode) {
-			this.pasteBuffer += this.buffer;
-			this.buffer = "";
-
-			const endIndex = this.pasteBuffer.indexOf(BRACKETED_PASTE_END);
-			if (endIndex !== -1) {
-				const pastedContent = this.pasteBuffer.slice(0, endIndex);
-				const remaining = this.pasteBuffer.slice(endIndex + BRACKETED_PASTE_END.length);
-
-				this.pasteMode = false;
-				this.pasteBuffer = "";
-				this.pendingKittyPrintableCodepoint = undefined;
-
-				this.emit("paste", pastedContent);
-
-				if (remaining.length > 0) {
-					this.process(remaining);
-				}
-			}
+			this.consumePaste();
 			return;
 		}
 
@@ -339,24 +323,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			this.pendingKittyPrintableCodepoint = undefined;
 			this.buffer = this.buffer.slice(startIndex + BRACKETED_PASTE_START.length);
 			this.pasteMode = true;
-			this.pasteBuffer = this.buffer;
-			this.buffer = "";
-
-			const endIndex = this.pasteBuffer.indexOf(BRACKETED_PASTE_END);
-			if (endIndex !== -1) {
-				const pastedContent = this.pasteBuffer.slice(0, endIndex);
-				const remaining = this.pasteBuffer.slice(endIndex + BRACKETED_PASTE_END.length);
-
-				this.pasteMode = false;
-				this.pasteBuffer = "";
-				this.pendingKittyPrintableCodepoint = undefined;
-
-				this.emit("paste", pastedContent);
-
-				if (remaining.length > 0) {
-					this.process(remaining);
-				}
-			}
+			this.consumePaste();
 			return;
 		}
 
@@ -377,6 +344,27 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				}
 			}, timeoutMs);
 		}
+	}
+
+	private consumePaste(): void {
+		const text = this.pasteTail + this.buffer;
+		this.buffer = "";
+		const end = text.indexOf(BRACKETED_PASTE_END);
+		if (end === -1) {
+			// A marker spanning the next read can start only in these last five characters.
+			const tailStart = Math.max(0, text.length - (BRACKETED_PASTE_END.length - 1));
+			this.pasteBuffer += text.slice(0, tailStart);
+			this.pasteTail = text.slice(tailStart);
+			return;
+		}
+		const content = this.pasteBuffer + text.slice(0, end);
+		const remaining = text.slice(end + BRACKETED_PASTE_END.length);
+		this.pasteMode = false;
+		this.pasteBuffer = "";
+		this.pasteTail = "";
+		this.pendingKittyPrintableCodepoint = undefined;
+		this.emit("paste", content);
+		if (remaining.length > 0) this.process(remaining);
 	}
 
 	private emitDataSequence(sequence: string): void {
@@ -414,6 +402,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		this.buffer = "";
 		this.pasteMode = false;
 		this.pasteBuffer = "";
+		this.pasteTail = "";
 		this.pendingKittyPrintableCodepoint = undefined;
 	}
 

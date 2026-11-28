@@ -858,6 +858,7 @@ function normalizeCodexStatus(status: unknown): CodexResponseStatus | undefined 
 // ============================================================================
 // SSE Parsing
 // ============================================================================
+const SSE_DECODE_OPTIONS = { stream: true } as const;
 async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerator<CodexEvent> {
     if (!response.body)
         return;
@@ -880,15 +881,21 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
                 throw new Error("Request was aborted");
             }
             // At EOF, flush the decoder and terminate a residual final line and frame so they are parsed.
-            buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
-            if (done)
-                buffer += "\n\n";
-            // Scan complete LF/CRLF lines in place; a CR that ends a read waits for its LF.
+            const chunk = done ? decoder.decode() + "\n\n" : decoder.decode(value, SSE_DECODE_OPTIONS);
             let lineStart = 0;
-            let newline = buffer.indexOf("\n");
+            let newline = chunk.indexOf("\n");
             while (newline !== -1) {
-                const lineEnd = newline > lineStart && buffer.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
-                if (lineEnd === lineStart) {
+                let source = chunk;
+                let start = lineStart;
+                let end = newline;
+                if (buffer.length > 0) {
+                    source = buffer + chunk.slice(start, end);
+                    buffer = "";
+                    start = 0;
+                    end = source.length;
+                }
+                if (end > start && source.charCodeAt(end - 1) === 13) end--;
+                if (end === start) {
                     const payload = data?.trim();
                     data = undefined;
                     if (payload && payload !== "[DONE]") {
@@ -903,18 +910,15 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
                         }
                     }
                 }
-                else if (buffer.startsWith("data:", lineStart)) {
-                    // Skip the conventional space so trim() usually returns the slice unchanged.
-                    const valueStart = buffer.charCodeAt(lineStart + 5) === 32 ? lineStart + 6 : lineStart + 5;
-                    const line = buffer.slice(valueStart, lineEnd).trim();
-                    data = data === undefined ? line : `${data}\n${line}`;
+                else if (source.startsWith("data:", start)) {
+                    const valueStart = source.charCodeAt(start + 5) === 32 ? start + 6 : start + 5;
+                    const value = source.slice(valueStart, end).trim();
+                    data = data === undefined ? value : `${data}\n${value}`;
                 }
                 lineStart = newline + 1;
-                newline = buffer.indexOf("\n", lineStart);
+                newline = chunk.indexOf("\n", lineStart);
             }
-            // Drop the consumed prefix once per read.
-            if (lineStart > 0)
-                buffer = buffer.slice(lineStart);
+            buffer += chunk.slice(lineStart);
             if (done)
                 break;
         }
