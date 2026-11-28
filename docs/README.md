@@ -16,6 +16,7 @@
 - [DeepSeek 思考模式的历史回传](evidence/deepseek-thinking-history.md)覆盖带工具的连续请求与模型切换边界。
 - [Pi 1.7 回放与压缩](evidence/pi-170-replay-compaction.md)记录工具调用回放、压缩判定和长会话恢复的变更及验证。
 - [会话内思考强度](evidence/pi-170-thinking-effort.md)记录支持路由的请求前缀和离线性能对照。
+- [流式分隔符扫描](evidence/pi-170-fragmented-input.md)记录 Codex SSE、RPC JSONL 和终端粘贴的扫描量、分配及回收结果。
 - [分支摘要配置](branch-summaries.md)：输出额度、历史输入预留、推理预算和空结果处理。
 - [自动压缩百分比](auto-compaction.md)：默认 85%，按供应商和模型保存文本百分比，统一触发、记账和状态栏阈值。
 
