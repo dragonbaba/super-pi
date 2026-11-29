@@ -3,7 +3,7 @@ import {
 	CODEMODE_DISPLAY_MAX_CALLS, CODEMODE_DISPLAY_PREVIEW_CHARS, CODEMODE_DISPLAY_JSON_CHARS,
 	codemodeFailureReason, codemodeInputSummary, codemodeTextDigest, type CodemodeChildDisplay,
 } from "../../../core/codemode-display.ts";
-import { readShellExecution } from "../../../core/tools/shell-execution.ts";
+import { isCleanShellCancellation, readShellExecution } from "../../../core/tools/shell-execution.ts";
 import { codemodeChildDiagnosticEnd, codemodeTruncatedSuccessSuffix } from "../../../core/codemode-failure.ts";
 import { theme } from "../theme/theme.ts";
 import { keyHint } from "./keybinding-hints.ts";
@@ -15,6 +15,12 @@ const PREVIEW_TRUNCATED_NOTICE = "\n… (preview truncated)";
 const PARTIAL_EFFECTS_NOTICE = "Completed tool side effects are not rolled back. Do not automatically retry mutations.";
 const CHILD_SCRIPT_ERROR = /^\[CODEMODE_SCRIPT\] \[[^\]\r\n]{1,128}\] /;
 const RECOVERY_NOTICE = /^\[[^\]\r\n]{1,64} recovery\] /;
+const SHELL_ABORT_DIAGNOSTIC = "[SHELL_INTERRUPTED] Command aborted";
+const SHELL_ABORT_WITH_OBSERVER_FAILURE = /^\[SHELL_INTERRUPTED\] Command aborted\r?\n(?:\r?\n)?\[SHELL_OBSERVATION_FAILED\] /;
+
+function isCancelledRuntimeCall(call: { status?: string } | null): boolean {
+	return call?.status === "cancelled";
+}
 
 function shellStatus(status: string, exit: number | null | undefined): string {
 	return status === "not_executed" ? "not executed" : `${status}; exit=${exit ?? "unknown"}`;
@@ -131,7 +137,13 @@ class CodemodeTreeRow extends Container {
 	projectFailure(source = this.failed ? this.preview || this.reported || this.status : ""): void {
 		if (source === this.failureSource) return;
 		this.failureSource = source;
-		this.failureReason = source ? codemodeFailureReason(source) : "";
+		const secondary = this.status.startsWith("interrupted") && source.startsWith(SHELL_ABORT_DIAGNOSTIC)
+			? SHELL_ABORT_WITH_OBSERVER_FAILURE.exec(source) : null;
+		if (secondary) {
+			const start = secondary[0].length;
+			const end = source.indexOf("\n", start);
+			this.failureReason = codemodeFailureReason(source.slice(start, end < 0 ? undefined : end));
+		} else this.failureReason = source ? codemodeFailureReason(source) : "";
 		this.failureProjections++;
 	}
 	refresh(): void {
@@ -184,6 +196,7 @@ export class CodemodeTreeComponent extends Container {
 	private expanded = false;
 	private partial = true;
 	private failed = false;
+	private interrupted = false;
 	private hasFailedChild = false;
 	private script = "";
 	private scriptOutput = "";
@@ -227,14 +240,14 @@ export class CodemodeTreeComponent extends Container {
 		if (!row || this.released) return;
 		if (partial && row.status !== "running") return;
 		this.progressUpdates++;
-		boundedPreview(row, result); row.failed = failed;
-		this.hasFailedChild ||= failed;
+		const execution = readShellExecution(result.details);
+		boundedPreview(row, result); row.failed = failed && !(execution && isCleanShellCancellation(execution));
+		this.hasFailedChild ||= row.failed;
 		if (!partial) {
 			if (row.status === "running" && this.runningChildren > 0) this.runningChildren--;
 			if (this.runningChildren === 0) this.stopTimer();
 			row.durationMs = Date.now() - row.startedAt;
 		}
-		const execution = readShellExecution(result.details);
 		row.status = partial ? "running" : execution ? shellStatus(execution.executionStatus, execution.exitCode) : failed ? "failed" : "completed";
 		if (!partial) row.projectFailure();
 		row.refresh();
@@ -257,7 +270,9 @@ export class CodemodeTreeComponent extends Container {
 		super.invalidate(); this.titleText = this.sourceText = this.outputText = this.hintText = ""; this.refreshHeader();
 	}
 	private refreshHeader(): void {
-		const title = `• Codemode (${this.rows.size} child ${this.rows.size === 1 ? "call" : "calls"})${!this.expanded && this.failed && !this.partial && (this.hasFailedChild || this.scriptPreview) ? "" : " — " + (this.partial ? "running" : this.failed ? "failed" : this.hasFailedChild ? "completed with failures" : "completed")}`;
+		const compact = !this.expanded && this.failed && !this.partial && !this.interrupted && (this.hasFailedChild || this.scriptPreview);
+		const status = this.partial ? "running" : this.interrupted ? "interrupted" : this.failed ? "failed" : this.hasFailedChild ? "completed with failures" : "completed";
+		const title = `• Codemode (${this.rows.size} child ${this.rows.size === 1 ? "call" : "calls"})${compact ? "" : " — " + status}`;
 		if (title !== this.titleText) { this.titleText = title; this.title.setText(theme.fg("toolTitle", theme.bold(title))); }
 		const source = this.expanded && this.script ? "Script\n" + this.script : "";
 		if (source !== this.sourceText) { this.sourceText = source; this.source.setText(source ? theme.fg("muted", source) : ""); }
@@ -274,6 +289,7 @@ export class CodemodeTreeComponent extends Container {
 	private projectResult(result: Result): void {
 		this.outputProjections++;
 		const metadata = result.details?.codemode;
+		this.interrupted = metadata?.status === "aborted";
 		this.mayHaveSideEffects = metadata?.version !== 1 || !Array.isArray(metadata.calls);
 		const owners = new Map<string, OutputOwner>();
 		if (metadata?.version === 1 && Array.isArray(metadata.calls)) {
@@ -289,7 +305,8 @@ export class CodemodeTreeComponent extends Container {
 				row.preview = typeof fact.preview === "string" ? fact.preview.slice(0, CODEMODE_DISPLAY_PREVIEW_CHARS) : row.preview;
 				row.previewTruncated = fact.previewTruncated === true;
 				row.outputPath = typeof fact.outputPath === "string" ? fact.outputPath.slice(0, 1024) : "";
-				row.failed = fact.isError === true;
+				const cancelled = fact.cancelled ?? (fact.executionStatus === "interrupted" && row.preview === SHELL_ABORT_DIAGNOSTIC);
+				row.failed = fact.isError === true && !cancelled;
 				row.outputTruncated = fact.outputTruncated === true;
 				if (fact.executionStatus !== "not_executed") this.mayHaveSideEffects = true;
 				row.status = typeof fact.executionStatus === "string" ? shellStatus(fact.executionStatus.slice(0, 80), fact.exitCode) : row.failed ? "failed" : "completed";
@@ -317,6 +334,13 @@ export class CodemodeTreeComponent extends Container {
 			if (block.type !== "text" || typeof block.text !== "string") continue;
 			const digest = block.text.length <= CODEMODE_DISPLAY_JSON_CHARS ? codemodeTextDigest(block.text) : "";
 			if (blockIndex === 0 && digest === metadata?.summaryDigest) continue;
+			// Older sessions stored a failed summary followed by the engine's abort diagnostic.
+			if (!this.interrupted && metadata?.scriptOk === false && metadata.status === "failed" && blockIndex === 1 &&
+				block.text === "[CODEMODE_ABORTED] This operation was aborted" && Array.isArray(metadata.runtimeCalls) &&
+				metadata.runtimeCalls.some(isCancelledRuntimeCall)) {
+				const last = result.content[result.content.length - 1];
+				this.interrupted = !(last.type === "text" && last.text?.startsWith("[CODEMODE_OBSERVATION_FAILED] "));
+			}
 			if (remaining <= 0) { this.scriptOutput += "\n… (display truncated; canonical result retained)"; break; }
 			const text = block.text.slice(0, remaining); remaining -= text.length;
 			const owner = owners.get(digest);
@@ -331,12 +355,13 @@ export class CodemodeTreeComponent extends Container {
 		for (const row of this.rows.values()) {
 			if (row.status !== "not executed") this.mayHaveSideEffects = true;
 			if (!this.partial && row.status === "running") {
-				row.status = "interrupted / result unavailable"; row.failed = true; row.projectFailure(row.status);
+				row.status = "interrupted / result unavailable"; row.failed = !this.interrupted;
+				row.projectFailure(row.failed ? row.status : "");
 			} else row.projectFailure();
 			this.hasFailedChild ||= row.failed;
 			row.refresh();
 		}
-		if (this.failed && !this.partial && !this.hasFailedChild && !this.scriptPreview) this.scriptPreview = "Execution failed; no diagnostic was returned.";
+		if (this.failed && !this.interrupted && !this.partial && !this.hasFailedChild && !this.scriptPreview) this.scriptPreview = "Execution failed; no diagnostic was returned.";
 		this.output.setPreview(!this.failed && this.rows.size === 0 ? this.scriptOutput : "");
 		owners.clear();
 	}
@@ -349,7 +374,7 @@ export class CodemodeTreeComponent extends Container {
 			text = text.slice(recovery + 1);
 		}
 		this.scriptOutput += (this.scriptOutput ? "\n" : "") + text;
-		if (!this.failed || RECOVERY_NOTICE.test(text)) return;
+		if (!this.failed || this.interrupted || RECOVERY_NOTICE.test(text)) return;
 		if (this.failed && text.startsWith("[CODEMODE_")) {
 			this.scriptPreview = codemodeFailureReason(text); this.hasScriptError = true; return;
 		}
@@ -412,6 +437,7 @@ export class CodemodeTreeComponent extends Container {
 		this.hasFailedChild = false;
 		this.hasScriptError = false;
 		this.title.setText(""); this.source.setText(""); this.output.setText(""); this.hint.setText("");
+		this.interrupted = false;
 		this.released = true;
 	}
 	/** Diagnostics are lifecycle-only, never called from render/update. */

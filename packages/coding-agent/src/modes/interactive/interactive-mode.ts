@@ -177,6 +177,7 @@ import {
 	ReadToolGroupComponent,
 	replaceToolPlaceholder,
 	ToolExecutionComponent,
+	UNDISPATCHED_TOOL_CALL,
 } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
@@ -4370,26 +4371,14 @@ export class InteractiveMode {
 				}
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
-					let errorMessage: string | undefined;
-					if (this.streamingMessage.stopReason === "aborted") {
-						const retryAttempt = this.session.retryAttempt;
-						errorMessage =
-							retryAttempt > 0
-								? `Aborted after ${retryAttempt} retry attempt${retryAttempt > 1 ? "s" : ""}`
-								: "Operation aborted";
-						this.streamingMessage.errorMessage = errorMessage;
-					}
 					this.streamingComponent.updateContent(this.streamingMessage, false);
 					this.streamingItem?.updateVersion(++this.streamingItemVersion);
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
-						if (!errorMessage) {
-							errorMessage = this.streamingMessage.errorMessage || "Error";
-						}
 						this.materializeStreamingReadTools(this.streamingMessage);
 						for (const [toolCallId, component] of this.pendingTools.entries()) {
-							this.updateTrackedToolResult(component, toolCallId, {
-								content: [{ type: "text", text: errorMessage }],
+							this.updateTrackedToolResult(component, toolCallId, this.streamingMessage.stopReason === "aborted" ? UNDISPATCHED_TOOL_CALL : {
+								content: [{ type: "text", text: this.streamingMessage.errorMessage || "Error" }],
 								isError: true,
 							});
 						}
@@ -4525,11 +4514,7 @@ export class InteractiveMode {
 				}
 				this.clearStatusIndicator("compaction");
 				if (event.aborted) {
-					if (event.reason === "manual") {
-						this.showError("Compaction cancelled");
-					} else {
-						this.showStatus("Auto-compaction cancelled");
-					}
+					this.showStatus(event.reason === "manual" ? "Compaction cancelled" : "Auto-compaction cancelled");
 				} else if (event.result) {
 					this.clearToolResultDiscoveriesAfterCanonicalHistoryReplacement();
 					this.addMessageToChat(
@@ -4574,7 +4559,10 @@ export class InteractiveMode {
 				}
 				this.clearStatusIndicator("retry");
 				// Show error only on final failure (success shows normal response)
-				if (!event.success) {
+				if (event.cancelled) {
+					// In-flight cancellation already has a terminal assistant row.
+					if (event.finalError) this.showStatus(event.finalError);
+				} else if (!event.success) {
 					this.showError(`Retry failed after ${event.attempt} attempts: ${event.finalError || "Unknown error"}`);
 				}
 				this.ui.requestRender();
@@ -5540,17 +5528,9 @@ export class InteractiveMode {
 						}
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
-							let errorMessage: string;
-							if (message.stopReason === "aborted") {
-								const retryAttempt = this.session.retryAttempt;
-								errorMessage =
-									retryAttempt > 0
-										? `Aborted after ${retryAttempt} retry attempt${retryAttempt > 1 ? "s" : ""}`
-										: "Operation aborted";
-							} else {
-								errorMessage = message.errorMessage || "Error";
-							}
-							this.updateTrackedToolResult(component, content.id, { content: [{ type: "text", text: errorMessage }], isError: true });
+							this.updateTrackedToolResult(component, content.id, message.stopReason === "aborted" ? UNDISPATCHED_TOOL_CALL : {
+								content: [{ type: "text", text: message.errorMessage || "Error" }], isError: true,
+							});
 						} else {
 							renderedPendingTools.set(content.id, component);
 						}

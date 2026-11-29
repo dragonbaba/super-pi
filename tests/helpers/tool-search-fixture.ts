@@ -22,6 +22,10 @@ export function searchFixture(initialTools: SearchTool[], extension = toolClassi
 		counters,
 		search(query: string, limit = 6, exact = false) { return search.execute("fixture", { query, limit, exact }) as Promise<any>; },
 		setActive(names: string[]) { active = names; },
+		start() {
+			for (const fn of hooks.get("session_start") ?? []) fn({}, { sessionManager: { getSessionId: () => "fixture" } });
+			return active;
+		},
 		setCatalog(next: SearchTool[]) { tools = next; },
 		setAllowed(next: (name: string) => boolean) { allowed = next; },
 		emit(name: string, event: unknown) { for (const fn of hooks.get(name) ?? []) fn(event); },

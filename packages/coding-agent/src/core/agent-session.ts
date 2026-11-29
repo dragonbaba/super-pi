@@ -271,7 +271,7 @@ export type AgentSessionEvent =
 			errorMessage?: string;
 	  }
 	| { type: "auto_retry_start"; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
-	| { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
+	| { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string; cancelled?: boolean }
 	| {
 			type: "summarization_retry_scheduled";
 			attempt: number;
@@ -286,7 +286,7 @@ export type AgentSessionEvent =
 			reason: "manual" | "threshold" | "overflow";
 	  }
 	| { type: "summarization_retry_finished" }
-	| { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
+	| { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string; cancelled?: boolean }
 	| { type: "bash_execution_update"; id?: string; delta: string };
 
 /** Listener function for agent session events. Final awaiting requires criticalAgentEnd subscription opt-in. */
@@ -1835,7 +1835,8 @@ export class AgentSession {
 				if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
 					this._emit({
 						type: "auto_retry_end",
-						success: true,
+						success: assistantMsg.stopReason !== "aborted",
+						cancelled: assistantMsg.stopReason === "aborted" || undefined,
 						attempt: this._retryAttempt,
 					});
 					this._retryAttempt = 0;
@@ -5600,6 +5601,7 @@ export class AgentSession {
 				success: false,
 				attempt,
 				finalError: "Retry cancelled",
+				cancelled: true,
 			});
 			return false;
 		} finally {

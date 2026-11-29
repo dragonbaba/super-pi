@@ -9,6 +9,7 @@ import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/
 import { codemodeFailureReason, codemodeTextDigest, codemodeOutputDigests } from "../packages/coding-agent/src/core/codemode-display.ts";
 import { alphaSession, ALPHA_MODEL } from "./helpers/alpha-session.ts";
 import { AssistantMessageEventStream } from "../packages/ai/src/utils/event-stream.ts";
+import { AssistantMessageComponent } from "../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 
 initTheme("dark");
 function plain(component: { render(width: number): string[] }, width = 160): string { return stripVTControlCharacters(component.render(width).join("\n")); }
@@ -21,6 +22,59 @@ function parent(calls: any[], text: string[], failed = false) {
 	return { content: [result(summary).content[0], ...text.map(value => result(value).content[0])], isError: failed,
 		details: { codemode: { version: 1, calls, summaryDigest: codemodeTextDigest(summary) } } };
 }
+
+test("a cancelled command and assistant produce one stop notice; independent failures remain visible", () => {
+	const abort = "[CODEMODE_ABORTED] This operation was aborted";
+	const preview = "[SHELL_INTERRUPTED] Command aborted";
+	for (const legacy of [false, true]) for (const cleanupFailed of [false, true]) {
+		const tree = new CodemodeTreeComponent();
+		const child = { ...fact("p:1", "bash", preview + (cleanupFailed ? "\n\n[SHELL_OBSERVATION_FAILED] Process-tree cleanup failed: taskkill exit=128; inspect before retrying.\nother output" : ""), true),
+			runtimeCallId: 1, executionStatus: "interrupted", exitCode: 0, cancelled: legacy ? undefined : !cleanupFailed };
+		const r = parent([child], [abort], true);
+		Object.assign(r.details.codemode, { scriptOk: false, status: legacy ? "failed" : "aborted", runtimeCalls: [{ id: 1, status: "cancelled" }] });
+		try {
+			tree.updateParent("await tools.bash(args)", r, false, true, false);
+			const assistant = new AssistantMessageComponent({ role: "assistant", content: [{ type: "text", text: "" }], stopReason: "aborted", errorMessage: "Operation aborted" } as any);
+			const rendered = plain(tree) + "\n" + plain(assistant);
+			assert.equal(rendered.match(/Operation aborted/g)?.length, 1);
+			assert.doesNotMatch(rendered, /Script ×|CODEMODE_ABORTED|Command aborted|no diagnostic/);
+			assert.equal(rendered.includes("taskkill exit=128"), cleanupFailed);
+			assert.equal(rendered.includes(" ×"), cleanupFailed);
+		} finally { releaseComponentRenderCaches(tree); }
+	}
+	const tree = new CodemodeTreeComponent();
+	try {
+		const timeout = { ...fact("t:1", "bash", "[SHELL_INTERRUPTED] Command timed out after 2 seconds", true), executionStatus: "interrupted" };
+		tree.updateParent("await tools.bash(args)", parent([timeout], [], true), false, true, false);
+		assert.match(plain(tree), /timed out/);
+		const observerFailure = parent([], [abort, "[CODEMODE_OBSERVATION_FAILED] store write failed"], true);
+		Object.assign(observerFailure.details.codemode, { scriptOk: false, status: "failed", runtimeCalls: [{ id: 1, status: "cancelled" }] });
+		tree.updateParent("await tools.bash(args)", observerFailure, false, true, false);
+		assert.match(plain(tree), /store write failed/);
+	} finally { releaseComponentRenderCaches(tree); }
+});
+
+test("an interrupted assistant leaves an undispatched tool neutral during streaming and history rebuild", async t => {
+	const f = await alphaSession({ codemode: true, g2: false });
+	t.after(() => f.release());
+	const ended = Object.freeze({ role: "assistant", api: ALPHA_MODEL.api, provider: ALPHA_MODEL.provider, model: ALPHA_MODEL.id,
+		timestamp: 1, stopReason: "aborted",
+		content: [{ type: "toolCall", id: "unfinished", name: "codemode", arguments: { code: "" } }] });
+	const partial = { ...ended, stopReason: "pending" };
+	await f.internal.handleEvent({ type: "message_start", message: partial });
+	await f.internal.handleEvent({ type: "message_update", message: partial, assistantMessageEvent: { type: "toolcall_start", contentIndex: 0 } });
+	await f.internal.handleEvent({ type: "message_end", message: ended });
+	function check() {
+		const text = plain(f.internal.chatContainer);
+		assert.equal(text.match(/Operation aborted/g)?.length, 1);
+		assert.match(text, /codemode — not executed/);
+		assert.doesNotMatch(text, /Error:|Script ×|completed|Execution failed/);
+	}
+	check();
+	f.internal.chatContainer.clear();
+	f.internal.renderSessionItems([ended]);
+	check();
+});
 
 test("handled parent completion keeps failed child rows and a partial completion title",()=>{
 	const tree=new CodemodeTreeComponent();

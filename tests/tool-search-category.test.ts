@@ -6,6 +6,17 @@ import toolClassification from "../packages/tool-classification/src/index.ts";
 import { searchFixture } from "./helpers/tool-search-fixture.ts";
 import { body, sessionFixture } from "./codemode-recovery/fixture.ts";
 
+test("startup preserves only selected and available PowerShell", () => {
+  for (const selected of [true, false]) for (const available of [true, false]) {
+    const f = searchFixture([
+      { name: "tool_search", description: "" }, { name: "powershell", description: "", available },
+      { name: "optional", description: "" },
+    ]);
+    f.setActive(selected ? ["tool_search", "powershell"] : ["tool_search"]);
+    assert.equal(f.start().includes("powershell"), selected && available);
+  }
+});
+
 test("exact active tool discovery reports the current name without activating description matches", async () => {
   const f = searchFixture([
     { name: "known_tool", description: "Current tool" },
