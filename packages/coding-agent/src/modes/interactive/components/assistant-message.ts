@@ -8,6 +8,7 @@ import { createMarkdownTransform } from "./markdown-transform.ts";
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
+const ORDINARY_ABORT_MESSAGE = /^(?:aborted|(?:this |the )?(?:operation|request) (?:was )?aborted|aborted after \d+ retry attempts?)\.?$/i;
 const thinkingTextColor = (text: string): string => theme.fg("thinkingText", text);
 
 type StreamingMarkdownSlot = {
@@ -323,7 +324,7 @@ export class AssistantMessageComponent extends Container {
 		}
 
 		// Check if incomplete/failed - show after partial content.
-		// For aborted/error tool calls, tool execution components show the error.
+		// Tool cards own execution failures. The assistant owns the turn's stop notice.
 		// Length stops can happen before a tool call is complete, so surface them here too.
 		if (isStreaming) {
 			const previousSlots = this.streamingMarkdownSlots;
@@ -343,17 +344,16 @@ export class AssistantMessageComponent extends Container {
 			this.contentContainer.addChild(
 				new Text(theme.fg("error", "Response was truncated before completion."), this.outputPad, 0),
 			);
-		} else if (!hasToolCalls) {
+		} else if (message.stopReason === "aborted" || !hasToolCalls) {
 			if (message.stopReason === "aborted") {
-				const abortMessage =
-					message.errorMessage && message.errorMessage !== "Request was aborted"
-						? message.errorMessage
-						: "Operation aborted";
 				if (this.allocationMetrics) {
 					this.allocationMetrics.textInstances++;
 				}
 				this.contentContainer.addChild(this.acquireStreamingSpacer());
-				this.contentContainer.addChild(new Text(theme.fg("error", abortMessage), this.outputPad, 0));
+				const reason = message.errorMessage;
+				let notice = theme.fg("muted", "Operation aborted");
+				if (reason && !ORDINARY_ABORT_MESSAGE.test(reason)) notice += "\n" + theme.fg("error", reason);
+				this.contentContainer.addChild(new Text(notice, this.outputPad, 0));
 			} else if (message.stopReason === "error") {
 				const errorMsg = message.errorMessage || "Unknown error";
 				if (this.allocationMetrics) {

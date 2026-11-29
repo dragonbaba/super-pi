@@ -12,6 +12,7 @@ const CORE_TOOL_NAMES = [
   "find",
   "ls",
   "bash",
+  "powershell",
   "edit",
   "write",
   "copy",
@@ -326,7 +327,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
     const nextActive: string[] = [];
     for (let index = 0; index < CORE_TOOL_NAMES.length; index += 1) {
       const name = CORE_TOOL_NAMES[index];
-      if (available.delete(name)) nextActive.push(name);
+      if (available.delete(name) && (name !== "powershell" || activeSet.has(name))) nextActive.push(name);
     }
     for (let index = 0; index < PRESERVABLE_POLICY_TOOL_NAMES.length; index += 1) {
       const name = PRESERVABLE_POLICY_TOOL_NAMES[index];

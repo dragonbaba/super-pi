@@ -15,6 +15,7 @@ import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../
 import type { ToolResultPresentation } from "../../../core/tool-result-presentation.ts";
 import { createAllToolDefinitions, type ToolName } from "../../../core/tools/index.ts";
 import { getTextOutput as getRenderedTextOutput } from "../../../core/tools/render-utils.ts";
+import { isCleanShellCancellation, readShellExecution } from "../../../core/tools/shell-execution.ts";
 import {
 	RELEASE_TOOL_RENDER_DERIVED_STATE,
 	TOOL_RENDER_LIFECYCLE_GENERATION,
@@ -53,6 +54,9 @@ type ToolResultLike = {
 	details?: any;
 	durationMs?: number;
 };
+
+/** Display-only outcome for a tool call interrupted before the assistant finished submitting it. */
+export const UNDISPATCHED_TOOL_CALL: ToolResultLike = { content: [] };
 
 type ConvertedTerminalImage = { data: string; mimeType: string };
 
@@ -605,7 +609,7 @@ export class ReadToolGroupComponent extends Container {
 			for (const [toolCallId, row] of this.rows) {
 				const entry = { toolCallId, row };
 				const filePath = getReadGroupPath(entry.row.args);
-				const mergeable = filePath && entry.row.argsComplete && entry.row.result && !entry.row.isPartial && !entry.row.resultIsError;
+				const mergeable = filePath && entry.row.argsComplete && entry.row.result && entry.row.result !== UNDISPATCHED_TOOL_CALL && !entry.row.isPartial && !entry.row.resultIsError;
 				if (!mergeable) { displayRows.push({ entries: [entry] }); continue; }
 				const key = normalizeReadGroupPath(filePath);
 				const existing = byPath.get(key);
@@ -654,7 +658,7 @@ export class ReadToolGroupComponent extends Container {
 			const icon = isError ? theme.fg("error", "✗") : isPending ? theme.fg("muted", "○") : theme.fg("muted", "•");
 			const branch = callCount > 1 ? (index === displayRows.length - 1 ? "└─ " : "├─ ") : "";
 			const label = branch + icon + " " + (callCount === 1 ? theme.fg("toolTitle", theme.bold("Read")) + " " : "") + theme.fg("accent", filePath) + theme.fg("warning", selectorText);
-			this.addChild(new Text(label, this.outputPad + (callCount > 1 ? 1 : 0), 0));
+			this.addChild(new Text(first.result === UNDISPATCHED_TOOL_CALL ? label + theme.fg("muted", " — not executed") : label, this.outputPad + (callCount > 1 ? 1 : 0), 0));
 			for (const entry of group.entries) {
 				const showFullCanonical = this.expanded && entry.row.toolResultDiscovery !== undefined;
 				const output = getReadGroupResultText(
@@ -803,6 +807,8 @@ export class ToolExecutionComponent extends Container {
 		details?: any;
 	};
 	private resultIsError = false;
+	private shellCancelled = false;
+	private undispatchedLabel?: Text;
 	private resultDurationMs: number | undefined;
 	private outputPad: number;
 	private toolResultDiscovery: ToolResultPresentationDiscoveryState | undefined;
@@ -1114,7 +1120,10 @@ export class ToolExecutionComponent extends Container {
 		durationMs: number | undefined = result.durationMs,
 	): void {
 		this.result = result;
-		this.resultIsError = isError;
+		const shell = !isPartial && isError && (this.toolName === "bash" || this.toolName === "powershell")
+			? readShellExecution(result.details) : undefined;
+		this.shellCancelled = shell !== undefined && isCleanShellCancellation(shell);
+		this.resultIsError = isError && !this.shellCancelled;
 		this.resultDurationMs = isPartial ? undefined : durationMs;
 		this.isPartial = isPartial;
 		const incompleteArguments = !isPartial && isError && result.content[0]?.text?.startsWith("[TOOL_ARGS_INCOMPLETE]") === true;
@@ -1327,6 +1336,7 @@ export class ToolExecutionComponent extends Container {
 
 	[RELEASE_COMPONENT_RENDER_CACHE](): void {
 		this.renderLifecycleGeneration++;
+		this.undispatchedLabel?.[RELEASE_COMPONENT_RENDER_CACHE]();
 		const lifecycleState = this.rendererState as ToolRenderLifecycleState;
 		lifecycleState[TOOL_RENDER_LIFECYCLE_GENERATION] = this.renderLifecycleGeneration;
 		let releaseError: unknown;
@@ -1404,6 +1414,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	override render(width: number): string[] {
+		if (this.undispatchedLabel) return this.undispatchedLabel.render(width);
 		if (this.hideComponent) {
 			return [];
 		}
@@ -1437,7 +1448,14 @@ export class ToolExecutionComponent extends Container {
 
 	private updateDisplay(): void {
 		if (this.allocationMetrics) this.allocationMetrics.updateDisplayCalls++;
-		const bgFn = this.isPartial ? toolPendingBackground : this.resultIsError ? toolErrorBackground : toolSuccessBackground;
+		if (this.result === UNDISPATCHED_TOOL_CALL) {
+			this.undispatchedLabel ??= new Text("", this.outputPad, 0);
+			this.undispatchedLabel.setPaddingX(this.outputPad);
+			this.undispatchedLabel.setText(theme.fg("muted", `${this.toolName} — not executed`));
+			return;
+		}
+		this.undispatchedLabel = undefined;
+		const bgFn = this.isPartial ? toolPendingBackground : this.shellCancelled ? undefined : this.resultIsError ? toolErrorBackground : toolSuccessBackground;
 		if (this.codemodeTree) {
 			this.contentBox.setBgFn(!this.isPartial && this.resultIsError ? undefined : bgFn);
 			this.codemodeTree.updateParent(typeof this.args === "string" ? this.args : this.args?.code, this.result, this.isPartial, this.resultIsError, this.expanded);

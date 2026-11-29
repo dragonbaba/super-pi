@@ -21,6 +21,8 @@ export interface CodemodeChildDisplay {
 	outputPath?: string;
 	outputRefs?: { ref: string; format: "text" | "json"; complete: boolean | "unknown" }[];
 	executionStatus?: string;
+	/** Cancellation without a separate execution or I/O failure. */
+	cancelled?: boolean;
 	exitCode?: number | null;
 	outputDigests?: string[];
 	ref?: string;

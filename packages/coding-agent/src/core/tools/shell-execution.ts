@@ -102,6 +102,11 @@ export interface ShellExecutionFacts {
 
 const PRODUCERS = new Set(["local-shell", "custom-shell", "agent"]);
 const TERMINATIONS = new Set(["exit", "signal", "timeout", "cancelled", "output_failure", "not_started", "unknown"]);
+
+export function isCleanShellCancellation(facts: ShellExecutionFacts): boolean {
+  return facts.termination === "cancelled" && facts.observationError === undefined && facts.inputError === undefined &&
+    facts.output.log !== "failed" && facts.output.cleanup !== "failed";
+}
 const EXECUTION_STATES = new Set(["not_executed", "start_failed", "exited", "interrupted", "unknown"]);
 const LOG_STATES = new Set(["not_needed", "complete", "capped", "failed"]);
 const CLEANUP_STATES = new Set(["not_needed", "removed", "failed"]);

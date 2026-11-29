@@ -17,7 +17,7 @@ import { saveCodemodeImages } from "./codemode-images.ts";
 import { boundCodemodeResult, capCodemodeOutput, codemodeContentChars, codemodeImageChars, persistCodemodeResult } from "./codemode-result.ts";
 import { MUTATION_READ_SOURCE } from "./tools/read-window.ts";
 import { completedFileBatchFailure } from "./files/file-batch-outcome.ts";
-import { readShellExecution } from "./tools/shell-execution.ts";
+import { isCleanShellCancellation, readShellExecution } from "./tools/shell-execution.ts";
 import { truncateTail } from "./tools/truncate.ts";
 import { codemodeFailureReason, codemodeFailureWindow, codemodeInputSummary, codemodeOutputDigests, codemodeTextDigest, CODEMODE_DISPLAY_PREVIEW_CHARS, type CodemodeChildDisplay } from "./codemode-display.ts";
 import { codemodeChildDiagnostic, codemodeIsChildFailure, codemodeTruncatedSuccessSuffix } from "./codemode-failure.ts";
@@ -373,7 +373,11 @@ export class CodemodeController {
 			executed: raw.executionStatus !== "not_executed", resultComplete: "unknown", displayLimited: false, failureHandled };
 		if (name === "bash" || name === "powershell") {
 			const execution = readShellExecution(raw.details);
-			if (execution) { fact.executionStatus = execution.executionStatus; fact.exitCode = execution.exitCode; fact.executed = execution.started; fact.resultComplete = execution.output.complete; fact.outputTruncated = execution.output.tailTruncated; }
+			if (execution) {
+				fact.executionStatus = execution.executionStatus; fact.exitCode = execution.exitCode; fact.executed = execution.started;
+				fact.resultComplete = execution.output.complete; fact.outputTruncated = execution.output.tailTruncated;
+				if (execution.termination === "cancelled") fact.cancelled = isCleanShellCancellation(execution) && !raw.observationFailure;
+			}
 		}
 		if (raw.executionStatus === "not_executed") { fact.executionStatus = "not_executed"; fact.executed = false; }
 		invocation.facts.push(fact);
@@ -758,7 +762,7 @@ export class CodemodeController {
 				this.displayedReads.set(context.parentToolCallId, invocation.reads);
 			}
 			return { content: projected, isError: failed, details: { codemode: { version: 1, scriptOk: result.ok,
-				status: failed ? "failed" : failedChildren ? "partial" : "completed", succeeded, failed: failedChildren, unhandled, unobservedHelpers,
+				status: !result.ok && result.error.kind === "aborted" ? "aborted" : failed ? "failed" : failedChildren ? "partial" : "completed", succeeded, failed: failedChildren, unhandled, unobservedHelpers,
 				handledFailures, displayLimited: invocation.displayLimited || projected !== content, summaryDigest: codemodeTextDigest(displayedSummary), calls: invocation.facts, runtimeCalls: result.calls, imageFiles } } };
 		} catch (error) {
 			this.documentationSnapshot = undefined;

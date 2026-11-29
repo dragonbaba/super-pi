@@ -42,6 +42,7 @@ test("independent batches preserve user cancellation and release pending childre
 	const pending = f.run('store("cancelled",true);await batch([{tool:"probe",args:{kind:"ok",delay:10000}},{tool:"probe",args:{kind:"ok",delay:10000}}]);');
 	await f.started; f.session.agent.abort();
 	const cancelled = await pending;
+	assert.equal(cancelled.result.details?.codemode?.status, "aborted");
 	assert.equal(cancelled.result.isError, true); assert.ok(f.aborted.length >= 1);
 	const next = await f.run('text(load("cancelled")??null);');
 	assert.match(body(next.result.content), /null/);
