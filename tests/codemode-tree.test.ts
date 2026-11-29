@@ -54,6 +54,16 @@ test("a cancelled command and assistant produce one stop notice; independent fai
 	} finally { releaseComponentRenderCaches(tree); }
 });
 
+test("aborted assistant rows preserve an independent failure and normalize ordinary cancellations", () => {
+	const message = { role: "assistant", content: [{ type: "text", text: "" }], stopReason: "aborted" } as const;
+	for (const reason of ["critical observer failed during cancellation", "Request was aborted", "This operation was aborted", "Aborted after 2 retry attempts"]) {
+		const assistant = new AssistantMessageComponent({ ...message, errorMessage: reason } as any);
+		const rendered = plain(assistant);
+		assert.equal(rendered.match(/Operation aborted/g)?.length, 1);
+		assert.equal(rendered.includes(reason), reason.startsWith("critical"));
+	}
+});
+
 test("an interrupted assistant leaves an undispatched tool neutral during streaming and history rebuild", async t => {
 	const f = await alphaSession({ codemode: true, g2: false });
 	t.after(() => f.release());

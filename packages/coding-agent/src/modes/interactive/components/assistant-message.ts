@@ -8,6 +8,7 @@ import { createMarkdownTransform } from "./markdown-transform.ts";
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
+const ORDINARY_ABORT_MESSAGE = /^(?:aborted|(?:this |the )?(?:operation|request) (?:was )?aborted|aborted after \d+ retry attempts?)\.?$/i;
 const thinkingTextColor = (text: string): string => theme.fg("thinkingText", text);
 
 type StreamingMarkdownSlot = {
@@ -349,7 +350,10 @@ export class AssistantMessageComponent extends Container {
 					this.allocationMetrics.textInstances++;
 				}
 				this.contentContainer.addChild(this.acquireStreamingSpacer());
-				this.contentContainer.addChild(new Text(theme.fg("muted", "Operation aborted"), this.outputPad, 0));
+				const reason = message.errorMessage;
+				let notice = theme.fg("muted", "Operation aborted");
+				if (reason && !ORDINARY_ABORT_MESSAGE.test(reason)) notice += "\n" + theme.fg("error", reason);
+				this.contentContainer.addChild(new Text(notice, this.outputPad, 0));
 			} else if (message.stopReason === "error") {
 				const errorMsg = message.errorMessage || "Unknown error";
 				if (this.allocationMetrics) {
