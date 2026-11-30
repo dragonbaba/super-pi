@@ -13,7 +13,8 @@ const UNKNOWN_COST_ROUTER_IDS = new Set([
 ]);
 
 function profileOpenRouterModel(model: Model<"openai-completions">): Model<"openai-completions"> {
-	return UNKNOWN_COST_ROUTER_IDS.has(model.id)
+	// OpenRouter uses negative prompt/completion rates when routing determines the price.
+	return UNKNOWN_COST_ROUTER_IDS.has(model.id) || model.cost.input < 0 || model.cost.output < 0
 		? {
 				...model,
 				costKnown: false,
