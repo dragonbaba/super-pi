@@ -66,7 +66,8 @@ const NPM_VERSIONLESS_HEADER = /^> \S+(?: \S+)?$/;
 const NPM_SCRIPT_COMMAND = /^(?:>|\$)\s/;
 const ANSI_SGR = /\x1b\[[\d;]*m/g;
 // pwsh's position view puts the error detail after its source underline.
-const POWERSHELL_POSITION_DETAIL = /^\s*\|[ \t]*~+[ \t]*\r*$\n(?:[ \t]*\|[ \t]*(?:\{[ \t]*)?\r*\n)*[ \t]*\|[ \t]*("message"[ \t]*:[ \t]*")?([^\r\n]+)/m;
+const POWERSHELL_SOURCE_UNDERLINE = /^[ \t]*\|[ \t]*~+[ \t]*\r*$/m;
+const JSON_MESSAGE_FIELD = /^"message"[ \t]*:[ \t]*"/;
 const JSON_MESSAGE_SUFFIX = /",?$/;
 const HTTP_EXCEPTION = /^(?:aiohttp\.client_exceptions\.)?(?:ClientResponseError|WSServerHandshakeError):\s*([45]\d{2}),\s*message=['"]([^'"\r\n]{1,100})['"]/;
 const DIAGNOSTIC_WHITESPACE = /[\r\n\t]+/g;
@@ -87,10 +88,18 @@ export function codemodeFailureWindow(text: string): string {
 export function codemodeFailureReason(text: string, audience: "display" | "model" = "display", powershellExit = false): string {
 	const bounded = codemodeFailureWindow(text).replace(ANSI_SGR, "").replace(FAILURE_WRAPPER, "");
 	if (powershellExit) {
-		const detail = POWERSHELL_POSITION_DETAIL.exec(bounded);
-		if (detail) {
-			const line = detail[2].trim();
-			return (detail[1] ? line.replace(JSON_MESSAGE_SUFFIX, "") : line).slice(0, audience === "model" ? 512 : 160);
+		const underline = POWERSHELL_SOURCE_UNDERLINE.exec(bounded);
+		if (underline) {
+			for (let start = underline.index + underline[0].length + 1; start < bounded.length;) {
+				const newline = bounded.indexOf("\n", start);
+				let line = bounded.slice(start, newline < 0 ? bounded.length : newline).trim();
+				start = newline < 0 ? bounded.length : newline + 1;
+				if (line.startsWith("|")) line = line.slice(1).trim();
+				if (!line || line === "{") continue;
+				const field = JSON_MESSAGE_FIELD.exec(line);
+				if (field) line = line.slice(field[0].length).replace(JSON_MESSAGE_SUFFIX, "");
+				return line.slice(0, audience === "model" ? 512 : 160);
+			}
 		}
 	}
 	// Browser execution already places the authoritative final exception first.
