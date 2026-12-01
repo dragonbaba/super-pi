@@ -319,11 +319,13 @@ test("Codex 12h retention is explicit and restricted to supported routes", () =>
   for (const id of ["gpt-6.2-astra", "gpt-6.2-sol"]) {
     const route = { ...model, id, baseUrl: "https://chatgpt.com/backend-api" };
     const body = (m: typeof route, o: Parameters<typeof buildOpenAICodexRequestBody>[2]) => buildOpenAICodexRequestBody(m, context, o, "session");
-    assert.deepEqual(body(route, { cacheRetention: "long" }).prompt_cache_options, { ttl: "12h" });
-    assert.deepEqual(body(route, { env: { SP_CACHE_RETENTION: "long" } }).prompt_cache_options, { ttl: "12h" });
+    assert.equal(body(route, { cacheRetention: "long" }).prompt_cache_options, undefined);
+    const capable = { ...route, id: "explicit-capability-fixture", compat: { supportsLongCacheRetention: true } };
+    assert.deepEqual(body(capable, { cacheRetention: "long" }).prompt_cache_options, { ttl: "12h" });
+    assert.deepEqual(body(capable, { env: { SP_CACHE_RETENTION: "long" } }).prompt_cache_options, { ttl: "12h" });
     for (const cacheRetention of ["none", "short"] as const)
-      assert.equal(body(route, { cacheRetention, env: { SP_CACHE_RETENTION: "long" } }).prompt_cache_options, undefined);
-    assert.equal(body({ ...route, baseUrl: model.baseUrl }, { cacheRetention: "long" }).prompt_cache_options, undefined);
+      assert.equal(body(capable, { cacheRetention, env: { SP_CACHE_RETENTION: "long" } }).prompt_cache_options, undefined);
+    assert.equal(body({ ...capable, baseUrl: model.baseUrl }, { cacheRetention: "long" }).prompt_cache_options, undefined);
     assert.equal(body({ ...route, id: "older" }, { cacheRetention: "long" }).prompt_cache_options, undefined);
   }
 });
