@@ -614,6 +614,7 @@ export class CodemodeController {
 		for (let index = 0; index < described.length; index++) {
 			const tool = described[index]!;
 			parts.push(`\nTool: ${tool.name}\n`, tool.fullDescription ?? tool.description, "\n");
+			if (tool.name === "bash" || tool.name === "powershell") parts.push("For native foreground commands, read result.details.shellExecution.exitCode.\n");
 			parts.push(`Call: await callTool(${JSON.stringify(tool.name)}, args). Use this exact registered name with the current schema below.\n`);
 			if (format === "json") parts.push("Input JSON Schema:\n", snapshot.schemas[index]!, "\nResult: ToolResult\n");
 			else parts.push(snapshot.schemas[index]!, "\n");
@@ -755,7 +756,10 @@ export class CodemodeController {
 			for (const fact of invocation.facts) if (fact.outputRefs) for (const output of fact.outputRefs) summary += `\nData: ${output.ref} (${output.format}; complete=${output.complete}); use readOutput(ref,options).`;
 			for (const fact of invocation.facts) if (fact.recoveryError) summary += `\n[CODEMODE_RECOVERY_UNAVAILABLE] ${fact.ref}: ${fact.recoveryError}. Do not repeat completed tools.`;
 			for (const fact of invocation.facts) if (fact.evicted && fact.displayLimited) summary += `\n[CODEMODE_REF_EVICTED] ${fact.ref}: result left the memory cache.${fact.outputPath ? " Recover with read: " + fact.outputPath : " Recovery unavailable."}`;
-			if (!beforeExecution && mayHaveSideEffects && (failed || failedChildren)) summary += "\nCompleted tool side effects are not rolled back. Do not automatically retry mutations.";
+			if (!beforeExecution && invocation.facts.length && (failed || failedChildren)) {
+				summary += mayHaveSideEffects ? "\nCompleted tool side effects are not rolled back. " : "\n";
+				summary += "Do not automatically retry mutations.";
+			}
 			const summaryBlock: TextContent & { projectionPrefix?: number } = { type: "text", text: summary };
 			content.unshift(summaryBlock);
 			let projected: (TextContent | ImageContent)[];
