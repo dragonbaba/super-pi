@@ -34,6 +34,7 @@ test("a nonzero shell exit retains its diagnostic without turning into a failed 
 		assert.match(rendered, /rate limit exceeded/);
 		assert.doesNotMatch(rendered, /Script ×|completed with failures/);
 		assert.equal(codemodeFailureReason(preview, "model", true), "rate limit exceeded");
+		assert.equal(codemodeFailureReason('   | ~~~~\n   | Cannot open "missing.file"', "display", true), 'Cannot open "missing.file"');
 	} finally { releaseComponentRenderCaches(tree); }
 });
 
