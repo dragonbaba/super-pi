@@ -3,6 +3,7 @@ import type { SessionEntry } from "./session-manager.ts";
 
 export interface UsageTotals {
 	input: number;
+	cacheUnreportedInput?: number;
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
@@ -21,6 +22,7 @@ export function createUsageTotals(): UsageTotals {
 
 export function addUsageToTotals(totals: UsageTotals, usage: Usage): void {
 	totals.input += usage.input;
+	if (usage.cacheReadReported === false && usage.input > 0) totals.cacheUnreportedInput = (totals.cacheUnreportedInput ?? 0) + usage.input;
 	totals.output += usage.output;
 	totals.cacheRead += usage.cacheRead;
 	totals.cacheWrite += usage.cacheWrite;

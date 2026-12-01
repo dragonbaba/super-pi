@@ -270,3 +270,21 @@ test("notice formatting introduces no event owners, history scans or retained ob
 	}
 	find(source); assert.equal(found, true); assert.equal(displayOwners, 2, "only the existing transcript Spacer and Text owners");
 });
+
+test("an unreported Codex cache meter removes the prior footer rate without creating a miss notice", () => {
+  const first = message(80_000);
+  first.usage.cacheReadReported = true;
+  const { manager, mode, chat, footer } = uiFixture([first]);
+  try {
+    assert.match(footer.render(200).join("\n"), /CH0\.0%/);
+    manager.appendMessage(message(100, 79_000));
+    const unknown = message(81_000);
+    unknown.usage.cacheReadReported = false;
+    mode.maybeShowCacheMissNotice(unknown);
+    manager.appendMessage(unknown);
+    assert.match(footer.render(200).join("\n"), /CH n\/a/);
+    assert.equal(chat.children.length, 0);
+    assert.equal(mode.session.getSessionStats().tokens.cacheUnreportedInput, 81_000);
+    assert.equal(getCacheTurnProfile(manager.getBranch()), undefined);
+  } finally { footer.dispose(); }
+});

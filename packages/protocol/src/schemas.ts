@@ -104,6 +104,7 @@ export const UsageSchema = StrictObject({
 	input: Type.Integer({ minimum: 0 }),
 	output: Type.Integer({ minimum: 0 }),
 	cacheRead: Type.Integer({ minimum: 0 }),
+	cacheReadReported: Type.Optional(Type.Boolean()),
 	cacheWrite: Type.Integer({ minimum: 0 }),
 	reasoning: Type.Optional(Type.Integer({ minimum: 0 })),
 	totalTokens: Type.Integer({ minimum: 0 }),

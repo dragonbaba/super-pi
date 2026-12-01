@@ -213,14 +213,15 @@ function buildSegment(
 			return segment(name, value, config, "accent", "runtime");
 		}
 		case "cache": {
-			if (usageSummary.cacheRead === 0 && usageSummary.cacheWrite === 0) return undefined;
+			if (usageSummary.cacheRead === 0 && usageSummary.cacheWrite === 0 && usageSummary.latestCacheReadReported === undefined) return undefined;
 			let value = "";
 			if (usageSummary.cacheRead > 0) value = `R${formatCount(usageSummary.cacheRead)}`;
 			if (usageSummary.cacheWrite > 0) {
 				const write = `W${formatCount(usageSummary.cacheWrite)}`;
 				value = value.length === 0 ? write : `${value} ${write}`;
 			}
-			if (usageSummary.latestCacheHitRate !== undefined) {
+			if (usageSummary.latestCacheReadReported === false) value += (value ? " " : "") + "CH n/a";
+			else if (usageSummary.latestCacheHitRate !== undefined) {
 				const hitRate = `CH${usageSummary.latestCacheHitRate.toFixed(1)}%`;
 				value = value.length === 0 ? hitRate : `${value} ${hitRate}`;
 			}

@@ -60,6 +60,7 @@ interface SessionScan {
 	historyGeneration: number;
 	usageTotals: UsageTotals;
 	latestCacheHitRate: number | undefined;
+	latestCacheReadReported?: boolean;
 	sessionName: string | undefined;
 }
 
@@ -166,7 +167,8 @@ export class FooterComponent implements Component {
 			const usage = entry.message.usage;
 			addUsageToTotals(cached.usageTotals, usage);
 			const tokens = usage.input + usage.cacheRead + usage.cacheWrite;
-			cached.latestCacheHitRate = tokens > 0 ? (usage.cacheRead / tokens) * 100 : undefined;
+			cached.latestCacheReadReported = usage.cacheReadReported;
+			cached.latestCacheHitRate = usage.cacheReadReported !== false && tokens > 0 ? (usage.cacheRead / tokens) * 100 : undefined;
 		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
 			addUsageToTotals(cached.usageTotals, entry.message.usage);
 		} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
@@ -176,7 +178,7 @@ export class FooterComponent implements Component {
 
 	render(width: number): string[] {
 		const state = this.session.state;
-		const { usageTotals, latestCacheHitRate, sessionName } = this.getSessionScan();
+		const { usageTotals, latestCacheHitRate, latestCacheReadReported, sessionName } = this.getSessionScan();
 
 		// Calculate context usage from the session's authoritative accounting state.
 		// A leading '~' marks a materialized estimate rather than provider usage.
@@ -206,7 +208,8 @@ export class FooterComponent implements Component {
 		if (usageTotals.output) statsParts.push(`↓${formatTokens(usageTotals.output)}`);
 		if (usageTotals.cacheRead) statsParts.push(`R${formatTokens(usageTotals.cacheRead)}`);
 		if (usageTotals.cacheWrite) statsParts.push(`W${formatTokens(usageTotals.cacheWrite)}`);
-		if ((usageTotals.cacheRead > 0 || usageTotals.cacheWrite > 0) && latestCacheHitRate !== undefined) {
+		if (latestCacheReadReported === false) statsParts.push("CH n/a");
+		else if ((latestCacheReadReported || usageTotals.cacheRead > 0 || usageTotals.cacheWrite > 0) && latestCacheHitRate !== undefined) {
 			statsParts.push(`CH${latestCacheHitRate.toFixed(1)}%`);
 		}
 

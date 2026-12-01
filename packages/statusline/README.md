@@ -89,6 +89,7 @@ ANSI-safely truncated.
   branches retained in the session.
 - Cache tokens are `R<read>`, `W<write>`, and `CH<rate>`. `R` and `W` are cumulative; `CH` uses only
   the latest assistant prompt: `cacheRead / (input + cacheRead + cacheWrite) * 100`.
+  Codex reports `CH0.0%` for a measured zero and `CH n/a` when the response omits its cache meter.
 - Subscription-backed OAuth models and `kimi-coding` append `(sub)` to cost. The dollar value is
   usage cost, not proof of an amount billed under a subscription.
 - `speed` shows the latest completed assistant stream's output-token throughput, measured from Pi's

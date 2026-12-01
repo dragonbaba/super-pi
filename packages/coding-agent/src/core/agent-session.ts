@@ -535,6 +535,7 @@ export interface SessionStats {
 		output: number;
 		cacheRead: number;
 		cacheWrite: number;
+		cacheUnreportedInput?: number;
 		total: number;
 	};
 	cost: number;
@@ -6123,6 +6124,7 @@ export class AgentSession {
 				input: usageTotals.input,
 				output: usageTotals.output,
 				cacheRead: usageTotals.cacheRead,
+				...(usageTotals.cacheUnreportedInput ? { cacheUnreportedInput: usageTotals.cacheUnreportedInput } : {}),
 				cacheWrite: usageTotals.cacheWrite,
 				total: usageTotals.input + usageTotals.output + usageTotals.cacheRead + usageTotals.cacheWrite,
 			},

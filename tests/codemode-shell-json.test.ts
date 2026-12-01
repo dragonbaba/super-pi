@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { createPowerShellToolDefinition } from "../packages/coding-agent/src/core/tools/powershell.ts";
 import { createBashToolDefinition } from "../packages/coding-agent/src/core/tools/bash.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 import { body, sessionFixture } from "./codemode-recovery/fixture.ts";
@@ -50,4 +51,28 @@ test("script parse failures distinguish successful truncated shell output and re
   const invalid = (await f.run('const r=await tools.bash({command:"invalid"});JSON.parse(r.content[0].text);')).result;
   assert.equal(invalid.isError, true);
   assert.doesNotMatch(body(invalid.content), /successful bash output is truncated/);
+});
+
+test("PowerShell named rows survive JSON output and a later CodeMode store read", { skip: process.platform !== "win32" }, async t => {
+  const owned = createOwnedTaskFixture("codemode-powershell-rows-");
+  t.after(() => owned.cleanup());
+  const shell = createPowerShellToolDefinition(owned.root);
+  const f = await sessionFixture(t, { fixtureRoot: owned.root, g2: false, customTools: [shell], allowReplacements: true });
+  const command = [
+    "$maps = @([ordered]@{}, [ordered]@{id1=2}, [ordered]@{id1=2; other=3})",
+    "$sets = foreach ($map in $maps) {",
+    "$rows = @($map.GetEnumerator() | ForEach-Object { [pscustomobject]@{key=$_.Key; count=$_.Value} })",
+    "[pscustomobject]@{rows=$rows}",
+    "}",
+    "$flat = @($maps[2].GetEnumerator() | ForEach-Object { @($_.Key,$_.Value) })",
+    "[pscustomobject]@{sets=$sets; flat=$flat} | ConvertTo-Json -Depth 6 -Compress",
+  ].join("\n");
+  const producer = await f.run('const r=await tools.powershell({command:'+JSON.stringify(command)+'});const page=await readOutput(r.outputs[0].ref,{format:"json"});store("groups",page.data);');
+  assert.equal(producer.result.isError, false, body(producer.result.content));
+  const consumer = await f.run('const {sets,flat}=load("groups");text(JSON.stringify([sets.map(s=>s.rows.length),sets.map(s=>s.rows.filter(row=>row.key.startsWith("id")).map(row=>row.count)),flat]));');
+  assert.equal(consumer.result.isError, false, body(consumer.result.content));
+  assert.ok(body(consumer.result.content).includes('[[0,1,2],[[],[2],[2]],["id1",2,"other",3]]'), body(consumer.result.content));
+  const invalid = await f.run('load("groups").flat.filter(row=>row[0].startsWith("id"));');
+  assert.equal(invalid.result.isError, true);
+  assert.match(body(invalid.result.content), /startsWith/);
 });

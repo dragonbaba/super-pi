@@ -4,6 +4,7 @@ interface UsageLike {
 	input?: number;
 	output?: number;
 	cacheRead?: number;
+	cacheReadReported?: boolean;
 	cacheWrite?: number;
 	cost?: { total?: number };
 }
@@ -15,6 +16,7 @@ export interface FooterUsageSummary {
 	cacheWrite: number;
 	cost: number;
 	latestCacheHitRate?: number;
+	latestCacheReadReported?: boolean;
 }
 
 export function createEmptyFooterUsageSummary(): FooterUsageSummary {
@@ -32,7 +34,8 @@ export function addFooterUsage(
 	const cacheWrite = usage.cacheWrite ?? 0;
 	if (updateLatestCacheHitRate) {
 		const promptTokens = input + cacheRead + cacheWrite;
-		totals.latestCacheHitRate = promptTokens > 0 ? (cacheRead / promptTokens) * 100 : undefined;
+		totals.latestCacheReadReported = usage.cacheReadReported;
+		totals.latestCacheHitRate = usage.cacheReadReported !== false && promptTokens > 0 ? (cacheRead / promptTokens) * 100 : undefined;
 	}
 	totals.input += input;
 	totals.output += usage.output ?? 0;

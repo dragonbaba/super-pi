@@ -132,6 +132,7 @@ export function buildBaseOptions(
 		transport: options?.transport,
 		cacheRetention: options?.cacheRetention,
 		codexRemoteCompaction: options?.codexRemoteCompaction,
+		codexTurnScope: options?.codexTurnScope,
 		sessionId: options?.sessionId,
 		headers: options?.headers,
 		onPayload: options?.onPayload,

@@ -13,9 +13,11 @@ const compactEvents=[{type:"response.output_item.done",output_index:0,item:artif
 function sockets(t:TestContext){
   const original=globalThis.WebSocket,frames:string[]=[],bodies:any[]=[],instances:Socket[]=[];
   let mode:"success"|"size"|"network"|"missing-id"|"after-output-size"="success";
+  let responseHeaders: Record<string,string> | undefined;
   class Socket {
+    readonly handshake: Headers;
     readyState=0;readonly listeners=new Map<string,Set<(event:any)=>void>>();
-    constructor(){instances.push(this);queueMicrotask(()=>{this.readyState=1;this.emit("open",{});});}
+    constructor(_url: string, init: { headers: Record<string,string> }){this.handshake=new Headers(init.headers);instances.push(this);queueMicrotask(()=>{this.readyState=1;this.emit("open",{});});}
     addEventListener(type:string,listener:(event:any)=>void){let set=this.listeners.get(type);if(!set)this.listeners.set(type,set=new Set());set.add(listener);}
     removeEventListener(type:string,listener:(event:any)=>void){this.listeners.get(type)?.delete(listener);}
     emit(type:string,event:any){for(const listener of this.listeners.get(type)??[])listener(event);}
@@ -29,6 +31,7 @@ function sockets(t:TestContext){
         if(mode==="network"){this.emit("error",new Error("synthetic network error"));return;}
         if(mode==="missing-id"){mode="success";this.emit("message",{data:JSON.stringify({type:"error",code:"previous_response_not_found",message:"previous response not found"})});return;}
         const events=body.input?.some((item:any)=>item.type==="compaction_trigger")?compactEvents:textEvents();
+        if(responseHeaders)this.emit("message",{data:JSON.stringify({type:"response.metadata",headers:responseHeaders})});
         for(const event of events)this.emit("message",{data:JSON.stringify(event)});
       });
     }
@@ -36,7 +39,7 @@ function sockets(t:TestContext){
   }
   globalThis.WebSocket=Socket as unknown as typeof WebSocket;
   t.after(()=>{globalThis.WebSocket=original;});
-  return {frames,bodies,instances,mode(next:typeof mode){mode=next;}};
+  return {frames,bodies,instances,metadata(headers: Record<string,string>){responseHeaders=headers;},mode(next:typeof mode){mode=next;}};
 }
 
 const model={...codexModel,contextWindow:1000000};
@@ -264,4 +267,88 @@ test("Codex pre-send compaction observer abort preserves a reusable live commitm
   assert.equal(owner.diagnostics.cached,1);assert.equal(f.instances[0]!.readyState,1);
   assert.deepEqual((await owner.compact(model,payload,options)).compactionItem,artifact);
   assert.equal(f.frames.length,2);assert.equal(f.bodies[1].previous_response_id,first.responseId);
+});
+
+test("Codex preserves stream-only continuation and identifies semantic changes", async t => {
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const options = { apiKey: codexToken(), sessionId: "settings", transport: "auto" as const };
+  const first = await owner.stream(model, context, options).result();
+  assert.equal(first.codexRequestTrace?.fullReason, "new-connection");
+  const next = { messages: [...context.messages, first] };
+  const second = await owner.stream(model, next, { ...options, onPayload(body) {
+    return { ...body as object, stream_options: { include_usage: true } };
+  } }).result();
+  assert.equal(f.bodies[1].previous_response_id, first.responseId);
+  const third = await owner.stream(model, { messages: [...next.messages, second] }, { ...options, temperature: 0.5 }).result();
+  assert.equal(third.codexRequestTrace?.changedSetting, "temperature");
+  assert.equal(f.bodies[2].previous_response_id, undefined);
+});
+
+test("Codex HTTP routing stays within one turn and cache meter preserves absent and zero", async t => {
+  const owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const token = "synthetic-turn-state";
+  const route = { ...model, baseUrl: "https://chatgpt.com/backend-api" };
+  const received: (string | null)[] = [];
+  let cached: number | undefined;
+  const options = { apiKey: codexToken(), sessionId: "routing", transport: "sse" as const, codexTurnScope: {}, fetch: async (_url: unknown, init?: RequestInit) => {
+    received.push(new Headers(init?.headers).get("x-codex-turn-state"));
+    const events = textEvents();
+    events[events.length - 1] = { type: "response.completed", response: { id: "r", status: "completed", usage: {
+      input_tokens: 100, input_tokens_details: { cached_tokens: cached } } } };
+    return new Response(sseFrames(events), { headers: { "x-codex-turn-state": received.length === 1 ? token : "later-value" } });
+  }};
+  const first = await owner.streamSimple(route, context, options).result();
+  assert.equal(first.usage.cacheReadReported, false);
+  cached = 0;
+  const second = await owner.stream(route, context, options).result();
+  assert.equal(second.usage.cacheReadReported, true);
+  assert.equal(second.usage.cacheRead, 0);
+  cached = 80;
+  const third = await owner.stream(route, context, options).result();
+  assert.equal(third.usage.cacheRead, 80);
+  await owner.stream(route, context, { ...options, codexTurnScope: {} }).result();
+  await owner.stream(model, context, options).result();
+  await owner.stream(route, context, options).result();
+  assert.deepEqual(received, [null, token, token, null, null, null]);
+  assert.ok(!JSON.stringify(second).includes(token));
+});
+
+test("Codex 12h retention is explicit and restricted to supported routes", () => {
+  for (const id of ["gpt-6.2-astra", "gpt-6.2-sol"]) {
+    const route = { ...model, id, baseUrl: "https://chatgpt.com/backend-api" };
+    const body = (m: typeof route, o: Parameters<typeof buildOpenAICodexRequestBody>[2]) => buildOpenAICodexRequestBody(m, context, o, "session");
+    assert.equal(body(route, { cacheRetention: "long" }).prompt_cache_options, undefined);
+    const capable = { ...route, id: "explicit-capability-fixture", compat: { supportsLongCacheRetention: true } };
+    assert.deepEqual(body(capable, { cacheRetention: "long" }).prompt_cache_options, { ttl: "12h" });
+    assert.deepEqual(body(capable, { env: { SP_CACHE_RETENTION: "long" } }).prompt_cache_options, { ttl: "12h" });
+    for (const cacheRetention of ["none", "short"] as const)
+      assert.equal(body(capable, { cacheRetention, env: { SP_CACHE_RETENTION: "long" } }).prompt_cache_options, undefined);
+    assert.equal(body({ ...capable, baseUrl: model.baseUrl }, { cacheRetention: "long" }).prompt_cache_options, undefined);
+    assert.equal(body({ ...route, id: "older" }, { cacheRetention: "long" }).prompt_cache_options, undefined);
+  }
+});
+
+test("Codex WebSocket reconnect reuses the first server route within a turn and releases it at the next turn", async t => {
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const route = { ...model, baseUrl: "https://chatgpt.com/backend-api" };
+  const options = { apiKey: codexToken(), sessionId: "reconnect", codexTurnScope: {} };
+  const header = "x-codex-turn-state";
+  f.metadata({ "X-Codex-Turn-State": "fixture-route" });
+  const first = await owner.stream(route, context, options).result();
+  const next = { messages: [...context.messages, first] };
+  f.metadata({ [header]: "unused-later-token" });
+  const second = await owner.stream(route, next, options).result();
+  assert.equal(f.bodies[1].previous_response_id, first.responseId);
+  assert.equal(f.bodies[1].client_metadata[header], "fixture-route");
+  assert.ok(!JSON.stringify(second).includes("fixture-route"));
+  f.instances[0]!.close();
+  await owner.stream(route, next, options).result();
+  assert.equal(f.instances[1]!.handshake.get(header), "fixture-route");
+  assert.equal(f.bodies[2].client_metadata[header], "fixture-route");
+  await owner.stream(route, next, { ...options, codexTurnScope: {} }).result();
+  assert.equal(f.instances[2]!.handshake.get(header), null);
+  assert.equal(f.bodies[3].client_metadata, undefined);
 });

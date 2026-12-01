@@ -8293,15 +8293,17 @@ export class InteractiveMode {
 		// cached (served from cache) vs uncached (everything else) - the only
 		// provider-independent split. Cache writes, where reported, are a detail
 		// of the uncached portion.
-		const { input, cacheRead, cacheWrite } = stats.tokens;
+		const { input, cacheRead, cacheWrite, cacheUnreportedInput = 0 } = stats.tokens;
 		const promptTokens = input + cacheRead + cacheWrite;
 		info += `${theme.fg("dim", "Input:")} ${formatLocaleInteger(promptTokens)}\n`;
-		if (promptTokens > 0 && (cacheRead > 0 || cacheWrite > 0)) {
-			const hitRate = theme.fg("dim", `(${((cacheRead / promptTokens) * 100).toFixed(1)}%)`);
+		const measuredPrompt = promptTokens - cacheUnreportedInput;
+		if (cacheUnreportedInput > 0) info += `  ${theme.fg("dim", "Cache read unreported:")} ${formatLocaleInteger(cacheUnreportedInput)} input tokens\n`;
+		if (measuredPrompt > 0 && (cacheRead > 0 || cacheWrite > 0)) {
+			const hitRate = theme.fg("dim", `(${((cacheRead / measuredPrompt) * 100).toFixed(1)}%)`);
 			info += `  ${theme.fg("dim", "Cached:")} ${formatLocaleInteger(cacheRead)} ${hitRate}\n`;
 			const written =
 				cacheWrite > 0 ? ` ${theme.fg("dim", `(${formatLocaleInteger(cacheWrite)} written to cache)`)}` : "";
-			info += `  ${theme.fg("dim", "Uncached:")} ${formatLocaleInteger(input + cacheWrite)}${written}\n`;
+			info += `  ${theme.fg("dim", "Uncached:")} ${formatLocaleInteger(input + cacheWrite - cacheUnreportedInput)}${written}\n`;
 		}
 		info += `${theme.fg("dim", "Output:")} ${formatLocaleInteger(stats.tokens.output)}\n`;
 		info += `${theme.fg("dim", "Total:")} ${formatLocaleInteger(stats.tokens.total)}\n`;
