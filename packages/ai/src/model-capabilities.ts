@@ -365,6 +365,8 @@ function promptCacheCapability(model: Model<Api>): ModelCapabilitiesV1["promptCa
 			retention:
 				model.api === "anthropic-messages" ||
 				model.api === "bedrock-converse-stream" ||
+				(model.api === "openai-codex-responses" && model.provider === "openai-codex" &&
+					(model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol") && compatValue(model, "supportsLongCacheRetention") !== false) ||
 				compatValue(model, "supportsLongCacheRetention") === true,
 		};
 	}

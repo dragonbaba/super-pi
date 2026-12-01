@@ -615,6 +615,7 @@ export class CodemodeController {
 			const tool = described[index]!;
 			parts.push(`\nTool: ${tool.name}\n`, tool.fullDescription ?? tool.description, "\n");
 			if (tool.name === "bash" || tool.name === "powershell") parts.push("For native foreground commands, read result.details.shellExecution.exitCode.\n");
+			if (tool.name === "powershell") parts.push("For grouped JSON rows, use $rows = @($map.GetEnumerator() | ForEach-Object { [pscustomobject]@{key=$_.Key; count=$_.Value} }); ConvertTo-Json -InputObject $rows -Compress. In JavaScript use row.key and row.count. PowerShell pipelines flatten emitted arrays.\n");
 			parts.push(`Call: await callTool(${JSON.stringify(tool.name)}, args). Use this exact registered name with the current schema below.\n`);
 			if (format === "json") parts.push("Input JSON Schema:\n", snapshot.schemas[index]!, "\nResult: ToolResult\n");
 			else parts.push(snapshot.schemas[index]!, "\n");

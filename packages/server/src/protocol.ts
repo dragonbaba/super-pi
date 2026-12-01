@@ -50,7 +50,7 @@ type _AiToolCallFieldsAccountedFor = Assert<
 type _AiUsageFieldsAccountedFor = Assert<
 	ExactKeys<
 		AiUsage,
-		"input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "reasoning" | "totalTokens" | "cost"
+		"input" | "output" | "cacheRead" | "cacheWrite" | "cacheReadReported" | "cacheWrite1h" | "reasoning" | "totalTokens" | "cost"
 	>
 >;
 type _AiUsageCostFieldsAccountedFor = Assert<
@@ -221,6 +221,7 @@ export function toProtocolUsage(usage: AiUsage | undefined): Usage | undefined {
 		input: nonNegativeInteger(usage.input) ?? 0,
 		output: nonNegativeInteger(usage.output) ?? 0,
 		cacheRead: nonNegativeInteger(usage.cacheRead) ?? 0,
+		...(typeof usage.cacheReadReported === "boolean" ? { cacheReadReported: usage.cacheReadReported } : {}),
 		cacheWrite: nonNegativeInteger(usage.cacheWrite) ?? 0,
 		...(reasoning === undefined ? {} : { reasoning }),
 		totalTokens: nonNegativeInteger(usage.totalTokens) ?? 0,

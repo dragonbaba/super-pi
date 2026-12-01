@@ -2,6 +2,7 @@ import type { AssistantMessage } from "@super-pi/ai";
 import { promptTokens } from "./cache-stats.ts";
 import type { SessionEntry } from "./session-manager.ts";
 
+const TRACE_REASON = /^[a-z_-]{1,48}$/;
 const ADAPTER_BUILD = /^(?:source|[0-9a-f]{64})$/;
 
 /** Describe the most recent response on this branch. Imported and legacy records may lack these facts. */
@@ -18,7 +19,9 @@ export function latestCodexRequestSummary(branch: readonly SessionEntry[]): stri
 			!["unavailable", "settings-changed", "compaction", "prefix-retained", "changed"].includes(trace.history)) break;
 		const item = trace.firstChangedItem;
 		const position = trace.history === "changed" && item !== undefined && Number.isSafeInteger(item) && item > 0 ? ` at input item ${item}` : "";
-		return `${trace.transport}, instructions ${trace.instructions}, history ${trace.history}${position}, adapter ${trace.adapterBuild.slice(0, 16)}`;
+		const reason = trace.changedSetting ?? trace.fullReason;
+		const detail = typeof reason === "string" && TRACE_REASON.test(reason) ? ` (${reason})` : "";
+		return `${trace.transport}, instructions ${trace.instructions}, history ${trace.history}${position}${detail}, adapter ${trace.adapterBuild.slice(0, 16)}`;
 	}
 	return undefined;
 }
@@ -38,7 +41,7 @@ export function getCacheTurnProfile(branch: readonly SessionEntry[]) {
 		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
 		const current = entry.message;
 		const tokens = promptTokens(current);
-		if (!tokens) break;
+		if (!tokens || current.usage.cacheReadReported === false) break;
 		if (newer) {
 			if (newer.api !== current.api || newer.provider !== current.provider || newer.model !== current.model ||
 				(newer.responseModel ?? newer.model) !== (current.responseModel ?? current.model)) break;

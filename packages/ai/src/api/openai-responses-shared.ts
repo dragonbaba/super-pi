@@ -680,6 +680,7 @@ function finalizeResponse<TApi extends Api>(
 			totalTokens: response.usage.total_tokens || 0,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		};
+		if (output.api === "openai-codex-responses") output.usage.cacheReadReported = typeof inputDetails?.cached_tokens === "number";
 	}
 	calculateCost(model, output.usage);
 	if (options?.applyServiceTierPricing) {

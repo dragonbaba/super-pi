@@ -41,6 +41,17 @@ const page = await readOutput(result.outputs[0].ref, {
 text(page); // { data, complete, nextOffset }
 ```
 
+PowerShell 管道会枚举脚本块输出的数组。传递键值统计时，为每行生成具名对象，并用 `-InputObject` 把整个数组交给 JSON 序列化。这样零行、一行和多行都能用同一段 JavaScript 读取。
+
+```powershell
+$rows = @($map.GetEnumerator() | ForEach-Object {
+    [pscustomobject]@{ key = $_.Key; count = $_.Value }
+})
+ConvertTo-Json -InputObject $rows -Compress
+```
+
+在 CodeMode 中用 `const { data } = await readOutput(result.outputs[0].ref, { format: "json" })`，再用 `data.filter(row => row.key.startsWith(prefix))` 选择行。若生产者是 `Group-Object`，对应字段为 `$_.Name` 和 `$_.Count`。
+
 `path` 是精确字段名或数组下标；`offset/limit` 对选中的数组或字符串分页。不传选择参数返回完整的小值，超出既有桥接预算时选择更小的字段或页。MCP 数据默认 JSON；shell 默认 text，只有输出确为一个 JSON 文档时才选择 JSON，因为 stdout/stderr 合并捕获。JSON 要求 `complete: true`，被截断的保存文件、不确定的捕获和无效 JSON 会明确报数据错误，原始执行状态保持不变。后台 shell 的日志随任务结束清理，不签发这种引用。
 
 数据引用与 `show` 的脚本内展示引用分开：数据引用可在当前活跃分支的后续脚本使用，也不会随脚本失败或 store 未提交而消失。脚本摘要和 `details.codemode.calls[].outputRefs` 保留引用。会话分支持有最多 256 项和 1 Mi UTF-16 内联数据，大数据使用私有捕获文件；淘汰、分支恢复、reload 和关闭使引用失效。保存文件沿用原生命令的 5 MiB 上限或 MCP 既有的 10 MiB 传输边界及临时文件寿命。文件身份、长度或摘要变化会拒绝解析。模型不能向此接口提交任意文件路径；历史结果不授予修改文件所需的当前读取证据。扩展改写/脱敏原生展示后，旧的原始数据通道失效；无数据引用的工具通过其已有结果接口读取。

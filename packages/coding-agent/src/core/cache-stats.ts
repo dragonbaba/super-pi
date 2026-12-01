@@ -43,7 +43,7 @@ function estimateOverlap(
 ): CacheOverlapEstimate | undefined {
 	const usage = message.usage;
 	const tokens = promptTokens(message);
-	if (!prev || !sameModel(prev, message) || tokens <= 0 ||
+	if (usage.cacheReadReported === false || !prev || !sameModel(prev, message) || tokens <= 0 ||
 		(usage.cacheRead + usage.cacheWrite === 0 && !prev.reportedCache)) {
 		return undefined;
 	}

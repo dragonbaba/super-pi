@@ -313,6 +313,8 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * Default: false. Other providers ignore this option; it is not a wire payload field.
 	 */
 	codexRemoteCompaction?: boolean;
+	/** Ephemeral identity shared only by provider calls for one user turn. */
+	codexTurnScope?: object;
 	/**
 	 * Optional session identifier for providers that support session-based caching.
 	 * Providers can use this to enable prompt caching, request routing, or other
@@ -492,6 +494,8 @@ export interface ToolCall {
 }
 
 export interface Usage {
+	/** Responses cache metering provenance; absent on legacy records and other providers. */
+	cacheReadReported?: boolean;
 	input: number;
 	output: number;
 	cacheRead: number;
@@ -543,6 +547,8 @@ export interface CodexRequestTrace {
 	instructions: "leading-developer" | "top-level" | "absent";
 	history: "unavailable" | "settings-changed" | "compaction" | "prefix-retained" | "changed";
 	firstChangedItem?: number;
+	changedSetting?: string;
+	fullReason?: "continuation-disabled" | "no-previous-response" | "new-connection";
 }
 
 export interface AssistantMessage {

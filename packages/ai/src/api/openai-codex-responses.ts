@@ -22,6 +22,7 @@ function loadNodeOs(): typeof NodeOs | null {
 // NEVER convert to top-level runtime imports - breaks browser/Vite builds
 const _os: typeof NodeOs | null = loadNodeOs();
 
+import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { clampThinkingLevel } from "../models.ts";
 import { capabilityCacheRetention, contextForModelCapabilities, getModelCapabilities } from "../model-capabilities.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
@@ -180,6 +181,17 @@ export interface OpenAICodexWebSocketDebugStats {
 // ============================================================================
 // Configuration
 // ============================================================================
+const TURN_STATE_HEADER = "x-codex-turn-state";
+const VISIBLE_HEADER = /^[\x21-\x7e]+$/;
+interface CodexTurnRouting {
+    accountId: string;
+    sessionId?: string;
+    token?: string;
+}
+function captureTurnState(routing: CodexTurnRouting | undefined, value: unknown): void {
+    if (routing && !routing.token && typeof value === "string" && VISIBLE_HEADER.test(value))
+        routing.token = value;
+}
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const DEFAULT_CODEX_INSTRUCTIONS = "You are a helpful assistant.";
 const X_CODEX_ROUTING_HINT_HEADER = "x-codex-routing-hint";
@@ -353,6 +365,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             provider: model.provider,
             model: model.id,
             usage: {
+                cacheReadReported: false,
                 input: 0,
                 output: 0,
                 cacheRead: 0,
@@ -388,6 +401,19 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             options.signal?.throwIfAborted();
             const requestServiceTier = body.service_tier;
 			const capabilities = getModelCapabilities(model);
+            let routing: CodexTurnRouting | undefined;
+            const scope = options.codexTurnScope;
+            if (scope) {
+                const official = model.provider === "openai-codex" && resolveCodexUrl(model.baseUrl) === DEFAULT_CODEX_BASE_URL + "/codex/responses";
+                if (!official) owner.turnRoutes.delete(scope);
+                else {
+                    routing = owner.turnRoutes.get(scope);
+                    if (!routing || routing.accountId !== accountId || routing.sessionId !== options.sessionId) {
+                        routing = { accountId, sessionId: options.sessionId };
+                        owner.turnRoutes.set(scope, routing);
+                    }
+                }
+            }
             const websocketRequestId = codexSessionId || uuidv7();
             const routingHint = buildCodexRoutingHint(body.model, requestServiceTier);
 			const remoteCompactionEnabled =
@@ -419,7 +445,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                                 startEmitted = true;
                                 stream.push({ type: "start", partial: output });
                             }
-                        }, httpTimeoutMs, websocketConnectTimeoutMs, cacheSessionId, accountId, grammarToolInputProperties, requestServiceTier, options);
+                        }, httpTimeoutMs, websocketConnectTimeoutMs, cacheSessionId, accountId, grammarToolInputProperties, requestServiceTier, options, routing);
                         if (options?.signal?.aborted) {
                             throw new Error("Request was aborted");
                         }
@@ -496,9 +522,16 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                     try {
                         observeCodexRequestBody(options, wireBytes, serializedJsonBytes);
                         options.signal?.throwIfAborted(); owner.assertCurrent();
+                        // Keep configured parity headers separate from server-issued routing on this HTTP attempt.
+                        let dispatchHeaders = sseHeaders;
+                        if (routing?.token && !sseHeaders.has(TURN_STATE_HEADER)) {
+                            dispatchHeaders = new Headers(sseHeaders);
+                            dispatchHeaders.set(TURN_STATE_HEADER, routing.token);
+                        }
                         response = await (options?.fetch ?? globalThis.fetch)(resolveCodexUrl(model.baseUrl), {
                             method: "POST",
-                            headers: sseHeaders,
+                            headers: dispatchHeaders,
+                            ...(routing ? { redirect: "error" as const } : {}),
                             body: sseBody,
                             signal: combinedSignal.signal,
                         });
@@ -517,6 +550,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                         options.signal?.throwIfAborted();
                     } catch (error) { await cancelUnconsumedResponse(owner, response); throw error; }
                     if (response.ok) {
+                        captureTurnState(routing, response.headers.get(TURN_STATE_HEADER));
                         break;
                     }
                     const errorText = await response.text();
@@ -560,7 +594,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                 startEmitted = true;
                 stream.push({ type: "start", partial: output });
             }
-            await processStream(response, output, stream, model, grammarToolInputProperties, requestServiceTier, options);
+            await processStream(response, output, stream, model, grammarToolInputProperties, requestServiceTier, options, routing);
             if (options?.signal?.aborted) {
                 throw new Error("Request was aborted");
             }
@@ -620,6 +654,7 @@ export function buildOpenAICodexRequestBody(
 	);
     // These Codex models append top-level instructions after the cacheable input.
     const officialCodex = model.provider === "openai-codex" && resolveCodexUrl(model.baseUrl) === DEFAULT_CODEX_BASE_URL + "/codex/responses";
+    const retention = options?.cacheRetention ?? (getProviderEnvValue("SP_CACHE_RETENTION", options?.env) === "long" ? "long" : "short");
     const cacheableInstructions = officialCodex &&
         (model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol") &&
         capabilities.reasoning.mode !== "none" && model.compat?.supportsDeveloperRole !== false;
@@ -651,6 +686,9 @@ export function buildOpenAICodexRequestBody(
 		...(capabilities.toolCalling ? { tool_choice: options?.toolChoice ?? "auto" } : {}),
 		...(capabilities.toolCalling ? { parallel_tool_calls: capabilities.parallelTools } : {}),
     };
+    if (officialCodex && retention === "long" && capabilities.promptCache.mode !== "none" && capabilities.promptCache.retention) {
+        body.prompt_cache_options = { ttl: "12h" };
+    }
     if (options?.temperature !== undefined) {
         body.temperature = options.temperature;
     }
@@ -726,8 +764,9 @@ async function processStream(
     grammarToolInputProperties: ReadonlyMap<string, string>,
     requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
     options: OpenAICodexResponsesOptions | undefined,
+    routing?: CodexTurnRouting,
 ): Promise<void> {
-    await processResponsesStream(mapCodexEvents(parseSSE(response, options?.signal), output), output, stream, model, {
+    await processResponsesStream(mapCodexEvents(parseSSE(response, options?.signal), output, routing), output, stream, model, {
         serviceTier: requestServiceTier,
         grammarToolInputProperties,
         resolveServiceTier: resolveCodexServiceTier,
@@ -818,11 +857,20 @@ function extractCodexEventError(event: CodexEvent): CodexErrorRecord {
 async function* mapCodexEvents(
     events: AsyncIterable<CodexEvent>,
     output: AssistantMessage,
+    routing?: CodexTurnRouting,
 ): AsyncGenerator<ResponseStreamEvent> {
     for await (const event of events) {
         const type = typeof event.type === "string" ? event.type : undefined;
         if (!type)
             continue;
+        if (type === "response.metadata") {
+            if (routing && !routing.token && event.headers && typeof event.headers === "object") {
+                for (const [name, value] of Object.entries(event.headers)) {
+                    if (name.toLowerCase() === TURN_STATE_HEADER) captureTurnState(routing, value);
+                }
+            }
+            continue;
+        }
         if (type === "error") {
             const { code, message } = extractCodexEventError(event);
             throw new CodexApiError(`Codex error: ${message || code || JSON.stringify(event)}`, {
@@ -982,6 +1030,7 @@ interface CachedWebSocketContinuationState {
 }
 
 interface CachedWebSocketConnection {
+    handshakeTurn?: WeakRef<CodexTurnRouting>;
     url: string;
     socket: WebSocketLike;
     connectionHeadersKey: string;
@@ -1042,6 +1091,7 @@ export interface OpenAICodexTransportOwner {
 function ignoreSettledRequestFailure(): void {} // Request errors are delivered to their caller; drain joins settlement.
 
 class CodexTransportOwner implements OpenAICodexTransportOwner {
+    turnRoutes = new WeakMap<object, CodexTurnRouting>();
     readonly websocketSessionCache = new Map<string, Map<string, CachedWebSocketConnection>>();
     readonly websocketDebugStats = new Map<string, OpenAICodexWebSocketDebugStats>();
     readonly websocketSseFallbackSessions = new Set<string>();
@@ -1096,6 +1146,7 @@ class CodexTransportOwner implements OpenAICodexTransportOwner {
     recordCleanupFailure(error: unknown): void { this.cleanupFailed = true; this.cleanupFailure = error; }
     revoke(): void {
         this.epoch++;
+        this.turnRoutes = new WeakMap();
         this.accepting = false;
         if (!this.cancellation.signal.aborted) this.cancellation.abort(new Error("Codex transport owner revoked"));
         closeOpenAICodexWebSocketSessionsOwned(this);
@@ -1356,7 +1407,7 @@ function scheduleSessionWebSocketExpiry(owner: CodexTransportOwner, sessionId: s
     entry.lastUsedAt = Date.now();
     entry.idleTimer = setTimeout(expireSessionWebSocket, SESSION_WEBSOCKET_CACHE_TTL_MS, owner, sessionId, accountId, entry);
 }
-async function connectWebSocket(owner: CodexTransportOwner, url: string, headers: Headers, signal?: AbortSignal, connectTimeoutMs: number | undefined = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS, env?: ProviderEnv): Promise<WebSocketLike> {
+async function connectWebSocket(owner: CodexTransportOwner, url: string, headers: Headers, signal?: AbortSignal, connectTimeoutMs: number | undefined = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS, env?: ProviderEnv, turnToken?: string): Promise<WebSocketLike> {
     const WebSocketCtor = await getWebSocketConstructor(env);
     signal?.throwIfAborted();
     owner.assertCurrent();
@@ -1364,6 +1415,7 @@ async function connectWebSocket(owner: CodexTransportOwner, url: string, headers
         throw new Error("WebSocket transport is not available in this runtime");
     }
     const wsHeaders = headersToRecord(headers);
+    if (turnToken && !headers.has(TURN_STATE_HEADER)) wsHeaders[TURN_STATE_HEADER] = turnToken;
     return new Promise<WebSocketLike>((resolve, reject) => {
         let settled = false;
         let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -1434,9 +1486,11 @@ async function acquireWebSocket(owner: CodexTransportOwner,
     signal: AbortSignal | undefined,
     connectTimeoutMs: number | undefined,
     env: ProviderEnv | undefined,
+    routing?: CodexTurnRouting,
 ): Promise<WebSocketLease> {
+    const turnToken = routing?.token;
     if (!sessionId) {
-        const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env);
+        const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env, turnToken);
         return {
             socket,
             reused: false,
@@ -1451,7 +1505,7 @@ async function acquireWebSocket(owner: CodexTransportOwner,
             clearTimeout(cached.idleTimer);
             cached.idleTimer = undefined;
         }
-        if (!cached.busy && (cached.url !== url || cached.connectionHeadersKey !== connectionHeadersKey)) {
+        if (!cached.busy && (cached.url !== url || cached.connectionHeadersKey !== connectionHeadersKey || (cached.handshakeTurn && (!routing || cached.handshakeTurn.deref() !== routing)))) {
             closeWebSocketSilently(owner, cached.socket, 1000, "headers_changed");
             accountEntries?.delete(accountId);
             if (accountEntries?.size === 0)
@@ -1485,7 +1539,7 @@ async function acquireWebSocket(owner: CodexTransportOwner,
             };
         }
         if (cached.busy) {
-            const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env);
+            const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env, turnToken);
             return {
                 socket,
                 reused: false,
@@ -1501,7 +1555,7 @@ async function acquireWebSocket(owner: CodexTransportOwner,
                 owner.websocketSessionCache.delete(sessionId);
         }
     }
-    const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env);
+    const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env, turnToken);
     if (!owner.isActive || signal?.aborted) { closeWebSocketSilently(owner, socket); signal?.throwIfAborted(); owner.assertCurrent(); }
     // A concurrent request may have populated this session/account pair while connect awaited.
     // Keep this connection request-scoped rather than replacing credential-bound continuation state.
@@ -1518,6 +1572,7 @@ async function acquireWebSocket(owner: CodexTransportOwner,
         url,
         socket,
         connectionHeadersKey,
+        ...(turnToken && routing ? { handshakeTurn: new WeakRef(routing) } : {}),
         busy: true,
         createdAt: now,
         lastUsedAt: now,
@@ -1823,6 +1878,22 @@ function effectiveCodexInstructions(body: RequestBody) {
     const developer = leadingDeveloperItem(body);
     return developer ? [body.instructions ?? null, developer] : body.instructions ?? null;
 }
+const TRACE_SETTING_NAMES = new Set(["model", "instructions", "tools", "tool_choice", "parallel_tool_calls", "temperature",
+    "reasoning", "service_tier", "text", "include", "prompt_cache_key", "prompt_cache_options", "store", "stream", "client_metadata"]);
+function isContinuationSetting(key: string): boolean {
+    return key !== "input" && key !== "previous_response_id" && key !== "stream_options";
+}
+function changedContinuationSetting(current: RequestBody, previous: RequestBody): string | undefined {
+    for (const key of Object.keys(current)) {
+        if (isContinuationSetting(key) && !jsonValuesEqual(current[key], Object.hasOwn(previous, key) ? previous[key] : undefined))
+            return TRACE_SETTING_NAMES.has(key) ? key : "other";
+    }
+    for (const key of Object.keys(previous)) {
+        if (isContinuationSetting(key) && previous[key] !== undefined && !Object.hasOwn(current, key))
+            return TRACE_SETTING_NAMES.has(key) ? key : "other";
+    }
+    return jsonValuesEqual(leadingDeveloperItem(current), leadingDeveloperItem(previous)) ? undefined : "instructions";
+}
 function requestBodiesMatchExceptInput(a: RequestBody, b: RequestBody): boolean {
     return jsonValuesEqual(requestBodyWithoutInput(a), requestBodyWithoutInput(b)) &&
         jsonValuesEqual(leadingDeveloperItem(a), leadingDeveloperItem(b));
@@ -1843,6 +1914,7 @@ function createSuccessfulDispatchCommitment(
     transport: OpenAICodexDispatchTransport,
     responseItems: ResponseInput,
     responseId?: string,
+    wireBody: RequestBody = actualBody,
 ): SuccessfulDispatchCommitment | undefined {
     const instructions = effectiveCodexInstructions(fullBody);
     const instructionsHash = sha256Json(instructions);
@@ -1860,7 +1932,7 @@ function createSuccessfulDispatchCommitment(
     const cacheBoundaryHash = sha256Json(null);
     const serviceTierHash = sha256Json(actualBody.service_tier ?? null);
     const headersHash = sha256Json(normalizedHeadersForCommitment(headers));
-    const actualBodyHash = sha256Json(actualBody);
+    const actualBodyHash = sha256Json(wireBody);
     const toolOrderHash = sha256Json((actualBody.tools ?? []).map((tool) => {
         const record = tool as unknown as Record<string, unknown>;
         return typeof record.name === "string" ? record.name : (typeof record.type === "string" ? record.type : "unknown");
@@ -1919,9 +1991,10 @@ function recordSuccessfulDispatch(owner: CodexTransportOwner,
     model: Model<"openai-codex-responses">,
     options: OpenAICodexResponsesOptions | undefined,
     responseId?: string,
+    wireBody: RequestBody = actualBody,
 ): void {
     if (!owner.isActive || options?.signal?.aborted) return;
-    const commitment = createSuccessfulDispatchCommitment(fullBody, actualBody, headers, transport, responseItems, responseId);
+    const commitment = createSuccessfulDispatchCommitment(fullBody, actualBody, headers, transport, responseItems, responseId, wireBody);
     if (!commitment)
         return;
     const observation: EffectiveDispatchObservation = {
@@ -1981,7 +2054,11 @@ function convertAssistantResponseItems(
     return responseItems;
 }
 function getCachedWebSocketInputDelta(body: RequestBody, continuation: CachedWebSocketContinuationState, trace: CodexRequestTrace): ResponseInput | undefined {
-    if (!requestBodiesMatchExceptInput(body, continuation.lastRequestBody)) {
+    const changedSetting = continuation.compactionBoundary
+        ? (requestBodiesMatchExceptInput(body, continuation.lastRequestBody) ? undefined : "compaction-settings")
+        : changedContinuationSetting(body, continuation.lastRequestBody);
+    if (changedSetting) {
+        trace.changedSetting = changedSetting;
         trace.history = "settings-changed";
         return undefined;
     }
@@ -2141,14 +2218,15 @@ async function processWebSocketStream(owner: CodexTransportOwner,
     grammarToolInputProperties: ReadonlyMap<string, string>,
     requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
     options: OpenAICodexResponsesOptions | undefined,
+    routing?: CodexTurnRouting,
 ): Promise<void> {
-    const { socket, entry, reused, release } = await acquireWebSocket(owner, url, headers, cacheSessionId, accountId, options?.signal, websocketConnectTimeoutMs, options?.env);
+    const { socket, entry, reused, release } = await acquireWebSocket(owner, url, headers, cacheSessionId, accountId, options?.signal, websocketConnectTimeoutMs, options?.env, routing);
     let keepConnection = true;
 	const capabilities = getModelCapabilities(model);
 	const useCachedContext =
 		capabilities.previousResponseId &&
 		capabilities.websocketContinuation &&
-		(options?.transport === "websocket-cached" || options?.transport === "auto");
+		(options?.transport === "websocket-cached" || (options?.transport ?? "auto") === "auto");
     // ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").
     // WebSocket continuation still works via connection-scoped previous_response_id state.
     const fullBody = body;
@@ -2158,6 +2236,8 @@ async function processWebSocketStream(owner: CodexTransportOwner,
         options?.signal?.throwIfAborted();
         owner.assertCurrent();
         const trace = requestTrace(fullBody, "websocket-full");
+        if (!useCachedContext) trace.fullReason = "continuation-disabled";
+        else if (!entry?.continuation) trace.fullReason = reused ? "no-previous-response" : "new-connection";
         const requestBody = useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, fullBody, trace) : fullBody;
         const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(owner, cacheSessionId) : undefined;
         if (stats) {
@@ -2182,7 +2262,11 @@ async function processWebSocketStream(owner: CodexTransportOwner,
                 stats.lastPreviousResponseId = undefined;
             }
         }
-        let frame: string | undefined = JSON.stringify({ type: "response.create", ...requestBody });
+        // Routing is transport metadata. Keep caller-owned settings in the continuation and compaction proofs.
+        const metadata = requestBody.client_metadata;
+        const wireBody = routing?.token && (metadata === undefined || (metadata !== null && typeof metadata === "object" && !Array.isArray(metadata) && !Object.hasOwn(metadata, TURN_STATE_HEADER)))
+            ? { ...requestBody, client_metadata: { ...metadata as object, [TURN_STATE_HEADER]: routing.token } } : requestBody;
+        let frame: string | undefined = JSON.stringify({ type: "response.create", ...wireBody });
         requestBytes = requestBodyUtf8Bytes(frame);
         try {
             observeCodexRequestBody(options, requestBytes, requestBytes);
@@ -2190,7 +2274,7 @@ async function processWebSocketStream(owner: CodexTransportOwner,
             dispatched = true;
             socket.send(frame);
         } finally { frame = undefined; }
-        await processResponsesStream(startWebSocketOutputOnFirstEvent(mapCodexEvents(parseWebSocket(owner, socket, options?.signal, idleTimeoutMs), output), onStart), output, stream, model, {
+        await processResponsesStream(startWebSocketOutputOnFirstEvent(mapCodexEvents(parseWebSocket(owner, socket, options?.signal, idleTimeoutMs), output, routing), onStart), output, stream, model, {
             serviceTier: requestServiceTier,
             grammarToolInputProperties,
             resolveServiceTier: resolveCodexServiceTier,
@@ -2202,7 +2286,7 @@ async function processWebSocketStream(owner: CodexTransportOwner,
         else {
             const responseItems = convertAssistantResponseItems(model, output, grammarToolInputProperties);
             trace.transport = requestBody.previous_response_id ? "websocket-delta" : "websocket-full";
-            recordSuccessfulDispatch(owner, cacheSessionId, fullBody, requestBody, headers, trace.transport, responseItems, model, options, output.responseId);
+            recordSuccessfulDispatch(owner, cacheSessionId, fullBody, requestBody, headers, trace.transport, responseItems, model, options, output.responseId, wireBody);
             options?.signal?.throwIfAborted();
             output.codexRequestTrace = trace;
             if (useCachedContext && entry && output.responseId) {
