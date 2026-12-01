@@ -685,8 +685,9 @@ export class CodemodeController {
 			const childFailed = await context.finish(ordinaryFailuresHandled);
 			if (invocation.pending) await new Promise<void>(resolve => { invocation.resolveIdle = resolve; });
 			invocation.facts.sort(compareChildSequence);
-			let succeeded = 0, failedChildren = 0, handledFailures = 0;
+			let succeeded = 0, failedChildren = 0, handledFailures = 0, mayHaveSideEffects = false;
 			for (const fact of invocation.facts) {
+				if (fact.executed) mayHaveSideEffects = true;
 				if (!fact.isError && !fact.systemFailure) { succeeded++; continue; }
 				failedChildren++;
 				fact.failureHandled = !fact.systemFailure && (fact.failureHandled === true
@@ -695,8 +696,11 @@ export class CodemodeController {
 			}
 			const unhandled = failedChildren - handledFailures;
 			let unobservedHelpers = 0;
+			let primaryHelper: string | undefined;
 			if (result.unobservedGlobals) for (const failure of result.unobservedGlobals) {
-				if (!hasRuntimeFact(invocation.facts, failure.id)) unobservedHelpers++;
+				if (hasRuntimeFact(invocation.facts, failure.id)) continue;
+				if (!result.ok && failure.id === result.error.originCallId) primaryHelper = failure.name;
+				else unobservedHelpers++;
 			}
 			let failed = invocation.failed || !result.ok || childFailed || unhandled > 0 || !!result.unobservedGlobals?.length;
 			for (const call of result.calls) if (call.status !== "ok" && !(call.status === "error" && call.failureHandled)) failed = true;
@@ -712,11 +716,13 @@ export class CodemodeController {
 					const reason = stripVTControlCharacters(error.message);
 					content.push({ type: "text", text: `[CODEMODE_SCRIPT] ${error.name ?? "Error"}: Script did not start${position}. ${reason}` });
 					if (location?.excerpt) content.push({ type: "text", text: `[Script source] ${stripVTControlCharacters(JSON.stringify(location.excerpt))}` });
+				} else if (primaryHelper) {
+					content.push({ type: "text", text: `[CODEMODE_HELPER] ${primaryHelper}: ${error.message}` });
 				} else {
 					content.push({ type: "text", text: `[CODEMODE_${error.kind.toUpperCase()}] ${scriptFailureMessage(error.message, invocation.facts)}` });
 				}
 			}
-			if (result.unobservedGlobals) for (const failure of result.unobservedGlobals) if (!hasRuntimeFact(invocation.facts, failure.id)) content.push({ type: "text",
+			if (result.unobservedGlobals) for (const failure of result.unobservedGlobals) if ((result.ok || failure.id !== result.error.originCallId) && !hasRuntimeFact(invocation.facts, failure.id)) content.push({ type: "text",
 				text: `[CODEMODE_UNOBSERVED_CALL] ${failure.name}: ${failure.status}${failure.error ? "; " + unicodePrefix(failure.error, 512) : "; not awaited before script completion"}` });
 			// Compact causes stay in the summary. A separate bounded tail preserves status
 			// and secondary diagnostics without changing collapsed UI cause selection.
@@ -726,7 +732,7 @@ export class CodemodeController {
 			// after it), so retained text blocks keep these positions.
 			const shownOffset = content.length + 1;
 			for (const block of invocation.shown) content.push(block);
-			let summary = `[CODEMODE_${failed ? "FAILED" : failedChildren ? "PARTIAL" : "OK"}] Child calls: ${invocation.facts.length}. Succeeded: ${succeeded}; failed: ${failedChildren}; unhandled: ${unhandled}.`;
+			let summary = `[CODEMODE_${failed ? "FAILED" : failedChildren ? "PARTIAL" : "OK"}] Child calls: ${invocation.facts.length}. Completed without tool error: ${succeeded}; failed: ${failedChildren}; unhandled: ${unhandled}.`;
 			if (handledFailures) summary += ` Handled failures: ${handledFailures}.`;
 			if (!failed && failedChildren && !succeeded) summary += " Script completed with handled failures; no child succeeded.";
 			if (invocation.displayLimited) summary += "\n[CODEMODE_DISPLAY_LIMITED] Display budget reached; output omitted/truncated. Use read on the saved Output paths below; do not repeat completed tools. Each saved result is capped at 5 MiB, with an explicit marker if later bytes were not saved.";
@@ -736,11 +742,20 @@ export class CodemodeController {
 			// and out of the trailing native-read group.
 			if (imageFiles) summary += "\n" + imageFiles.notice;
 			const imagePrefix = imageFiles ? summary.length : 0;
-			for (const fact of invocation.facts) summary += `\n${fact.toolName.slice(0, 80)}: ${fact.executionStatus ?? (fact.isError ? "failed" : "completed")}${fact.executionStatus && (fact.toolName === "bash" || fact.toolName === "powershell") ? "; exit=" + (fact.exitCode ?? "unknown") : ""}${fact.outputTruncated ? "; output truncated" : ""}${fact.isError ? " — " + codemodeFailureReason(fact.preview, "model") + " [" + fact.ref + "]" : ""}${fact.outputPath ? " Output: " + fact.outputPath : ""}`;
+			for (const fact of invocation.facts) {
+				const shell = fact.toolName === "bash" || fact.toolName === "powershell";
+				summary += `\n${fact.toolName.slice(0, 80)}: ${fact.executionStatus ?? (fact.isError ? "failed" : "completed")}`;
+				if (shell && fact.executionStatus) summary += "; exit=" + (fact.exitCode ?? "unknown");
+				if (fact.outputTruncated) summary += "; output truncated";
+				if (fact.isError) summary += " — " + codemodeFailureReason(fact.preview, "model") + " [" + fact.ref + "]";
+				else if (shell && fact.executionStatus === "exited" && typeof fact.exitCode === "number" && fact.exitCode !== 0 && fact.preview)
+					summary += " — " + codemodeFailureReason(fact.preview, "model", fact.toolName === "powershell");
+				if (fact.outputPath) summary += " Output: " + fact.outputPath;
+			}
 			for (const fact of invocation.facts) if (fact.outputRefs) for (const output of fact.outputRefs) summary += `\nData: ${output.ref} (${output.format}; complete=${output.complete}); use readOutput(ref,options).`;
 			for (const fact of invocation.facts) if (fact.recoveryError) summary += `\n[CODEMODE_RECOVERY_UNAVAILABLE] ${fact.ref}: ${fact.recoveryError}. Do not repeat completed tools.`;
 			for (const fact of invocation.facts) if (fact.evicted && fact.displayLimited) summary += `\n[CODEMODE_REF_EVICTED] ${fact.ref}: result left the memory cache.${fact.outputPath ? " Recover with read: " + fact.outputPath : " Recovery unavailable."}`;
-			if (!beforeExecution && (failed || failedChildren)) summary += "\nCompleted tool side effects are not rolled back. Do not automatically retry mutations.";
+			if (!beforeExecution && mayHaveSideEffects && (failed || failedChildren)) summary += "\nCompleted tool side effects are not rolled back. Do not automatically retry mutations.";
 			const summaryBlock: TextContent & { projectionPrefix?: number } = { type: "text", text: summary };
 			content.unshift(summaryBlock);
 			let projected: (TextContent | ImageContent)[];

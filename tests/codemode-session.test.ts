@@ -199,7 +199,7 @@ test("native captured JSON survives postprocessing failure and is read in the ne
 	assert.equal(readFileSync(join(f.cwd, "calls.txt"), "utf8"), "1");
 	(f.session as any)._codemode.restoreStore();
 	const expired = await f.run([`await readOutput(${JSON.stringify(ref)},{format:"json"});`]);
-	assert.equal(expired.results.at(-1)?.isError, true); assert.match(JSON.stringify(expired.results.at(-1)?.content), /OUTPUT_EXPIRED/);
+	assert.equal(expired.results.at(-1)?.isError, true); assert.match(JSON.stringify(expired.results.at(-1)?.content), /OUTPUT_REF_UNAVAILABLE/);
 	assert.equal(readFileSync(join(f.cwd, "calls.txt"), "utf8"), "1");
 });
 
@@ -2215,9 +2215,9 @@ test("Codemode text and console boundaries survive actual provider message conve
 	const source = context.messages.filter(m => m.role === "toolResult");
 	assert.equal(source.length, 3);
 	const texts = source.map(m => m.content.filter(b => b.type === "text").map(b => b.text));
-	assert.deepEqual(texts[0], ["[CODEMODE_OK] Child calls: 0. Succeeded: 0; failed: 0; unhandled: 0.", "alpha", "", 'beta {"n":2}', "line1\nline2", "omega"]);
+	assert.deepEqual(texts[0], ["[CODEMODE_OK] Child calls: 0. Completed without tool error: 0; failed: 0; unhandled: 0.", "alpha", "", 'beta {"n":2}', "line1\nline2", "omega"]);
 	assert.deepEqual(source[1]!.content.slice(0, 5).map(b => b.type), ["text", "text", "image", "text", "text"]);
-	assert.ok(texts[1]![0]!.startsWith("[CODEMODE_OK] Child calls: 0. Succeeded: 0; failed: 0; unhandled: 0.\n[Image files:"));
+	assert.ok(texts[1]![0]!.startsWith("[CODEMODE_OK] Child calls: 0. Completed without tool error: 0; failed: 0; unhandled: 0.\n[Image files:"));
 	assert.deepEqual(texts[1]!.slice(1), ["before-image", "after-image", ""]);
 	assert.deepEqual(texts[2]!.slice(1), ["before-error", "diagnostic", "[CODEMODE_SCRIPT] boundary-stop"]);
 	const before = structuredClone(context.messages);

@@ -23,6 +23,20 @@ function parent(calls: any[], text: string[], failed = false) {
 		details: { codemode: { version: 1, calls, summaryDigest: codemodeTextDigest(summary) } } };
 }
 
+test("a nonzero shell exit retains its diagnostic without turning into a failed tool", () => {
+	const preview = 'Invoke-RestMethod:\r\nLine |\r\n 2 | Invoke-RestMethod ...\r\n   | ~~~~~~~~~\r\n   |\r\n   | {\r\n   |   "message": "rate limit exceeded",\r\n   | }';
+	const child = { ...fact("p:1", "powershell", preview), executionStatus: "exited", exitCode: 1 };
+	const tree = new CodemodeTreeComponent();
+	try {
+		tree.updateParent("", parent([child], []), false, false, false);
+		const rendered = plain(tree);
+		assert.match(rendered, /exited; exit=1/);
+		assert.match(rendered, /rate limit exceeded/);
+		assert.doesNotMatch(rendered, /Script ×|completed with failures/);
+		assert.equal(codemodeFailureReason(preview, "model", true), "rate limit exceeded");
+	} finally { releaseComponentRenderCaches(tree); }
+});
+
 test("a cancelled command and assistant produce one stop notice; independent failures remain visible", () => {
 	const abort = "[CODEMODE_ABORTED] This operation was aborted";
 	const preview = "[SHELL_INTERRUPTED] Command aborted";

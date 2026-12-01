@@ -65,6 +65,8 @@ const NPM_SCRIPT_HEADER = /^> (?:@[^/\s@]+\/)?[^@\s]+@\d+\.\d+\.\d+(?:[-+][^\s]+
 const NPM_VERSIONLESS_HEADER = /^> \S+(?: \S+)?$/;
 const NPM_SCRIPT_COMMAND = /^(?:>|\$)\s/;
 const ANSI_SGR = /\x1b\[[\d;]*m/g;
+// pwsh's position view puts the error detail after its source underline.
+const POWERSHELL_POSITION_DETAIL = /^\s*\|[ \t]*~+[ \t]*\r*$\n(?:[ \t]*\|[ \t]*(?:\{[ \t]*)?\r*\n)*[ \t]*\|[ \t]*(?:"message"[ \t]*:[ \t]*")?([^\r\n]+)/m;
 const HTTP_EXCEPTION = /^(?:aiohttp\.client_exceptions\.)?(?:ClientResponseError|WSServerHandshakeError):\s*([45]\d{2}),\s*message=['"]([^'"\r\n]{1,100})['"]/;
 const DIAGNOSTIC_WHITESPACE = /[\r\n\t]+/g;
 const TOOL_DIAGNOSTIC = /(?:\bNo such (?:filter|file|encoder|format)\b|\bUnknown (?:encoder|decoder|format)\b|^Error (?:opening|initializing|while|writing)\b)/i;
@@ -81,8 +83,12 @@ export function codemodeFailureWindow(text: string): string {
 /** Completion-only projection shared by the model summary and collapsed UI.
  * Scan a bounded prefix without splitting arbitrary tool output into a line array.
  * This is presentation, never a change to the recorded execution outcome. */
-export function codemodeFailureReason(text: string, audience: "display" | "model" = "display"): string {
+export function codemodeFailureReason(text: string, audience: "display" | "model" = "display", powershellExit = false): string {
 	const bounded = codemodeFailureWindow(text).replace(ANSI_SGR, "").replace(FAILURE_WRAPPER, "");
+	if (powershellExit) {
+		const detail = POWERSHELL_POSITION_DETAIL.exec(bounded);
+		if (detail) return detail[1].trim().replace(/",?$/, "").slice(0, audience === "model" ? 512 : 160);
+	}
 	// Browser execution already places the authoritative final exception first.
 	// Never replace it with an earlier chained exception from the retained trace.
 	const browserSummary = text.startsWith("[BROWSER_EXEC_") && bounded.includes("\n[Browser diagnostics]\n");
