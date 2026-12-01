@@ -313,6 +313,7 @@ class Execution {
 			const parsed = JSON.parse(message.error) as Omit<CodemodeError, "kind">;
 			const error: CodemodeError = { kind: "script", message: typeof parsed.message === "string" ? parsed.message : "Script failed",
 				name: typeof parsed.name === "string" ? parsed.name : undefined, stack: typeof parsed.stack === "string" ? parsed.stack : undefined };
+			if (message.originCallId !== undefined) error.originCallId = message.originCallId;
 			if (message.beforeExecution) {
 				error.beforeExecution = true;
 				const location = parsed.sourceLocation;

@@ -65,6 +65,10 @@ const NPM_SCRIPT_HEADER = /^> (?:@[^/\s@]+\/)?[^@\s]+@\d+\.\d+\.\d+(?:[-+][^\s]+
 const NPM_VERSIONLESS_HEADER = /^> \S+(?: \S+)?$/;
 const NPM_SCRIPT_COMMAND = /^(?:>|\$)\s/;
 const ANSI_SGR = /\x1b\[[\d;]*m/g;
+// pwsh's position view puts the error detail after its source underline.
+const POWERSHELL_SOURCE_UNDERLINE = /^[ \t]*\|[ \t]*~+[ \t]*\r*$/m;
+const JSON_MESSAGE_FIELD = /^"message"[ \t]*:[ \t]*"/;
+const JSON_MESSAGE_SUFFIX = /",?$/;
 const HTTP_EXCEPTION = /^(?:aiohttp\.client_exceptions\.)?(?:ClientResponseError|WSServerHandshakeError):\s*([45]\d{2}),\s*message=['"]([^'"\r\n]{1,100})['"]/;
 const DIAGNOSTIC_WHITESPACE = /[\r\n\t]+/g;
 const TOOL_DIAGNOSTIC = /(?:\bNo such (?:filter|file|encoder|format)\b|\bUnknown (?:encoder|decoder|format)\b|^Error (?:opening|initializing|while|writing)\b)/i;
@@ -81,8 +85,23 @@ export function codemodeFailureWindow(text: string): string {
 /** Completion-only projection shared by the model summary and collapsed UI.
  * Scan a bounded prefix without splitting arbitrary tool output into a line array.
  * This is presentation, never a change to the recorded execution outcome. */
-export function codemodeFailureReason(text: string, audience: "display" | "model" = "display"): string {
+export function codemodeFailureReason(text: string, audience: "display" | "model" = "display", powershellExit = false): string {
 	const bounded = codemodeFailureWindow(text).replace(ANSI_SGR, "").replace(FAILURE_WRAPPER, "");
+	if (powershellExit) {
+		const underline = POWERSHELL_SOURCE_UNDERLINE.exec(bounded);
+		if (underline) {
+			for (let start = underline.index + underline[0].length + 1; start < bounded.length;) {
+				const newline = bounded.indexOf("\n", start);
+				let line = bounded.slice(start, newline < 0 ? bounded.length : newline).trim();
+				start = newline < 0 ? bounded.length : newline + 1;
+				if (line.startsWith("|")) line = line.slice(1).trim();
+				if (!line || line === "{") continue;
+				const field = JSON_MESSAGE_FIELD.exec(line);
+				if (field) line = line.slice(field[0].length).replace(JSON_MESSAGE_SUFFIX, "");
+				return line.slice(0, audience === "model" ? 512 : 160);
+			}
+		}
+	}
 	// Browser execution already places the authoritative final exception first.
 	// Never replace it with an earlier chained exception from the retained trace.
 	const browserSummary = text.startsWith("[BROWSER_EXEC_") && bounded.includes("\n[Browser diagnostics]\n");

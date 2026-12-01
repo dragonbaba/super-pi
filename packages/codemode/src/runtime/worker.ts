@@ -88,6 +88,7 @@ async function main(data: WorkerData, port: MessagePort): Promise<void> {
 				const handledCallIds: number[] = [];
 				for (const origin of origins.values()) if (origin.unhandled === 0 && origin.id !== uncaughtCallId) handledCallIds.push(origin.id);
 				terminal.handledCallIds = handledCallIds;
+				if (!terminal.ok && uncaughtCallId) terminal.originCallId = uncaughtCallId;
 			}
 		}
 		if (onMessage) port.removeListener("message", onMessage);

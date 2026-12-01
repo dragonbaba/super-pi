@@ -78,6 +78,8 @@ export type CodemodeErrorKind =
 
 export interface CodemodeError {
 	kind: CodemodeErrorKind;
+	/** Host rejection that reached the script boundary as the same exception object. */
+	originCallId?: number;
 	name?: string;
 	message: string;
 	stack?: string;

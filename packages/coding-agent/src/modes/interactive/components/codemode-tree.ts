@@ -99,6 +99,7 @@ class CodemodeTreeRow extends Container {
 	preview = "";
 	previewTruncated = false;
 	outputTruncated = false;
+	nonzeroExit = false;
 	previewMaterializations = 0;
 	labelMaterializations = 0;
 	failureProjections = 0;
@@ -134,7 +135,7 @@ class CodemodeTreeRow extends Container {
 	constructor(id: string, name: string, ordinal: number) {
 		super(); this.id = id; this.name = name; this.ordinal = ordinal; this.addChild(this.title);
 	}
-	projectFailure(source = this.failed ? this.preview || this.reported || this.status : ""): void {
+	projectFailure(source = this.failed || this.nonzeroExit ? this.preview || this.reported || this.status : ""): void {
 		if (source === this.failureSource) return;
 		this.failureSource = source;
 		const secondary = this.status.startsWith("interrupted") && source.startsWith(SHELL_ABORT_DIAGNOSTIC)
@@ -143,7 +144,7 @@ class CodemodeTreeRow extends Container {
 			const start = secondary[0].length;
 			const end = source.indexOf("\n", start);
 			this.failureReason = codemodeFailureReason(source.slice(start, end < 0 ? undefined : end));
-		} else this.failureReason = source ? codemodeFailureReason(source) : "";
+		} else this.failureReason = source ? codemodeFailureReason(source, "display", this.nonzeroExit && this.name === "powershell") : "";
 		this.failureProjections++;
 	}
 	refresh(): void {
@@ -162,7 +163,7 @@ class CodemodeTreeRow extends Container {
 		}
 		const visible = this.expanded || this.failed;
 		const shared = this.sharedOutput && !this.failed;
-		const body = !this.expanded ? this.failed ? this.failureReason : "" : shared ? "Identical output is shown under Script output." : this.reported || this.preview;
+		const body = !this.expanded ? this.failureReason : shared ? "Identical output is shown under Script output." : this.reported || this.preview;
 		const path = this.expanded ? this.outputPath : "";
 		const truncated = visible && !shared && !this.reported && this.previewTruncated;
 		if (this.bodyDirty || this.bodySource !== body || this.bodyPath !== path || this.bodyFailed !== this.failed || this.bodyTruncated !== truncated || this.bodyExpanded !== this.expanded) {
@@ -202,6 +203,7 @@ export class CodemodeTreeComponent extends Container {
 	private scriptOutput = "";
 	private scriptPreview = "";
 	private hasScriptError = false;
+	private diagnosticLabel = "Script";
 	private mayHaveSideEffects = false;
 	private sourceText = "";
 	private outputText = "";
@@ -244,6 +246,7 @@ export class CodemodeTreeComponent extends Container {
 		boundedPreview(row, result); row.failed = failed && !(execution && isCleanShellCancellation(execution));
 		this.hasFailedChild ||= row.failed;
 		if (!partial) {
+			row.nonzeroExit = execution?.executionStatus === "exited" && typeof execution.exitCode === "number" && execution.exitCode !== 0;
 			if (row.status === "running" && this.runningChildren > 0) this.runningChildren--;
 			if (this.runningChildren === 0) this.stopTimer();
 			row.durationMs = Date.now() - row.startedAt;
@@ -279,7 +282,7 @@ export class CodemodeTreeComponent extends Container {
 		this.output.previewVisible = !this.expanded && !this.partial && !this.failed && this.rows.size === 0;
 		const visibleOutput = this.expanded ? this.scriptOutput : this.failed ? this.scriptPreview : "";
 		const errorPreview = this.failed && !this.expanded;
-		const output = visibleOutput ? (errorPreview ? "Script ×\n" : "Script output\n") + visibleOutput : "";
+		const output = visibleOutput ? (errorPreview ? this.diagnosticLabel + " ×\n" : "Script output\n") + visibleOutput : "";
 		if (output !== this.outputText) { this.outputText = output; this.output.setText(output ? theme.fg(errorPreview ? "error" : "toolOutput", output) : ""); }
 		let hint = this.expanded ? "" : theme.fg("muted", keyHint("app.tools.expand", "details"));
 		if (this.expanded && this.failed && this.mayHaveSideEffects) hint += (hint ? "\n" : "") + theme.fg("warning", PARTIAL_EFFECTS_NOTICE);
@@ -307,6 +310,7 @@ export class CodemodeTreeComponent extends Container {
 				row.outputPath = typeof fact.outputPath === "string" ? fact.outputPath.slice(0, 1024) : "";
 				const cancelled = fact.cancelled ?? (fact.executionStatus === "interrupted" && row.preview === SHELL_ABORT_DIAGNOSTIC);
 				row.failed = fact.isError === true && !cancelled;
+				row.nonzeroExit = fact.executionStatus === "exited" && typeof fact.exitCode === "number" && fact.exitCode !== 0;
 				row.outputTruncated = fact.outputTruncated === true;
 				if (fact.executionStatus !== "not_executed") this.mayHaveSideEffects = true;
 				row.status = typeof fact.executionStatus === "string" ? shellStatus(fact.executionStatus.slice(0, 80), fact.exitCode) : row.failed ? "failed" : "completed";
@@ -326,6 +330,7 @@ export class CodemodeTreeComponent extends Container {
 		}
 		this.scriptOutput = "";
 		this.scriptPreview = "";
+		this.diagnosticLabel = "Script";
 		this.hasScriptError = false;
 		let remaining = CODEMODE_DISPLAY_JSON_CHARS;
 		for (let blockIndex = 0; blockIndex < result.content.length; blockIndex++) {
@@ -376,6 +381,13 @@ export class CodemodeTreeComponent extends Container {
 		this.scriptOutput += (this.scriptOutput ? "\n" : "") + text;
 		if (!this.failed || this.interrupted || RECOVERY_NOTICE.test(text)) return;
 		if (this.failed && text.startsWith("[CODEMODE_")) {
+			const helper = text.startsWith("[CODEMODE_HELPER]") || text.startsWith("[CODEMODE_UNOBSERVED_CALL]");
+			if (helper && this.hasScriptError) {
+				if (this.scriptPreview.length < CODEMODE_DISPLAY_PREVIEW_CHARS)
+					this.scriptPreview += "\n" + codemodeFailureReason(text);
+				return;
+			}
+			this.diagnosticLabel = helper ? "Helper" : "Script";
 			this.scriptPreview = codemodeFailureReason(text); this.hasScriptError = true; return;
 		}
 		// Child failures already have their own reason. Arbitrary stdout/hook prose

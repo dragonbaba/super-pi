@@ -48,7 +48,7 @@ test("MCP structured data remains separate from mixed display text, with bounded
 	const page = await read(owner, captured.outputs[0].ref, { path: ["rows"], offset: 9999, limit: 2 });
 	assert.equal(page.data[0].id, 9999); assert.equal(page.nextOffset, null);
 	assert.ok((owner as any).chars <= 1024 * 1024); assert.equal((owner as any).chars, 0);
-	owner.clear(); await assert.rejects(owner.read(captured.outputs[0].ref, {}), /OUTPUT_EXPIRED/);
+	owner.clear(); await assert.rejects(owner.read(captured.outputs[0].ref, {}), /OUTPUT_REF_UNAVAILABLE/);
 });
 
 test("unknown/incomplete output, invalid JSON, missing fields and malformed selection never trigger producers", async () => {
@@ -62,7 +62,7 @@ test("unknown/incomplete output, invalid JSON, missing fields and malformed sele
 	await assert.rejects(owner.read(ref, { format: "json", path: ["toString"] }), /OUTPUT_PATH_MISSING/);
 	for (const options of [null, [], { offset: -1 }, { path: [null] }, { format: "xml" }]) await assert.rejects(owner.read(ref, options));
 	assert.deepEqual((await read(owner, ref, { format: "json", path: ["a"] })).data, [1, 2]);
-	await assert.rejects(owner.read("foreign-output", {}), /OUTPUT_EXPIRED/); owner.clear();
+	await assert.rejects(owner.read("foreign-output", {}), /OUTPUT_REF_UNAVAILABLE/); owner.clear();
 });
 
 test("capture marker expires when hooks redact/replace native presentation", () => {
@@ -90,7 +90,7 @@ test("output owners evict bounded inline data and release every reference at cle
 		if (!index) first = captured.outputs[0].ref;
 	}
 	assert.ok((owner as any).chars <= 1024 * 1024); assert.ok((owner as any).records.size <= 256);
-	await assert.rejects(owner.read(first, {}), /OUTPUT_EXPIRED/);
+	await assert.rejects(owner.read(first, {}), /OUTPUT_REF_UNAVAILABLE/);
 	owner.clear(); assert.equal((owner as any).records.size, 0); assert.equal((owner as any).chars, 0);
 	owner.close(); await assert.rejects(owner.capture(result([]), "late"), /OUTPUT_EXPIRED/);
 	assert.equal((owner as any).reading, undefined);

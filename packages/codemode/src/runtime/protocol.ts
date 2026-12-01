@@ -37,7 +37,7 @@ export type WorkerToHostMessage =
 	| { type: "output"; item: CodemodeOutputItem }
 	/** `writes` is a JSON array of `[key, json]` for `store()` and `[key]` for deletions. */
 	| { type: "done"; ok: true; value: string | undefined; writes: string; reusable?: boolean; handledCallIds?: number[] }
-	| { type: "done"; ok: false; error: ScriptErrorJson; beforeExecution?: true; reusable?: boolean; handledCallIds?: number[] }
+	| { type: "done"; ok: false; error: ScriptErrorJson; originCallId?: number; beforeExecution?: true; reusable?: boolean; handledCallIds?: number[] }
 	/** The VM failed outside the script's control, for example a wasm trap. */
 	| { type: "crash"; message: string };
 
@@ -59,6 +59,8 @@ export function isWorkerToHostMessage(value: unknown): value is WorkerToHostMess
 				item.type === "image" && typeof item.data === "string" && typeof item.mimeType === "string");
 		}
 		case "done":
+			if (message.originCallId !== undefined && (message.ok !== false || !Number.isSafeInteger(message.originCallId)
+				|| (message.originCallId as number) < 1 || (message.originCallId as number) > MAX_CALLS)) return false;
 			if (message.reusable !== undefined && typeof message.reusable !== "boolean") return false;
 			if (message.beforeExecution !== undefined && (message.ok !== false || message.beforeExecution !== true)) return false;
 			if (message.handledCallIds !== undefined) {
