@@ -11,7 +11,7 @@ const MAX_NATIVE_TARGET_CHARS = 4096;
 // Existing parseShellSegments flags; this adapter does not add token classification.
 const LEGACY_GLOB_EXPANSION = 16, LEGACY_HOME_EXPANSION = 32;
 /** `contents`: files inside a directory are deleted (`rsync --delete`, `find -delete`), not the directory itself. */
-export interface NativeShellTarget { target: string; kind: "delete" | "write" | "move" | "contents"; }
+export interface NativeShellTarget { target: string; kind: "delete" | "write" | "move" | "contents"; gitBashPath?: string; }
 export const shellAnalysisOwnership = {
   created: 0, released: 0, liveOwners: 0, liveEntries: 0, liveBytes: 0,
   hits: 0, misses: 0, overflows: 0,
@@ -52,9 +52,11 @@ export class ShellAnalysisOwner {
   overflows = 0;
   private nativeTargets?: NativeShellTarget[];
   private nativeShell?: "bash" | "powershell";
+  private readonly collectGitBashTemp: boolean;
   nativePathUncertain = false;
 
-  constructor(command: string, cwd: string, generation: number, nativeShell?: "bash" | "powershell") {
+  constructor(command: string, cwd: string, generation: number, nativeShell?: "bash" | "powershell", collectGitBashTemp = false) {
+    this.collectGitBashTemp = collectGitBashTemp;
     this.command = command;
     this.cwd = cwd;
     this.generation = generation;
@@ -95,18 +97,24 @@ export class ShellAnalysisOwner {
   }
 
   /** Observe only operands the existing scanners already recognized; never scan source here. */
-  observeMutationTarget(raw: string, cwd: string, expansion: number, target: string | undefined, kind: "delete" | "write" | "move" | "contents"): void {
+  observeMutationTarget(raw: string, cwd: string, expansion: number, target: string | undefined, kind: "delete" | "write" | "move" | "contents", bashOperand = false): void {
     const targets = this.nativeTargets;
     if (!targets) return;
     // A glob is not an exact operand. Shell-internal cwd and
     // Windows Bash roots/HOME cannot borrow the legacy Node path interpretation.
+    let gitBashPath: string | undefined;
+    if (this.nativeShell === "bash" && process.platform === "win32" && raw.startsWith("/")) {
+      if (this.collectGitBashTemp && bashOperand && raw.startsWith("/tmp/") && !raw.includes("\\") && !raw.includes(":")
+        && !raw.includes("/../") && !raw.endsWith("/..") && raw.length < MAX_NATIVE_TARGET_CHARS) gitBashPath = raw;
+      else { this.nativePathUncertain = true; return; }
+    }
     if (target === undefined || target.length >= MAX_NATIVE_TARGET_CHARS || (expansion & LEGACY_GLOB_EXPANSION) !== 0 || cwd !== this.cwd
-      || this.nativeShell === "bash" && process.platform === "win32" && (raw.startsWith("/") || (expansion & LEGACY_HOME_EXPANSION) !== 0)) {
+      || this.nativeShell === "bash" && process.platform === "win32" && (expansion & LEGACY_HOME_EXPANSION) !== 0) {
       this.nativePathUncertain = true; return;
     }
-    for (let index = 0; index < targets.length; index++) if (targets[index]!.target === target && targets[index]!.kind === kind) return;
+    for (const existing of targets) if (existing.target === target && existing.kind === kind && existing.gitBashPath === gitBashPath) return;
     if (targets.length === MAX_NATIVE_TARGETS) { this.nativePathUncertain = true; return; }
-    targets.push({ target, kind });
+    targets.push(gitBashPath === undefined ? { target, kind } : { target, kind, gitBashPath });
   }
 
   /** The native tool whose operands this owner collects; undefined for legacy analysis. */

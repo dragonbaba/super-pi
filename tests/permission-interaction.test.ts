@@ -1177,16 +1177,18 @@ test("PR2: prefix approval acceptance, scope, persistence and suggestion boundar
  }
 });
 
-test("long details display every core choice; stale Enter and pasted Enter cannot approve", () => {
- let approvals = 0;
+test("Enter accepts the visible default once; clipped, pre-render and pasted input cannot approve", () => {
+ const approvals: string[] = [];
  const options = ["仅允许本次", "精确白名单", "前缀白名单", "拒绝", "拒绝并说明"];
  const terminal = { rows: 16, columns: 60 };
- const selector = new ExtensionSelectorComponent("操作尚未执行", options, () => approvals++, () => {}, { details: "request\n".repeat(10000), tui: { terminal } as never });
+ const selector = new ExtensionSelectorComponent("操作尚未执行", options, value => approvals.push(value), () => {}, { details: "request\n".repeat(10000), tui: { terminal } as never });
+ selector.handleInput("\r");
+ terminal.rows = 4; selector.render(60); selector.handleInput("\r");
+ terminal.rows = 16;
  const lines = selector.render(60).join("\n");
  for (const option of options) assert.ok(lines.includes(option));
- selector.handleInput("\r"); selector.handleInput("\x1b[200~\r\x1b[201~"); assert.equal(approvals, 0);
- selector.handleInput("\x1b[A"); selector.handleInput("\r"); selector.handleInput("\r"); assert.equal(approvals, 1);
- terminal.rows = 4; selector.render(60); selector.handleInput("\x1b[A"); selector.handleInput("\r"); assert.equal(approvals, 1);
+ selector.handleInput("\x1b[200~\r\x1b[201~"); selector.handleInput("\x1b[13;1:2u"); assert.deepEqual(approvals, []);
+ selector.handleInput("\r"); selector.handleInput("\r"); assert.deepEqual(approvals, [options[0]]);
  selector.dispose();
 });
 

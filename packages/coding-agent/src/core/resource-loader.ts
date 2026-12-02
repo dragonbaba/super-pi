@@ -619,7 +619,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const environment = this.settingsManager.getExecutionEnvironment();
 		if (environment !== undefined) {
 			runtime.nativePermissions = new SessionExecutionPolicy(runtime, environment, settings.executionPermissions, this.settingsManager.getPermissionMode(), this.settingsManager.getSessionDirectories(),
-				new ProjectPermissionStore(this.agentDir, this.cwd));
+				new ProjectPermissionStore(this.agentDir, this.cwd), this.settingsManager.getGitBashTempShell());
 			runtime.nativeFiles.setCompatibilityBoundary(runtime.nativePermissions);
 		}
 		return runtime;

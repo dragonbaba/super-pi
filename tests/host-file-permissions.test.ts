@@ -242,7 +242,8 @@ test("production selector allows and refuses external deletes and renders sensit
       await Promise.race([visible, pending]); opened = undefined;
       const selector = ui.internal.extensionSelector; assert.ok(selector); assert.equal(selector.countdown, undefined);
       ui.internal.ui.renderNow(true); await ui.internal.ui.flushTerminalFrames();
-      selector.handleInput(allow ? "\x1b[A" : "\x1b[B"); selector.handleInput("\r");
+      if (!allow) selector.handleInput("\x1b[B");
+      selector.handleInput("\r");
       if (refused) { await refused; assert.equal(await fs.readFile(target, "utf8"), "owned"); }
       else { assert.equal((await pending).isError, false); await assert.rejects(fs.stat(target), { code: "ENOENT" }); }
       assert.equal(ui.internal.extensionSelector, undefined); assert.equal(ui.internal.extensionSelectorOverlay, undefined);

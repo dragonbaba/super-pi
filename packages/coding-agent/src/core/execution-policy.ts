@@ -10,6 +10,7 @@ import { assessCanonicalMutationPath, canonicalizeProspectivePath, canonicalizeM
 import { isFileMutationOperation, validateFileMutationTargets, fileMutationItemCount, fileMutationItem, fileMutationItemOperation } from "./files/file-mutation-input.ts";
 import { assessHostMutations } from "./files/host-mutation-policy.ts";
 import { inspectNativeShellMutations, type NativeShellMutations } from "./shell-policy/native-mutations.ts";
+import { resolveGitBashTempTargets } from "./shell-policy/git-bash-temp.ts";
 import { classifyHostShellCommand, findNonReadOnlyShellSegment, HOST_SHELL_FILE_COMMANDS, HOST_SHELL_OTHER, HOST_SHELL_READ_ONLY,
     HOST_SHELL_RULE_ALLOWED, type HostShellCommandClass, shellRuleVerdict, suggestShellRules } from "./shell-policy/readonly-command.ts";
 import { type ProjectPermissionRule, type ProjectPermissionStore, RULE_ALLOW, RULE_ASK, RULE_DENY,
@@ -232,6 +233,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
     private epoch = 0;
     private closed = false;
     private readonly directories: readonly string[];
+    private readonly gitBashShell: string | false | undefined;
     /** Project-shared rules (R4), read before every authorization when the file changed. */
     private readonly project?: ProjectPermissionStore;
     /** host-auto only: rejections that hand the asks back to the user until the user allows one. */
@@ -240,8 +242,9 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
     private readonly autoDenials: AutoReviewDenial[] = [];
     private readonly autoRetries = new Set<string>();
     constructor(runtime: ExtensionRuntime, environment: ExecutionEnvironment, config: ExecutionPermissions = {}, mode?: SessionPermissionMode,
-        directories: readonly string[] = [], project?: ProjectPermissionStore) {
+        directories: readonly string[] = [], project?: ProjectPermissionStore, gitBashShell?: string | false) {
         this.directories = directories;
+        this.gitBashShell = gitBashShell;
         this.project = project;
         this.mode = mode;
         if (mode === "host-auto") this.autoReview = new AutoReviewBreaker();
@@ -353,11 +356,14 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         }
         return { paths: output, workspaces, outside, metadataWrite };
     }
-    private async assessShellMutations(ctx: ExtensionContext, resolved: ResolvedPolicyPaths, shell: NativeShellMutations) {
-        const check = this.guard(ctx), operations: { operation: string }[] = [];
+    private async assessShellMutations(ctx: ExtensionContext, resolved: ResolvedPolicyPaths, shell: NativeShellMutations, tempRoot?: string) {
+        const check = this.guard(ctx), operations: { operation: string; gitBashTemp: boolean }[] = [];
         let metadata: string[] | undefined, contentsAsk = false;
         for (let index = 0; index < shell.targets.length; index++) {
             const kind = shell.targets[index]!.kind, target = resolved.paths[index]!;
+            const mapped = tempRoot !== undefined && shell.targets[index]!.gitBashPath !== undefined;
+            const gitBashTemp = mapped && relative(tempRoot, target) !== "" && inside(tempRoot, target);
+            if (mapped && !gitBashTemp) shell.uncertain = true;
             if (kind === "delete") {
                 metadata ??= await canonicalWorkspaceMetadata(resolved.workspaces); check();
                 const assessment = assessCanonicalMutationPath(resolved.workspaces, target, metadata);
@@ -368,11 +374,12 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
                 // run like other workspace deletes. The workspace root, a directory holding or inside .git/.sp,
                 // and anything outside the workspace ask.
                 metadata ??= await canonicalWorkspaceMetadata(resolved.workspaces); check();
-                let ask = assessCanonicalMutationPath(resolved.workspaces, target, metadata).violations.length !== 0;
+                const violations = assessCanonicalMutationPath(resolved.workspaces, target, metadata).violations;
+                let ask = violations.length !== 0 && !(gitBashTemp && violations.length === 1 && violations[0] === "workspace_escape");
                 for (let slot = 0; !ask && slot < metadata.length; slot++) if (inside(target, metadata[slot]!)) ask = true;
                 if (ask) contentsAsk = true;
             }
-            operations.push({ operation: kind });
+            operations.push({ operation: kind, gitBashTemp });
         }
         // Existing directory markers (e.g. git's .git) are not evidence of an existing-file overwrite.
         const host = operations.length ? await assessHostMutations(resolved.workspaces, resolved.paths, "file_batch", { operations }, true)
@@ -599,13 +606,16 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         const shellBinding = hostShell ? await prepareShellCwd(input, ctx.cwd) : undefined; check();
         const shellCwd = hostShell ? shellBinding?.canonical ?? await realpath(ctx.cwd) : undefined; check();
         let shell: NativeShellMutations | undefined, shellClass: HostShellCommandClass = HOST_SHELL_OTHER;
+        let gitBashTempRoot: string | undefined;
         const shellRules = shellTool && typeof input?.command === "string" && project?.hasShellRules(event.toolName === "powershell") ? project : undefined;
         let reviewGit = false;
         let projectVerdict = project ? project.toolDecision(event.toolName) : RULE_NONE;
         if (hostShell) {
             const tool = event.toolName as "bash" | "powershell";
             // Host-restricted classification and project rules read the mutation analysis's token table.
-            const owner = (restricted || shellRules) && typeof input.command === "string" ? new ShellAnalysisOwner(input.command, shellCwd!, this.epoch, tool) : undefined;
+            const tempOperands = this.mode === "host-write" && this.gitBashShell !== false && tool === "bash" && process.platform === "win32"
+                && typeof input.command === "string" && input.command.includes("/tmp/");
+            const owner = (restricted || shellRules || tempOperands) && typeof input.command === "string" ? new ShellAnalysisOwner(input.command, shellCwd!, this.epoch, tool, tempOperands) : undefined;
             try {
                 shell = inspectNativeShellMutations(tool, input, shellCwd!, this.epoch, owner);
                 if (restricted && owner) shellClass = classifyHostShellCommand(tool, input.command, owner, shellRules);
@@ -613,6 +623,10 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
                     reviewGit = shellRuleVerdict(tool, input.command, AUTO_GIT_OPERATIONS, owner) === RULE_ASK;
                 if (shellRules) projectVerdict = Math.max(projectVerdict, shellRuleVerdict(tool, input.command, shellRules, owner));
             } finally { owner?.release(); }
+            if (shell && tempOperands) {
+                gitBashTempRoot = await resolveGitBashTempTargets(shell, this.gitBashShell, ctx.cwd, this.directories, ctx.signal);
+                check();
+            }
         } else if (shellRules) projectVerdict = Math.max(projectVerdict, shellRuleVerdict(event.toolName as "bash" | "powershell", input.command, shellRules));
         if (shell) for (const target of shell.targets) targets.push(target.target);
         if (fileMutation) {
@@ -646,7 +660,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         const delegated = delegation && (this.environment === "sandbox" || restricted) ? await this.paths(ctx, delegation.paths, false) : undefined; check();
         const resolved = delegation ? undefined : await this.paths(ctx, targets, mutation || shell !== undefined, event.toolName, shell === undefined, targetRoles); check();
         const paths = delegation?.paths ?? resolved!.paths;
-        const host = shell ? await this.assessShellMutations(ctx, resolved!, shell)
+        const host = shell ? await this.assessShellMutations(ctx, resolved!, shell, gitBashTempRoot)
             : mutation && isHostPermissionMode(this.mode) ? await assessHostMutations(resolved!.workspaces, paths, event.toolName, input) : undefined; check();
         if (host?.forbidden) this.refuse(ctx, BLOCKED, `敏感目标禁止删除或移出：${host.forbidden}\n操作未执行，请明确告知用户。`);
         const projectToolAllow = project?.toolDecision(event.toolName) === RULE_ALLOW;

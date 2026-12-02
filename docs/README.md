@@ -15,6 +15,7 @@
 - [Coding-agent 说明](../packages/coding-agent/README.md)：全屏退出、Windows PowerShell、扩展观察者和运行时细节。
 - [Windows PowerShell 与操作中断](evidence/host-powershell-interruption.md)记录工具可用性、终端中断回放和渲染开销。
 - [CodeMode 诊断来源](evidence/codemode-diagnostic-origin.md)记录异常传播、独立失败和非零退出的验证。
+- [CodeMode 首次 Bash 调用与宿主权限确认](evidence/codemode-bash-host-temp.md)记录 Git Bash 临时文件与确认框默认选项的验证。
 - [模型能力参考](model-capabilities.md)：模型输入模态、工具调用、推理、上下文、缓存和 provider 能力。
 - [DeepSeek 思考模式的历史回传](evidence/deepseek-thinking-history.md)覆盖带工具的连续请求与模型切换边界。
 - [Pi 1.7 回放与压缩](evidence/pi-170-replay-compaction.md)记录工具调用回放、压缩判定和长会话恢复的变更及验证。

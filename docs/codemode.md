@@ -4,6 +4,8 @@ Super Pi 默认通过 Codemode 执行普通工具。模型直接调用 `codemode
 
 ## 基本调用与树状卡片
 
+脚本内从第一次调用起就使用 `await tools.bash({command:"pwd"})`。从 `ALL_TOOLS` 取得名称后可用 `await tools[name](args)`。直接写 `bash(...)` 会在启动子工具之前触发 `bash is not defined`。
+
 已授权的 Git 和文件操作可直接执行。遇到尚未满足的前置条件时，先报告事实并完成其余可做的步骤。只有用户的决定会改变后续执行时才调用 `ask_user`。单题使用 `question`，同时需要决定的独立事项可以放入一次调用的 `questions` 数组（1–3 题，每题有独立 ID）。依赖前一个答案的追问留到下一轮。每题可提供 2–3 个具体方案，界面在末尾追加「自定义回答…」。开放题直接填写文字。
 
 终端用 ↑↓ 选择，进入自定义选项后直接输入。Enter 保存本题，最后一题的 Enter 提交整组。多题时 Esc 返回上一题并保留草稿，第一题按 Esc 停留原处；单题按 Esc 取消。提交前的选择和输入只留在面板内。旧单题调用仍返回 `{id?, text}`，组调用返回 `{answers: [{questionId, id?, text}]}`。RPC 沿用 select/input 请求逐题收集，返回修改时可沿用已填写的答复。

@@ -130,7 +130,7 @@ function addClass(builder: ScopeBuilder, value: string): void {
 
 function addTarget(builder: ScopeBuilder, value: string, cwd: string, mutation = false, expansion = 0, destructive = false, nativeKind?: "move" | "contents"): string | undefined {
   const target = staticMutationTarget(value, cwd, expansion);
-  if (mutation) builder.analysisOwner?.observeMutationTarget(value, cwd, expansion, target, nativeKind ?? (destructive ? "delete" : "write"));
+  if (mutation) builder.analysisOwner?.observeMutationTarget(value, cwd, expansion, target, nativeKind ?? (destructive ? "delete" : "write"), builder.nestedShell === 0);
   if (target === undefined) {
     builder.dynamicScope = true;
     if (mutation) builder.unverifiableMutation = true;

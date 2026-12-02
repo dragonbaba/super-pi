@@ -59,7 +59,7 @@ export async function assessHostMutations(workspaces: readonly string[], paths: 
     let destructive = false;
     for (let index = 0; index < count; index++) {
         const operation = fileMutationItemOperation(tool, input, index);
-        if (operation === "delete" || operation === "move") destructive = true;
+        if (operation === "delete" || operation === "move" || operation === "contents" && existingFilesOnly && fileMutationItem(tool, input, index).gitBashTemp) destructive = true;
     }
     const home = destructive ? await canonicalizeProspectivePath(homedir()) : "";
     const system = destructive ? await systemRoots(home) : [];
@@ -69,10 +69,10 @@ export async function assessHostMutations(workspaces: readonly string[], paths: 
         const target = paths[cursor++]!, external = !inWorkspace(workspaces, target), agentPath = inside(agent, target);
         assessment.details += `${operation}: ${target} [${agentPath ? "agent 自身目录" : external ? "工作区外" : "工作区内"}]\n`;
         if (operation === "copy") { /* Source has the read role; only its destination can be overwritten. */ }
-        else if (operation === "delete" || operation === "move") {
+        else if (operation === "delete" || operation === "move" || operation === "contents" && existingFilesOnly && item.gitBashTemp) {
             const reason = deletionRefusal(target, workspaces, home, agent, system);
             if (reason) assessment.forbidden ??= `${operation} ${target}\n禁止原因：${reason}`;
-            else if (external) assessment.ask = true;
+            else if (external && !(existingFilesOnly && item.gitBashTemp)) assessment.ask = true;
         } else if (agentPath) assessment.ask = true;
         // Deleting files inside a directory (shell `contents` targets): the caller decides on workspace scope.
         else if (operation === "contents") { /* not an overwrite of an existing file */ }

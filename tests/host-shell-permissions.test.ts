@@ -8,6 +8,7 @@ import { createExtensionRuntime, ExtensionRunner } from "../packages/coding-agen
 import { SessionExecutionPolicy } from "../packages/coding-agent/src/core/execution-policy.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { createBashTool } from "../packages/coding-agent/src/core/tools/bash.ts";
+import { getShellConfig } from "../packages/coding-agent/src/utils/shell.ts";
 import { createPowerShellTool } from "../packages/coding-agent/src/core/tools/powershell.ts";
 import { getShellCwdBinding } from "../packages/coding-agent/src/core/tools/shell-cwd.ts";
 import { inspectBashPermissionScope } from "../packages/coding-agent/src/core/shell-policy/permission-bash.ts";
@@ -26,17 +27,17 @@ test.after(() => { for (const [index,key] of ["TMP","TEMP","TMPDIR"].entries()) 
   if(oldTemps[index]===undefined) delete process.env[key];else process.env[key]=oldTemps[index];
 } owned.cleanup(); });
 
-async function fixture(t:test.TestContext, orchestration=false, mode: "host-restricted" | "host-write" = "host-write") {
+async function fixture(t:test.TestContext, orchestration=false, mode: "host-restricted" | "host-write" = "host-write", shellPath?: string) {
   const root=await fs.realpath(await fs.mkdtemp(join(owned.root,"case-"))), cwd=join(root,"project space"), outside=join(root,"outside"), added=join(root,"added");
   for(const directory of [cwd,outside,added]) await fs.mkdir(directory);
   const runtime=createExtensionRuntime(), manager=orchestration?SessionManager.create(cwd,join(root,"sessions")):SessionManager.inMemory(cwd), events=createEventBus();
   const tasks=orchestration?runtime.nativeTasks=new SessionTasks(runtime,events):undefined;
   runtime.appendEntry=(type,data) => {manager.appendCustomEntry(type,data);};
-  const policy=runtime.nativePermissions=new SessionExecutionPolicy(runtime,"trusted-host",{rules:[{tool:"*",decision:"allow"}]},mode,[added]);
+  const policy=runtime.nativePermissions=new SessionExecutionPolicy(runtime,"trusted-host",{rules:[{tool:"*",decision:"allow"}]},mode,[added],undefined,shellPath);
   const runner=new ExtensionRunner([],runtime,cwd,manager,{} as never);
   const agent=new Agent({streamFn:() => {throw new Error("offline fixture");},beforeToolCall:({toolCall,args,parentToolCallId}) =>
     runner.emitToolCall({type:"tool_call",toolName:toolCall.name,toolCallId:toolCall.id,parentToolCallId,input:args} as any)});
-  agent.state.tools=[createBashTool(cwd),createPowerShellTool(cwd)];
+  agent.state.tools=[createBashTool(cwd,{shellPath}),createPowerShellTool(cwd)];
   const codemode=orchestration?new CodemodeController(()=>{}):undefined;
   if(tasks) agent.state.tools.push(wrapToolDefinition(tasks.definition,()=>runner.createContext()));
   if(codemode) {codemode.setTools(agent.state.tools);agent.state.tools.push(wrapToolDefinition(codemode.definition,()=>runner.createContext()));}
@@ -167,7 +168,7 @@ test("only recognized uncertain mutations ask; ordinary shell paths, recovery an
   const f=await fixture(t);
   await f.authorize("bash",'rm -rf "$X"');assert.equal(f.dialogs.length,1);assert.match(f.dialogs[0]!,/不能确认全部目标/);
   if(process.platform==="win32") {
-    await f.authorize("bash","rm -rf /tmp/example");assert.equal(f.dialogs.length,2);
+    await f.authorize("bash","rm -rf /unmapped/example");assert.equal(f.dialogs.length,2);
     assert.match(f.dialogs.at(-1)!,/不能确认全部目标/);assert.ok(!f.dialogs.at(-1)!.includes("D:\\tmp"));
   }
   const before=f.dialogs.length;
@@ -178,6 +179,59 @@ test("only recognized uncertain mutations ask; ordinary shell paths, recovery an
   await fs.writeFile(join(f.cwd,"package.json"),JSON.stringify({private:true,scripts:{verify:"node -e \"process.stdout.write('PARENT_OK')\""}}));
   const npm=await f.call("bash","npm run verify --silent",child);assert.equal(npm.isError,false,text(npm));assert.match(text(npm),/PARENT_OK/);
   assert.equal(f.dialogs.length,before);
+});
+
+test("full host Bash creates, overwrites and deletes actual Git Bash /tmp files without a prompt", {skip:process.platform!=="win32"}, async t=>{
+  const f=await fixture(t);
+  const name="approval file 中文.txt", file=join(f.outside,name);
+  const operand=quote("bash","/tmp/"+relative(owned.root,file).replaceAll("\\","/"));
+  // Other active MSYS processes can supply a shared /tmp mount. Only perform effects
+  // beneath this fixture's unique existing parent, and always exercise authorization.
+  await f.authorize("bash","printf first > "+operand);
+  await f.authorize("bash","rm -f -- "+operand);
+  const mount=await f.call("bash","/usr/bin/cygpath -aw /tmp");
+  if (text(mount).trim() === owned.root) {
+    for (const value of ["first", "second"]) {
+      const write=await f.call("bash","printf "+value+" > "+operand);
+      assert.equal((write.details as any)?.shellExecution?.exitCode,0,text(write));
+      assert.equal(await fs.readFile(file,"utf8"),value);
+    }
+    const removed=await f.call("bash","rm -f -- "+operand);
+    assert.equal((removed.details as any)?.shellExecution?.exitCode,0,text(removed));
+    await assert.rejects(fs.stat(file),{code:"ENOENT"});
+    const alias=join(f.outside,"protected-root");
+    await fs.symlink(f.cwd,alias,"junction");
+    try {
+      const source="/tmp/"+relative(owned.root,alias).replaceAll("\\","/");
+      await assert.rejects(f.authorize("bash","rm -rf -- "+quote("bash",source)),/敏感目标禁止删除/);
+    } finally { await fs.unlink(alias); }
+    t.diagnostic("Real Git Bash create, overwrite and unlink verified");
+  } else t.diagnostic("Shared /tmp is outside this fixture; exercised authorization only");
+  await f.authorize("bash","rm -rf /tmp/literal-dir");
+  assert.equal(f.dialogs.length,0);
+  for(const command of ["rm -rf /tmp", "rm -rf /tmp/../other", "rm -f /tmp/a "+quote("bash",join(f.outside,"other")),
+    'rm -rf /tmp/"$dynamic"', 'pwsh -Command "Remove-Item /tmp/unmapped"', "node -e 'require(\"fs\").unlinkSync(\"/tmp/unmapped\")'"]) {
+    const before: number=f.dialogs.length;await f.authorize("bash",command);assert.equal(f.dialogs.length,before+1,command);
+  }
+  const restricted=await fixture(t,false,"host-restricted");
+  await restricted.authorize("bash","rm -f /tmp/existing");assert.equal(restricted.dialogs.length,1);
+});
+
+test("configured Git Bash resolves temp operands when default discovery cannot find Bash", {skip:process.platform!=="win32"}, async t=>{
+  const configured=getShellConfig().shell;
+  const f=await fixture(t,false,"host-write",configured);
+  const keys=["PATH","ProgramFiles","ProgramFiles(x86)"];
+  const previous=keys.map(key=>process.env[key]);
+  try {
+    for(const key of keys) process.env[key]=f.outside;
+    assert.throws(()=>getShellConfig(),/No bash shell found/);
+    await f.authorize("bash","rm -f /tmp/configured-test.txt");
+    assert.equal(f.dialogs.length,0);
+  } finally {
+    for(const [i,key] of keys.entries()) {
+      if(previous[i]===undefined) delete process.env[key]; else process.env[key]=previous[i];
+    }
+  }
 });
 
 test("CodeMode children and managed background commands share the same native approval before effects",async t=>{
