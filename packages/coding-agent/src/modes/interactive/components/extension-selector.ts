@@ -3,7 +3,7 @@
  * Displays a list of string options with keyboard navigation.
  */
 
-import { Container, getKeybindings, matchesKey, RELEASE_COMPONENT_RENDER_CACHE, Spacer, Text, type TUI, wrapTextWithAnsi, truncateToWidth } from "@super-pi/tui";
+import { Container, getKeybindings, isKeyRepeat, matchesKey, RELEASE_COMPONENT_RENDER_CACHE, Spacer, Text, type TUI, wrapTextWithAnsi, truncateToWidth } from "@super-pi/tui";
 import { theme } from "../theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
 import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
@@ -34,7 +34,7 @@ export class ExtensionSelectorComponent extends Container {
 	private viewportRows = 0;
 	private terminal: TUI["terminal"] | undefined;
 	private disposed = false;
-	private selectionArmed = false;
+	private detailSubmitted = false;
 	private selectedIndex = 0;
 	private listContainer: Container;
 	private onSelectCallback: (option: string) => void;
@@ -128,7 +128,7 @@ export class ExtensionSelectorComponent extends Container {
 		for (let i = 0; i < this.detailChoices.length; i++) {
 			lines.push(truncateToWidth(`${i === this.selectedIndex ? "→" : " "} ${this.detailChoices[i]}`, width));
 		}
-		lines.push(truncateToWidth(keyHint("tui.select.confirm", "select") + " | ↑↓ choose first", width));
+		lines.push(truncateToWidth(keyHint("tui.select.confirm", "select") + " | ↑↓ navigate", width));
 		lines.push(truncateToWidth(keyHint("tui.select.cancel", "cancel"), width));
 		return lines;
 	}
@@ -169,16 +169,16 @@ export class ExtensionSelectorComponent extends Container {
 		if (kb.matches(keyData, "app.tools.expand")) {
 			this.onToggleToolsExpanded?.();
 		} else if (kb.matches(keyData, "tui.select.up") || keyData === "k") {
-			this.selectionArmed = true;
 			this.selectedIndex = Math.max(0, this.selectedIndex - 1);
 			if (this.details === undefined) this.updateList();
 		} else if (kb.matches(keyData, "tui.select.down") || keyData === "j") {
-			this.selectionArmed = true;
 			this.selectedIndex = Math.min(this.options.length - 1, this.selectedIndex + 1);
 			if (this.details === undefined) this.updateList();
 		} else if (kb.matches(keyData, "tui.select.confirm")) {
-			if (this.details !== undefined && !this.selectionArmed) return;
-			this.selectionArmed = false;
+			if (this.details !== undefined) {
+				if (this.detailSubmitted || isKeyRepeat(keyData)) return;
+				this.detailSubmitted = true;
+			}
 			const selected = this.options[this.selectedIndex];
 			if (selected) this.onSelectCallback(selected);
 		} else if (kb.matches(keyData, "tui.select.cancel")) {
