@@ -322,6 +322,7 @@ function uncertainAssignment(tokens: ShellSegment, index: number, shellAssignmen
 }
 
 interface ScanBuilder {
+	bashOperand?: boolean;
 	primitives: string[];
 	targets: string[];
 	destructiveTargets?: string[];
@@ -507,6 +508,7 @@ function inspectShellScript(script: string, initialCwd: string, depth: number, b
 		if (shellOperation === "bash" && hasBareBashArithmeticCommand(tokens)) {
 			addPrimitive(builder, "unverifiable_arithmetic_command"); markUnverifiable(builder); continue;
 		}
+		builder.bashOperand = shellOperation === "bash" && depth === 0;
 		inspectOutputRedirections(tokens, workingDirectory, builder);
 		const commandIndex = commandTokenIndex(tokens);
 		if (commandIndex < 0 || commandIndex >= tokens.length) continue;
@@ -539,6 +541,7 @@ function inspectShellScript(script: string, initialCwd: string, depth: number, b
  * `$(...)` and `@(...)` bodies are PowerShell scripts. One word buffer serves every segment.
  */
 function inspectWindowsShellScript(script: string, initialCwd: string, depth: number, builder: ScanBuilder, dialect: number): void {
+	builder.bashOperand = false;
 	if (depth > MAX_WRAPPER_DEPTH) {
 		markUnverifiable(builder, builder.mutationDetected);
 		return;
@@ -705,6 +708,7 @@ function inspectCodeWrapper(
 }
 
 function inspectEmbeddedCode(source: string, language: "node" | "python", cwd: string, builder: ScanBuilder): void {
+	builder.bashOperand = false;
 	const masked = maskCodeStringsAndComments(source, language, builder);
 	if (language === "python") {
 		inspectCodeCall(source, masked, PYTHON_RMTREE_PATTERN, "python_rmtree", cwd, builder);
@@ -959,7 +963,7 @@ function collectPositionalTargets(
 
 function addTarget(builder: ScanBuilder, rawTarget: string, cwd: string, expansion = 0, destructive: boolean | "find" = true): void {
 	const target = staticMutationTarget(rawTarget, cwd, expansion);
-	builder.analysisOwner?.observeMutationTarget(rawTarget, cwd, expansion, target, destructive === "find" ? "contents" : destructive ? "delete" : "write");
+	builder.analysisOwner?.observeMutationTarget(rawTarget, cwd, expansion, target, destructive === "find" ? "contents" : destructive ? "delete" : "write", builder.bashOperand);
 	if (target === undefined) { builder.dynamicScope = true; markUnverifiable(builder, true); return; }
 	addResolvedTarget(builder, target);
 	if (destructive && builder.targetSet.has(target)) {
