@@ -8,6 +8,7 @@ import { createExtensionRuntime, ExtensionRunner } from "../packages/coding-agen
 import { SessionExecutionPolicy } from "../packages/coding-agent/src/core/execution-policy.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { createBashTool } from "../packages/coding-agent/src/core/tools/bash.ts";
+import { getShellConfig } from "../packages/coding-agent/src/utils/shell.ts";
 import { createPowerShellTool } from "../packages/coding-agent/src/core/tools/powershell.ts";
 import { getShellCwdBinding } from "../packages/coding-agent/src/core/tools/shell-cwd.ts";
 import { inspectBashPermissionScope } from "../packages/coding-agent/src/core/shell-policy/permission-bash.ts";
@@ -26,17 +27,17 @@ test.after(() => { for (const [index,key] of ["TMP","TEMP","TMPDIR"].entries()) 
   if(oldTemps[index]===undefined) delete process.env[key];else process.env[key]=oldTemps[index];
 } owned.cleanup(); });
 
-async function fixture(t:test.TestContext, orchestration=false, mode: "host-restricted" | "host-write" = "host-write") {
+async function fixture(t:test.TestContext, orchestration=false, mode: "host-restricted" | "host-write" = "host-write", shellPath?: string) {
   const root=await fs.realpath(await fs.mkdtemp(join(owned.root,"case-"))), cwd=join(root,"project space"), outside=join(root,"outside"), added=join(root,"added");
   for(const directory of [cwd,outside,added]) await fs.mkdir(directory);
   const runtime=createExtensionRuntime(), manager=orchestration?SessionManager.create(cwd,join(root,"sessions")):SessionManager.inMemory(cwd), events=createEventBus();
   const tasks=orchestration?runtime.nativeTasks=new SessionTasks(runtime,events):undefined;
   runtime.appendEntry=(type,data) => {manager.appendCustomEntry(type,data);};
-  const policy=runtime.nativePermissions=new SessionExecutionPolicy(runtime,"trusted-host",{rules:[{tool:"*",decision:"allow"}]},mode,[added]);
+  const policy=runtime.nativePermissions=new SessionExecutionPolicy(runtime,"trusted-host",{rules:[{tool:"*",decision:"allow"}]},mode,[added],undefined,shellPath);
   const runner=new ExtensionRunner([],runtime,cwd,manager,{} as never);
   const agent=new Agent({streamFn:() => {throw new Error("offline fixture");},beforeToolCall:({toolCall,args,parentToolCallId}) =>
     runner.emitToolCall({type:"tool_call",toolName:toolCall.name,toolCallId:toolCall.id,parentToolCallId,input:args} as any)});
-  agent.state.tools=[createBashTool(cwd),createPowerShellTool(cwd)];
+  agent.state.tools=[createBashTool(cwd,{shellPath}),createPowerShellTool(cwd)];
   const codemode=orchestration?new CodemodeController(()=>{}):undefined;
   if(tasks) agent.state.tools.push(wrapToolDefinition(tasks.definition,()=>runner.createContext()));
   if(codemode) {codemode.setTools(agent.state.tools);agent.state.tools.push(wrapToolDefinition(codemode.definition,()=>runner.createContext()));}
@@ -214,6 +215,23 @@ test("full host Bash creates, overwrites and deletes actual Git Bash /tmp files 
   }
   const restricted=await fixture(t,false,"host-restricted");
   await restricted.authorize("bash","rm -f /tmp/existing");assert.equal(restricted.dialogs.length,1);
+});
+
+test("configured Git Bash resolves temp operands when default discovery cannot find Bash", {skip:process.platform!=="win32"}, async t=>{
+  const configured=getShellConfig().shell;
+  const f=await fixture(t,false,"host-write",configured);
+  const keys=["PATH","ProgramFiles","ProgramFiles(x86)"];
+  const previous=keys.map(key=>process.env[key]);
+  try {
+    for(const key of keys) process.env[key]=f.outside;
+    assert.throws(()=>getShellConfig(),/No bash shell found/);
+    await f.authorize("bash","rm -f /tmp/configured-test.txt");
+    assert.equal(f.dialogs.length,0);
+  } finally {
+    for(const [i,key] of keys.entries()) {
+      if(previous[i]===undefined) delete process.env[key]; else process.env[key]=previous[i];
+    }
+  }
 });
 
 test("CodeMode children and managed background commands share the same native approval before effects",async t=>{

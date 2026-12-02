@@ -175,6 +175,15 @@ test("sandbox networking defaults offline, validates values, and persists explic
 	assert.equal(SettingsManager.fromStorage(storage({}, {sandboxNetwork:"enabled"})).getSandboxNetwork(), "disabled");
 });
 
+test("Git Bash temp path evaluation uses the global executable and declines overridden launches", () => {
+	const manager = SettingsManager.inMemory({shellPath: "portable-git/bin/bash.exe"});
+	assert.equal(manager.getGitBashTempShell(), manager.getShellPath());
+	manager.applyOverrides({shellPath: "project/bin/bash.exe"});
+	assert.equal(manager.getGitBashTempShell(), false);
+	assert.equal(SettingsManager.inMemory({shellCommandPrefix: "custom-prefix"}).getGitBashTempShell(), false);
+	assert.equal(SettingsManager.inMemory().getGitBashTempShell(), undefined);
+});
+
 test("editor schema annotations and diagnostics do not enable runtime validation or mutate loaded data", () => {
 	const raw = { $schema: globalUrl.href, showHardwareCursor: "false", editorPadingX: 1 };
 	const manager = SettingsManager.fromStorage(storage(raw));

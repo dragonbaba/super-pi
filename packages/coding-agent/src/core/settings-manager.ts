@@ -1146,6 +1146,12 @@ export class SettingsManager {
 		return shellPath ? normalizePath(shellPath) : shellPath;
 	}
 
+	/** Only a trusted host shell may supply a helper that runs during permission evaluation. */
+	getGitBashTempShell(): string | false | undefined {
+		if (this.getShellCommandPrefix() || this.settings.shellPath !== this.globalSettings.shellPath) return false;
+		return this.getShellPath();
+	}
+
 	setShellPath(path: string | undefined): void {
 		this.globalSettings.shellPath = path;
 		this.markModified("shellPath");

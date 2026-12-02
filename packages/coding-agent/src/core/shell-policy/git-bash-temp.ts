@@ -16,9 +16,8 @@ export async function resolveGitBashTempTargets(shell: NativeShellMutations, con
   for (const item of shell.targets) if (item.gitBashPath !== undefined) operands.push(item.gitBashPath);
   if (!operands.length) return;
   try {
-    const bash = await realpath(getShellConfig().shell);
-    if ((configuredShell && relative(bash, await realpath(configuredShell)) !== "") || basename(bash).toLowerCase() !== "bash.exe")
-      throw new Error("Different shell installation");
+    const bash = await realpath(getShellConfig(configuredShell).shell);
+    if (basename(bash).toLowerCase() !== "bash.exe") throw new Error("Not a Bash executable");
     const bin = dirname(bash);
     const parent = dirname(bin);
     const root = basename(parent).toLowerCase() === "usr" ? dirname(parent) : parent;
