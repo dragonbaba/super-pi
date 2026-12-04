@@ -494,7 +494,7 @@ export interface ToolCall {
 }
 
 export interface Usage {
-	/** Responses cache metering provenance; absent on legacy records and other providers. */
+	/** Whether the provider supplied a cache-read count. Absent on legacy records and adapters without provenance. */
 	cacheReadReported?: boolean;
 	input: number;
 	output: number;

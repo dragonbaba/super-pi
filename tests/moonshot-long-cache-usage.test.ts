@@ -6,6 +6,7 @@ import { openAICompletionsApi } from "../packages/ai/src/api/openai-completions.
 import { createProvider } from "../packages/ai/src/models.ts";
 import { moonshotaiProvider } from "../packages/ai/src/providers/moonshotai.ts";
 import { moonshotaiCnProvider } from "../packages/ai/src/providers/moonshotai-cn.ts";
+import { addUsageToTotals, createUsageTotals } from "../packages/coding-agent/src/core/usage-totals.ts";
 import type { Model } from "../packages/ai/src/types.ts";
 
 const models = [moonshotaiProvider(), moonshotaiCnProvider()].map(provider =>
@@ -16,7 +17,10 @@ const shortHeader = "Msh-Usage-Cache-Write-Tokens-5m";
 interface Fixture {
 	long?: string;
 	write?: number;
-	read?: number;
+	read?: number | null;
+	legacyRead?: number;
+	priorRead?: number;
+	priorPrompt?: number;
 	choiceUsage?: boolean;
 	repeated?: boolean;
 	ttl?: "5m" | "1h";
@@ -50,11 +54,16 @@ async function send(model: Model<"openai-completions">, entry: "stream" | "strea
 				status: 429, headers: { "retry-after-ms": "1", [longHeader]: "199" },
 			});
 			const usage = { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100,
-				prompt_tokens_details: { cached_tokens: fixture.read ?? 400, cache_write_tokens: fixture.write ?? 200 } };
+				prompt_cache_hit_tokens: fixture.legacyRead,
+				prompt_tokens_details: { cached_tokens: fixture.read === null ? undefined : (fixture.read ?? 400), cache_write_tokens: fixture.write ?? 200 } };
 			const chunk = { id: "fixture", model: model.id, object: "chat.completion.chunk", created: 0,
 				choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop",
 					...(fixture.choiceUsage ? { usage } : {}) }], ...(!fixture.choiceUsage ? { usage } : {}) };
 			let body = `data: ${JSON.stringify(chunk)}\n\n`;
+			if (fixture.priorRead !== undefined) {
+				const prior = { ...usage, prompt_tokens: fixture.priorPrompt ?? 1000, prompt_tokens_details: { ...usage.prompt_tokens_details, cached_tokens: fixture.priorRead } };
+				body = `data: ${JSON.stringify({ ...chunk, choices: [], usage: prior })}\n\n` + body;
+			}
 			if (fixture.finalUsageOnly) body = `data: ${JSON.stringify({ ...chunk, usage: undefined })}\n\n`
 				+ `data: ${JSON.stringify({ ...chunk, choices: [] })}\n\n`;
 			if (fixture.partialWrite !== undefined) body = `data: ${JSON.stringify({ ...chunk, usage: {
@@ -76,11 +85,33 @@ async function send(model: Model<"openai-completions">, entry: "stream" | "strea
 	assert.equal(requests, fixture.retry ? 2 : 1);
 	assert.equal(responseHooks, 1);
 	assert.equal(result.usage.cacheWrite, fixture.write ?? 200);
-	assert.equal(result.usage.cacheRead, fixture.read ?? 400);
+	if (fixture.read !== null) assert.equal(result.usage.cacheRead, fixture.read ?? 400);
 	assert.equal(result.usage.input, 1000 - result.usage.cacheRead - result.usage.cacheWrite);
 	assert.equal(result.usage.totalTokens, 1100);
 	return { usage: result.usage, headerReads };
 }
+
+test("cache metering separates missing reads, explicit zeros and compatible hit counts", async () => {
+	const totals = createUsageTotals();
+	for (const [fixture, reported] of [
+		[{ read: null, legacyRead: 900 }, true],
+		[{ read: null, choiceUsage: true }, false],
+		[{ read: 0, priorRead: 900 }, true],
+	] as const) {
+		const { usage } = await send(models[0]!, "stream", { ...fixture, write: 0 });
+		assert.equal(usage.cacheReadReported, reported);
+		addUsageToTotals(totals, usage);
+	}
+	assert.equal(totals.cacheUnreportedInput, 1000);
+	assert.equal(totals.cacheRead, 900);
+	assert.equal(totals.input + totals.cacheRead - totals.cacheUnreportedInput!, 2000);
+	const partial = await send(models[0]!, "streamSimple", { read: null, priorRead: 400 });
+	assert.equal(partial.usage.cacheReadReported, true);
+	assert.equal(partial.usage.cacheRead, 400);
+	const changed = await send(models[0]!, "stream", { read: null, priorRead: 400, priorPrompt: 800 });
+	assert.equal(changed.usage.cacheReadReported, false);
+	assert.equal(changed.usage.cacheRead, 0);
+});
 
 for (const model of models) for (const entry of ["stream", "streamSimple"] as const) {
 	for (const choiceUsage of [false, true]) test(`${model.provider} ${entry} ${choiceUsage ? "choice" : "chunk"} usage splits long writes`, async () => {
