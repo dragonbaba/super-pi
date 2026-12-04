@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, linkSync, renameSync, realpathSync, statSync, readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, linkSync, renameSync, realpathSync, statSync, readdirSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -40,6 +40,26 @@ test("empty and memory-only sessions allocate no history files", t => {
 	const task = memory.create("bash"); memory.start(task); memory.finish(task, "ok", false);
 	assert.match(memory.historyStatus, /memory only/); memory.dispose();
 	assert.deepEqual(readdirSync(h.cwd), []);
+});
+
+test("Windows long task-history paths support journaling and reopening both task kinds",
+	{ skip: process.platform !== "win32" }, t => {
+	const h = fixture(t);
+	let directory = h.cwd;
+	while (directory.length < 260) directory = join(directory, "nested session & journal");
+	mkdirSync(directory, { recursive: true });
+	h.session.file = join(directory, "session.jsonl");
+	for (const kind of ["shell", "subagent"] as const) {
+		const tasks = h.open(kind);
+		const task = tasks.create(kind);
+		tasks.start(task);
+		tasks.finish(task, "completed at original location", false);
+		tasks.dispose();
+		assert.equal(existsSync(taskHistoryPath(h.session.file, kind)), true);
+		const reopened = h.open(kind);
+		assert.equal(reopened.get(task.id).result, "completed at original location");
+		reopened.dispose();
+	}
 });
 
 test("normal restart restores bounded text, shell facts and IDs without controllers or authority", async t => {

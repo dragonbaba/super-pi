@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, toNamespacedPath } from "node:path";
 import type { DatabaseSync, SQLOutputValue, StatementSync } from "node:sqlite";
 import { readShellExecution, type ShellExecutionFacts } from "../tools/shell-execution.ts";
 import { CHECKPOINT_BYTES, decodeCheckpoint, type TaskCheckpoint } from "./checkpoints.ts";
@@ -144,7 +144,9 @@ export class TaskHistory {
 		catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
 		this.identity = this.fileIdentity();
 		const { DatabaseSync: Database } = require("node:sqlite") as typeof import("node:sqlite");
-		const db = new Database(this.path, { timeout: 0, allowExtension: false });
+		// SQLite creates the rollback journal beside this file. Use the Windows
+		// long-path spelling for the native open, including when only the journal crosses MAX_PATH.
+		const db = new Database(toNamespacedPath(this.path), { timeout: 0, allowExtension: false });
 		this.counters.opens++; this.counters.openHandles++;
 		let committed = false;
 		try {
