@@ -481,7 +481,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					output.responseModel ||= chunk.model;
 				}
 				if (chunk.usage) {
-					output.usage = parseChunkUsage(chunk.usage, model, cacheWrite1h);
+					output.usage = parseChunkUsage(chunk.usage, model, cacheWrite1h, output.usage);
 				}
 
 				const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
@@ -490,7 +490,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				// Fallback: some providers (e.g., Moonshot) return usage
 				// in choice.usage instead of the standard chunk.usage
 				if (!chunk.usage && (choice as any).usage) {
-					output.usage = parseChunkUsage((choice as any).usage, model, cacheWrite1h);
+					output.usage = parseChunkUsage((choice as any).usage, model, cacheWrite1h, output.usage);
 				}
 
 				if (choice.finish_reason) {
@@ -1606,10 +1606,17 @@ function parseChunkUsage(
 	},
 	model: Model<"openai-completions">,
 	cacheWrite1h: number | undefined,
+	previous: AssistantMessage["usage"],
 ): AssistantMessage["usage"] {
 	const promptTokens = rawUsage.prompt_tokens || 0;
-	const cacheReadTokens = rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens ?? 0;
+	const reportedRead = rawUsage.prompt_tokens_details?.cached_tokens ?? rawUsage.prompt_cache_hit_tokens;
 	const cacheWriteTokens = rawUsage.prompt_tokens_details?.cache_write_tokens || 0;
+	// An omitted detail may reuse a reading only from this request and a
+	// compatible prompt snapshot. An explicit zero supersedes earlier readings.
+	const samePrompt = previous.cacheReadReported === true &&
+		promptTokens === previous.input + previous.cacheRead + previous.cacheWrite &&
+		previous.cacheRead + cacheWriteTokens <= promptTokens;
+	const cacheReadTokens = reportedRead ?? (samePrompt ? previous.cacheRead : 0);
 
 	// Follow documented OpenAI/OpenRouter semantics: cached_tokens is cache-read
 	// tokens (hits). OpenAI does not document or emit cache_write_tokens, but
@@ -1626,6 +1633,7 @@ function parseChunkUsage(
 		input,
 		output: outputTokens,
 		cacheRead: cacheReadTokens,
+		cacheReadReported: reportedRead != null || samePrompt,
 		cacheWrite: cacheWriteTokens,
 		// Headers describe the whole request; usage chunks may be partial or repeated.
 		cacheWrite1h: cacheWrite1h === undefined ? undefined : Math.min(cacheWrite1h, Math.max(0, cacheWriteTokens)),
