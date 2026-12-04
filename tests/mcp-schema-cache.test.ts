@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createHmac } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -187,10 +189,71 @@ test("an unwritable legacy cache is never reused when its cleanup fails", t => {
 	mkdirSync(join(f.root, "cache"));
 	const legacy = JSON.stringify({ version: 1, entries: [{ fingerprint: configFingerprint(CONFIG, f.root), updatedAt: Date.now(), tools: TOOLS }] });
 	writeFileSync(f.path, legacy);
-	const save = t.mock.method(McpSchemaCache.prototype, "save", () => false);
+	mkdirSync(f.path + ".lock");
 	const cache = new McpSchemaCache();
-	assert.equal(save.mock.callCount(), 1);
 	assert.equal(cache.get(CONFIG, f.root), null);
 	assert.equal(cache.entries.size, 0);
 	assert.equal(readFileSync(f.path, "utf8"), legacy, "a denied write leaves the old file on disk, but unavailable to lookup");
+});
+
+test("stale writers merge against the latest disk state and never resurrect deleted entries", t => {
+	const f = fixture(t), a = new McpSchemaCache(), b = new McpSchemaCache();
+	const other = { ...CONFIG, url: "https://other.invalid/mcp" };
+	assert.equal(a.put(CONFIG, f.root, TOOLS, null), true);
+	assert.equal(b.put(other, f.root, TOOLS, null), true);
+	const reopened = new McpSchemaCache();
+	assert.ok(reopened.get(CONFIG, f.root));
+	assert.ok(reopened.get(other, f.root));
+	unlinkSync(f.path);
+	assert.equal(b.put(other, f.root, TOOLS, null), true);
+	assert.equal(new McpSchemaCache().get(CONFIG, f.root), null);
+});
+
+test("cache lock contention is cancellable and never publishes unsuccessful updates", async t => {
+	const f = fixture(t), cache = new McpSchemaCache();
+	assert.equal(cache.put(CONFIG, f.root, TOOLS, null), true);
+	const before = cache.serialize();
+	const lock = f.path + ".lock";
+	mkdirSync(lock);
+	const config = { ...CONFIG, startupTimeoutMs: 3000, url: "https://new.invalid/mcp" };
+	const controller = new AbortController();
+	const pending = cache.putAsync(config, f.root, TOOLS, null, controller.signal);
+	controller.abort();
+	assert.equal(await pending, false);
+	assert.equal(cache.put(config, f.root, TOOLS, null), false);
+	assert.equal(cache.serialize(), before);
+	assert.equal(readFileSync(f.path, "utf8"), before);
+	const retry = cache.putAsync(config, f.root, TOOLS, null);
+	rmSync(lock, { recursive: true });
+	assert.equal(await retry, true);
+	assert.ok(new McpSchemaCache().get(config, f.root));
+	assert.equal(existsSync(lock), false);
+});
+
+test("a failed replacement preserves the last admitted in-memory catalog", t => {
+	const f = fixture(t), cache = new McpSchemaCache();
+	assert.equal(cache.put(CONFIG, f.root, TOOLS, null), true);
+	const previous = cache.serialize();
+	unlinkSync(f.path);
+	mkdirSync(f.path);
+	assert.equal(cache.put(CONFIG, f.root, [{ name: "replacement" }], null), false);
+	assert.equal(cache.serialize(), previous);
+	assert.equal(lstatSync(f.path).isDirectory(), true);
+	assert.equal(existsSync(f.path + ".lock"), false);
+});
+
+test("independent processes retain every admitted cache entry", async t => {
+	const f = fixture(t);
+	const moduleUrl = new URL("../packages/mcp-bridge/src/schema-cache.js", import.meta.url).href;
+	const script = `const { McpSchemaCache } = await import(process.argv[1]);
+		const cache = new McpSchemaCache();
+		const ok = await cache.putAsync(JSON.parse(process.argv[2]), process.argv[3], [{name:"lookup"}], null);
+		if (!ok) process.exitCode = 1;`;
+	const run = promisify(execFile);
+	const configs = Array.from({ length: 6 }, (_, i) => ({ url: "https://fixture.invalid/" + i, startupTimeoutMs: 5000 }));
+	await Promise.all(configs.map(config => run(process.execPath, ["--input-type=module", "-e", script,
+		moduleUrl, JSON.stringify(config), f.root], { env: { ...process.env, SP_CODING_AGENT_DIR: f.root }, timeout: 15000 })));
+	const reopened = new McpSchemaCache();
+	for (const config of configs) assert.ok(reopened.get(config, f.root));
+	assert.equal(existsSync(f.path + ".lock"), false);
 });

@@ -450,7 +450,10 @@ export class McpBridgeRuntime {
       for (const tool of listed.tools) this.registerRemoteTool(state, tool, tool.inputSchema);
       state.directoryId = undefined;
       state.catalogReady = true;
-      this.schemaCache?.put(config, this.workspace, listed.tools, state.serverInfo);
+      if (this.schemaCache) {
+        await this.schemaCache.putAsync(config, this.workspace, listed.tools, state.serverInfo, signal);
+        if (this.closed || signal?.aborted) throw signal?.reason ?? new Error("MCP startup aborted");
+      }
       this.onToolsChanged?.();
       return state;
     } catch (error) {
