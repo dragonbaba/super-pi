@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { promisify } from "node:util";
 import { createHmac } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -242,17 +244,52 @@ test("a failed replacement preserves the last admitted in-memory catalog", t => 
 	assert.equal(existsSync(f.path + ".lock"), false);
 });
 
+test("a concurrent key publication remains usable after a failed link", t => {
+	const f = fixture(t);
+	const mock = t.mock.method(fs, "linkSync", () => {
+		writeFileSync(f.keyPath, Buffer.alloc(32, 9));
+		throw Object.assign(new Error("fixture lost publication race"), { code: "EPERM" });
+	});
+	syncBuiltinESMExports();
+	try {
+		assert.equal(new McpSchemaCache().put(CONFIG, f.root, TOOLS, null), true);
+		assert.ok(new McpSchemaCache().get(CONFIG, f.root));
+	} finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("Windows discovery retries a transient sharing violation without publishing the failed write",
+	{ skip: process.platform !== "win32" }, async t => {
+	const f = fixture(t), cache = new McpSchemaCache();
+	assert.equal(cache.put(CONFIG, f.root, TOOLS, null), true);
+	const original = fs.renameSync;
+	let attempts = 0;
+	const mock = t.mock.method(fs, "renameSync", (...args: Parameters<typeof original>) => {
+		if (++attempts === 1) throw Object.assign(new Error("fixture sharing violation"), { code: "EPERM" });
+		return original(...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		const config = { ...CONFIG, url: "https://sharing.invalid", startupTimeoutMs: 3000 };
+		const pending = cache.putAsync(config, f.root, TOOLS, null);
+		assert.equal(cache.get(config, f.root), null);
+		assert.equal(await pending, true);
+		assert.ok(new McpSchemaCache().get(config, f.root));
+		assert.equal(attempts, 2);
+	} finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
 test("independent processes retain every admitted cache entry", async t => {
 	const f = fixture(t);
 	const moduleUrl = new URL("../packages/mcp-bridge/src/schema-cache.js", import.meta.url).href;
 	const script = `const { McpSchemaCache } = await import(process.argv[1]);
 		const cache = new McpSchemaCache();
 		const ok = await cache.putAsync(JSON.parse(process.argv[2]), process.argv[3], [{name:"lookup"}], null);
-		if (!ok) process.exitCode = 1;`;
+		if (!ok) throw new Error(cache.fingerprintKey ? "catalog publication failed" : "activation key unavailable");`;
 	const run = promisify(execFile);
 	const configs = Array.from({ length: 6 }, (_, i) => ({ url: "https://fixture.invalid/" + i, startupTimeoutMs: 5000 }));
-	await Promise.all(configs.map(config => run(process.execPath, ["--input-type=module", "-e", script,
+	const children = await Promise.allSettled(configs.map(config => run(process.execPath, ["--input-type=module", "-e", script,
 		moduleUrl, JSON.stringify(config), f.root], { env: { ...process.env, SP_CODING_AGENT_DIR: f.root }, timeout: 15000 })));
+	for (const child of children) if (child.status === "rejected") throw child.reason;
 	const reopened = new McpSchemaCache();
 	for (const config of configs) assert.ok(reopened.get(config, f.root));
 	assert.equal(existsSync(f.path + ".lock"), false);

@@ -23,15 +23,23 @@ function defaultCachePath() {
 }
 
 const LOCK_BUSY = Symbol("cache lock busy");
+const SHARING_BUSY = Symbol("transient file sharing conflict");
 const UNREADABLE = Symbol("unreadable cache");
 const LOCK_OPTIONS = Object.freeze({ realpath: false });
+
+function fileFailure(error) {
+  // Windows can report a sharing violation during directory removal or atomic
+  // replacement. Retry briefly; permanent access denials still fail closed.
+  return process.platform === "win32" && (error?.code === "EPERM" || error?.code === "EACCES" || error?.code === "EBUSY")
+    ? SHARING_BUSY : false;
+}
 
 function tryLock(cachePath) {
   try {
     fs.mkdirSync(path.dirname(cachePath), { recursive: true, mode: 0o700 });
     return lockfile.lockSync(cachePath, LOCK_OPTIONS);
   } catch (error) {
-    return error?.code === "ELOCKED" ? LOCK_BUSY : false;
+    return error?.code === "ELOCKED" ? LOCK_BUSY : fileFailure(error);
   }
 }
 
@@ -43,7 +51,8 @@ function readCache(cachePath, unsafe = undefined) {
     try { return JSON.parse(text); }
     catch { return null; } // Readable but malformed: eligible for replacement.
   } catch (error) {
-    return error?.code === "ENOENT" ? undefined : unsafe;
+    if (error?.code === "ENOENT") return undefined;
+    return unsafe === UNREADABLE && fileFailure(error) === SHARING_BUSY ? SHARING_BUSY : unsafe;
   }
 }
 
@@ -58,15 +67,15 @@ function saveCache(cachePath, payload) {
       const existing = fs.lstatSync(cachePath);
       if (!existing.isFile() || existing.isSymbolicLink() || existing.size > MAX_CACHE_BYTES) return false;
     } catch (error) {
-      if (error?.code !== "ENOENT") return false;
+      if (error?.code !== "ENOENT") return fileFailure(error);
     }
     const temporary = `${cachePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     fs.writeFileSync(temporary, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
     try { fs.renameSync(temporary, cachePath); }
     catch (error) { try { fs.unlinkSync(temporary); } catch {} throw error; }
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return fileFailure(error);
   }
 }
 
@@ -194,6 +203,7 @@ export class McpSchemaCache {
     try {
       const current = readCache(this.path, UNREADABLE);
       if (current === UNREADABLE) return false;
+      if (current === SHARING_BUSY) return current;
       const entries = loadEntries(current);
       const { entry, isolatedPayload } = prepared;
       entries.delete(entry.fingerprint);
@@ -204,7 +214,8 @@ export class McpSchemaCache {
         entries.delete(entries.keys().next().value);
         payload = this.serialize(entries);
       }
-      if (!saveCache(this.path, payload)) return false;
+      const saved = saveCache(this.path, payload);
+      if (saved !== true) return saved;
       this.entries = entries;
       return true;
     } finally { release(); }
@@ -220,9 +231,12 @@ export class McpSchemaCache {
     const prepared = this.prepareEntry(config, workspace, tools, serverInfo);
     if (!prepared) return false;
     const deadline = Date.now() + config.startupTimeoutMs;
+    let sharingRetries = 3;
     for (let backoff = 10; ; backoff = Math.min(250, backoff * 2)) {
       const result = this.commit(prepared);
-      if (result !== LOCK_BUSY) return result;
+      if (result === SHARING_BUSY) {
+        if (sharingRetries-- === 0) return false;
+      } else if (result !== LOCK_BUSY) return result;
       const remaining = deadline - Date.now();
       if (!(remaining > 0)) return false;
       try { await delay(Math.min(backoff, remaining), undefined, { signal }); }

@@ -37,7 +37,8 @@ export function loadActivationKey(keyPath = path.join(agentDir(), "mcp-activatio
       try { unlinkSync(temporary); } catch { /* best effort */ }
     }
   } catch {
-    return undefined;
+    // Another process may have published a complete key while this attempt failed.
+    return readKey(keyPath);
   }
   return readKey(keyPath);
 }
