@@ -16,7 +16,7 @@ async function read(owner: CodemodeOutputs, ref: string, options?: unknown): Pro
 	return JSON.parse(encodedJsonPayload(await owner.read(ref, options))!);
 }
 
-test("data reads use the complete capture rather than decorated display, and detect tampering", async () => {
+test("data reads use the complete capture rather than decorated display, and detect tampering", async t => {
 	const owner = new CodemodeOutputs(), output = new OutputAccumulator({ captureData: true });
 	const json = JSON.stringify({ status: "completed", results: Array.from({ length: 344 }, (_, index) => ({ id: index, status: index < 4 ? "Failed" : "Passed", text: "x".repeat(240) })) });
 	output.append(Buffer.from(json)); output.finish(); await output.closeTempFile();
@@ -27,9 +27,19 @@ test("data reads use the complete capture rather than decorated display, and det
 		assert.equal(captured.outputs[0].complete, true);
 		const page = await read(owner, captured.outputs[0].ref, { format: "json", path: ["results"], offset: 2, limit: 4 });
 		assert.deepEqual(page.data.map((item: any) => item.id), [2, 3, 4, 5]); assert.equal(page.nextOffset, 6);
+		const original = JSON.parse;
+		let parses = 0;
+		t.mock.method(JSON, "parse", (text: string) => {
+			if (text === json) parses++;
+			return original(text);
+		});
+		const options = { format: "json", paths: [["results", 343, "id"], ["status"], ["results", 0, "id"], ["status"]] };
+		const fields = await read(owner, captured.outputs[0].ref, options);
+		assert.deepEqual(fields, { data: [343, "completed", 0, "completed"], complete: true, nextOffset: null });
+		assert.equal(parses, 1);
 		if (source.kind !== "file") return;
 		writeFileSync(source.path, json.replace('"completed"', '"corrupted"'));
-		await assert.rejects(owner.read(captured.outputs[0].ref, { format: "json" }), /OUTPUT_CHANGED/);
+		await assert.rejects(owner.read(captured.outputs[0].ref, options), /OUTPUT_CHANGED/);
 	} finally { owner.clear(); await output.discardTempFile(); }
 });
 
@@ -45,6 +55,9 @@ test("MCP structured data remains separate from mixed display text, with bounded
 	assert.equal(captured.outputs[0].format, "json");
 	assert.deepEqual((await read(owner, captured.outputs[0].ref, { path: ["meta"] })).data, { ok: true });
 	await assert.rejects(owner.read(captured.outputs[0].ref, {}), /OUTPUT_SELECTION_TOO_LARGE/);
+	// Each complete rows field is borrowed from the same parsed document. The
+	// aggregate response shares the existing encoder budget.
+	await assert.rejects(owner.read(captured.outputs[0].ref, { paths: [["rows"], ["rows"]] }), /OUTPUT_SELECTION_TOO_LARGE/);
 	const page = await read(owner, captured.outputs[0].ref, { path: ["rows"], offset: 9999, limit: 2 });
 	assert.equal(page.data[0].id, 9999); assert.equal(page.nextOffset, null);
 	assert.ok((owner as any).chars <= 1024 * 1024); assert.equal((owner as any).chars, 0);
@@ -61,6 +74,10 @@ test("unknown/incomplete output, invalid JSON, missing fields and malformed sele
 	const ref = valid.outputs[0].ref;
 	await assert.rejects(owner.read(ref, { format: "json", path: ["toString"] }), /OUTPUT_PATH_MISSING/);
 	for (const options of [null, [], { offset: -1 }, { path: [null] }, { format: "xml" }]) await assert.rejects(owner.read(ref, options));
+	for (const bad of [{ paths: "a" }, { paths: [[null]] }, { paths: [], path: [] }, { paths: [], limit: 1 }])
+		await assert.rejects(owner.read(ref, { format: "json", ...bad }), TypeError);
+	await assert.rejects(owner.read(ref, { paths: [["a"]] }), TypeError);
+	await assert.rejects(owner.read(ref, { format: "json", paths: [["a"], ["toString"]] }), /OUTPUT_PATH_MISSING/);
 	assert.deepEqual((await read(owner, ref, { format: "json", path: ["a"] })).data, [1, 2]);
 	await assert.rejects(owner.read("foreign-output", {}), /OUTPUT_REF_UNAVAILABLE/); owner.clear();
 });

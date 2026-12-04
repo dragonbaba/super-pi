@@ -8,6 +8,7 @@ import { OutputAccumulator } from "./tools/output-accumulator.ts";
 import { readShellExecution } from "./tools/shell-execution.ts";
 
 export interface OutputReference { ref: string; format: "text" | "json"; complete: boolean | "unknown"; }
+type FieldPath = (string | number)[];
 interface OutputRecord { source: CapturedOutput; reference: OutputReference; chars: number; }
 const OUTPUT_CHUNK_CHARS = 16 * 1024;
 const STRUCTURED_CAPTURE_OPTIONS = Object.freeze({ maxBytes: 1, maxLines: 1, maxSpillBytes: MCP_SOURCE_BYTES, captureData: true });
@@ -85,22 +86,30 @@ export class CodemodeOutputs {
 	private async readInner(ref: unknown, input: unknown, signal?: AbortSignal): Promise<object> {
 		if (typeof ref !== "string" || !this.records.has(ref)) throw new Error("[OUTPUT_REF_UNAVAILABLE] Unknown output reference. Pass an entry from result.outputs as readOutput(entry.ref); show(result.ref) displays the result. For expired or missing output refs, use the recorded Output path if available. Do not rerun completed tools.");
 		if (input !== undefined && (!input || typeof input !== "object" || Array.isArray(input))) throw new TypeError("readOutput options must be an object");
-		const options = (input ?? {}) as { format?: string; path?: (string | number)[]; offset?: number; limit?: number };
+		const options = (input ?? {}) as { format?: string; path?: FieldPath; paths?: FieldPath[]; offset?: number; limit?: number };
 		const record = this.records.get(ref)!, generation = this.generation;
 		const format = options.format ?? record.reference.format;
 		if (format !== "text" && format !== "json") throw new TypeError("readOutput format must be text or json");
 		if (format === "json" && record.reference.complete !== true) throw new Error("[OUTPUT_INCOMPLETE] JSON requires a complete captured document; inspect execution facts and the saved output. Do not repeat completed commands.");
-		if (options.path !== undefined && (!Array.isArray(options.path) || options.path.some(invalidPathKey))) throw new TypeError("readOutput path must contain object keys or nonnegative array indexes");
+		if (options.paths !== undefined) {
+			if (format !== "json" || options.path !== undefined || options.offset !== undefined || options.limit !== undefined)
+				throw new TypeError("readOutput paths selects JSON fields; use path with offset/limit for a contiguous page");
+			if (!Array.isArray(options.paths)) throw new TypeError("readOutput paths must be an array of field paths");
+			for (const path of options.paths) validateFieldPath(path);
+		} else if (options.path !== undefined) validateFieldPath(options.path);
 		for (const value of [options.offset, options.limit]) if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new RangeError("readOutput offset/limit must be nonnegative safe integers");
 		const text = await readCapturedOutput(record.source, signal);
 		if (generation !== this.generation || this.records.get(ref) !== record) throw new Error("[OUTPUT_EXPIRED] Output owner changed during read");
 		let value: unknown;
 		try { value = format === "json" ? JSON.parse(text) : text; }
 		catch { throw new Error("[OUTPUT_INVALID_JSON] The original complete output is not JSON. Execution status is unchanged; do not rerun completed commands."); }
-		if (options.path) for (const key of options.path) {
-			if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) throw new Error("[OUTPUT_PATH_MISSING] Requested field is absent in the captured data");
-			value = (value as Record<string | number, unknown>)[key];
-		}
+		if (options.paths) {
+			// Only references to the selected fields are staged. The existing encoder
+			// bounds the entire reply, including repeated selections of a large value.
+			const fields: unknown[] = [];
+			for (const path of options.paths) fields.push(selectField(value, path));
+			value = fields;
+		} else if (options.path) value = selectField(value, options.path);
 		let nextOffset: number | null = null;
 		if (options.offset !== undefined || options.limit !== undefined) {
 			if (!Array.isArray(value) && typeof value !== "string") throw new TypeError("readOutput offset/limit requires an array or text field");
@@ -115,4 +124,18 @@ export class CodemodeOutputs {
 	}
 }
 
-function invalidPathKey(key: unknown): boolean { return typeof key !== "string" && !(Number.isSafeInteger(key) && (key as number) >= 0); }
+function validateFieldPath(path: unknown): void {
+	if (!Array.isArray(path)) throw new TypeError("readOutput field paths must be arrays");
+	for (const key of path) {
+		if (typeof key !== "string" && !(Number.isSafeInteger(key) && key >= 0))
+			throw new TypeError("readOutput path must contain object keys or nonnegative array indexes");
+	}
+}
+
+function selectField(value: unknown, path: FieldPath): unknown {
+	for (const key of path) {
+		if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) throw new Error("[OUTPUT_PATH_MISSING] Requested field is absent in the captured data");
+		value = (value as Record<string | number, unknown>)[key];
+	}
+	return value;
+}

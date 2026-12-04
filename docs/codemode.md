@@ -45,6 +45,14 @@ const page = await readOutput(result.outputs[0].ref, {
 text(page); // { data, complete, nextOffset }
 ```
 
+处理连续行时，用一次 `offset/limit` 读取装得下的一页。读取多个分散的 JSON 字段时，可用一次 `paths` 调用。宿主校验并解析文件一次，按请求顺序返回 `data` 数组。所有选中值共享本次返回预算，任一字段缺失会使本次读取失败。下一次调用会重新校验文件。
+
+```js
+const { data: [firstId, lastId, status] } = await readOutput(result.outputs[0].ref, {
+  format: "json", paths: [["results", 0, "id"], ["results", 343, "id"], ["status"]],
+});
+```
+
 PowerShell 管道会枚举脚本块输出的数组。传递键值统计时，为每行生成具名对象，并用 `-InputObject` 把整个数组交给 JSON 序列化。这样零行、一行和多行都能用同一段 JavaScript 读取。
 
 ```powershell
