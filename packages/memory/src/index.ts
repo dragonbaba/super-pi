@@ -46,13 +46,11 @@ export function resolveProjectSkillDiscovery(
   const detected = detectProjectSkills(projectsMemoryDir, cwd);
   skillStore.setProjectContext(detected.name, detected.skillsDir);
 
-  // Pi auto-discovers its own `~/.sp/agent/skills/`, but this extension keeps
-  // its generated skills in a directory of its own so users can audit, wipe, or
-  // ignore them without touching skills they installed themselves (#126). Both
-  // of ours must therefore be contributed here.
-  const skillPaths = [skillStore.getGlobalSkillsDir()];
-  if (detected.skillsDir) skillPaths.push(detected.skillsDir);
-  return { skillPaths };
+  return projectSkillPaths(skillStore.getGlobalSkillsDir(), detected);
+}
+
+function projectSkillPaths(globalDir: string, project: ProjectSkillInfo): { skillPaths: string[] } {
+  return { skillPaths: project.skillsDir ? [globalDir, project.skillsDir] : [globalDir] };
 }
 
 export function registerProjectSkillDiscoveryHandler(
@@ -81,12 +79,7 @@ export default function (pi: ExtensionAPI) {
     : configuredMemoryDir;
 
   const store = new MemoryStore({ ...config, memoryDir: globalDir });
-  const skillStore = new SkillStore({
-    globalSkillsDir: path.join(globalDir, "skills"),
-    piGlobalSkillsDir: path.join(agentRoot, "skills"),
-    projectSkillsDir: null,
-    projectName: null,
-  });
+  const globalSkillsDir = path.join(globalDir, "skills");
   const dbManager = new DatabaseManager(globalDir);
   const projectsRoot = resolveProjectsRoot(config.projectsMemoryDir);
   const promptAppender = new StablePromptAppender();
@@ -105,36 +98,41 @@ export default function (pi: ExtensionAPI) {
   };
 
   const cleanup = createMemoryCleanupHandler({ store, globalDir, projectsRoot });
-  const skills = createLazySkillsHandler(pi, skillStore);
   const sync = createSyncMarkdownMemoriesHandler(dbManager, globalDir, config.projectsMemoryDir, agentRoot);
 
   function bindProject(project: ProjectSkillInfo) {
     const projectName = project.name;
+    const skillStore = new SkillStore({
+      globalSkillsDir, piGlobalSkillsDir: path.join(agentRoot, "skills"),
+      projectSkillsDir: project.skillsDir, projectName,
+    });
+    const skills = createLazySkillsHandler(pi, skillStore);
     const projectStore = project.memoryDir
       ? new MemoryStore({ ...config, memoryCharLimit: config.projectCharLimit, memoryDir: project.memoryDir })
       : null;
     if (projectStore) observeProjectStore(projectStore, dbManager, projectName);
     const review = createMemoryReviewHandler(store, config, config.consolidationTimeoutMs, { projectStore, projectName });
     const bulk = createLazyBulkMemoryHandler({ store, projectStore, project, globalDir, projectsRoot, config, dbManager });
-    return { store, projectStore, projectName, project, globalDir, review, cleanup, sync, skills, bulk };
+    return { store, projectStore, projectName, project, globalDir, review, cleanup, sync, skills, skillStore, bulk };
   }
 
   let active: ReturnType<typeof bindProject> | undefined;
-  function getBinding(cwd?: string) {
-    return active ??= bindProject(detectProjectSkills(config.projectsMemoryDir, cwd));
+  let bindingCwd: string | undefined;
+  function getBinding(cwd = bindingCwd ?? process.cwd(), refresh = false) {
+    if (!active || refresh || cwd !== bindingCwd) {
+      const project = detectProjectSkills(config.projectsMemoryDir, cwd);
+      if (!active || active.project.memoryDir !== project.memoryDir) {
+        active?.projectStore?.close();
+        active = bindProject(project);
+      }
+      bindingCwd = cwd;
+    }
+    return active;
   }
 
-  // ── 1. Load only the active canonical memory files on session start. ──
-  // Full Markdown reconciliation, session indexing, recovery cleanup, and model
-  // review are explicit menu actions. Startup never runs legacy migrations.
+  // Revalidate Git topology on each session start, even if the literal cwd is unchanged.
   pi.on("session_start", async (_event, ctx) => {
-    const project = detectProjectSkills(config.projectsMemoryDir, ctx.cwd);
-    if (!active || active.project.memoryDir !== project.memoryDir) {
-      active?.projectStore?.close();
-      active = bindProject(project);
-    }
-    const { projectStore, projectName } = active;
-    skillStore.setProjectContext(project.name, project.skillsDir);
+    const { projectStore, projectName, skillStore } = getBinding(ctx.cwd, true);
     await skillStore.ensureDiscoveredRoots();
     await store.loadFromDisk();
     if (projectStore) await projectStore.loadFromDisk();
@@ -147,7 +145,10 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_compact", (_event, ctx) => { refreshDigestPresence(ctx); });
   pi.on("session_tree", (_event, ctx) => { refreshDigestPresence(ctx); });
 
-  registerProjectSkillDiscoveryHandler(pi, skillStore, config.projectsMemoryDir);
+  pi.on("resources_discover", (event, ctx) => {
+    const project = detectProjectSkills(config.projectsMemoryDir, (event as { cwd?: string }).cwd ?? ctx.cwd);
+    return projectSkillPaths(globalSkillsDir, project);
+  });
 
   // ── 2. Inject one session-frozen memory policy/snapshot. The combined string
   // is reused on ordinary turns and rebuilt only if Pi changes its base prompt.
@@ -169,7 +170,7 @@ export default function (pi: ExtensionAPI) {
   registerMemoryTool(pi, store, getBinding, dbManager);
 
   // ── 4. Register the skill tool ──
-  registerSkillTool(pi, skillStore);
+  registerSkillTool(pi, cwd => getBinding(cwd).skillStore);
 
   // ── 5. Register explicit memory maintenance commands. ──
   // No background model call, session flush, live/backfill index scan, recovery
@@ -189,5 +190,6 @@ export default function (pi: ExtensionAPI) {
     AtomicLockCoordinator.closeSharedUnder(globalDir);
     if (active?.project.memoryDir) AtomicLockCoordinator.closeSharedUnder(active.project.memoryDir);
     active = undefined;
+    bindingCwd = undefined;
   });
 }

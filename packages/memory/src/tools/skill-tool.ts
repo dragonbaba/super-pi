@@ -87,13 +87,14 @@ const SKILL_TOOL_PARAMETERS = Type.Object({
 
 export const SKILL_MANAGE_TOOL_NAME = "skill_manage";
 
-export function registerSkillTool(pi: ExtensionAPI, store: SkillStore): void {
+export function registerSkillTool(pi: ExtensionAPI, binding: SkillStore | ((cwd?: string) => SkillStore)): void {
   pi.registerTool({
     name: SKILL_MANAGE_TOOL_NAME,
     label: "Skill Manager",
     description: SKILL_TOOL_DESCRIPTION,
     parameters: SKILL_TOOL_PARAMETERS,
-    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const store = typeof binding === "function" ? binding(ctx?.cwd) : binding;
       const skillParams = params as {
         action: "create" | "view" | "patch" | "update" | "edit" | "delete";
         name?: string;
