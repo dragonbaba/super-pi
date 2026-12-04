@@ -593,6 +593,37 @@ test('review can update user and failure files, revalidates after confirmation a
   }
 });
 
+test('project memory follows session cwd and revalidates a nested repository on session start', async () => {
+  const parent = join(root, 'parent-repo'), nested = join(parent, 'nested'), cwd = join(nested, 'src');
+  await mkdir(join(parent, '.git'), { recursive: true });
+  await mkdir(cwd, { recursive: true });
+  const initial = detectProject(undefined, cwd);
+  const extension = (await import('../dist/index.js')).default;
+  const harness = createExtensionHarness();
+  extension(harness.api);
+  const ctx = { cwd };
+  const memory = harness.tools.get('memory');
+  const call = (action, content) => memory.execute('fixture', { action, target: 'project', content }, undefined, undefined, ctx);
+  try {
+    await emitAll(harness, 'session_start', {}, ctx);
+    assert.equal((await call('list')).details.project, initial.name);
+    assert.equal((await call('add', 'parent fixture convention')).details.success, true);
+    const parentPath = join(initial.memoryDir, 'MEMORY.md');
+    const before = await readFile(parentPath, 'utf8');
+    await mkdir(join(nested, '.git'));
+    await emitAll(harness, 'session_start', {}, ctx);
+    const current = detectProject(undefined, nested);
+    assert.notEqual(initial.name, current.name);
+    assert.equal((await call('list')).details.project, current.name);
+    assert.equal((await call('add', 'nested fixture convention')).details.success, true);
+    assert.match(await readFile(join(current.memoryDir, 'MEMORY.md'), 'utf8'), /nested fixture convention/);
+    assert.equal(await readFile(parentPath, 'utf8'), before);
+    const results = await harness.tools.get('memory_search').execute('search', { query: 'convention' }, undefined, undefined, ctx);
+    assert.match(results.content[0].text, /nested fixture convention/);
+    assert.doesNotMatch(results.content[0].text, /parent fixture convention/);
+  } finally { await emitAll(harness, 'session_shutdown', {}, ctx); }
+});
+
 test('only the memory menu is registered; startup and sync preserve retired sources without importing them', async () => {
   const agentRoot = process.env.SP_CODING_AGENT_DIR;
   const globalDir = join(agentRoot, '@super-pi', 'memory');
