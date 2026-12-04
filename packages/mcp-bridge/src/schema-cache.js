@@ -1,6 +1,8 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import lockfile from "proper-lockfile";
 import { agentDir } from "./config.js";
 import { loadActivationKey } from "./activation-key.js";
 import { MAX_SCHEMA_BYTES, MAX_TOOL_CATALOG_BYTES, canonicalJsonShape, sanitizeText, validateJsonShape } from "./security.js";
@@ -20,16 +22,64 @@ function defaultCachePath() {
   return path.join(agentDir(), "cache", "mcp-schemas-v1.json");
 }
 
-function readCache(cachePath) {
+const LOCK_BUSY = Symbol("cache lock busy");
+const SHARING_BUSY = Symbol("transient file sharing conflict");
+const UNREADABLE = Symbol("unreadable cache");
+const LOCK_OPTIONS = Object.freeze({ realpath: false, fs });
+
+function fileFailure(error) {
+  // Windows can report a sharing violation during directory removal or atomic
+  // replacement. Retry briefly; permanent access denials still fail closed.
+  return process.platform === "win32" && (error?.code === "EPERM" || error?.code === "EACCES" || error?.code === "EBUSY")
+    ? SHARING_BUSY : false;
+}
+
+function tryLock(cachePath) {
+  try {
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true, mode: 0o700 });
+    return lockfile.lockSync(cachePath, LOCK_OPTIONS);
+  } catch (error) {
+    return error?.code === "ELOCKED" ? LOCK_BUSY : fileFailure(error);
+  }
+}
+
+function releaseLock(cachePath, release) {
+  // proper-lockfile relinquishes its lease before rmdir. On a sharing denial,
+  // the release callback cannot be reused. Recover only the same empty directory.
+  const lockPath = cachePath + ".lock";
+  let owned;
+  if (process.platform === "win32") {
+    try { owned = fs.lstatSync(lockPath, { bigint: true }); } catch { /* still release the lease */ }
+  }
+  try { release(); return; }
+  catch (error) {
+    if (!owned?.isDirectory() || fileFailure(error) !== SHARING_BUSY) return;
+  }
+  // Only exceptional synchronous cleanup waits here, for at most 30 ms.
+  // Persistent denial leaves the directory for the lock library's stale recovery.
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) Atomics.wait(wait, 0, 0, attempt * 10);
+    try {
+      const current = fs.lstatSync(lockPath, { bigint: true });
+      if (current.dev !== owned.dev || current.ino !== owned.ino || current.birthtimeNs !== owned.birthtimeNs
+          || current.mtimeNs !== owned.mtimeNs || !current.isDirectory()) return;
+      fs.rmdirSync(lockPath);
+      return;
+    } catch (error) { if (fileFailure(error) !== SHARING_BUSY) return; }
+  }
+}
+
+function readCache(cachePath, unsafe = undefined) {
   try {
     const info = fs.lstatSync(cachePath);
-    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_CACHE_BYTES) return undefined;
+    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_CACHE_BYTES) return unsafe;
     const text = fs.readFileSync(cachePath, "utf8");
     try { return JSON.parse(text); }
     catch { return null; } // Readable but malformed: eligible for replacement.
-  } catch {
-    // Missing, unreadable, or unsafe files must not become replacement targets.
-    return undefined;
+  } catch (error) {
+    if (error?.code === "ENOENT") return undefined;
+    return unsafe === UNREADABLE && fileFailure(error) === SHARING_BUSY ? SHARING_BUSY : unsafe;
   }
 }
 
@@ -40,21 +90,19 @@ function isCurrentCacheEnvelope(data) {
 function saveCache(cachePath, payload) {
   if (Buffer.byteLength(payload, "utf8") > MAX_CACHE_BYTES) return false;
   try {
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true, mode: 0o700 });
     try {
       const existing = fs.lstatSync(cachePath);
-      if (!existing.isFile() || existing.isSymbolicLink()) return false;
-      if (fs.readFileSync(cachePath, "utf8") === payload) return true;
+      if (!existing.isFile() || existing.isSymbolicLink() || existing.size > MAX_CACHE_BYTES) return false;
     } catch (error) {
-      if (error?.code !== "ENOENT") return false;
+      if (error?.code !== "ENOENT") return fileFailure(error);
     }
     const temporary = `${cachePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     fs.writeFileSync(temporary, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
     try { fs.renameSync(temporary, cachePath); }
     catch (error) { try { fs.unlinkSync(temporary); } catch {} throw error; }
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return fileFailure(error);
   }
 }
 
@@ -63,8 +111,15 @@ function saveCache(cachePath, payload) {
 export function prepareSchemaCache(cachePath = defaultCachePath()) {
   let data = readCache(cachePath);
   if (data !== undefined && !isCurrentCacheEnvelope(data)) {
-    saveCache(cachePath, EMPTY_CACHE_PAYLOAD);
-    data = undefined; // Never reuse legacy/invalid data, even if replacement failed.
+    data = undefined;
+    const release = tryLock(cachePath);
+    if (typeof release === "function") {
+      try {
+        const current = readCache(cachePath);
+        if (isCurrentCacheEnvelope(current)) data = current;
+        else if (current !== undefined) saveCache(cachePath, EMPTY_CACHE_PAYLOAD);
+      } finally { releaseLock(cachePath, release); }
+    }
   }
   return { path: cachePath, data };
 }
@@ -112,38 +167,33 @@ function normalizeCachedTool(tool) {
   };
 }
 
+function loadEntries(parsed) {
+  const entries = new Map();
+  if (!isCurrentCacheEnvelope(parsed)) return entries;
+  const now = Date.now();
+  for (let i = 0; i < parsed.entries.length && i < MAX_CACHE_ENTRIES; i++) {
+    const entry = parsed.entries[i];
+    if (!entry || !isHexDigest(entry.fingerprint) || !Number.isFinite(entry.updatedAt) || now - entry.updatedAt > MAX_CACHE_AGE_MS || !Array.isArray(entry.tools) || entry.tools.length > 128) continue;
+    const tools = entry.tools.map(normalizeCachedTool);
+    if (tools.some((tool) => tool === null)) continue;
+    entries.set(entry.fingerprint, {
+      fingerprint: entry.fingerprint,
+      updatedAt: entry.updatedAt,
+      serverInfo: entry.serverInfo && typeof entry.serverInfo === "object"
+        ? { name: sanitizeText(entry.serverInfo.name, 80), version: sanitizeText(entry.serverInfo.version, 40) }
+        : null,
+      tools,
+    });
+  }
+  return entries;
+}
+
 export class McpSchemaCache {
   constructor(cachePath = defaultCachePath(), snapshot) {
     this.path = cachePath;
     this.fingerprintKey = loadActivationKey();
-    this.entries = new Map();
-    this.load(snapshot);
-  }
-
-  load(snapshot) {
-    const parsed = snapshot?.path === this.path ? snapshot.data : readCache(this.path);
-    if (parsed !== undefined && !isCurrentCacheEnvelope(parsed)) {
-      // Keep the existing path so upgrading replaces the unkeyed verifier,
-      // including damaged payloads that no longer identify their format.
-      this.entries.clear();
-      this.save();
-      return;
-    }
-    if (!this.fingerprintKey || parsed === undefined) return;
-    const now = Date.now();
-    for (const entry of parsed.entries.slice(0, MAX_CACHE_ENTRIES)) {
-      if (!entry || !isHexDigest(entry.fingerprint) || !Number.isFinite(entry.updatedAt) || now - entry.updatedAt > MAX_CACHE_AGE_MS || !Array.isArray(entry.tools) || entry.tools.length > 128) continue;
-      const tools = entry.tools.map(normalizeCachedTool);
-      if (tools.some((tool) => tool === null)) continue;
-      this.entries.set(entry.fingerprint, {
-        fingerprint: entry.fingerprint,
-        updatedAt: entry.updatedAt,
-        serverInfo: entry.serverInfo && typeof entry.serverInfo === "object"
-          ? { name: sanitizeText(entry.serverInfo.name, 80), version: sanitizeText(entry.serverInfo.version, 40) }
-          : null,
-        tools,
-      });
-    }
+    const prepared = snapshot?.path === this.path ? snapshot : prepareSchemaCache(this.path);
+    this.entries = loadEntries(this.fingerprintKey && prepared.data);
   }
 
   fingerprint(config, workspace) {
@@ -156,7 +206,7 @@ export class McpSchemaCache {
     return fingerprint === undefined ? null : this.entries.get(fingerprint) ?? null;
   }
 
-  put(config, workspace, tools, serverInfo) {
+  prepareEntry(config, workspace, tools, serverInfo) {
     const fingerprint = this.fingerprint(config, workspace);
     if (fingerprint === undefined) return false;
     const normalized = tools.map(normalizeCachedTool);
@@ -171,22 +221,58 @@ export class McpSchemaCache {
     // evict its previous entry or unrelated servers while trying to make room.
     const isolatedPayload = `${JSON.stringify({ version: CACHE_VERSION, entries: [entry] })}\n`;
     if (Buffer.byteLength(isolatedPayload, "utf8") > MAX_CACHE_BYTES) return false;
-    this.entries.delete(fingerprint);
-    this.entries.set(fingerprint, entry);
-    while (this.entries.size > MAX_CACHE_ENTRIES) this.entries.delete(this.entries.keys().next().value);
-    let payload = this.entries.size === 1 ? isolatedPayload : this.serialize();
-    while (Buffer.byteLength(payload, "utf8") > MAX_CACHE_BYTES && this.entries.size > 0) {
-      this.entries.delete(this.entries.keys().next().value);
-      payload = this.serialize();
+    return { entry, isolatedPayload };
+  }
+
+  commit(prepared) {
+    const release = tryLock(this.path);
+    if (typeof release !== "function") return release;
+    try {
+      const current = readCache(this.path, UNREADABLE);
+      if (current === UNREADABLE) return false;
+      if (current === SHARING_BUSY) return current;
+      const entries = loadEntries(current);
+      const { entry, isolatedPayload } = prepared;
+      entries.delete(entry.fingerprint);
+      entries.set(entry.fingerprint, entry);
+      while (entries.size > MAX_CACHE_ENTRIES) entries.delete(entries.keys().next().value);
+      let payload = entries.size === 1 ? isolatedPayload : this.serialize(entries);
+      while (Buffer.byteLength(payload, "utf8") > MAX_CACHE_BYTES) {
+        entries.delete(entries.keys().next().value);
+        payload = this.serialize(entries);
+      }
+      const saved = saveCache(this.path, payload);
+      if (saved !== true) return saved;
+      this.entries = entries;
+      return true;
+    } finally { releaseLock(this.path, release); }
+  }
+
+  put(config, workspace, tools, serverInfo) {
+    const prepared = this.prepareEntry(config, workspace, tools, serverInfo);
+    return !!prepared && this.commit(prepared) === true;
+  }
+
+  async putAsync(config, workspace, tools, serverInfo, signal) {
+    if (signal?.aborted) return false;
+    const prepared = this.prepareEntry(config, workspace, tools, serverInfo);
+    if (!prepared) return false;
+    const deadline = Date.now() + config.startupTimeoutMs;
+    let sharingRetries = 3;
+    for (let backoff = 10; ; backoff = Math.min(250, backoff * 2)) {
+      const result = this.commit(prepared);
+      if (result === SHARING_BUSY) {
+        if (sharingRetries-- === 0) return false;
+      } else if (result !== LOCK_BUSY) return result;
+      const remaining = deadline - Date.now();
+      if (!(remaining > 0)) return false;
+      try { await delay(Math.min(backoff, remaining), undefined, { signal }); }
+      catch (error) { if (signal?.aborted) return false; throw error; }
+      if (signal?.aborted) return false;
     }
-    return this.save(payload);
   }
 
-  serialize() {
-    return `${JSON.stringify({ version: CACHE_VERSION, entries: [...this.entries.values()] })}\n`;
-  }
-
-  save(payload = this.serialize()) {
-    return saveCache(this.path, payload);
+  serialize(entries = this.entries) {
+    return `${JSON.stringify({ version: CACHE_VERSION, entries: [...entries.values()] })}\n`;
   }
 }
