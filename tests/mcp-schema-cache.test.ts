@@ -278,6 +278,27 @@ test("Windows discovery retries a transient sharing violation without publishing
 	} finally { mock.mock.restore(); syncBuiltinESMExports(); }
 });
 
+test("Windows lock-release sharing failures preserve discovery and release the directory",
+	{ skip: process.platform !== "win32" }, async t => {
+	const f = fixture(t), cache = new McpSchemaCache(), config = { ...CONFIG, startupTimeoutMs: 3000 };
+	const original = fs.rmdirSync;
+	let removals = 0;
+	const mock = t.mock.method(fs, "rmdirSync", (...args: Parameters<typeof original>) => {
+		if (args[0] === f.path + ".lock" && ++removals <= 2) {
+			throw Object.assign(new Error("fixture sharing violation"), { code: "EACCES" });
+		}
+		return original(...args);
+	});
+	syncBuiltinESMExports();
+	try {
+		assert.equal(await cache.putAsync(config, f.root, TOOLS, null), true);
+		assert.equal(removals, 3);
+		assert.equal(existsSync(f.path + ".lock"), false);
+		assert.ok(new McpSchemaCache().get(config, f.root));
+		assert.equal(cache.put(config, f.root, [{ name: "next" }], null), true);
+	} finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
 test("independent processes retain every admitted cache entry", async t => {
 	const f = fixture(t);
 	const moduleUrl = new URL("../packages/mcp-bridge/src/schema-cache.js", import.meta.url).href;

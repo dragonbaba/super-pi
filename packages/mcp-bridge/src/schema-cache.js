@@ -25,7 +25,7 @@ function defaultCachePath() {
 const LOCK_BUSY = Symbol("cache lock busy");
 const SHARING_BUSY = Symbol("transient file sharing conflict");
 const UNREADABLE = Symbol("unreadable cache");
-const LOCK_OPTIONS = Object.freeze({ realpath: false });
+const LOCK_OPTIONS = Object.freeze({ realpath: false, fs });
 
 function fileFailure(error) {
   // Windows can report a sharing violation during directory removal or atomic
@@ -40,6 +40,33 @@ function tryLock(cachePath) {
     return lockfile.lockSync(cachePath, LOCK_OPTIONS);
   } catch (error) {
     return error?.code === "ELOCKED" ? LOCK_BUSY : fileFailure(error);
+  }
+}
+
+function releaseLock(cachePath, release) {
+  // proper-lockfile relinquishes its lease before rmdir. On a sharing denial,
+  // the release callback cannot be reused. Recover only the same empty directory.
+  const lockPath = cachePath + ".lock";
+  let owned;
+  if (process.platform === "win32") {
+    try { owned = fs.lstatSync(lockPath, { bigint: true }); } catch { /* still release the lease */ }
+  }
+  try { release(); return; }
+  catch (error) {
+    if (!owned?.isDirectory() || fileFailure(error) !== SHARING_BUSY) return;
+  }
+  // Only exceptional synchronous cleanup waits here, for at most 30 ms.
+  // Persistent denial leaves the directory for the lock library's stale recovery.
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) Atomics.wait(wait, 0, 0, attempt * 10);
+    try {
+      const current = fs.lstatSync(lockPath, { bigint: true });
+      if (current.dev !== owned.dev || current.ino !== owned.ino || current.birthtimeNs !== owned.birthtimeNs
+          || current.mtimeNs !== owned.mtimeNs || !current.isDirectory()) return;
+      fs.rmdirSync(lockPath);
+      return;
+    } catch (error) { if (fileFailure(error) !== SHARING_BUSY) return; }
   }
 }
 
@@ -91,7 +118,7 @@ export function prepareSchemaCache(cachePath = defaultCachePath()) {
         const current = readCache(cachePath);
         if (isCurrentCacheEnvelope(current)) data = current;
         else if (current !== undefined) saveCache(cachePath, EMPTY_CACHE_PAYLOAD);
-      } finally { release(); }
+      } finally { releaseLock(cachePath, release); }
     }
   }
   return { path: cachePath, data };
@@ -218,7 +245,7 @@ export class McpSchemaCache {
       if (saved !== true) return saved;
       this.entries = entries;
       return true;
-    } finally { release(); }
+    } finally { releaseLock(this.path, release); }
   }
 
   put(config, workspace, tools, serverInfo) {
