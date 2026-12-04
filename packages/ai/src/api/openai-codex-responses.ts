@@ -30,7 +30,6 @@ import type {
 	Api,
 	AssistantMessage,
 	Context,
-	EffectiveDispatchObservation,
 	Model,
 	ProviderEnv,
 	ProviderHeaders,
@@ -421,8 +420,6 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
 				!!codexSessionId && codexSessionId === options.sessionId;
             const sseHeaders = buildSSEHeaders(model.headers, options?.headers, accountId, apiKey, routingHint, codexSessionId, remoteCompactionEnabled);
             const websocketHeaders = buildWebSocketHeaders(model.headers, options?.headers, accountId, apiKey, routingHint, websocketRequestId, remoteCompactionEnabled);
-            let bodyJson;
-            const getBodyJson = () => (bodyJson ??= JSON.stringify(body));
             const httpTimeoutMs = normalizeTimeoutMs(options?.timeoutMs);
             const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
 			const transport = capabilities.websocketContinuation ? options?.transport || "auto" : "sse";
@@ -496,11 +493,14 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             // Compress the request body once for the SSE path. The Codex backend
             // decodes Content-Encoding: zstd; the WebSocket transport above sends the
             // uncompressed JSON frame, matching the official Codex client.
-            bodyJson = getBodyJson();
+            const bodyJson = JSON.stringify(body);
             const compressedBody = compressRequestBodyZstd(bodyJson);
             if (compressedBody) {
                 sseHeaders.set("content-encoding", "zstd");
             }
+            const dispatch = cacheSessionId || options.onEffectiveDispatch
+                ? createDispatchRequestCommitment(body, body, sseHeaders, "sse", cacheSessionId, body, bodyJson)
+                : undefined;
             const sseBody = compressedBody ?? bodyJson;
             const serializedJsonBytes = requestBodyUtf8Bytes(bodyJson);
             const wireBytes = typeof sseBody === "string" ? serializedJsonBytes : sseBody.byteLength;
@@ -599,8 +599,10 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                 throw new Error("Request was aborted");
             }
             assertSuccessfulOutput(output);
-            const responseItems = convertAssistantResponseItems(model, output, grammarToolInputProperties);
-            recordSuccessfulDispatch(owner, cacheSessionId, body, body, sseHeaders, "sse", responseItems, model, options, output.responseId);
+            if (dispatch) {
+                const responseItems = cacheSessionId ? convertAssistantResponseItems(model, output, grammarToolInputProperties) : undefined;
+                recordSuccessfulDispatch(owner, cacheSessionId, dispatch, responseItems, model, options, output.responseId);
+            }
             options.signal?.throwIfAborted();
             output.codexRequestTrace = requestTrace(body, "sse");
             stream.push({ type: "done", reason: output.stopReason, message: output });
@@ -1064,6 +1066,9 @@ interface SuccessfulDispatchCommitment {
     previousResponseMode: "none" | "response-id";
     responseId?: string;
 }
+
+type DispatchRequestCommitment = Omit<SuccessfulDispatchCommitment, "responseItems" | "responseItemsHash" | "responseId" | "inputHash">
+    & { inputHash?: string };
 
 interface WebSocketLease {
     socket: WebSocketLike;
@@ -1907,19 +1912,18 @@ function normalizedHeadersForCommitment(headers: Headers): Array<[string, string
     values.sort();
     return values;
 }
-function createSuccessfulDispatchCommitment(
+function createDispatchRequestCommitment(
     fullBody: RequestBody,
     actualBody: RequestBody,
     headers: Headers,
     transport: OpenAICodexDispatchTransport,
-    responseItems: ResponseInput,
-    responseId?: string,
-    wireBody: RequestBody = actualBody,
-): SuccessfulDispatchCommitment | undefined {
+    sessionId: string | undefined,
+    wireBody: RequestBody,
+    serializedBody?: string,
+): DispatchRequestCommitment | undefined {
     const instructions = effectiveCodexInstructions(fullBody);
     const instructionsHash = sha256Json(instructions);
-    const inputHash = sha256Json(fullBody.input ?? []);
-    const responseItemsHash = sha256Json(responseItems);
+    const inputHash = sessionId ? sha256Json(fullBody.input ?? []) : undefined;
     const toolsHash = sha256Json(actualBody.tools ?? []);
     const bodyWithoutInputHash = sha256Json(requestBodyWithoutInput(actualBody));
     const promptCacheKeyHash = sha256Json(actualBody.prompt_cache_key ?? null);
@@ -1932,18 +1936,17 @@ function createSuccessfulDispatchCommitment(
     const cacheBoundaryHash = sha256Json(null);
     const serviceTierHash = sha256Json(actualBody.service_tier ?? null);
     const headersHash = sha256Json(normalizedHeadersForCommitment(headers));
-    const actualBodyHash = sha256Json(wireBody);
-    const toolOrderHash = sha256Json((actualBody.tools ?? []).map((tool) => {
+    const actualBodyHash = serializedBody === undefined ? sha256Json(wireBody)
+        : loadNodeCrypto()?.createHash("sha256").update(serializedBody).digest("hex");
+    const identifiers: string[] = [];
+    if (actualBody.tools) for (const tool of actualBody.tools) {
         const record = tool as unknown as Record<string, unknown>;
-        return typeof record.name === "string" ? record.name : (typeof record.type === "string" ? record.type : "unknown");
-    }));
-    const toolIdentifierSetHash = sha256Json((actualBody.tools ?? []).map((tool) => {
-        const record = tool as unknown as Record<string, unknown>;
-        return typeof record.name === "string" ? record.name : (typeof record.type === "string" ? record.type : "unknown");
-    }).sort());
+        identifiers.push(typeof record.name === "string" ? record.name : (typeof record.type === "string" ? record.type : "unknown"));
+    }
+    const toolOrderHash = sha256Json(identifiers);
+    const toolIdentifierSetHash = sha256Json(identifiers.sort());
     if (!instructionsHash ||
-        !inputHash ||
-        !responseItemsHash ||
+        (sessionId && !inputHash) ||
         !toolsHash ||
         !bodyWithoutInputHash ||
         !promptCacheKeyHash ||
@@ -1962,8 +1965,6 @@ function createSuccessfulDispatchCommitment(
         instructionsHash,
         inputHash,
         inputItems: fullBody.input?.length ?? 0,
-        responseItemsHash,
-        responseItems: responseItems.length,
         toolsHash,
         bodyWithoutInputHash,
         promptCacheKeyHash,
@@ -1978,27 +1979,19 @@ function createSuccessfulDispatchCommitment(
         toolIdentifierSetHash,
         toolCount: actualBody.tools?.length ?? 0,
         previousResponseMode: actualBody.previous_response_id ? "response-id" : "none",
-        ...(responseId ? { responseId } : {}),
     };
 }
 function recordSuccessfulDispatch(owner: CodexTransportOwner,
     sessionId: string | undefined,
-    fullBody: RequestBody,
-    actualBody: RequestBody,
-    headers: Headers,
-    transport: OpenAICodexDispatchTransport,
-    responseItems: ResponseInput,
+    commitment: DispatchRequestCommitment,
+    responseItems: ResponseInput | undefined,
     model: Model<"openai-codex-responses">,
     options: OpenAICodexResponsesOptions | undefined,
     responseId?: string,
-    wireBody: RequestBody = actualBody,
 ): void {
     if (!owner.isActive || options?.signal?.aborted) return;
-    const commitment = createSuccessfulDispatchCommitment(fullBody, actualBody, headers, transport, responseItems, responseId, wireBody);
-    if (!commitment)
-        return;
-    const observation: EffectiveDispatchObservation = {
-        transport: transport === "sse" ? "sse" : "websocket",
+    if (options?.onEffectiveDispatch) deliverEffectiveDispatchObservation(options, model, {
+        transport: commitment.transport === "sse" ? "sse" : "websocket",
         previousResponseMode: commitment.previousResponseMode,
         instructionsHash: commitment.instructionsHash,
         instructionsBytes: commitment.instructionsBytes,
@@ -2012,10 +2005,10 @@ function recordSuccessfulDispatch(owner: CodexTransportOwner,
         cacheBoundaryHash: commitment.cacheBoundaryHash,
         prefixHash: commitment.bodyWithoutInputHash,
         requestTransformOutputHash: commitment.actualBodyHash,
-    };
-    deliverEffectiveDispatchObservation(options, model, observation);
-    if (!sessionId || !owner.isActive || options?.signal?.aborted)
-        return;
+    });
+    if (!sessionId || !commitment.inputHash || !responseItems || !owner.isActive || options?.signal?.aborted) return;
+    const responseItemsHash = sha256Json(responseItems);
+    if (!responseItemsHash) return;
     owner.successfulDispatchCommitments.delete(sessionId);
     owner.consumedDispatchCommitments.delete(sessionId);
     while (owner.successfulDispatchCommitments.size >= MAX_SUCCESSFUL_DISPATCH_COMMITMENTS) {
@@ -2024,7 +2017,9 @@ function recordSuccessfulDispatch(owner: CodexTransportOwner,
             break;
         owner.successfulDispatchCommitments.delete(oldest);
     }
-    owner.successfulDispatchCommitments.set(sessionId, commitment);
+    owner.successfulDispatchCommitments.set(sessionId, {
+        ...commitment, inputHash: commitment.inputHash, responseItemsHash, responseItems: responseItems.length, responseId,
+    });
 }
 function markDispatchCommitmentConsumed(owner: CodexTransportOwner, sessionId: string): void {
     owner.consumedDispatchCommitments.delete(sessionId);
@@ -2286,7 +2281,10 @@ async function processWebSocketStream(owner: CodexTransportOwner,
         else {
             const responseItems = convertAssistantResponseItems(model, output, grammarToolInputProperties);
             trace.transport = requestBody.previous_response_id ? "websocket-delta" : "websocket-full";
-            recordSuccessfulDispatch(owner, cacheSessionId, fullBody, requestBody, headers, trace.transport, responseItems, model, options, output.responseId, wireBody);
+            if (owner.isActive && (cacheSessionId || options?.onEffectiveDispatch)) {
+                const dispatch = createDispatchRequestCommitment(fullBody, requestBody, headers, trace.transport, cacheSessionId, wireBody);
+                if (dispatch) recordSuccessfulDispatch(owner, cacheSessionId, dispatch, responseItems, model, options, output.responseId);
+            }
             options?.signal?.throwIfAborted();
             output.codexRequestTrace = trace;
             if (useCachedContext && entry && output.responseId) {
