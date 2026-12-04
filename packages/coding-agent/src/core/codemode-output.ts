@@ -83,7 +83,7 @@ export class CodemodeOutputs {
 	}
 
 	private async readInner(ref: unknown, input: unknown, signal?: AbortSignal): Promise<object> {
-		if (typeof ref !== "string" || !this.records.has(ref)) throw new Error("[OUTPUT_REF_UNAVAILABLE] Unknown output reference; use the recorded Output path if available. Do not rerun completed tools.");
+		if (typeof ref !== "string" || !this.records.has(ref)) throw new Error("[OUTPUT_REF_UNAVAILABLE] Unknown output reference. Pass an entry from result.outputs as readOutput(entry.ref); show(result.ref) displays the result. For expired or missing output refs, use the recorded Output path if available. Do not rerun completed tools.");
 		if (input !== undefined && (!input || typeof input !== "object" || Array.isArray(input))) throw new TypeError("readOutput options must be an object");
 		const options = (input ?? {}) as { format?: string; path?: (string | number)[]; offset?: number; limit?: number };
 		const record = this.records.get(ref)!, generation = this.generation;
