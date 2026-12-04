@@ -52,6 +52,9 @@ function couldBeEmoji(segment: string): boolean {
 
 // One bounded cache shared by full inputs and Unicode cores, never two caches.
 const WIDTH_CACHE_SIZE = 512;
+// At most 1 MiB of UTF-16 key data across all 512 entries. Oversized lines
+// can still reuse a short Unicode core and are always measured in full.
+const MAX_WIDTH_KEY_UNITS = 1024;
 const widthCache = new Map<string, number>();
 
 export const cjkBreakRegex = CJK_BREAK_PATTERN;
@@ -254,7 +257,7 @@ function isSimpleTerminalAsciiRun(text: string, start: number, end: number): boo
 }
 
 /** Own the fragment: even a short input may be a slice of a much larger backing string. */
-function terminalAsciiFragment(source: string, start: number, end: number): string {
+function ownedTerminalFragment(source: string, start: number, end: number): string {
 	let result = "";
 	let index = start;
 	// Fixed argument blocks avoid per-column cons strings without arrays, buffers or source slices.
@@ -278,7 +281,7 @@ export function visibleWidth(str: string): number {
 	}
 
 	if (isPrintableAscii(str)) return str.length;
-	const inputCached = widthCache.get(str);
+	const inputCached = str.length <= MAX_WIDTH_KEY_UNITS ? widthCache.get(str) : undefined;
 	if (inputCached !== undefined) return inputCached;
 
 	// ASCII and box-drawing runs can be measured without stripped text or
@@ -335,7 +338,7 @@ export function visibleWidth(str: string): number {
 	// Stripping interrupted ANSI can form a new supported sequence. Such a
 	// core's grapheme width differs from its width as raw input; do not alias
 	// the two meanings in the shared cache. Tabs have already been normalized.
-	const cacheCore = !core.includes("\x1b");
+	const cacheCore = core.length <= MAX_WIDTH_KEY_UNITS && !core.includes("\x1b");
 	const cached = cacheCore ? widthCache.get(core) : undefined;
 	if (cached !== undefined) {
 		const width = asciiColumns + cached;
@@ -351,13 +354,14 @@ export function visibleWidth(str: string): number {
 }
 
 function rememberWidth(text: string, width: number): void {
+	if (text.length > MAX_WIDTH_KEY_UNITS) return;
 	if (widthCache.size >= WIDTH_CACHE_SIZE) {
 		const firstKey = widthCache.keys().next().value;
 		if (firstKey !== undefined) {
 			widthCache.delete(firstKey);
 		}
 	}
-	widthCache.set(text, width);
+	widthCache.set(ownedTerminalFragment(text, 0, text.length), width);
 }
 
 /** Exact for ASCII, single-cell box drawing, tabs, and supported terminal sequences. */
@@ -1575,11 +1579,11 @@ export function extractSegmentsInto(
 			}
 			if (beforeStart >= 0) {
 				if (pendingAnsiBefore) { before += pendingAnsiBefore; pendingAnsiBefore = ""; }
-				before += terminalAsciiFragment(line, beforeStart, beforeStop);
+				before += ownedTerminalFragment(line, beforeStart, beforeStop);
 			}
 			if (afterStartIndex >= 0) {
 				if (!afterStarted) { after += pooledStyleTracker.getActiveCodes(); afterStarted = true; }
-				after += terminalAsciiFragment(line, afterStartIndex, afterStop);
+				after += ownedTerminalFragment(line, afterStartIndex, afterStop);
 			}
 		} else {
 			for (const part of graphemeSegmenter.segment(line.substring(i, textEnd))) {
@@ -1677,14 +1681,14 @@ export function highlightTerminalColumns(line: string, startColumn: number, endC
 				currentColumn += width;
 				if (currentColumn >= lineWidth) break;
 			}
-			if (beforeStart >= 0) before += terminalAsciiFragment(line, beforeStart, beforeStop);
+			if (beforeStart >= 0) before += ownedTerminalFragment(line, beforeStart, beforeStop);
 			if (selectedStart >= 0) {
 				if (pendingSelected) { selected += pendingSelected; pendingSelected = ""; }
-				selected += terminalAsciiFragment(line, selectedStart, selectedStop);
+				selected += ownedTerminalFragment(line, selectedStart, selectedStop);
 			}
 			if (afterStart >= 0) {
 				if (pendingAfter) { after += pendingAfter; pendingAfter = ""; }
-				after += terminalAsciiFragment(line, afterStart, afterStop);
+				after += ownedTerminalFragment(line, afterStart, afterStop);
 			}
 		} else {
 			for (const part of graphemeSegmenter.segment(line.substring(index, textEnd))) {

@@ -122,6 +122,28 @@ test("Unicode width cache retains at most the existing 512 cores", () => {
 	}
 });
 
+test("oversized lines keep exact widths without evicting resident short Unicode keys", () => {
+	Intl.Segmenter.prototype.segment = observeSegment;
+	try {
+		const short = "保留宽度";
+		const expected = visibleWidth(short);
+		for (let i = 0; i < 600; i++) {
+			const prefix = String(i);
+			const line = prefix + "\x1b[31m" + "z".repeat(4096) + "\x1b[0m";
+			assert.equal(visibleWidth(line), prefix.length + 4096);
+		}
+		segmentCalls = 0;
+		assert.equal(visibleWidth(short), expected);
+		assert.equal(segmentCalls, 0);
+		const largeCore = "中".repeat(2048);
+		const expectedLarge = fullWidth(largeCore);
+		segmentCalls = 0;
+		assert.equal(visibleWidth(largeCore), expectedLarge);
+		assert.equal(visibleWidth(largeCore), expectedLarge);
+		assert.equal(segmentCalls, 2, "each oversized Unicode core is measured on demand");
+	} finally { Intl.Segmenter.prototype.segment = originalSegment; }
+});
+
 test("interrupted ANSI cores never alias raw-input widths in either call order", () => {
 	const interrupted = "\x1b[\x1b[0m31mZ\x00";
 	const normalized = "\x1b[31mZ\x00";
@@ -139,7 +161,7 @@ test("interrupted ANSI cores never alias raw-input widths in either call order",
 
 test("width hot chain has no closures, dynamic regexes, or per-call container/wrapper construction", () => {
 	const source = ts.createSourceFile("utils.ts", readFileSync("packages/tui/src/utils.ts", "utf8"), ts.ScriptTarget.Latest, true);
-	const names = new Set(["visibleWidth", "rememberWidth", "terminalSimpleWidth", "isPrintableAscii", "findTerminalSequenceEnd", "graphemeWidth", "couldBeEmoji"]);
+	const names = new Set(["visibleWidth", "rememberWidth", "ownedTerminalFragment", "terminalSimpleWidth", "isPrintableAscii", "findTerminalSequenceEnd", "graphemeWidth", "couldBeEmoji"]);
 	const checked = new Set<string>();
 	function visit(node: ts.Node): void {
 		assert.ok(!ts.isArrowFunction(node) && !ts.isFunctionExpression(node), "hot closure");
