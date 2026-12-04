@@ -8,7 +8,7 @@ import { setOwnProperty } from "../utils/record.ts";
 import { getShellConfig } from "../utils/shell.ts";
 
 const COMMAND_RESULT_CACHE_MAX_ENTRIES = 32;
-const commandResultCache = new Map<string, string | undefined>();
+const commandResultCache = new Map<string, string>();
 const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ENV_VAR_NAME_PREFIX_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
 
@@ -138,7 +138,7 @@ export function isConfigValueConfigured(config: string, env?: Record<string, str
 
 /**
  * Resolve a config value (API key, header value, etc.) to an actual value.
- * - If starts with "!", executes the rest as a shell command and uses stdout (cached)
+ * - If starts with "!", executes the rest as a shell command and caches successful, nonempty stdout. The next lookup retries a failed or empty result.
  * - Interpolates "$ENV_VAR" or "${ENV_VAR}" references with the named environment variable
  * - In non-command values, "$$" escapes a literal "$" and "$!" escapes a literal "!"
  * - Otherwise treats the value as a literal
@@ -207,14 +207,15 @@ function executeCommandUncached(commandConfig: string): string | undefined {
 }
 
 function executeCommand(commandConfig: string): string | undefined {
-	if (commandResultCache.has(commandConfig)) {
-		const cached = commandResultCache.get(commandConfig);
+	const cached = commandResultCache.get(commandConfig);
+	if (cached !== undefined) {
 		commandResultCache.delete(commandConfig);
 		commandResultCache.set(commandConfig, cached);
 		return cached;
 	}
 
 	const result = executeCommandUncached(commandConfig);
+	if (result === undefined) return undefined;
 	if (commandResultCache.size >= COMMAND_RESULT_CACHE_MAX_ENTRIES) {
 		const oldest = commandResultCache.keys().next();
 		if (!oldest.done) commandResultCache.delete(oldest.value);
