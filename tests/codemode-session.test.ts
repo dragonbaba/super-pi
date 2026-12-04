@@ -209,9 +209,9 @@ test("the production worker receives typed MCP data separately from mixed presen
 		execute: async () => { calls++; return { content: [{ type: "text", text: "diagnostic before data" },
 			{ type: "text", text: "preview", mcpSource: createMcpTypedSource("structured", { status: "complete", results: [1, 2, 3] }) }], details: {} }; } })]);
 	f.session.setActiveToolsByName(["typed_fixture"]);
-	const outcome = await f.run(['const r=await tools.typed_fixture({});const v=await readOutput(r.outputs[0].ref,{path:["results"]});text(v);']);
+	const outcome = await f.run(['const r=await tools.typed_fixture({});const v=await readOutput(r.outputs[0].ref,{paths:[["results",2],["results",0],["results",1]]});text(v);']);
 	assert.equal(outcome.results.at(-1)?.isError, false, JSON.stringify(outcome.results.at(-1)));
-	assert.match(JSON.stringify(outcome.results.at(-1)?.content), /1,2,3/); assert.equal(calls, 1);
+	assert.match(JSON.stringify(outcome.results.at(-1)?.content), /3,1,2/); assert.equal(calls, 1);
 });
 
 test("an independent missing read cannot cancel a real successful command in batch", async t => {
