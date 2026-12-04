@@ -352,3 +352,35 @@ test("Codex WebSocket reconnect reuses the first server route within a turn and 
   assert.equal(f.instances[2]!.handshake.get(header), null);
   assert.equal(f.bodies[3].client_metadata, undefined);
 });
+
+for (const mode of ["plain", "observed", "session"] as const) test("SSE serializes one outbound body for " + mode, async t => {
+  const owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const original = JSON.stringify;
+  let payload: any, bodies = 0, inputs = 0, observed = 0, wireHash = "", observedHash: string | undefined;
+  t.mock.method(JSON, "stringify", function(value: unknown, ...args: any[]) {
+    if (payload && value === payload) bodies++;
+    if (payload && value === payload.input) inputs++;
+    return Reflect.apply(original, JSON, [value, ...args]);
+  });
+  const result = await owner.stream(model, { ...context, systemPrompt: "sent instructions" }, {
+    apiKey: codexToken(), transport: "sse", sessionId: mode === "session" ? "commitment" : undefined,
+    onPayload(body) { payload = body; },
+    fetch: async (_url, init) => {
+      const sent = typeof init!.body === "string" ? init!.body : zstdDecompressSync(init!.body as Uint8Array);
+      wireHash = createHash("sha256").update(sent).digest("hex");
+      payload.instructions = "changed after serialization";
+      return success();
+    },
+    onEffectiveDispatch: mode === "observed" ? observation => {
+      observed++;
+      observedHash = observation.requestTransformOutputHash;
+    } : undefined,
+  }).result();
+  assert.equal(result.stopReason, "stop", result.errorMessage);
+  assert.equal(bodies, 1);
+  assert.equal(inputs, mode === "session" ? 1 : 0);
+  assert.equal(observed, mode === "observed" ? 1 : 0);
+  if (mode === "observed") assert.equal(observedHash, wireHash);
+  assert.equal(owner.diagnostics.commitments, mode === "session" ? 1 : 0);
+});
