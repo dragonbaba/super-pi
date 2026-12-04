@@ -14,7 +14,7 @@ interface SearchResult {
   output?: string;
 }
 
-export function registerMemorySearchTool(pi: ExtensionAPI, dbManager: DatabaseManager, currentProject: string | null = null): void {
+export function registerMemorySearchTool(pi: ExtensionAPI, dbManager: DatabaseManager, projectContext: string | null | ((cwd?: string) => string | null) = null): void {
   pi.registerTool({
     name: 'memory_search',
     label: 'Memory Search',
@@ -26,7 +26,8 @@ export function registerMemorySearchTool(pi: ExtensionAPI, dbManager: DatabaseMa
       category: Type.Optional(StringEnum(['failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk'] as const, { description: 'Filter by memory category.' })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: 'Maximum results to return (default: 10, max: 20).' })),
     }),
-    execute: async (_id: string, args: { query: string; project?: string | null; target?: string; category?: string; limit?: number }) => {
+    execute: async (_id: string, args: { query: string; project?: string | null; target?: string; category?: string; limit?: number }, _signal, _onUpdate, ctx) => {
+      const currentProject = typeof projectContext === "function" ? projectContext(ctx?.cwd) : projectContext;
       const query = args.query;
       const project = args.project;
       const target = args.target;

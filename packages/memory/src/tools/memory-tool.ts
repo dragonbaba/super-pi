@@ -242,24 +242,26 @@ async function reconcileStoreScope(
   }
 }
 
+export interface MemoryProjectBinding {
+  projectName?: string | null;
+  projectStore: MemoryStore | null;
+}
+
+export function observeProjectStore(projectStore: MemoryStore, dbManager: DatabaseManager | null, projectName?: string | null): void {
+  projectStore.setMutationObserver((target, entries) => reconcileProjectStoreScope(entries, target, dbManager, projectName));
+}
+
 export function registerMemoryTool(
   pi: ExtensionAPI,
   store: MemoryStore,
-  projectStore: MemoryStore | null,
+  project: MemoryStore | null | ((cwd?: string) => MemoryProjectBinding),
   dbManager: DatabaseManager | null = null,
-  projectName?: string | null,
+  initialName?: string | null,
 ): void {
-  const reconciledStores = new WeakSet<MemoryStore>();
-  if (typeof store.setMutationObserver === "function") {
-    store.setMutationObserver((target, entries) => reconcileStoreScope(entries, target, dbManager, projectName));
-    reconciledStores.add(store);
-  }
-  if (projectStore && typeof projectStore.setMutationObserver === "function") {
-    projectStore.setMutationObserver((target, entries) => (
-      reconcileProjectStoreScope(entries, target, dbManager, projectName)
-    ));
-    reconciledStores.add(projectStore);
-  }
+  store.setMutationObserver?.((target, entries) => reconcileStoreScope(entries, target, dbManager, initialName));
+  const fixedBinding = typeof project === "function" ? undefined : { projectStore: project, projectName: initialName };
+  if (fixedBinding?.projectStore?.setMutationObserver) observeProjectStore(fixedBinding.projectStore, dbManager, initialName);
+  const getBinding = typeof project === "function" ? project : () => fixedBinding!;
 
   pi.registerTool({
     name: "memory",
@@ -289,7 +291,8 @@ export function registerMemoryTool(
         Type.String({ description: "Why it failed (for failure category)" })
       ),
     }),
-    async execute(_toolCallId, params: MemoryToolParams, signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, params: MemoryToolParams, signal, _onUpdate, ctx) {
+      const { projectStore, projectName } = getBinding(ctx?.cwd);
       const { action, target: rawTarget, content, old_text, category, failure_reason } = params;
       if (params.scope !== undefined && rawTarget !== "failure") {
         return { content: [{ type: "text", text: "scope applies only to target failure; use target user/memory for global or project for current-project notes." }], isError: true, details: {} };
@@ -326,7 +329,7 @@ export function registerMemoryTool(
 
       let result: MemoryResult;
       let syncWarning: string | null = null;
-      const syncHandled = reconciledStores.has(store_);
+      const syncHandled = typeof store_.setMutationObserver === "function";
       switch (action) {
         case "add":
           if (!content) {

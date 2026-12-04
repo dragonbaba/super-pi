@@ -82,28 +82,6 @@ function resolveWorktreeCommonDir(worktreeRoot: string, dotGitFile: string): str
   return path.basename(parent) === "worktrees" ? path.dirname(parent) : null;
 }
 
-const REPO_ROOT_CACHE_MAX_ENTRIES = 128;
-const repoRootCache = new Map<string, string | null>();
-
-function findGitRepoRootCached(resolved: string): string | null {
-  const cached = repoRootCache.get(resolved);
-  if (cached !== undefined) {
-    // Map iteration order is the recency list; refresh without allocating a
-    // wrapper node or per-lookup closure.
-    repoRootCache.delete(resolved);
-    repoRootCache.set(resolved, cached);
-    return cached;
-  }
-
-  const repoRoot = findGitRepoRoot(resolved);
-  if (repoRootCache.size >= REPO_ROOT_CACHE_MAX_ENTRIES) {
-    const oldest = repoRootCache.keys().next();
-    if (!oldest.done) repoRootCache.delete(oldest.value);
-  }
-  repoRootCache.set(resolved, repoRoot);
-  return repoRoot;
-}
-
 function canonicalDirectory(directory: string): string {
   try { return fs.realpathSync.native(directory); } catch { return path.resolve(directory); }
 }
@@ -116,7 +94,7 @@ function identityPath(directory: string): string {
 export function detectProject(projectsMemoryDir = "projects-memory", cwd?: string): ProjectInfo {
   const dir = cwd ?? process.cwd();
   const resolved = canonicalDirectory(dir);
-  const root = canonicalDirectory(findGitRepoRootCached(resolved) ?? resolved);
+  const root = canonicalDirectory(findGitRepoRoot(resolved) ?? resolved);
   if (identityPath(root) === identityPath(canonicalDirectory(os.homedir())) || root === path.parse(root).root) {
     return { name: null, memoryDir: null, displayName: null, root: null };
   }

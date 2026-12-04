@@ -10,13 +10,16 @@ const MENU = ["查看用户偏好", "查看全局记忆", "查看项目记忆", 
   "管理技能", "同步搜索索引", "清理恢复产物", "批量清理记忆"];
 const TARGETS: readonly Target[] = ["user", "memory", "memory", "failure", "failure"];
 
-export function registerMemoryCommand(pi: ExtensionAPI, options: {
+export interface MemoryCommandOptions {
   store: MemoryStore; projectStore: MemoryStore | null; project: ProjectInfo;
   globalDir: string; review: CommandHandler; cleanup: CommandHandler; sync: CommandHandler; skills: CommandHandler; bulk: CommandHandler;
-}): void {
+}
+
+export function registerMemoryCommand(pi: ExtensionAPI, binding: MemoryCommandOptions | ((cwd?: string) => MemoryCommandOptions)): void {
   pi.registerCommand("memory", {
     description: "统一查看和整理记忆；管理技能及派生搜索索引",
     handler: async (args, ctx) => {
+      const options = typeof binding === "function" ? binding(ctx.cwd) : binding;
       const overview = `全局：${options.globalDir}\n项目：${options.project.root ?? "无"}\n项目记忆：${options.project.memoryDir ?? "无"}\n`
         + "磁盘条目是当前记录；本会话摘要保持启动时快照。可整理记忆、勾选批量清理，或单独清理恢复产物。";
       if (!ctx.hasUI) { ctx.ui.notify(overview + "\n用 memory 工具 action=list 查看完整条目；交互界面提供预览和确认。", "info"); return; }
