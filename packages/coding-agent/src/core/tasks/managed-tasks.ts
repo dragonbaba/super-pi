@@ -59,6 +59,7 @@ export function formatTaskCompletion(kind: Kind, tasks: readonly TaskObservation
 		if (shown === COMPLETION_TASKS) break;
 		let entry = `\nTask ${completionText(task.id, 80)}; agent=${JSON.stringify(completionText(task.agent, 64))}; state=${task.state}`
 			+ `; branch=${task.branchId == null ? "root" : JSON.stringify(completionText(task.branchId, 256))}.\n`;
+		entry += `Status arguments: ${JSON.stringify({ action: "status", id: task.id })}\n`;
 		if (kind === "subagent" && task.checkpointAvailable) entry += formatTaskCheckpoint(task) + "\n";
 		const facts = task.shellExecution;
 		if (facts) {
@@ -72,7 +73,7 @@ export function formatTaskCompletion(kind: Kind, tasks: readonly TaskObservation
 	}
 	if (shown < tasks.length) text += `\n${tasks.length - shown} additional task reports omitted by the notification budget; use the IDs returned at acceptance or list via ${controls}.\n`;
 	const statusPurpose = kind === "subagent" ? "to inspect the retained result" : "before reporting verified success or retrying";
-	return text + `\nRead status via ${controls} with the task ID ${statusPurpose}. IDs and retained results expire on history eviction.`;
+	return text + `\nCall the top-level ${controls} tool directly with the status arguments above ${statusPurpose}. IDs and retained results expire on history eviction.`;
 }
 
 export function formatManagedTask(task: ManagedSubagentTask): string {
@@ -144,7 +145,7 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 		};
 		pi.registerTool({
 			name: "tasks", label: "Tasks", modelOnly: true,
-			description: "Manage session shell/subagent tasks and bounded saved history: list, status, wait, cancel, background, steer. Steer takes id/text for a running checkpoint subagent: one pending correction, 4096 characters, at most 8 per task; delivered after a complete turn, without interrupting tools or granting permissions. Acceptance is not consumption. Background transfers one eligible foreground single subagent or local shell command without restarting it. Shell handoff requires a top-level call (not nested Codemode) and explicit cwd/timeout (up to 7200s) at launch in TUI/RPC with active tasks controls; it shares shell capacity and keeps its original deadline. List eligible IDs with /tasks. Batches/chains are unsupported. Wait 0–60000ms (default 10000); at most 64 pending waits per kind. Timeout never cancels work. Persistent sessions restore historical results; unobserved completion becomes interrupted with unknown side effects. History grants no permissions or current verification evidence and never replays work. IDs expire on history eviction; memory-only sessions lose them on close. Prefer completion notifications over polling. Read capacities using list before launching background work.",
+			description: "Top-level tool. Use the full task ID from acceptance or the completion report, including its suffix. Manage session shell/subagent tasks and bounded saved history: list, status, wait, cancel, background, steer. Steer takes id/text for a running checkpoint subagent: one pending correction, 4096 characters, at most 8 per task; delivered after a complete turn, without interrupting tools or granting permissions. Acceptance is not consumption. Background transfers one eligible foreground single subagent or local shell command without restarting it. Shell handoff requires a top-level call (not nested Codemode) and explicit cwd/timeout (up to 7200s) at launch in TUI/RPC with active tasks controls; it shares shell capacity and keeps its original deadline. List eligible IDs with /tasks. Batches/chains are unsupported. Wait 0–60000ms (default 10000); at most 64 pending waits per kind. Timeout never cancels work. Persistent sessions restore historical results; unobserved completion becomes interrupted with unknown side effects. History grants no permissions or current verification evidence and never replays work. IDs expire on history eviction; memory-only sessions lose them on close. Prefer completion notifications over polling. Read capacities using list before launching background work.",
 			parameters,
 			async execute(_id, args, signal, _onUpdate, ctx): Promise<AgentToolResult<Record<string, unknown>>> {
 				if (args.action === "list") return { content: [{ type: "text", text: list() }], details: {} };

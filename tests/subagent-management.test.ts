@@ -670,8 +670,10 @@ test("background returns IDs, cancellation isolates one child, and notification 
 	assert.match(report.content, /source=host; user_input=false/);
 	assert.match(report.content, /fixture result/);
 	assert.deepEqual(h.ctx.getActiveTools(), ["subagent", "subagent_tasks"]);
-	assert.match(report.content, /status via tasks or subagent_tasks/);
-	for (const id of taskIds) assert.ok(report.content.includes(id));
+	assert.match(report.content, /top-level tasks or subagent_tasks/);
+	const reportText: string = report.content;
+	const queries = Array.from(reportText.matchAll(/^Status arguments: (.+)$/gm), match => JSON.parse(match[1]!));
+	assert.deepEqual(queries, taskIds.map(id => ({ action: "status", id })));
 	const manager = SessionManager.create(h.ctx.cwd, join(h.ctx.cwd, "report-replay"));
 	manager.appendMessage({ role: "user", content: "Start the authorized work.", timestamp: 1 });
 	manager.appendCustomMessageEntry(report.customType, report.content, report.display);

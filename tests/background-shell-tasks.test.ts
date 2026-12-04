@@ -216,6 +216,13 @@ for (const shell of ["bash", "powershell"]) test(`${shell} authorized background
 	const report = h.messages.find(message => message.content.includes(`Task ${last};`));
 	assert.match(report?.content, /exit=0; termination=exit; outputComplete=true/);
 	assert.match(report.content, /result:fast/);
+	const hint = /^Status arguments: (.+)$/m.exec(report.content);
+	assert.ok(hint);
+	const args = JSON.parse(hint[1]!);
+	assert.deepEqual(args, { action: "status", id: last });
+	const status = await h.call("tasks", args);
+	assert.equal(status.details.task.id, last);
+	assert.equal(status.details.result.shellExecution.exitCode, 0);
 	assert.throws(() => process.kill(pid, 0), /ESRCH/);
 	assert.ok(h.approvals() >= 1);
 });

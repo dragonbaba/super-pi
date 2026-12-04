@@ -1,10 +1,12 @@
 # Codemode 使用说明
 
-Super Pi 默认通过 Codemode 执行普通工具。模型直接调用 `codemode`，在脚本内调用 read、bash、edit、MCP 等工具。subagent、ask_user、Plan/Goal 等编排和控制工具保持直接调用。CodeMode 的 `ALL_TOOLS` 只列脚本可用工具；`describeTools` 对已激活的顶层工具返回 `TOOL_DIRECT_ONLY`，应按模型收到的顶层 schema 调用。`tool_search` 激活未激活工具，并报告准确名称或类别中已激活的工具；搜索为空不代表顶层工具不存在。工具白名单、Plan mode、权限和取消规则继续生效；`--no-tools` 可以禁用工具。
+Super Pi 默认通过 Codemode 执行普通工具。模型直接调用 `codemode`，在脚本内调用 read、bash、edit、MCP 等工具。tasks、subagent_tasks、subagent、ask_user、Plan/Goal 等编排和控制工具保持直接调用。CodeMode 的 `ALL_TOOLS` 只列脚本可用工具；`describeTools` 对已激活的顶层工具返回 `TOOL_DIRECT_ONLY`，应按模型收到的顶层 schema 调用。`tool_search` 激活未激活工具，并报告准确名称或类别中已激活的工具；搜索为空不代表顶层工具不存在。工具白名单、Plan mode、权限和取消规则继续生效；`--no-tools` 可以禁用工具。
 
 ## 基本调用与树状卡片
 
 脚本内从第一次调用起就使用 `await tools.bash({command:"pwd"})`。从 `ALL_TOOLS` 取得名称后可用 `await tools[name](args)`。直接写 `bash(...)` 会在启动子工具之前触发 `bash is not defined`。
+
+后台完成通知为每项列出的任务提供状态查询参数。将整组参数传给顶层 `tasks`，子代理也可使用已暴露的顶层 `subagent_tasks`。任务 ID 包含末尾序号。
 
 已授权的 Git 和文件操作可直接执行。遇到尚未满足的前置条件时，先报告事实并完成其余可做的步骤。只有用户的决定会改变后续执行时才调用 `ask_user`。单题使用 `question`，同时需要决定的独立事项可以放入一次调用的 `questions` 数组（1–3 题，每题有独立 ID）。依赖前一个答案的追问留到下一轮。每题可提供 2–3 个具体方案，界面在末尾追加「自定义回答…」。开放题直接填写文字。
 
@@ -29,11 +31,11 @@ const result = await tools.read({ path: "package.json" });
 await show(result.ref);
 ```
 
-工具返回 `{ content, details, isError, ref, outputs }`。`ref` 是宿主为本次脚本签发的展示引用；`show(ref)` 展示未被脚本改写的原生结果。`text(value)`、`console.log(value)` 和 `return` 用于报告计算结果，`image(...)` 用于图片，`exit()` 成功结束脚本。
+工具返回 `{ content, details, isError, ref, outputs }`。`ref` 是宿主为本次脚本签发的展示引用；`show(ref)` 展示未被脚本改写的原生结果。`text(value)`、`console.log(value)` 和 `return` 用于报告计算结果，已有图片文件用 `tools.read` 后 `await show(result.ref)` 预览。手头已有完整 PNG Base64 字符串时用 `image("data:image/png;base64," + pngBase64)`，`exit()` 成功结束脚本。
 
 ### 原始输出与结构化数据
 
-`content` 用于展示，可能包含尾部截断、诊断和分页提示，不能当作数据文档。原生前台 Bash/PowerShell 的原始组合输出和 MCP `structuredContent` 单独返回 `outputs: [{ ref, format, complete }]`。读取数据用 `readOutput`，无需重新执行生产命令：
+`content` 是展示块数组。处理小段已读文本时，先检查块的 `type === "text"`，再取 `.text`；已知旧文本的替换可直接交给 `edit`。展示内容可能包含尾部截断、诊断和分页提示，不能当作数据文档。原生前台 Bash/PowerShell 的原始组合输出和 MCP `structuredContent` 单独返回 `outputs: [{ ref, format, complete }]`。读取数据用 `readOutput`，无需重新执行生产命令：
 
 ```js
 const result = await tools.bash({ command: "node report.cjs" });
@@ -58,11 +60,11 @@ ConvertTo-Json -InputObject $rows -Compress
 
 数据引用与 `show` 的脚本内展示引用分开：数据引用可在当前活跃分支的后续脚本使用，也不会随脚本失败或 store 未提交而消失。脚本摘要和 `details.codemode.calls[].outputRefs` 保留引用。会话分支持有最多 256 项和 1 Mi UTF-16 内联数据，大数据使用私有捕获文件；淘汰、分支恢复、reload 和关闭使引用失效。保存文件沿用原生命令的 5 MiB 上限或 MCP 既有的 10 MiB 传输边界及临时文件寿命。文件身份、长度或摘要变化会拒绝解析。模型不能向此接口提交任意文件路径；历史结果不授予修改文件所需的当前读取证据。扩展改写/脱敏原生展示后，旧的原始数据通道失效；无数据引用的工具通过其已有结果接口读取。
 
-Bash / PowerShell 正常结束时返回原始输出和 `details.shellExecution.exitCode`，非零退出码本身不会抛工具异常，也不需要 `allowFailure`。例如搜索无匹配和编译失败都可能返回非零，含义由调用方根据结果判断；`isError: false`、`CODEMODE_OK` 或后台 `completed` 仅表示工具调用完成，不能作为编译或测试通过的证明。启动失败、超时、取消、输入/输出不完整等工具故障仍按错误返回。依赖命令成功的脚本须检查实际退出码，原有编译/测试验证检查仍要求退出 0。
+Bash / PowerShell 正常结束时返回原始输出和 `details.shellExecution.exitCode`，非零退出码本身不会抛工具异常，也不需要 `allowFailure`。例如搜索无匹配和编译失败都可能返回非零，含义由调用方根据结果判断；`isError: false`、`CODEMODE_OK` 或后台 `completed` 仅表示工具调用完成，不能作为编译或测试通过的证明。启动失败、超时、取消、输入/输出不完整等工具故障仍按错误返回。保存生产命令的退出码后再截取日志，并返回保存的退出码。批处理先用一个代表性输入核实版本和依赖，确认产物后再扩大范围。自写批处理应按任务约定为失败项返回非零，分别报告成功、预期跳过和失败数；分项和总数使用相同的产物类型。
 
 脚本直接传播辅助调用异常时，结果标明辅助调用名。独立的未处理调用保留自己的诊断，即使两次异常的文本相同。非零退出时，摘要记录退出码和有界输出摘录。无法定位的输出引用报告 `OUTPUT_REF_UNAVAILABLE`，读取期间失效的引用报告 `OUTPUT_EXPIRED`。
 
-原生模式中，第一次修改已有文件需要有效读取版本。自己干净成功的 `edit`/`write` 会在 `details.revisionContinuation="available"` 时自动保留新版本，下一次精确文本编辑或覆盖无需补读；新建文件也适用。旧 ID 失效，新行锚仍须通过相应 `read` 获取，不能把提交版本当作已经展示的 `LINE#ID`。外部变化、冲突、淘汰、超过 2 MiB 或延续不可用时再读取确切目标。缓存最多 128 份、合计 8 MiB；提交后的日志/观察失败、取消和生命周期切换不会保留可误用的新版本。单次写入的既有 1 MiB 上限保持不变。
+原生模式中，第一次修改已有文件需要有效读取版本。Shell 或模板刚生成的文件也需先用 `read` 取得当前版本。自己干净成功的 `edit`/`write` 会在 `details.revisionContinuation="available"` 时自动保留新版本，下一次精确文本编辑或覆盖无需补读；新建文件也适用。旧 ID 失效，新行锚仍须通过相应 `read` 获取，不能把提交版本当作已经展示的 `LINE#ID`。外部变化、冲突、淘汰、超过 2 MiB 或延续不可用时再读取确切目标。缓存最多 128 份、合计 8 MiB；提交后的日志/观察失败、取消和生命周期切换不会保留可误用的新版本。单次写入的既有 1 MiB 上限保持不变。
 
 MXC 沙箱覆盖已有文本文件或执行 `edit` 时，显式传入读取或自己干净修改返回的 SHA-256：
 
@@ -86,7 +88,7 @@ await tools.edit({ path: "notes.txt", snapshot: written.details.snapshot, edits:
 
 需要短暂等待时可用 `await new Promise(resolve => setTimeout(resolve, 1000))`。
 
-工具的 `content` 是展示文本。通过[原始输出与结构化数据](#原始输出与结构化数据)的 `readOutput` 读取受信来源；无数据引用时再使用工具已有的结果接口或保存路径。不要解析截断尾部、删除显示标记猜补缺失内容，或重新运行已成功的命令。`details.spillFileCapped` 表示日志也不完整。流已排空与返回文本完整是两件事；CodeMode 的 `resultComplete` 表示捕获完成，`outputTruncated` 单独表示原生 shell 返回文本截断。脚本后处理失败仍会显示错误并撤销本次 store 写入，成功的命令及副作用不会回滚。
+工具的 `content` 由展示块组成。通过[原始输出与结构化数据](#原始输出与结构化数据)的 `readOutput` 读取受信来源；无数据引用时再使用工具已有的结果接口或保存路径。不要解析截断尾部、删除显示标记猜补缺失内容，或重新运行已成功的命令。`details.spillFileCapped` 表示日志也不完整。流已排空与返回文本完整是两件事；CodeMode 的 `resultComplete` 表示捕获完成，`outputTruncated` 单独表示原生 shell 返回文本截断。脚本后处理失败仍会显示错误并撤销本次 store 写入，成功的命令及副作用不会回滚。
 `setTimeout(callback, ms, ...args)` 返回数值 ID，`clearTimeout(id)` 可取消它。每次脚本最多创建 256 个定时器，延时必须是 0～300000 ms 的有限数值；回调必须是函数。等待计入脚本 `timeout_ms`，即使同时存在待完成的工具调用。脚本返回、`exit()`、失败或取消时释放剩余定时器，未等待的回调不会延长已完成脚本的生命周期。没有 `setInterval`。对 `SANDBOX_CLOSED` 等终态错误，等待后重复工具调用不能恢复工作区。
 
 `image(...)` 和 `show(ref)` 展示的图片会在脚本结束后尝试保存为私有临时文件，结果中的 `Image files: read .../images.json` 指向清单。下一回合用普通 `read` 读取清单，按其中的绝对路径读取、复制或移动图片；文件操作仍受原有工具权限控制。清单中的 `image` 是本次结果里从 1 开始的图片序号，重复图片共用文件。

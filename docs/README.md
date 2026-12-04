@@ -15,6 +15,7 @@
 - [Coding-agent 说明](../packages/coding-agent/README.md)：全屏退出、Windows PowerShell、扩展观察者和运行时细节。
 - [Windows PowerShell 与操作中断](evidence/host-powershell-interruption.md)记录工具可用性、终端中断回放和渲染开销。
 - [CodeMode 诊断来源](evidence/codemode-diagnostic-origin.md)记录异常传播、独立失败和非零退出的验证。
+- [CodeMode 调用与后台任务查询](evidence/codemode-task-status-guidance.md)记录从完成通知查询原任务的回归验证。
 - [CodeMode 首次 Bash 调用与宿主权限确认](evidence/codemode-bash-host-temp.md)记录 Git Bash 临时文件与确认框默认选项的验证。
 - [模型能力参考](model-capabilities.md)：模型输入模态、工具调用、推理、上下文、缓存和 provider 能力。
 - [DeepSeek 思考模式的历史回传](evidence/deepseek-thinking-history.md)覆盖带工具的连续请求与模型切换边界。
@@ -40,7 +41,7 @@
 
 - [宿主机跨工作区写入和 Auto 审核](execution-environments.md)涵盖相邻 worktree、Git 操作及显式元数据文件编辑。
 
-- [Codemode 使用说明](codemode.md)：脚本调用、逐题回改与自定义回答、树状卡片、原始输出与结构化数据读取、读取与修改、失败处理、工具发现和分支存储。
+- [Codemode 使用说明](codemode.md)：脚本与顶层任务工具调用、逐题回改与自定义回答、树状卡片、原始输出与图片、读取与修改、批处理结果核验、工具发现和分支存储。
 - [CodeMode 源码运行边界](evidence/codemode-runtime-source-boundary-2026-11-17.md)：取消独立源码字符拦截，保留 VM、时间、协议和取消边界，验证完整长脚本与失败后的下一次执行。
 - [自动压缩百分比验证](evidence/auto-compaction-percentage-2026-11-17.md)：供应商/模型隔离保存、触发边界、缓存前缀及查询/footer 分配和释放证据。
 - [压缩边界与保留尾部](evidence/compaction-request-boundaries-2026-11-18.md)：失败长脚本的边界精简、自动压缩预览预算、请求用量代次、失败后的停止与恢复及跨供应商前缀验证。
