@@ -191,6 +191,25 @@ test("a mismatched template delimiter after interpolation reports a compile hint
 	assert.match(JSON.stringify(corrected!.content), /label=test/);
 });
 
+test("a semicolon diagnostic immediately after a backtick explains embedded source quoting", async t => {
+	const f = await fixture(t, { tools: ["read"] });
+	const read = 'await tools.read({path:"file.txt"});\n';
+	const line = '类型("Box`1");';
+	const { results } = await f.run([
+		read + 'const source = `\n' + line + '\n`; text(source);',
+		read + 'const source = `ok`; const x = 1 const y = 2;',
+		read + "text('" + line + "');",
+	], undefined, true);
+	const [broken, unrelated, corrected] = results;
+	assert.deepEqual((broken!.details as any).codemode.calls, []);
+	assert.match(JSON.stringify(broken!.content), /line 3, byte column 13.*expecting ';'.*backtick immediately before/);
+	assert.match(JSON.stringify(unrelated!.content), /expecting ';'/);
+	assert.doesNotMatch(JSON.stringify(unrelated!.content), /backtick immediately before/);
+	assert.equal(corrected!.isError, false);
+	assert.equal((corrected!.details as any).codemode.calls.length, 1);
+	assert.ok(corrected!.content.some(b => b.type === "text" && b.text.includes(line)));
+});
+
 test("native captured JSON survives postprocessing failure and is read in the next script without replay", async t => {
 	const f = await fixture(t, { tools: ["bash", "read"] });
 	writeFileSync(join(f.cwd, "producer.cjs"), `const fs=require("node:fs");fs.appendFileSync("calls.txt","1");console.log(JSON.stringify({status:"completed",results:Array.from({length:344},(_,id)=>({id,status:id<4?"Failed":"Passed",text:"x".repeat(240)}))}));`);

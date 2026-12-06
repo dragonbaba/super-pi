@@ -9,7 +9,7 @@ const EXCERPT_BEFORE = 60;
 const EXCERPT_AFTER = 100;
 const STRING_ERROR_TAIL = 40;
 
-function sourceLocation(code: string, stack: string | undefined, showLineEnd: boolean): CodemodeError["sourceLocation"] {
+function sourceLocation(code: string, stack: string | undefined, message: string): CodemodeError["sourceLocation"] {
 	const frame = stack && SCRIPT_FRAME.exec(stack);
 	if (!frame) return;
 	const reportedLine = Number(frame[1]) - FUNCTION_HEADER_LINES;
@@ -43,7 +43,7 @@ function sourceLocation(code: string, stack: string | undefined, showLineEnd: bo
 	let tail = end;
 	// QuickJS may point at an interpolation while the unmatched quote is at
 	// the far end of the line. Share the existing excerpt budget between them.
-	if (showLineEnd && right < end) {
+	if (message === "unexpected end of string" && right < end) {
 		right -= STRING_ERROR_TAIL;
 		tail = end - STRING_ERROR_TAIL;
 		if ((code.charCodeAt(tail) & 0xfc00) === 0xdc00) tail++;
@@ -51,7 +51,8 @@ function sourceLocation(code: string, stack: string | undefined, showLineEnd: bo
 	if (left > start && (code.charCodeAt(left) & 0xfc00) === 0xdc00) left++;
 	if (right < end && (code.charCodeAt(right) & 0xfc00) === 0xdc00) right--;
 	const excerpt = (left > start ? "…" : "") + code.slice(left, right) + (right < end ? "…" : "") + code.slice(tail, end);
-	return { line, byteColumn, excerpt };
+	const afterBacktick = message === "expecting ';'" && byteColumn === bytes && offset > start && offset < end && code[offset - 1] === "`";
+	return { line, byteColumn, excerpt, afterBacktick: afterBacktick || undefined };
 }
 
 export function describeScriptCreationError(error: Error, code: string): string {
@@ -62,6 +63,6 @@ export function describeScriptCreationError(error: Error, code: string): string 
 		name: error.name,
 		message,
 		stack: (stack ? `${head}\n${stack}` : head).slice(0, MAX_ERROR_CHARS),
-		sourceLocation: error.name === "SyntaxError" ? sourceLocation(code, stack, message === "unexpected end of string") : undefined,
+		sourceLocation: error.name === "SyntaxError" ? sourceLocation(code, stack, message) : undefined,
 	});
 }
