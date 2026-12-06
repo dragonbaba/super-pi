@@ -85,7 +85,7 @@ export interface CodemodeError {
 	stack?: string;
 	/** The worker could not create the script function and never invoked it. */
 	beforeExecution?: true;
-	sourceLocation?: { line: number; byteColumn?: number; excerpt: string };
+	sourceLocation?: { line: number; byteColumn?: number; excerpt: string; afterBacktick?: true };
 }
 
 /** Keys the script changed with `store()`. Only successful executions report writes. */

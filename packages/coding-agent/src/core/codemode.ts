@@ -716,7 +716,12 @@ export class CodemodeController {
 					const location = error.sourceLocation;
 					const position = location ? ` (line ${location.line}${location.byteColumn === undefined ? "" : `, byte column ${location.byteColumn}`})` : "";
 					const reason = stripVTControlCharacters(error.message);
-					const hint = reason === "unexpected end of string" ? " Check the JavaScript string delimiters around this location. A template must close with a backtick, including after interpolation." : "";
+					let hint = "";
+					if (reason === "unexpected end of string") {
+						hint = " Check the JavaScript string delimiters around this location. A template must close with a backtick, including after interpolation.";
+					} else if (location?.afterBacktick === true) {
+						hint = " Check the backtick immediately before this position. If it belongs to embedded text, put that line in an ordinary quoted JavaScript string.";
+					}
 					content.push({ type: "text", text: `[CODEMODE_SCRIPT] ${error.name ?? "Error"}: Script did not start${position}. ${reason}${hint}` });
 					if (location?.excerpt) content.push({ type: "text", text: `[Script source] ${stripVTControlCharacters(JSON.stringify(location.excerpt))}` });
 				} else if (primaryHelper) {
