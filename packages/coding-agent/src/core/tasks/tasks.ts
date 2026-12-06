@@ -5,6 +5,7 @@ import { decodeCheckpoint, encodeCheckpoint, type TaskCheckpoint } from "./check
 
 export type { TaskState } from "./task-history.ts";
 export interface ManagedSubagentTask extends TaskObservation {
+	background?: true;
 	controller?: AbortController;
 	readonly waiters: Set<TaskWaiter>;
 }
@@ -61,6 +62,9 @@ export class SubagentTasks {
 	private historySession: TaskHistorySession | undefined;
 	historyError: string | undefined;
 	waiterCount = 0;
+	backgroundRunning = 0;
+	backgroundQueued = 0;
+	onBackgroundChange?: () => void;
 
 	constructor(capacity: number, label = "Subagent") { this.capacity = capacity; this.label = label; }
 	get size(): number { return this.records.size; }
@@ -121,7 +125,7 @@ export class SubagentTasks {
 		} catch (error) { this.recordHistoryError(error); throw error; }
 	}
 
-	create(agent: string, cwd?: string, branchId?: string | null): ManagedSubagentTask {
+	create(agent: string, cwd?: string, branchId?: string | null, background = false): ManagedSubagentTask {
 		if (this.closed) throw new Error(`${this.label} task history is closed.`);
 		this.assertHistoryAvailable();
 		if (this.records.size - this.completed >= this.capacity) throw new Error(`${this.label} task capacity reached: ${this.capacity}. Wait for active tasks.`);
@@ -131,7 +135,16 @@ export class SubagentTasks {
 		};
 		this.persist(task, true);
 		this.records.set(task.id, task);
+		if (background) this.markBackground(task);
 		return task;
+	}
+
+	markBackground(task: ManagedSubagentTask): void {
+		if (task.background || isTerminal(task) || this.closed) return;
+		task.background = true;
+		if (task.startedAt === undefined) this.backgroundQueued++;
+		else this.backgroundRunning++;
+		this.onBackgroundChange?.();
 	}
 
 	get(id: string): ManagedSubagentTask {
@@ -146,13 +159,25 @@ export class SubagentTasks {
 	start(task: ManagedSubagentTask): void {
 		if (isTerminal(task)) throw new Error("Historical/terminal tasks cannot restart; submit a fresh authorized request.");
 		task.controller?.signal.throwIfAborted();
+		const wasQueued = task.startedAt === undefined;
 		task.state = "running";
 		task.startedAt = Date.now();
+		if (task.background && wasQueued) {
+			this.backgroundQueued--;
+			this.backgroundRunning++;
+			this.onBackgroundChange?.();
+		}
 		this.persist(task, true);
 	}
 
 	finish(task: ManagedSubagentTask, result: string, failed: boolean, shellExecution?: ShellExecutionFacts): void {
 		if (isTerminal(task)) return;
+		if (task.background && !this.closed) {
+			if (task.startedAt === undefined) this.backgroundQueued--;
+			else this.backgroundRunning--;
+			task.background = undefined;
+			this.onBackgroundChange?.();
+		}
 		task.state = task.controller?.signal.aborted ? "cancelled" : failed ? "failed" : "completed";
 		task.completedAt = Date.now();
 		// 50 KiB UTF-8 worst case (4 bytes/code point), without materializing the whole output.
@@ -220,5 +245,8 @@ export class SubagentTasks {
 		this.historySession = undefined;
 		this.records.clear();
 		this.completed = 0;
+		this.backgroundRunning = this.backgroundQueued = 0;
+		this.onBackgroundChange?.();
+		this.onBackgroundChange = undefined;
 	}
 }

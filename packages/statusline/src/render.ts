@@ -114,32 +114,55 @@ export function renderStatusline(
 	return renderStatuslineLines(width, ctx, footerData, theme, config, runtime).join("\n");
 }
 
-export function renderExtensionStatusline(
-	width: number,
-	footerData: ReadonlyFooterDataProvider,
-	theme: Theme,
-	config: StatuslineConfig,
-	runtime: RuntimeState,
-	mainLines: readonly string[],
-): string[] {
-	const statuses = footerData.getExtensionStatuses();
-	const prContext = prContextFromStatuses(statuses);
-	let rendersPrInline = false;
-	if (prContext !== undefined) {
-		for (const line of mainLines) {
-			if (!line.includes(prContext)) continue;
-			rendersPrInline = true;
-			break;
-		}
+/** One bounded projection per installed footer. Older hosts without revisions always render live. */
+export class ExtensionStatusRows {
+	private revision: number | undefined;
+	private prContext: string | undefined;
+	private rows: string[] | undefined;
+	private width = 0;
+	private inline = false;
+	private config: StatuslineConfig | undefined;
+
+	clear(): void {
+		this.revision = undefined;
+		this.prContext = undefined;
+		this.rows = undefined;
+		this.config = undefined;
 	}
-	const status = formatExtensionStatuses(
-		statuses,
-		theme,
-		config,
-		runtime,
-		rendersPrInline ? GITHUB_PR_STATUS_KEYS : undefined,
-	);
-	return wrapExtensionStatusline(status, width);
+
+	render(width: number, footerData: ReadonlyFooterDataProvider, theme: Theme, config: StatuslineConfig, runtime: RuntimeState, mainLines: readonly string[]): string[] {
+		const revision = footerData.getExtensionStatusRevision?.();
+		const current = revision !== undefined && revision === this.revision;
+		const statuses = footerData.getExtensionStatuses();
+		const prContext = current ? this.prContext : prContextFromStatuses(statuses);
+		let rendersPrInline = false;
+		if (prContext !== undefined) {
+			for (const line of mainLines) {
+				if (!line.includes(prContext)) continue;
+				rendersPrInline = true;
+				break;
+			}
+		}
+		if (current && this.rows && this.width === width && this.inline === rendersPrInline && this.config === config) return this.rows;
+		const status = formatExtensionStatuses(
+			statuses, theme, config, runtime, rendersPrInline ? GITHUB_PR_STATUS_KEYS : undefined,
+		);
+		const rows = wrapExtensionStatusline(status, width);
+		this.clear();
+		if (revision === undefined || rows.length > 256) return rows;
+		let units = 0;
+		for (const row of rows) {
+			units += row.length;
+			if (units > 16_384) return rows;
+		}
+		this.rows = rows;
+		this.revision = revision;
+		this.prContext = prContext;
+		this.config = config;
+		this.width = width;
+		this.inline = rendersPrInline;
+		return rows;
+	}
 }
 
 function buildSegment(

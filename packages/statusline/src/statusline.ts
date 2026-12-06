@@ -11,7 +11,7 @@ import {
 	readInstalledExtensionPackages,
 } from "./extension-status.js";
 import { type GitStatusSummary, gitStatusSummaryEqual, readGitStatus } from "./git-status.js";
-import { type RuntimeState, renderExtensionStatusline, renderStatuslineLines } from "./render.js";
+import { ExtensionStatusRows, type RuntimeState, renderStatuslineLines } from "./render.js";
 import {
 	consumeStatuslineSettingsNotice,
 	type LoadedStatuslineSettings,
@@ -142,6 +142,7 @@ export function registerStatusline(pi: ExtensionAPI) {
 		runtime.duplicateExtensions = findDuplicateExtensions(installedPackages);
 		runtime.extensionStatusIconAliases = buildExtensionStatusIconAliases(installedPackages);
 		ctx.ui.setFooter((tui, theme, footerData) => {
+			const statusRows = new ExtensionStatusRows();
 			runtime.requestRender = () => tui.requestRender();
 
 			const refreshFooterGitStatus = () => refreshGitStatus(cwd, generation);
@@ -170,6 +171,7 @@ export function registerStatusline(pi: ExtensionAPI) {
 
 			return {
 				dispose() {
+					statusRows.clear();
 					branchUnsubscribe();
 					clearInterval(clock);
 					if (isActiveGitStatusTarget(cwd, generation)) {
@@ -182,13 +184,13 @@ export function registerStatusline(pi: ExtensionAPI) {
 						runtime.requestRender = undefined;
 					}
 				},
-				invalidate() {},
+				invalidate() { statusRows.clear(); },
 				render(width: number): string[] {
 					if (!loaded) return [];
 					const config = loaded.config;
 					const lines = renderStatuslineLines(width, ctx, footerData, theme, config, runtime);
 					lines.push(
-						...renderExtensionStatusline(width, footerData, theme, config, runtime, lines),
+						...statusRows.render(width, footerData, theme, config, runtime, lines),
 					);
 					return lines;
 				},

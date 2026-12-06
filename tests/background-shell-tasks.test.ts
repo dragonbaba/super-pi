@@ -59,8 +59,45 @@ function harness(t: test.TestContext, expectedDisposalError?: RegExp) {
 	const ctx: any = { cwd: root, mode: "tui", getActiveTools: () => ["bash", "tasks"] };
 	t.after(async () => { if (expectedDisposalError) await assert.rejects(owner.dispose(), expectedDisposalError); else await owner.dispose(); events.clear(); });
 	const start = (execute: any, signal?: AbortSignal, release = () => {}, check = () => {}) => owner.createLaunch("bash", "call", "npm test", root, ctx, check)(execute, signal, release).details.backgroundTask!.id;
-	return { owner, events, tools, hooks, messages, ctx, start };
+	return { pi, owner, events, tools, hooks, messages, ctx, start };
 }
+
+test("background footer keeps the longer task visible and releases the status after cleanup", async t => {
+	const { FooterDataProvider } = await import("../packages/coding-agent/src/core/footer-data-provider.ts");
+	const { SubagentTasks } = await import("../packages/coding-agent/src/core/tasks/tasks.ts");
+	const { registerManagedTasks } = await import("../packages/coding-agent/src/core/tasks/managed-tasks.ts");
+	const h = harness(t);
+	const agents = new SubagentTasks(3);
+	const registration = registerManagedTasks(h.pi, "subagent", { tasks: agents, guidance: "", list: () => "" });
+	const data = new FooterDataProvider(root);
+	t.after(() => { registration.unregister(); agents.dispose(); data.dispose(); });
+	h.ctx.ui = { setStatus: (key: string, value?: string) => data.setExtensionStatus(key, value) };
+	data.setExtensionStatus("permissions", "宿主机完全权限");
+	for (const hook of h.hooks.get("session_start")!) await hook({ type: "session_start" }, h.ctx);
+	const row = () => data.getExtensionStatuses().get("permissions");
+	const shell = h.owner.tasks;
+	const long = shell.create("bash", undefined, undefined, true);
+	shell.start(long);
+	const short = shell.create("powershell", undefined, undefined, true);
+	assert.match(row()!, /Shell 1 · 排队 1/);
+	shell.start(short);
+	assert.match(row()!, /Shell 2/);
+	shell.finish(short, "", false);
+	assert.equal(row(), "宿主机完全权限  ·  后台运行中：Shell 1  ·  /tasks");
+	const revision = data.getExtensionStatusRevision();
+	const fg = agents.create("scout");
+	agents.start(fg);
+	assert.equal(data.getExtensionStatusRevision(), revision);
+	agents.markBackground(fg);
+	assert.match(row()!, /Shell 1 · 子代理 1/);
+	shell.cancel(long.id);
+	assert.match(row()!, /Shell 1/);
+	shell.finish(long, "", true);
+	assert.match(row()!, /后台运行中：子代理 1/);
+	data.setExtensionStatus("permissions", "宿主机受限");
+	agents.finish(fg, "", false);
+	assert.equal(row(), "宿主机受限");
+});
 
 test("background availability and effective caps are advertised before submission", async t => {
 	assert.equal(BackgroundShellTasks, (await import("@super-pi/coding-agent/internal/tasks/background-shell")).BackgroundShellTasks);

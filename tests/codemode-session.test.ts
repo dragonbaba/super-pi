@@ -853,6 +853,14 @@ test("zero-extension session owns shell tasks through Codemode, controls, handof
 	assert.equal(outcome.results[0]?.isError, false, JSON.stringify(outcome.results));
 	const first = [...native.shell.tasks.values()][0]!;
 	assert.ok(first);
+	assert.ok(JSON.stringify(outcome.results[0]?.content).includes("bash: background task accepted · " + first.id));
+	assert.equal((outcome.results[0]?.details as any).codemode.calls[0].backgroundTaskId, first.id);
+	initTheme("dark");
+	const tree = new CodemodeTreeComponent();
+	try {
+		tree.updateParent("", outcome.results[0], false, false, false);
+		assert.ok(stripVTControlCharacters(tree.render(160).join("\n")).includes("后台已接纳 · " + first.id));
+	} finally { releaseComponentRenderCaches(tree); }
 	const completed = await call("tasks", { action: "wait", id: first.id, timeoutMs: 5000 });
 	assert.equal(completed.isError, false);
 	assert.match(JSON.stringify(completed.content), /result:fast/);

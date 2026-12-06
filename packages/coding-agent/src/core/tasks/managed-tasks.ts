@@ -20,6 +20,7 @@ export interface ManagedTaskProvider {
 }
 interface TaskDirectory {
 	providers: Map<Kind, ManagedTaskProvider>;
+	refreshStatus(): void;
 	parameters: ToolDefinition["parameters"];
 	stopDiscovery(): void;
 }
@@ -111,9 +112,30 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 			text: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "Steer only: refine the existing assignment; no new permissions. Requires a running checkpoint subagent." })),
 			timeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 60_000 })),
 		}, { additionalProperties: false });
-		directory = { providers: owned, parameters, stopDiscovery: () => {} };
+		let ui: ExtensionContext["ui"] | undefined;
+		let displayed: string | undefined;
+		function refreshStatus(): void {
+			if (!ui) return;
+			const shell = owned.get("shell")?.tasks;
+			const subagent = owned.get("subagent")?.tasks;
+			const running = shell?.backgroundRunning ?? 0;
+			const agents = subagent?.backgroundRunning ?? 0;
+			const queued = (shell?.backgroundQueued ?? 0) + (subagent?.backgroundQueued ?? 0);
+			const counts = (running ? `Shell ${running}` : "") + (agents ? `${running ? " · " : ""}子代理 ${agents}` : "");
+			const status = counts || queued ? `${counts ? "后台运行中：" + counts : "后台任务"}${queued ? " · 排队 " + queued : ""}  ·  /tasks` : undefined;
+			if (status === displayed) return;
+			try { ui.setStatus("background-tasks", status); displayed = status; }
+			catch { /* UI teardown must not affect task execution. */ }
+		}
+		directory = { providers: owned, parameters, refreshStatus, stopDiscovery: () => {} };
 		const created = directory;
-		directory.stopDiscovery = pi.events.on(DIRECTORY_EVENT, value => { (value as typeof request).directory = created; });
+		const unsubscribe = pi.events.on(DIRECTORY_EVENT, value => { (value as typeof request).directory = created; });
+		directory.stopDiscovery = () => { ui = undefined; unsubscribe(); };
+		pi.on("session_start", (_event, ctx) => {
+			ui = ctx.mode === "tui" ? ctx.ui : undefined;
+			displayed = undefined;
+			refreshStatus();
+		});
 		pi.on("session_before_shutdown", async (event, ctx) => {
 			let active = 0;
 			for (const item of owned.values()) active += item.tasks.size - item.tasks.retainedResults;
@@ -187,6 +209,7 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 	}
 	if (directory.providers.has(kind)) throw new Error(`Task provider already registered: ${kind}.`);
 	directory.providers.set(kind, provider);
+	provider.tasks.onBackgroundChange = directory.refreshStatus;
 	const owned = directory;
 	// Sent before the model can submit work; no per-output updates or polling.
 	if (pi.addTaskGuidance) pi.addTaskGuidance(provider.guidance);
@@ -195,6 +218,8 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 		unregister() {
 			if (owned.providers.get(kind) !== provider) return;
 			owned.providers.delete(kind);
+			provider.tasks.onBackgroundChange = undefined;
+			owned.refreshStatus();
 			if (owned.providers.size === 0) owned.stopDiscovery();
 		},
 		controlsAvailable(ctx, toolName) {

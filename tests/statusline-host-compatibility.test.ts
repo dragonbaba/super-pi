@@ -8,6 +8,28 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const { loadExtensions } = await import(new URL("../packages/coding-agent/dist/core/extensions/loader.js", import.meta.url).href) as
 	typeof import("../packages/coding-agent/src/core/extensions/loader.ts");
 
+test("warm background status rows reuse the projection across frames and release on invalidation", async () => {
+	const { ExtensionStatusRows } = await import(new URL("../packages/statusline/dist/render.js", import.meta.url).href);
+	const { createDefaultConfig } = await import(new URL("../packages/statusline/dist/settings.js", import.meta.url).href);
+	const rows = new ExtensionStatusRows(), config = createDefaultConfig();
+	const runtime = { duplicateExtensions: [], extensionStatusIconAliases: new Map() };
+	let revision = 1, paints = 0;
+	const statuses = new Map([["permissions", "宿主机完全权限 · 后台运行中：Shell 2 · /tasks"]]);
+	const data = { getExtensionStatuses: () => statuses, getExtensionStatusRevision: () => revision };
+	const theme = { fg: (_color: string, value: string) => { paints++; return value; } };
+	const render = (width: number) => rows.render(width, data, theme, config, runtime, []);
+	const first = render(100), coldPaints = paints;
+	assert.match(first.join(""), /Shell 2/);
+	for (let frame = 0; frame < 1000; frame++) assert.equal(render(100), first);
+	assert.equal(paints, coldPaints);
+	assert.notEqual(render(40), first);
+	statuses.set("permissions", "宿主机完全权限 · 后台运行中：Shell 1 · /tasks"); revision++;
+	const updated = render(100);
+	assert.match(updated.join(""), /Shell 1/);
+	rows.clear();
+	assert.notEqual(render(100), updated);
+});
+
 test("statusline manifest uses the host version in SDK apps and preserves safe degradation", { timeout: 5000 }, async t => {
 	const root = mkdtempSync(join(tmpdir(), "statusline-host-"));
 	const previousEntry = process.argv[1];

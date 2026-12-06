@@ -136,6 +136,7 @@ export class BackgroundShellTasks {
 		entry.control.stopUpdates?.();
 		entry.control.stopUpdates = undefined;
 		this.foreground.delete(task.id);
+		this.tasks.markBackground(task);
 	};
 
 	createForegroundLaunch(name: string, callId: string, command: string, cwd: string, ctx: ExtensionContext, assertCurrent: () => void, assertTransfer: () => void = assertCurrent): ForegroundShellLaunch {
@@ -166,7 +167,7 @@ export class BackgroundShellTasks {
 			// Slot admission only; normal permission checks own filesystem authority.
 			const reservation = this.scheduler.reserve([{ canonicalCwd: cwd, allowMutation: false }]);
 			let task: ManagedSubagentTask;
-			try { task = this.tasks.create(name, cwd, ctx.sessionManager?.getLeafId()); }
+			try { task = this.tasks.create(name, cwd, ctx.sessionManager?.getLeafId(), true); }
 			catch (error) { reservation.release(); throw error; }
 			const input = { command, cwd, background: true as const };
 			const authoritySignal = this.authority.signal;
