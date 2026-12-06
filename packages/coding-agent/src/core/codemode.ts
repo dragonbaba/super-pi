@@ -19,7 +19,7 @@ import { MUTATION_READ_SOURCE } from "./tools/read-window.ts";
 import { completedFileBatchFailure } from "./files/file-batch-outcome.ts";
 import { isCleanShellCancellation, readShellExecution } from "./tools/shell-execution.ts";
 import { truncateTail } from "./tools/truncate.ts";
-import { codemodeFailureReason, codemodeFailureWindow, codemodeInputSummary, codemodeOutputDigests, codemodeTextDigest, CODEMODE_DISPLAY_PREVIEW_CHARS, type CodemodeChildDisplay } from "./codemode-display.ts";
+import { acceptedShellTaskId, codemodeFailureReason, codemodeFailureWindow, codemodeInputSummary, codemodeOutputDigests, codemodeTextDigest, CODEMODE_DISPLAY_PREVIEW_CHARS, type CodemodeChildDisplay } from "./codemode-display.ts";
 import { codemodeChildDiagnostic, codemodeIsChildFailure, codemodeTruncatedSuccessSuffix } from "./codemode-failure.ts";
 
 /** Result quota excludes input. Only native-read path/range primitives survive dispatch. */
@@ -377,6 +377,9 @@ export class CodemodeController {
 				fact.executionStatus = execution.executionStatus; fact.exitCode = execution.exitCode; fact.executed = execution.started;
 				fact.resultComplete = execution.output.complete; fact.outputTruncated = execution.output.tailTruncated;
 				if (execution.termination === "cancelled") fact.cancelled = isCleanShellCancellation(execution) && !raw.observationFailure;
+			} else if (!raw.isError) {
+				const id = acceptedShellTaskId(raw.details);
+				if (id) fact.backgroundTaskId = id;
 			}
 		}
 		if (raw.executionStatus === "not_executed") { fact.executionStatus = "not_executed"; fact.executed = false; }
@@ -752,7 +755,7 @@ export class CodemodeController {
 			const imagePrefix = imageFiles ? summary.length : 0;
 			for (const fact of invocation.facts) {
 				const shell = fact.toolName === "bash" || fact.toolName === "powershell";
-				summary += `\n${fact.toolName.slice(0, 80)}: ${fact.executionStatus ?? (fact.isError ? "failed" : "completed")}`;
+				summary += `\n${fact.toolName.slice(0, 80)}: ${fact.backgroundTaskId ? "background task accepted · " + fact.backgroundTaskId : fact.executionStatus ?? (fact.isError ? "failed" : "completed")}`;
 				if (shell && fact.executionStatus) summary += "; exit=" + (fact.exitCode ?? "unknown");
 				if (fact.outputTruncated) summary += "; output truncated";
 				if (fact.isError) summary += " — " + codemodeFailureReason(fact.preview, "model") + " [" + fact.ref + "]";

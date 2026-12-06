@@ -1,7 +1,7 @@
 import { Container, Text, RELEASE_COMPONENT_RENDER_CACHE, truncateToWidth, type Component } from "@super-pi/tui";
 import {
 	CODEMODE_DISPLAY_MAX_CALLS, CODEMODE_DISPLAY_PREVIEW_CHARS, CODEMODE_DISPLAY_JSON_CHARS,
-	codemodeFailureReason, codemodeInputSummary, codemodeTextDigest, type CodemodeChildDisplay,
+	acceptedShellTaskId, codemodeFailureReason, codemodeInputSummary, codemodeTextDigest, isShellTaskId, type CodemodeChildDisplay,
 } from "../../../core/codemode-display.ts";
 import { isCleanShellCancellation, readShellExecution } from "../../../core/tools/shell-execution.ts";
 import { codemodeChildDiagnosticEnd, codemodeTruncatedSuccessSuffix } from "../../../core/codemode-failure.ts";
@@ -252,6 +252,10 @@ export class CodemodeTreeComponent extends Container {
 			row.durationMs = Date.now() - row.startedAt;
 		}
 		row.status = partial ? "running" : execution ? shellStatus(execution.executionStatus, execution.exitCode) : failed ? "failed" : "completed";
+		if (!partial && !execution && !failed && (row.name === "bash" || row.name === "powershell")) {
+			const id = acceptedShellTaskId(result.details);
+			if (id) row.status = "后台已接纳 · " + id;
+		}
 		if (!partial) row.projectFailure();
 		row.refresh();
 	}
@@ -314,6 +318,7 @@ export class CodemodeTreeComponent extends Container {
 				row.outputTruncated = fact.outputTruncated === true;
 				if (fact.executionStatus !== "not_executed") this.mayHaveSideEffects = true;
 				row.status = typeof fact.executionStatus === "string" ? shellStatus(fact.executionStatus.slice(0, 80), fact.exitCode) : row.failed ? "failed" : "completed";
+				if (!row.failed && !fact.executionStatus && isShellTaskId(fact.backgroundTaskId)) row.status = "后台已接纳 · " + fact.backgroundTaskId;
 				row.reported = "";
 				if (Array.isArray(fact.outputDigests)) for (let i = 0; i < fact.outputDigests.length && i < 16; i++) {
 					const digest = fact.outputDigests[i];

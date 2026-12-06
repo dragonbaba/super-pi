@@ -101,6 +101,8 @@ export class FooterDataProvider {
 	private static readonly WATCH_DEBOUNCE_MS = 500;
 
 	private extensionStatuses = new Map<string, string>();
+	private permissionStatus: string | undefined;
+	private backgroundStatus: string | undefined;
 	private extensionStatusRevision = 0;
 	private cachedBranch: string | null | undefined = undefined;
 	private gitPaths: GitPaths | null | undefined = undefined;
@@ -149,6 +151,12 @@ export class FooterDataProvider {
 
 	/** Internal: set extension status */
 	setExtensionStatus(key: string, text: string | undefined): void {
+		if (key === "permissions" || key === "background-tasks") {
+			if (key === "permissions") this.permissionStatus = text;
+			else this.backgroundStatus = text;
+			key = "permissions";
+			text = this.permissionStatus && this.backgroundStatus ? this.permissionStatus + "  ·  " + this.backgroundStatus : this.permissionStatus || this.backgroundStatus;
+		}
 		if (text === undefined) {
 			if (!this.extensionStatuses.delete(key)) return;
 		} else {
@@ -160,6 +168,7 @@ export class FooterDataProvider {
 
 	/** Internal: clear extension statuses */
 	clearExtensionStatuses(): void {
+		this.permissionStatus = this.backgroundStatus = undefined;
 		if (this.extensionStatuses.size === 0) return;
 		this.extensionStatuses.clear();
 		this.extensionStatusRevision++;

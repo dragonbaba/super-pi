@@ -21,6 +21,7 @@ export interface CodemodeChildDisplay {
 	outputPath?: string;
 	outputRefs?: { ref: string; format: "text" | "json"; complete: boolean | "unknown" }[];
 	executionStatus?: string;
+	backgroundTaskId?: string;
 	/** Cancellation without a separate execution or I/O failure. */
 	cancelled?: boolean;
 	exitCode?: number | null;
@@ -35,6 +36,17 @@ export interface CodemodeChildDisplay {
 	recoveryError?: string;
 	recoveryCapped?: boolean;
 	evicted?: boolean;
+}
+
+const SHELL_TASK_ID = /^[A-Za-z0-9_-]+$/;
+export function isShellTaskId(value: unknown): value is string {
+	return typeof value === "string" && value.length <= 80 && SHELL_TASK_ID.test(value);
+}
+
+export function acceptedShellTaskId(details: unknown): string | undefined {
+	const task = (details as { backgroundTask?: { kind?: unknown; state?: unknown; id?: unknown } } | undefined)?.backgroundTask;
+	if (task?.kind === "shell" && (task.state === "queued" || task.state === "running") && isShellTaskId(task.id)) return task.id;
+	return undefined;
 }
 
 export function codemodeInputSummary(input: unknown): string {

@@ -1556,6 +1556,7 @@ export default function (pi: ExtensionAPI) {
 				details: { mode: "single", agentScope: entry.agentScope, projectAgentsDir: null, results: [], backgroundCount: 1 } });
 			entry.progress?.close(); liveProgress.delete(entry.toolCallId);
 			foreground.delete(task.id);
+			tasks.markBackground(task);
 		},
 	});
 	pi.registerTool(parentExecutionTool({
@@ -1793,7 +1794,7 @@ export default function (pi: ExtensionAPI) {
 				foregroundSignal.throwIfAborted();
 				const ownedTasks: ManagedSubagentTask[] = [];
 				try {
-					for (let i = 0; i < requestedAgentNames.length; i++) ownedTasks.push(tasks.create(requestedAgentNames[i], delegatedPolicies[i].canonicalCwd, ctx.sessionManager?.getLeafId()));
+					for (let i = 0; i < requestedAgentNames.length; i++) ownedTasks.push(tasks.create(requestedAgentNames[i], delegatedPolicies[i].canonicalCwd, ctx.sessionManager?.getLeafId(), params.background));
 				} catch (error) {
 					for (const record of ownedTasks) { record.controller?.abort(); tasks.finish(record, "Batch admission failed; no child was started.", true); }
 					throw error;
