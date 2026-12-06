@@ -35,8 +35,9 @@ setTimeout(callback, ms, ...args) and clearTimeout(id) are available: await new 
 Optional first line: // @options: {"timeout_ms":60000,"max_output_tokens":4000}
 Match the closing delimiter of each JavaScript string. An interpolated template needs its closing backtick even when the embedded text ends with a quote.
 For embedded text containing backticks (including Markdown and .NET generic type names), use ordinary quoted JavaScript strings for the lines and join with a newline. For example: const line = 'Lookup("Box\`1");'; unescaped backticks also terminate String.raw templates.
+For Bash variable expansion, use an ordinary JavaScript string, e.g. command: 'n=demo; echo "\${n}_end"'. JavaScript templates (including String.raw) evaluate \${n} before the shell receives the command.
 Limits: 256 calls, 4 concurrent trusted reads, serial writes, 60s default / 300s maximum. Related operations share a script lease and reduce model round trips; healthy workers may be reused between scripts.
-timeout_ms limits active script time (including startup and bridge delivery); tool and approval waits do not consume it. Child tools retain their own timeouts and cancellation.
+timeout_ms measures active JavaScript time in milliseconds (including startup and bridge delivery); tool and approval waits do not consume it. Child tools retain their own timeouts and cancellation. Bash and PowerShell timeout is in seconds: 40 minutes is timeout: 2400. Omit it for no foreground shell time limit.
 max_output_tokens accepts 256..16384 (default 8000), using Super Pi's conservative text estimator; image billing is separate. Larger output is saved through the native capped spill mechanism.
 Example for reading two known files:
 const batchRead = await batch([

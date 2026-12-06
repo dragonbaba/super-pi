@@ -754,10 +754,12 @@ test("an invalid timeout is classified as a start failure before shell discovery
   const agent = new Agent({ streamFn: () => { throw new Error("offline provider must not be called"); } });
   agent.state.tools = [createBashTool(fixture, { operations: createLocalBashOperations({ shellPath: join(fixture, "missing-bash") }) })];
   try {
-    for (const timeout of [0, -1, 3_000_000]) {
+    for (const timeout of [0, -1, 2_400_000]) {
       const result = await agent.dispatchHostTool({ type: "toolCall", id: `bash-timeout-${timeout}`, name: "bash", arguments: { command: "printf synthetic", timeout } });
       assert.equal(result.isError, true, String(timeout));
-      assert.match((result.content[0] as { text: string }).text, /^\[SHELL_START_FAILED\] Invalid timeout:/, String(timeout));
+      const message = (result.content[0] as { text: string }).text;
+      assert.match(message, /^\[SHELL_START_FAILED\] Invalid timeout:/, String(timeout));
+      if (timeout === 2_400_000) assert.match(message, /received 2400000 seconds.*milliseconds, divide it by 1000/);
     }
   } finally {
     agent.abort();

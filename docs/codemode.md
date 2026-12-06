@@ -26,6 +26,15 @@ const python = ["print('Markdown: `code`')", "print('done')"].join("\n");
 const line = 'Lookup("Box`1");';
 ```
 
+Bash 的 `${n}` 应在 Shell 中展开。外层 JavaScript 模板（包括 `String.raw`）会提前求值；如果 `n` 只在 Bash 中定义，就会在调用工具前报 `n is not defined`。用普通 JavaScript 引号包住命令可保留 Shell 表达式。
+
+```js
+const command = ['n=demo', 'echo "${n}_end"'].join("\n");
+await show((await tools.bash({ command, timeout: 2400 })).ref);
+```
+
+这里的 `timeout: 2400` 是 Shell 命令的 40 分钟。Bash 和 PowerShell 的 `timeout` 以秒计；省略时前台 Shell 没有默认超时。CodeMode 的 `timeout_ms` 以毫秒计，等待子工具的时间不计入其中。`SHELL_START_FAILED` 若提示 `Invalid timeout`，说明参数在进程启动前被拒绝。
+
 遇到 `unexpected end of string` 时，先检查外层 JavaScript 字符串的起止符。模板中 `${value}` 的右花括号只结束插值，整个模板仍需一个反引号闭合。报出的字节列可能落在插值末尾。若报错行较长，展开详情可同时看到报错位置附近和该行末尾的源码，中间省略处用 `…` 标记。
 
 文件内容检索优先使用已注册的 `grep`，文件名和目录枚举使用 `find` / `ls`；复杂命令使用所请求的 Bash 或 PowerShell，让程序返回真实结果。不单独解析 rg/Git 参数、预检命令中的路径或运行额外的版本/可用性子进程。原生 grep/find 固定使用主工作区及附加工作区外已安装的 rg/fd 真实路径，检索本身不启动安装器；缺少可信程序时使用已知可用的其他接口或按原有授权进行安装。不要重复执行 `rg --version`、帮助查询或可用性检查；环境事实核实一次后复用，只有安装、PATH 或执行环境确实变化时才重新核实。修改文件前仍须确认实际文件和匹配，遵循原有工作区授权与版本保护。
