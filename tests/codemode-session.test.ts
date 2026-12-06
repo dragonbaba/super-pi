@@ -172,6 +172,25 @@ test("pre-execution syntax failures stay visible collapsed and reuse the expande
 	assert.equal(tree.getLifecycleCounts().textChars, 0);
 });
 
+test("a mismatched template delimiter after interpolation reports a compile hint before any child runs", async t => {
+	const f = await fixture(t, { tools: ["read"] });
+	const prefix = 'await tools.read({path:"file.txt"});\nconst label = "test";\n';
+	const template = 'text(`label=${label}' + "😀".repeat(200);
+	const { results } = await f.run([prefix + template + ' END");', prefix + template + ' END`);'], undefined, true);
+	const [failed, corrected] = results;
+	assert.deepEqual((failed!.details as any).codemode.calls, []);
+	assert.match(JSON.stringify(failed!.content), /unexpected end of string.*close with a backtick/);
+	const block = failed!.content.find(b => b.type === "text" && b.text.startsWith("[Script source] "));
+	assert.ok(block?.type === "text");
+	const excerpt: string = JSON.parse(block.text.slice("[Script source] ".length));
+	assert.match(excerpt, /label=\$\{label\}.*….* END"\);$/u);
+	assert.equal(Buffer.from(excerpt, "utf8").toString("utf8"), excerpt);
+	assert.ok(excerpt.length <= 162);
+	assert.equal(corrected!.isError, false);
+	assert.equal((corrected!.details as any).codemode.calls.length, 1);
+	assert.match(JSON.stringify(corrected!.content), /label=test/);
+});
+
 test("native captured JSON survives postprocessing failure and is read in the next script without replay", async t => {
 	const f = await fixture(t, { tools: ["bash", "read"] });
 	writeFileSync(join(f.cwd, "producer.cjs"), `const fs=require("node:fs");fs.appendFileSync("calls.txt","1");console.log(JSON.stringify({status:"completed",results:Array.from({length:344},(_,id)=>({id,status:id<4?"Failed":"Passed",text:"x".repeat(240)}))}));`);
