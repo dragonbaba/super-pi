@@ -210,6 +210,20 @@ test("a semicolon diagnostic immediately after a backtick explains embedded sour
 	assert.ok(corrected!.content.some(b => b.type === "text" && b.text.includes(line)));
 });
 
+test("an ordinary JavaScript string leaves braced variable expansion to Bash", async t => {
+	const f = await fixture(t, { tools: ["bash"] });
+	const { results } = await f.run([
+		'await tools.bash({command: `n=demo; echo "${n}_end"`});',
+		'const command = [\'n=demo\', \'echo "${n}_end"\'].join("\\n"); await show((await tools.bash({command, timeout: 2400})).ref);',
+	], undefined, true);
+	const [failed, corrected] = results;
+	assert.deepEqual((failed!.details as any).codemode.calls, []);
+	assert.match(JSON.stringify(failed!.content), /n is not defined/);
+	assert.equal(corrected!.isError, false);
+	assert.equal((corrected!.details as any).codemode.calls.length, 1);
+	assert.match(JSON.stringify(corrected!.content), /demo_end/);
+});
+
 test("native captured JSON survives postprocessing failure and is read in the next script without replay", async t => {
 	const f = await fixture(t, { tools: ["bash", "read"] });
 	writeFileSync(join(f.cwd, "producer.cjs"), `const fs=require("node:fs");fs.appendFileSync("calls.txt","1");console.log(JSON.stringify({status:"completed",results:Array.from({length:344},(_,id)=>({id,status:id<4?"Failed":"Passed",text:"x".repeat(240)}))}));`);

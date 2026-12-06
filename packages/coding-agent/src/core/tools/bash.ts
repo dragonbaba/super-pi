@@ -1,5 +1,5 @@
 import { withMsysStdinBridge } from "./msys-stdin.ts";
-import { consumeBackgroundShellLaunch, consumeForegroundShellLaunch, validateBackgroundShellInput, DEFAULT_BACKGROUND_SHELL_TIMEOUT, type ShellForegroundControl } from "./shell-background.ts";
+import { consumeBackgroundShellLaunch, consumeForegroundShellLaunch, validateBackgroundShellInput, DEFAULT_BACKGROUND_SHELL_TIMEOUT, MAX_BACKGROUND_SHELL_TIMEOUT, type ShellForegroundControl } from "./shell-background.ts";
 import { shellHeredocKind, CUSTOM_HEREDOC_REFUSAL } from "./shell-heredoc-gate.ts";
 import { prepareShellCwd, getShellCwdBinding, isLocalShellBackend, registerLocalShellBackend } from "./shell-cwd.ts";
 import { stopOwnedProcessGroup } from "../../utils/shell.ts";
@@ -67,16 +67,16 @@ function resolveTimeoutMs(timeout: number | undefined): number | undefined {
 
 	const timeoutMs = timeout * 1000;
 	if (timeoutMs > MAX_TIMEOUT_MS) {
-		throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_SECONDS} seconds`);
+		throw new Error(`Invalid timeout: received ${timeout} seconds, maximum is ${MAX_TIMEOUT_SECONDS} seconds. If the value was in milliseconds, divide it by 1000.`);
 	}
 	return timeoutMs;
 }
 
 const bashSchema = Type.Object({
-	background: Type.Optional(Type.Boolean({ description: "Run as a session-owned background task in TUI/RPC. Requires explicit cwd and active tasks management. Read tasks tool limits before launching; wait for completion before claiming success. Default timeout 1800s, maximum 7200s. Stops on session close or permission changes." })),
+	background: Type.Optional(Type.Boolean({ description: `Run as a session-owned background task in TUI/RPC. Requires explicit cwd and active tasks management. Read tasks tool limits before launching; wait for completion before claiming success. Default timeout ${DEFAULT_BACKGROUND_SHELL_TIMEOUT}s, maximum ${MAX_BACKGROUND_SHELL_TIMEOUT}s. Stops on session close or permission changes.` })),
 	cwd: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "Literal directory for this call; relative to Session cwd. No shell or home expansion. Does not change Session cwd." })),
 	command: Type.String({ description: "Shell command to execute" }),
-	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (foreground: no default; background: default 1800, maximum 7200)" })),
+	timeout: Type.Optional(Type.Number({ description: `Shell timeout in seconds (40 minutes = 2400). Foreground: omit for no timeout, maximum ${MAX_TIMEOUT_SECONDS}. Background: default ${DEFAULT_BACKGROUND_SHELL_TIMEOUT}, maximum ${MAX_BACKGROUND_SHELL_TIMEOUT}.` })),
 });
 
 export const bashToolSystemPromptContribution = {
