@@ -114,41 +114,23 @@ export interface GenerateBranchSummaryOptions {
 export function collectEntriesForBranchSummary(
 	session: ReadonlySessionManager,
 	oldLeafId: string | null,
-	targetId: string,
+	targetId: string | null,
 ): CollectEntriesResult {
 	// If no old position, nothing to summarize
 	if (!oldLeafId) {
 		return { entries: [], commonAncestorId: null };
 	}
 
-	// Find common ancestor (deepest node that's on both paths)
-	const oldPath = new Set(session.getBranch(oldLeafId).map((e) => e.id));
+	const oldPath = session.getBranch(oldLeafId);
+	if (targetId === null) return { entries: oldPath, commonAncestorId: null };
 	const targetPath = session.getBranch(targetId);
-
-	// targetPath is root-first, so iterate backwards to find deepest common ancestor
-	let commonAncestorId: string | null = null;
-	for (let i = targetPath.length - 1; i >= 0; i--) {
-		if (oldPath.has(targetPath[i].id)) {
-			commonAncestorId = targetPath[i].id;
-			break;
-		}
-	}
-
-	// Collect entries from old leaf back to common ancestor
-	const entries: SessionEntry[] = [];
-	let current: string | null = oldLeafId;
-
-	while (current && current !== commonAncestorId) {
-		const entry = session.getEntry(current);
-		if (!entry) break;
-		entries.push(entry);
-		current = entry.parentId;
-	}
-
-	// Reverse to get chronological order
-	entries.reverse();
-
-	return { entries, commonAncestorId };
+	// Both paths are root-first. Everything after their shared prefix leaves context.
+	let shared = 0;
+	while (shared < oldPath.length && shared < targetPath.length && oldPath[shared].id === targetPath[shared].id) shared++;
+	return {
+		entries: shared === 0 ? oldPath : oldPath.slice(shared),
+		commonAncestorId: shared === 0 ? null : oldPath[shared - 1].id,
+	};
 }
 
 // ============================================================================

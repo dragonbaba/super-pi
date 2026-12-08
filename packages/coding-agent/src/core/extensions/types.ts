@@ -761,9 +761,12 @@ export interface SessionShutdownEvent {
 
 /** Preparation data for tree navigation */
 export interface TreePreparation {
+	/** Selected entry, including a user/custom message that returns to the editor. */
 	targetId: string;
 	oldLeafId: string | null;
+	/** Deepest common ancestor of the old branch and the effective destination. */
 	commonAncestorId: string | null;
+	/** Abandoned entries in chronological order, including a selected editable ancestor. */
 	entriesToSummarize: SessionEntry[];
 	userWantsSummary: boolean;
 	/** Custom instructions for summarization */
