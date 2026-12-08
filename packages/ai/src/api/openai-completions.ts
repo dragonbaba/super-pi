@@ -158,45 +158,65 @@ function isEncryptedReasoningDetail(detail: unknown): detail is OpenAIEncryptedR
 	);
 }
 
-function appendReasoningDetail(details: OpenAIReasoningDetail[], raw: unknown): void {
-	if (!raw || typeof raw !== "object") return;
-	const item = raw as Partial<OpenAIReasoningDetail>;
-	if (item.id != null && typeof item.id !== "string") return;
-	if (item.index !== undefined && (!Number.isSafeInteger(item.index) || item.index < 0)) return;
-	if (item.format != null && typeof item.format !== "string") return;
-	const last = details[details.length - 1];
-	// Missing indices are common on consecutive fragments. Explicit identities
-	// delimit blocks, even when both blocks carry the same type and empty text.
-	const continues = last && (item.index === undefined || last.index === undefined || item.index === last.index)
-		&& (item.id == null || last.id == null || item.id === last.id)
-		&& (!item.format || !last.format || item.format === last.format);
-	if (item.type === "reasoning.text") {
-		if (item.signature != null && typeof item.signature !== "string") return;
-		const text = item.text ?? "";
-		if (typeof text !== "string" || (item.text == null && !item.signature)) return;
-		if (continues && last.type === item.type && (!item.signature || !last.signature || item.signature === last.signature)) {
-			last.text += text;
-			if (item.signature) last.signature = item.signature;
+/** One owner per capable stream. Only the ordered array survives successful completion. */
+class ReasoningDetailStream {
+	readonly details: OpenAIReasoningDetail[] = [];
+	private readonly byIdentity = new Map<number | string, OpenAIReasoningDetail>();
+	private previous?: OpenAIReasoningDetail;
+
+	append(raw: unknown): void {
+		if (!raw || typeof raw !== "object") return;
+		const item = raw as Partial<OpenAIReasoningDetail>;
+		if (item.id != null && typeof item.id !== "string") return;
+		if (item.index !== undefined && (!Number.isSafeInteger(item.index) || item.index < 0)) return;
+		if (item.format != null && typeof item.format !== "string") return;
+
+		let identified = item.index === undefined ? undefined : this.byIdentity.get(item.index);
+		if (!identified && item.id != null) identified = this.byIdentity.get(item.id);
+		const prior = identified ?? this.previous;
+		const compatible = prior && prior.type === item.type
+			&& (item.index === undefined || prior.index === undefined || item.index === prior.index)
+			&& (item.id == null || prior.id == null || item.id === prior.id)
+			&& (!item.format || !prior.format || item.format === prior.format);
+
+		let block: OpenAIReasoningDetail;
+		if (item.type === "reasoning.text") {
+			if (item.signature != null && typeof item.signature !== "string") return;
+			const text = item.text ?? "";
+			if (typeof text !== "string" || (item.text == null && !item.signature)) return;
+			if (compatible && prior.type === item.type && (identified || !prior.signature || !item.signature)) {
+				block = prior;
+				block.text += text;
+				if (item.signature) block.signature = (block.signature ?? "") + item.signature;
+			} else {
+				block = { ...item, type: item.type, text };
+			}
+		} else if (item.type === "reasoning.summary" && typeof item.summary === "string") {
+			if (compatible && prior.type === item.type) {
+				block = prior;
+				block.summary += item.summary;
+			} else {
+				block = { ...item, type: item.type, summary: item.summary };
+			}
+		} else if (item.type === "reasoning.encrypted" && typeof item.data === "string" && item.data.length > 0) {
+			block = { ...item, type: item.type, data: item.data };
 		} else {
-			details.push({ ...item, type: item.type, text });
 			return;
 		}
-	} else if (item.type === "reasoning.summary" && typeof item.summary === "string") {
-		if (continues && last.type === item.type) {
-			last.summary += item.summary;
-		} else {
-			details.push({ ...item, type: item.type, summary: item.summary });
-			return;
+
+		const created = block !== prior;
+		if (created) this.details.push(block);
+		if (item.id != null && (created || block.id == null)) {
+			block.id = item.id;
+			this.byIdentity.set(item.id, block);
 		}
-	} else {
-		if (item.type === "reasoning.encrypted" && typeof item.data === "string" && item.data.length > 0) {
-			details.push({ ...item, type: item.type, data: item.data });
+		if (item.index !== undefined && (created || block.index === undefined)) {
+			block.index = item.index;
+			this.byIdentity.set(item.index, block);
 		}
-		return;
+		if (item.format) block.format ||= item.format;
+		this.previous = block;
 	}
-	if (item.id != null) last.id ??= item.id;
-	if (item.index !== undefined) last.index ??= item.index;
-	if (item.format) last.format ||= item.format;
 }
 
 export interface OpenAICompletionsOptions extends AzureEndpointOptions {
@@ -347,7 +367,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			const toolCallBlocksByIndex = new Map<number, StreamingToolCallBlock>();
 			const toolCallBlocksById = new Map<string, StreamingToolCallBlock>();
 			const pendingReasoningDetailsByToolCallId = new Map<string, string>();
-			const replayDetails: OpenAIReasoningDetail[] | undefined = getModelCapabilities(model).thoughtSignatureRoundTrip ? [] : undefined;
+			const reasoningStream = getModelCapabilities(model).thoughtSignatureRoundTrip ? new ReasoningDetailStream() : undefined;
 			const blocks = output.content as StreamingBlock[];
 			const getContentIndex = (block: StreamingBlock) => blocks.indexOf(block);
 			const getCustomToolCallInput = (block: StreamingToolCallBlock): string => {
@@ -628,7 +648,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					const reasoningDetails = (choice.delta as { reasoning_details?: unknown }).reasoning_details;
 					if (Array.isArray(reasoningDetails)) {
 						for (const detail of reasoningDetails) {
-							if (replayDetails) appendReasoningDetail(replayDetails, detail);
+							reasoningStream?.append(detail);
 							if (isEncryptedReasoningDetail(detail)) {
 								const serializedDetail = JSON.stringify(detail);
 								const matchingToolCall = toolCallBlocksById.get(detail.id);
@@ -663,7 +683,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				throw new Error("Stream ended without finish_reason");
 			}
 
-			if (replayDetails?.length) output.openAIReasoningDetails = replayDetails;
+			if (reasoningStream?.details.length) output.openAIReasoningDetails = reasoningStream.details;
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {

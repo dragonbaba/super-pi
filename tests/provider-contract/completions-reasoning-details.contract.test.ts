@@ -10,7 +10,7 @@ import { createOwnedTaskFixture } from "../helpers/owned-task-fixture.ts";
 const catalog = openrouterProvider().getModels().find(m => m.id === "anthropic/claude-sonnet-4.6")!;
 const encrypted = { type: "reasoning.encrypted", index: 3, id: "call_1", data: "opaque-data" };
 const expected = [
-	{ type: "reasoning.text", index: 0, text: "", signature: "opaque-0" },
+	{ type: "reasoning.text", index: 0, id: "first", text: "", signature: "opaque-0" },
 	{ type: "reasoning.text", index: 1, text: "progress", signature: "opaque-1" },
 	{ type: "reasoning.summary", index: 2, summary: "a b" },
 	encrypted,
@@ -18,9 +18,11 @@ const expected = [
 function chunk(delta: unknown, finish_reason: string | null = null) {
 	return "data: " + JSON.stringify({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] }) + "\n\n";
 }
-const initial = chunk({ reasoning: "visible thinking", reasoning_details: [expected[0]] })
+const initial = chunk({ reasoning: "visible thinking", reasoning_details: [{ type: "reasoning.text", index: 0, id: "first", text: "" }] })
 	+ chunk({ reasoning_details: [{ type: "reasoning.text", index: 1, text: "progress" }] })
+	+ chunk({ reasoning_details: [{ type: "reasoning.text", id: "first", signature: "opaque-" }] })
 	+ chunk({ reasoning_details: [{ type: "reasoning.text", index: 1, signature: "opaque-1" }] })
+	+ chunk({ reasoning_details: [{ type: "reasoning.text", index: 0, signature: "0" }] })
 	+ chunk({ reasoning_details: [{ type: "reasoning.summary", index: 2, summary: "a" }, { type: "reasoning.summary", summary: " b" }, encrypted] })
 	+ chunk({ content: "checking", tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "inspect", arguments: "{}" } }] }, "tool_calls");
 
