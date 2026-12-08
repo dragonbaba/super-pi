@@ -551,7 +551,19 @@ export interface CodexRequestTrace {
 	fullReason?: "continuation-disabled" | "no-previous-response" | "new-connection";
 }
 
+/** Ordered Chat Completions reasoning metadata echoed by the originating model. */
+export type OpenAIReasoningDetail = {
+	id?: string | null;
+	index?: number;
+	format?: string | null;
+} & (
+	| { type: "reasoning.text"; text: string; signature?: string | null }
+	| { type: "reasoning.summary"; summary: string }
+	| { type: "reasoning.encrypted"; data: string }
+);
+
 export interface AssistantMessage {
+	openAIReasoningDetails?: OpenAIReasoningDetail[];
 	codexRequestTrace?: CodexRequestTrace;
 	role: "assistant";
 	content: (TextContent | ThinkingContent | ToolCall)[];

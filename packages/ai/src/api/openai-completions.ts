@@ -30,6 +30,7 @@ import type {
 	Message,
 	Model,
 	OpenAICompletionsCompat,
+	OpenAIReasoningDetail,
 	ProviderEnv,
 	ProviderHeaders,
 	SimpleStreamOptions,
@@ -71,7 +72,7 @@ import { OPENAI_CHAT_SAMPLING_RESERVED_KEYS } from "./openai-sampling-reserved.t
 import { buildBaseOptions, clampMaxTokensToContext, clampReasoning, MIN_ANSWER_TOKENS, resolveSamplingParams } from "./simple-options.ts";
 import { transformMessages } from "./transform-messages.ts";
 
-const REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text"] as const;
+const REASONING_FIELDS: readonly string[] = ["reasoning_content", "reasoning", "reasoning_text"];
 
 /**
  * Check if conversation messages contain tool calls or tool results.
@@ -155,6 +156,47 @@ function isEncryptedReasoningDetail(detail: unknown): detail is OpenAIEncryptedR
 		typeof candidate.data === "string" &&
 		candidate.data.length > 0
 	);
+}
+
+function appendReasoningDetail(details: OpenAIReasoningDetail[], raw: unknown): void {
+	if (!raw || typeof raw !== "object") return;
+	const item = raw as Partial<OpenAIReasoningDetail>;
+	if (item.id != null && typeof item.id !== "string") return;
+	if (item.index !== undefined && (!Number.isSafeInteger(item.index) || item.index < 0)) return;
+	if (item.format != null && typeof item.format !== "string") return;
+	const last = details[details.length - 1];
+	// Missing indices are common on consecutive fragments. Explicit identities
+	// delimit blocks, even when both blocks carry the same type and empty text.
+	const continues = last && (item.index === undefined || last.index === undefined || item.index === last.index)
+		&& (item.id == null || last.id == null || item.id === last.id)
+		&& (!item.format || !last.format || item.format === last.format);
+	if (item.type === "reasoning.text") {
+		if (item.signature != null && typeof item.signature !== "string") return;
+		const text = item.text ?? "";
+		if (typeof text !== "string" || (item.text == null && !item.signature)) return;
+		if (continues && last.type === item.type && (!item.signature || !last.signature || item.signature === last.signature)) {
+			last.text += text;
+			if (item.signature) last.signature = item.signature;
+		} else {
+			details.push({ ...item, type: item.type, text });
+			return;
+		}
+	} else if (item.type === "reasoning.summary" && typeof item.summary === "string") {
+		if (continues && last.type === item.type) {
+			last.summary += item.summary;
+		} else {
+			details.push({ ...item, type: item.type, summary: item.summary });
+			return;
+		}
+	} else {
+		if (item.type === "reasoning.encrypted" && typeof item.data === "string" && item.data.length > 0) {
+			details.push({ ...item, type: item.type, data: item.data });
+		}
+		return;
+	}
+	if (item.id != null) last.id ??= item.id;
+	if (item.index !== undefined) last.index ??= item.index;
+	if (item.format) last.format ||= item.format;
 }
 
 export interface OpenAICompletionsOptions extends AzureEndpointOptions {
@@ -305,6 +347,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			const toolCallBlocksByIndex = new Map<number, StreamingToolCallBlock>();
 			const toolCallBlocksById = new Map<string, StreamingToolCallBlock>();
 			const pendingReasoningDetailsByToolCallId = new Map<string, string>();
+			const replayDetails: OpenAIReasoningDetail[] | undefined = getModelCapabilities(model).thoughtSignatureRoundTrip ? [] : undefined;
 			const blocks = output.content as StreamingBlock[];
 			const getContentIndex = (block: StreamingBlock) => blocks.indexOf(block);
 			const getCustomToolCallInput = (block: StreamingToolCallBlock): string => {
@@ -585,6 +628,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					const reasoningDetails = (choice.delta as { reasoning_details?: unknown }).reasoning_details;
 					if (Array.isArray(reasoningDetails)) {
 						for (const detail of reasoningDetails) {
+							if (replayDetails) appendReasoningDetail(replayDetails, detail);
 							if (isEncryptedReasoningDetail(detail)) {
 								const serializedDetail = JSON.stringify(detail);
 								const matchingToolCall = toolCallBlocksById.get(detail.id);
@@ -619,6 +663,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				throw new Error("Stream ended without finish_reason");
 			}
 
+			if (replayDetails?.length) output.openAIReasoningDetails = replayDetails;
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
@@ -1344,6 +1389,8 @@ export function convertMessages(
 				);
 			const assistantText = assistantTextParts.map((part) => part.text).join("");
 			const toolCalls = msg.content.filter(isToolCallBlock);
+			const replayDetails = !compat.requiresThinkingAsText && Array.isArray(msg.openAIReasoningDetails) ? msg.openAIReasoningDetails : undefined;
+			if (replayDetails?.length) (assistantMsg as { reasoning_details?: OpenAIReasoningDetail[] }).reasoning_details = replayDetails;
 
 			const nonEmptyThinkingBlocks = msg.content
 				.filter(isThinkingContentBlock)
@@ -1376,9 +1423,9 @@ export function convertMessages(
 						(assistantMsg as { reasoning_content?: string }).reasoning_content =
 							nonEmptyThinkingBlocks.map(block => block.thinking).join("");
 					} else if (
-						(!compat.requiresReasoningContentOnAssistantMessages || toolCalls.length > 0) &&
+						!replayDetails?.length && (!compat.requiresReasoningContentOnAssistantMessages || toolCalls.length > 0) &&
 						signature &&
-						signature.length > 0
+						REASONING_FIELDS.includes(signature)
 					) {
 						(assistantMsg as any)[signature] = nonEmptyThinkingBlocks.map((block) => block.thinking).join("\n");
 					}
@@ -1414,18 +1461,17 @@ export function convertMessages(
 						},
 					};
 				});
-				const reasoningDetails = toolCalls
-					.filter((tc) => tc.thoughtSignature)
-					.map((tc) => {
+				if (!replayDetails?.length) {
+					// Existing journals may carry encrypted replay data only on a tool call.
+					let legacy: unknown[] | undefined;
+					for (const call of toolCalls) {
+						if (!call.thoughtSignature) continue;
 						try {
-							return JSON.parse(tc.thoughtSignature!);
-						} catch {
-							return null;
-						}
-					})
-					.filter(Boolean);
-				if (reasoningDetails.length > 0) {
-					(assistantMsg as any).reasoning_details = reasoningDetails;
+							const detail: unknown = JSON.parse(call.thoughtSignature);
+							if (detail) (legacy ??= []).push(detail);
+						} catch { /* Non-JSON signatures belong to other APIs. */ }
+					}
+					if (legacy) (assistantMsg as { reasoning_details?: unknown[] }).reasoning_details = legacy;
 				}
 			}
 			if (

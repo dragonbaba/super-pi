@@ -116,10 +116,9 @@ function transformMessage<TApi extends Api>(msg: Message, model: Model<TApi>, si
 			if (transformedBlock !== undefined) transformedContent.push(transformedBlock);
 		}
 
-		return {
-			...assistantMsg,
-			content: transformedContent,
-		};
+		const result = { ...assistantMsg, content: transformedContent };
+		if (result.openAIReasoningDetails && !replaySignatures) result.openAIReasoningDetails = undefined;
+		return result;
 	}
 	return msg;
 }

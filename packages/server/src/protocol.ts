@@ -107,6 +107,7 @@ type _AiAssistantMessageFieldsAccountedFor = Assert<
 		| "timestamp"
 		| "durationMs" // Host timing metadata is intentionally outside the protocol v1 projection.
 		| "anthropicContext" // Provider replay checkpoints stay server-side.
+		| "openAIReasoningDetails" // Opaque Chat Completions replay metadata stays server-side.
 	>
 >;
 type _AiToolResultMessageFieldsAccountedFor = Assert<
