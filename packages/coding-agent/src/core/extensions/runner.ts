@@ -880,6 +880,7 @@ export class ExtensionRunner {
 		this.runtime.sendMessage = actions.sendMessage;
 		this.runtime.sendUserMessage = actions.sendUserMessage;
 		this.runtime.appendEntry = actions.appendEntry;
+		this.runtime.captureSubagentUsage = actions.captureSubagentUsage;
 		this.runtime.appendFileEntry = actions.appendFileEntry ?? this.appendNativeFileEntry;
 		this.runtime.setSessionName = actions.setSessionName;
 		this.runtime.getSessionName = actions.getSessionName;

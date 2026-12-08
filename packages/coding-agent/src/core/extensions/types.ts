@@ -68,6 +68,7 @@ import type {
 	CompactionEntry,
 	CustomEntry,
 	ReadonlySessionManager,
+	UsageRecord,
 	SessionEntry,
 	SessionManager,
 } from "../session-manager.ts";
@@ -2018,6 +2019,7 @@ export interface ExtensionActions {
 	sendMessage: SendMessageHandler;
 	sendUserMessage: SendUserMessageHandler;
 	appendEntry: AppendEntryHandler;
+	captureSubagentUsage?: (events: EventBus) => (record: UsageRecord) => void;
 	/** Native file journal publication; the public extension appendEntry stays void. */
 	appendFileEntry?: (customType: string, data: unknown) => string;
 	setSessionName: SetSessionNameHandler;

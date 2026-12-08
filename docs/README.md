@@ -56,6 +56,7 @@
 - [压缩后的用量校准与请求余量](evidence/compaction-usage-epoch-2026-11-17.md)：校验当前压缩代次的供应商用量，修复连续工具调用和新请求的阈值检查，避免历史参数反复序列化。
 - [CodeMode 存储容量恢复](evidence/codemode-store-recovery-2026-11-17.md)：查看键名和占用、独立清理、失败写入不提交以及成功工具不重放。
 - [后台任务](background-tasks.md)：普通命令与子代理的统一管理、并发上限、取消和会话生命周期。
+- [子代理用量核算](evidence/subagent-session-usage.md)记录父会话统计、缓存命中率、后台完成以及增量渲染的验证结果。
 - [人工交互持续等待](evidence/human-approval-wait-2026-11-14.md)：TUI/RPC 忽略旧对话超时，原生审批、沙箱联网及项目信任持续等待；取消后的迟到答复不授予联网权限，旧测试及工具提示同步修正。
 - [Auto 风险筛选与会话排查](evidence/session-auto-risk-review-2026-11-15.md)：普通操作免去模型审查，风险元数据沿 CodeMode 子调用传递；记录文档续页错误和历史缓存证据的边界。
 - [会话故障与远端压缩核实](evidence/session-lifecycle-compaction-2026-11-16.md)：浏览器工作目录占用、子代理入口误导、压缩失败诊断、批量文件逐项预检与失败汇总，以及真实 Codex 压缩验证的边界。

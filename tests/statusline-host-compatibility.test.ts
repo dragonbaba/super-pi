@@ -8,6 +8,37 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const { loadExtensions } = await import(new URL("../packages/coding-agent/dist/core/extensions/loader.js", import.meta.url).href) as
 	typeof import("../packages/coding-agent/src/core/extensions/loader.ts");
 
+test("external usage notifications visit only newly appended entries and tolerate duplicate wakeups", async t => {
+	const { registerStatusline } = await import(new URL("../packages/statusline/dist/statusline.js", import.meta.url).href);
+	const { SessionManager } = await import("../packages/coding-agent/src/core/session-manager.ts");
+	const root = mkdtempSync(join(tmpdir(), "statusline-usage-"));
+	const old = process.env.SP_CODING_AGENT_DIR;
+	process.env.SP_CODING_AGENT_DIR = root;
+	t.after(() => {
+		if (old === undefined) delete process.env.SP_CODING_AGENT_DIR;
+		else process.env.SP_CODING_AGENT_DIR = old;
+		rmSync(root, { recursive: true, force: true });
+	});
+	const manager = SessionManager.inMemory(root);
+	const hooks = new Map(), events = new Map();
+	const ctx = { mode: "rpc", cwd: root, sessionManager: manager, getContextUsage() {}, ui: { setStatus() {}, notify() {} } };
+	registerStatusline({ on: (name: string, callback: unknown) => hooks.set(name, callback),
+		events: { on: (name: string, callback: unknown) => events.set(name, callback) }, getThinkingLevel: () => "off" });
+	for (let i = 0; i < 1000; i++) manager.appendCustomEntry("before");
+	hooks.get("session_start")({}, ctx);
+	const visit = t.mock.method(manager, "visitAppendedEntries");
+	const cursor = manager.getAppendCursor();
+	manager.appendSubagentUsage({ kind: "subagent", provider: "test", model: "child", usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0,
+		totalTokens: 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 } } });
+	const wake = events.get("session_usage_appended");
+	wake(); wake();
+	assert.equal(visit.mock.callCount(), 1);
+	assert.equal(visit.mock.calls[0].arguments[0], cursor);
+	hooks.get("session_tree")({}, ctx);
+	wake();
+	assert.equal(visit.mock.callCount(), 1);
+});
+
 test("warm background status rows reuse the projection across frames and release on invalidation", async () => {
 	const { ExtensionStatusRows } = await import(new URL("../packages/statusline/dist/render.js", import.meta.url).href);
 	const { createDefaultConfig } = await import(new URL("../packages/statusline/dist/settings.js", import.meta.url).href);

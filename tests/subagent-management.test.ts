@@ -239,6 +239,8 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 	let notified = new Promise<void>(resolve => { completion = resolve; });
 	const pi: any = { events, registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: (name: string, command: any) => commands.set(name, command), on: (name: string, hook: any) => { hooks.set(name, hook); if (name === "before_agent_start") startHooks.push(hook); }, sendMessage: (message: any) => { messages.push(message); completion(); } };
 	if (options.boundary) pi.registerExecutionOwner = (name: string, owner: any) => options.boundary!.register(name, owner);
+	const usageRecords: any[] = [];
+	pi.captureSubagentUsage = () => (record: unknown) => { usageRecords.push(structuredClone(record)); };
 	extension(pi);
 	pi.getAllTools = () => [...tools.values()];
 	const entries: any[] = [];
@@ -257,7 +259,7 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 	};
 	const control = async (action: string, id?: string, timeoutMs?: number) => (await tools.get("subagent_tasks").execute("control", { action, id, timeoutMs }, undefined)).content[0].text as string;
 	t.after(async () => { if (options.shutdownError) await assert.rejects(hooks.get("session_shutdown")(), options.shutdownError); else await hooks.get("session_shutdown")(); events.clear(); });
-	return { tools, commands, hooks, startHooks, notices, events, ctx, run, control, messages, entries, notified: () => notified, resetNotification: () => { notified = new Promise<void>(resolve => { completion = resolve; }); } };
+	return { tools, commands, hooks, startHooks, notices, events, ctx, run, control, messages, entries, usageRecords, notified: () => notified, resetNotification: () => { notified = new Promise<void>(resolve => { completion = resolve; }); } };
 }
 
 test("real child stderr tail reaches the final tool result alongside an explicit error", async t => {
@@ -315,6 +317,8 @@ test("ordinary children have no turn/token quota or per-turn control writes, eve
 	assert.equal(result.details.results.length, 2);
 	for (const item of result.details.results) { assert.equal(item.exitCode, 0); assert.equal(item.usage.turns, 2); }
 	assert.equal(h.entries.length, 0);
+	assert.deepEqual(h.usageRecords.map(r => [r.kind, r.provider, r.model, r.usage.input, r.usage.output]),
+		[["subagent", "test", "fixture", 2, 4], ["subagent", "test", "fixture", 2, 4]]);
 	assert.equal(h.commands.has("task-budget"), false);
 	assert.match(h.tools.get("subagent").description, /No token, turn or total execution time quotas/);
 });
@@ -461,6 +465,7 @@ test("real completed checkpoint continues under a fresh ID and current authoriza
 	assert.match(await h.control("status", nextId), /completed.*\nCheckpoint available/);
 	assert.match(await h.control("status", id), /original/);
 	assert.equal(h.entries.length, 0, "continuation does not keep a budget ledger");
+	assert.deepEqual(h.usageRecords.map(record => record.usage.totalTokens), [3, 3], "status rereads and checkpoint seed are free");
 });
 
 function ids(result: any): string[] { return result.content[0].text.match(/[a-f0-9-]{36}-\d+/g) ?? []; }
@@ -479,6 +484,7 @@ test("foreground handoff retains the same child and slot, detaches parent abort 
 	await h.commands.get("tasks").handler(`background ${id}`, h.ctx); assert.equal(h.notices.at(-1)?.level, "error");
 	await h.notified(); assert.equal(h.messages.length, 1); assert.equal(updates, 1);
 	assert.ok(h.messages[0].content.includes(id)); assert.match(await h.control("status", id), /completed.*fixture result/s);
+	assert.deepEqual(h.usageRecords.map(record => record.usage.totalTokens), [3], "handoff and completion notification record once");
 	assert.equal(readdirSync(h.ctx.cwd).filter(file => file.endsWith(".ready.json")).length, 1);
 	assert.throws(() => process.kill(pid, 0), /ESRCH/);
 	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued · 0\/8 reserved/);
@@ -558,6 +564,7 @@ test("transferred foreground children keep failure, cancellation, authority and 
 		if (mode === "failure" || mode === "cancel") {
 			await h.notified(); assert.equal(h.messages.length, 1);
 			assert.match(await h.control("status", id), mode === "failure" ? /failed/ : /cancelled/);
+			assert.deepEqual(h.usageRecords.map(record => record.usage.totalTokens), mode === "failure" ? [3] : []);
 		} else {
 			if (mode === "permission") await h.control("wait", id, 3000);
 			assert.equal(h.messages.length, 0);

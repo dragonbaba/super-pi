@@ -51,7 +51,7 @@ export function summarizeFooterUsage(entries: readonly SessionEntry[]): FooterUs
 			addFooterUsage(totals, entry.message.usage, true);
 		} else if (entry.type === "message" && entry.message.role === "toolResult") {
 			addFooterUsage(totals, entry.message.usage);
-		} else if (entry.type === "compaction" || entry.type === "branch_summary") {
+		} else if (entry.type === "compaction" || entry.type === "branch_summary" || entry.type === "usage") {
 			addFooterUsage(totals, entry.usage);
 		}
 	}

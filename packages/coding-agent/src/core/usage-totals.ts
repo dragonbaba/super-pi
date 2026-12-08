@@ -42,7 +42,7 @@ function isFiniteNumber(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value);
 }
 
-function isUsage(value: unknown): value is Usage {
+export function isUsage(value: unknown): value is Usage {
 	if (!isRecord(value) || !isRecord(value.cost)) return false;
 	return (
 		isFiniteNumber(value.input) &&
@@ -104,6 +104,9 @@ export function getUsageCostBreakdown(entries: SessionEntry[]): UsageCostBreakdo
 		if (entry.type === "message" && entry.message.role === "assistant") {
 			key = `${entry.message.provider}/${entry.message.responseModel ?? entry.message.model}`;
 			usage = entry.message.usage;
+		} else if (entry.type === "usage") {
+			key = entry.kind === "subagent-compaction" ? "Tools/summaries" : `${entry.provider}/${entry.model}`;
+			usage = entry.usage;
 		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
 			key = "Tools/summaries";
 			usage = entry.message.usage;

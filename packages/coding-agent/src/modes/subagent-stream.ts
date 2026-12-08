@@ -10,7 +10,7 @@ const AGENT_ABORTED = '{"type":"agent_settled","aborted":true}\n';
 
 export function isSubagentStreamEvent(event: { readonly type: string }): boolean {
     switch (event.type) {
-        case "message_end": case "tool_execution_start": case "tool_execution_end":
+        case "compaction_end": case "message_end": case "tool_execution_start": case "tool_execution_end":
         case "agent_start": case "turn_start": case "turn_end": case "agent_end": case "agent_settled": return true;
         default: return false;
     }
@@ -23,6 +23,7 @@ export class SubagentStream {
     private readonly messageFrame: { type: "message_end"; message: unknown } = { type: "message_end", message: undefined };
     private readonly toolFrame = { type: "", toolCallId: "", toolName: "", isError: undefined as boolean | undefined };
     private readonly endFrame = { type: "agent_end", willRetry: false, requiresUserInput: false };
+    private readonly usageFrame = { type: "subagent_compaction_usage", usage: undefined as unknown };
     private pendingWrites = 0;
     private blocked = false;
     private disposed = false;
@@ -45,6 +46,13 @@ export class SubagentStream {
 
     readonly onEvent = (event: AgentSessionEvent): void => {
         switch (event.type) {
+            case "compaction_end":
+                if (event.result?.usage) {
+                    this.usageFrame.usage = event.result.usage;
+                    try { this.writeLine(JSON.stringify(this.usageFrame) + "\n"); }
+                    finally { this.usageFrame.usage = undefined; }
+                }
+                break;
             case "message_end":
                 this.messageFrame.message = event.message;
                 try { this.writeLine(JSON.stringify(this.messageFrame) + "\n"); }

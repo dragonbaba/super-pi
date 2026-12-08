@@ -12,6 +12,31 @@ import { StderrTail } from "../packages/extensions/subagent/stderr-tail.ts";
 import { toJsonEvent } from "../packages/coding-agent/src/modes/json-event.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 
+test("compaction publishes just its usage to the parent reader once across retry admission", async () => {
+    const lines: string[] = [], records: any[] = [];
+    const output = new Writable({ write(chunk, _encoding, done) { lines.push(chunk.toString()); done(); } });
+    const sender = new SubagentStream(output, output.write.bind(output));
+    const usage = { input: 8, output: 2, cacheRead: 1, cacheWrite: 0, totalTokens: 11,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.2 } };
+    sender.onEvent({ type: "compaction_end", reason: "overflow", willRetry: true, aborted: false,
+        result: { summary: "private summary", firstKeptEntryId: "first", tokensBefore: 20, usage } });
+    sender.onEvent({ type: "compaction_end", reason: "overflow", willRetry: false, aborted: true, result: undefined });
+    await sender.flush(); sender.dispose();
+    assert.equal(lines.length, 1);
+    assert.deepEqual(JSON.parse(lines[0]), { type: "subagent_compaction_usage", usage });
+    assert.equal((sender as any).usageFrame.usage, undefined);
+    const reader = Object.create(SubagentProcessRun.prototype);
+    Object.assign(reader, { jsonTransportBytes: 0, jsonTransportEventCount: 0, retainedJsonEventCount: 0,
+        appendUsage: (record: unknown) => records.push(record) });
+    assert.equal(reader.processLine(lines[0].trimEnd()), true);
+    reader.flushUsage(); reader.flushUsage();
+    assert.equal(records.length, 1);
+    assert.equal(records[0].kind, "subagent-compaction");
+    assert.equal(records[0].usage.cost.total, 0.2);
+    assert.equal(records[0].usage.totalTokens, 11);
+    assert.equal(reader.retainedJsonEventCount, 0);
+});
+
 test("child output shares backpressure and releases projections, callbacks and listeners", async t => {
     for (const outcome of ["complete", "failure", "dispose"]) {
         const callbacks: Array<(error?: Error | null) => void> = [], lines: string[] = [];
