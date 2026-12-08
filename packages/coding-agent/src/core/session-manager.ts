@@ -184,6 +184,12 @@ export type SessionEntry =
 	| LabelEntry
 	| SessionInfoEntry;
 
+/** Effective branch position after a tree selection. Editable messages return to the editor. */
+export function treeNavigationLeafId(entry: SessionEntry): string | null {
+	return entry.type === "custom_message" || (entry.type === "message" && entry.message.role === "user")
+		? entry.parentId : entry.id;
+}
+
 /** Raw file entry (includes header) */
 export type FileEntry = SessionHeader | SessionEntry;
 

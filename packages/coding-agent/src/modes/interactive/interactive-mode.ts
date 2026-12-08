@@ -109,7 +109,7 @@ import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
-import { type SessionEntry, SessionManager, sessionEntryToContextMessages } from "../../core/session-manager.ts";
+import { type SessionEntry, SessionManager, sessionEntryToContextMessages, treeNavigationLeafId } from "../../core/session-manager.ts";
 import { formatToolResultBudgetStatus, parseToolResultBudgetCommand } from "../../core/tool-result-budget-status.ts";
 import { formatAutoCompactionStatus, parseAutoCompactionPercentage } from "../../core/auto-compaction-status.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
@@ -7051,8 +7051,8 @@ export class InteractiveMode {
 				this.ui.terminal.rows,
 				async (entryId) => {
 					const lifecycleGeneration = this.tuiLifecycleGeneration;
-					// Selecting the current leaf is a no-op (already there)
-					if (entryId === this.sessionManager.getLeafId()) {
+					const current = entryId === this.sessionManager.getLeafId() ? this.sessionManager.getLeafEntry() : undefined;
+					if (current?.id === entryId && treeNavigationLeafId(current) === entryId) {
 						done();
 						this.showStatus("Already at this point");
 						return;
