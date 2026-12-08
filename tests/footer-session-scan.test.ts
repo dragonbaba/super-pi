@@ -37,6 +37,20 @@ function fixture() {
 
 const text = (footer: FooterComponent) => footer.render(200).join("\n").replace(ANSI, "");
 
+test("usage-only sessions survive reopen and fork with no provider messages", t => {
+	const root = mkdtempSync(join(tmpdir(), "sp-external-usage-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const manager = SessionManager.create(root, root);
+	const usage = assistant(2).usage;
+	const entry = manager.appendUsage({ kind: "subagent", model: "fixture", provider: "test", usage });
+	const reopened = SessionManager.open(manager.getSessionFile()!);
+	assert.equal(reopened.getEntry(entry.id)?.type, "usage");
+	assert.deepEqual(reopened.buildSessionContext().messages, []);
+	const fork = SessionManager.open(reopened.createBranchedSession(entry.id)!);
+	assert.equal(fork.getEntry(entry.id)?.type, "usage");
+	assert.deepEqual(fork.buildSessionContext().messages, []);
+});
+
 test("steady-state footer frames reuse one session scan", () => {
 	const { footer, scans, visits } = fixture();
 	for (let index = 0; index < 100; index++) text(footer);

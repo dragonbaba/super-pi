@@ -19,6 +19,7 @@ import { createInterface } from "readline";
 import { StringDecoder } from "string_decoder";
 import { getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
 import { ObjectPool } from "../utils/object-pool.ts";
+import { isUsage } from "./usage-totals.ts";
 import { canonicalizePath, normalizePath, resolvePath } from "../utils/paths.ts";
 import {
 	type BashExecutionMessage,
@@ -64,6 +65,18 @@ export interface SessionEntryBase {
 	id: string;
 	parentId: string | null;
 	timestamp: string;
+}
+
+export interface UsageRecord {
+	kind: string;
+	provider: string;
+	model: string;
+	usage: Usage;
+	note?: string;
+}
+
+export interface ExternalUsageEntry extends SessionEntryBase, UsageRecord {
+	type: "usage";
 }
 
 export interface SessionMessageEntry extends SessionEntryBase {
@@ -161,6 +174,7 @@ export interface CustomMessageEntry<T = unknown> extends SessionEntryBase {
 /** Session entry - has id/parentId for tree structure (returned by "read" methods in SessionManager) */
 export type SessionEntry =
 	| SessionMessageEntry
+	| ExternalUsageEntry
 	| ThinkingLevelChangeEntry
 	| ModelChangeEntry
 	| CompactionEntry
@@ -226,6 +240,7 @@ export type ReadonlySessionManager = Pick<
 	| "getHistoryGeneration"
 	| "getContextGeneration"
 	| "getEntryCount"
+	| "getAppendCursor"
 	| "isHistoryConsistent"
 	| "visitAppendedEntries"
 	| "getTree"
@@ -1117,15 +1132,15 @@ export class SessionManager {
 	}
 
 	/**
-	 * A new session file is created once the session contains a user or assistant message.
-	 * Setup entries alone stay in memory, so opening and closing without chatting leaves no
-	 * file. Starting at the user message keeps the prompt on disk if the first turn never
-	 * completes.
+	 * User/assistant messages and independently reported usage warrant a persisted journal.
+	 * Setup metadata alone stays in memory.
 	 */
-	private _hasConversation(): boolean {
-		return this.fileEntries.some(
-			(e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"),
-		);
+	private _hasPersistableContent(): boolean {
+		for (const entry of this.fileEntries) {
+			if (entry.type === "usage" || (entry.type === "message" &&
+				(entry.message.role === "user" || entry.message.role === "assistant"))) return true;
+		}
+		return false;
 	}
 
 	_persist(entry: SessionEntry): void {
@@ -1133,7 +1148,7 @@ export class SessionManager {
 		if (!this.persist || !this.sessionFile) return;
 
 		if (!this.flushed) {
-			if (!this._hasConversation()) return;
+			if (!this._hasPersistableContent()) return;
 			this._flushEntries(this.sessionFile);
 		} else {
 			// Serialization and open failures cannot have appended any bytes.
@@ -1258,6 +1273,26 @@ export class SessionManager {
 		};
 		this._appendEntry(entry);
 		return entry.id;
+	}
+
+	appendUsage(record: UsageRecord): ExternalUsageEntry {
+		const { kind, provider, model, note, usage } = record;
+		if (typeof kind !== "string" || !kind || typeof provider !== "string" || !provider ||
+			typeof model !== "string" || !model || (note !== undefined && typeof note !== "string") ||
+			!isUsage(usage)) throw new Error("Invalid extension usage record");
+		const entry: ExternalUsageEntry = {
+			type: "usage", id: generateId(this.byId), parentId: this.leafId, timestamp: new Date().toISOString(),
+			kind, provider, model, note, usage: {
+				input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+				totalTokens: usage.totalTokens, cacheReadReported: typeof usage.cacheReadReported === "boolean" ? usage.cacheReadReported : undefined,
+				reasoning: Number.isFinite(usage.reasoning) ? usage.reasoning : undefined,
+				cacheWrite1h: Number.isFinite(usage.cacheWrite1h) ? usage.cacheWrite1h : undefined,
+				cost: { input: usage.cost.input, output: usage.cost.output, cacheRead: usage.cost.cacheRead,
+					cacheWrite: usage.cost.cacheWrite, total: usage.cost.total },
+			},
+		};
+		this._appendEntry(entry);
+		return entry;
 	}
 
 	/** Append a session info entry (e.g., display name). Returns entry id. */
@@ -1648,8 +1683,8 @@ export class SessionManager {
 			this._buildIndex();
 
 			// Use the same rule as _persist(): write now if the branched path already
-			// has a conversation, otherwise let _persist() create the file later.
-			if (this._hasConversation()) {
+			// has messages or reported usage, otherwise let _persist() create the file later.
+			if (this._hasPersistableContent()) {
 				this._rewriteFile();
 				this.flushed = true;
 			} else {

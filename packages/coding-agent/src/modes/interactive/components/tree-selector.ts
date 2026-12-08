@@ -639,6 +639,9 @@ class TreeList implements Component {
 			case "branch_summary":
 				parts.push("branch summary", entry.summary);
 				break;
+			case "usage":
+				parts.push("usage", entry.kind, entry.provider, entry.model);
+				break;
 			case "session_info":
 				parts.push("title");
 				if (entry.name) parts.push(entry.name);
@@ -878,6 +881,9 @@ class TreeList implements Component {
 				break;
 			case "label":
 				result = theme.fg("dim", `[label: ${entry.label ?? "(cleared)"}]`);
+				break;
+			case "usage":
+				result = theme.fg("dim", `[usage: ${normalizeEntryText(entry.kind)} ${normalizeEntryText(entry.provider)}/${normalizeEntryText(entry.model)}]`);
 				break;
 			case "session_info":
 				result = entry.name

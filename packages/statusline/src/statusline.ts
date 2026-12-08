@@ -1,6 +1,7 @@
 import type {
 	ExtensionAPI,
 	ExtensionContext,
+	SessionEntry,
 } from "@super-pi/coding-agent";
 import { getAgentDir } from "./pi-runtime-lite.js";
 import { exceedsAutoCompactionThreshold } from "./context-usage.js";
@@ -199,12 +200,26 @@ export function registerStatusline(pi: ExtensionAPI) {
 		if (loaded.config.segments.includes("branch")) refreshGitStatus(cwd, generation);
 	};
 
+	let usageCursor = 0;
+	const usageVisitor = {
+		visitSessionEntry(entry: SessionEntry) {
+			if (entry.type === "usage") addFooterUsage(runtime.usageSummary, entry.usage);
+		},
+	};
+	pi.events?.on("session_usage_appended", () => {
+		const manager = activeSessionManager;
+		if (!manager?.visitAppendedEntries || !manager.getAppendCursor || manager.getAppendCursor() === usageCursor) return;
+		usageCursor = manager.visitAppendedEntries(usageCursor, usageVisitor);
+		refresh();
+	});
+
 	const agentDir = getAgentDir();
 	pi.on("session_start", (_event, ctx) => {
 		runtime.turnCount = 0;
 		runtime.contextUsage = ctx.getContextUsage();
 		runtime.compactionPending = false;
 		runtime.usageSummary = summarizeFooterUsage(ctx.sessionManager.getEntries());
+		usageCursor = ctx.sessionManager.getAppendCursor?.() ?? 0;
 		runtime.activeTools.clear();
 		runtime.isStreaming = false;
 		runtime.generationStartedAtMs = undefined;
@@ -224,6 +239,7 @@ export function registerStatusline(pi: ExtensionAPI) {
 		runtime.contextUsage = ctx.getContextUsage();
 		runtime.compactionPending = false;
 		runtime.usageSummary = summarizeFooterUsage(ctx.sessionManager.getEntries());
+		usageCursor = ctx.sessionManager.getAppendCursor?.() ?? 0;
 		runtime.tokenSpeed = undefined;
 		installFooter(ctx);
 		refresh();

@@ -171,7 +171,7 @@ export class FooterComponent implements Component {
 			cached.latestCacheHitRate = usage.cacheReadReported !== false && tokens > 0 ? (usage.cacheRead / tokens) * 100 : undefined;
 		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
 			addUsageToTotals(cached.usageTotals, entry.message.usage);
-		} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
+		} else if ((entry.type === "branch_summary" || entry.type === "compaction" || entry.type === "usage") && entry.usage) {
 			addUsageToTotals(cached.usageTotals, entry.usage);
 		}
 	}

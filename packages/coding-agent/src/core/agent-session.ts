@@ -4851,6 +4851,10 @@ export class AgentSession {
 				appendEntry: (customType, data) => {
 					this._appendSessionEntry(customType, data);
 				},
+				appendUsage: record => {
+					const entry = this.sessionManager.appendUsage(record);
+					this._emit({ type: "entry_appended", entry });
+				},
 				appendFileEntry: this._appendNativeFileEntry,
 				setSessionName: (name) => {
 					this.setSessionName(name);
@@ -6089,7 +6093,7 @@ export class AgentSession {
 		for (const usage of getUnboundCompactionLedgerUsages(entries)) addUsageToTotals(usageTotals, usage);
 
 		for (const entry of entries) {
-			if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
+			if ((entry.type === "branch_summary" || entry.type === "compaction" || entry.type === "usage") && entry.usage) {
 				addUsageToTotals(usageTotals, entry.usage);
 			}
 			if (entry.type !== "message") continue;

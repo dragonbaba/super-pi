@@ -31,6 +31,7 @@ import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
+	type UsageRecord,
 	withFileMutationQueue,
 } from "@super-pi/coding-agent";
 import { Text, RELEASE_COMPONENT_RENDER_CACHE } from "@super-pi/tui";
@@ -892,6 +893,9 @@ export class SubagentProcessRun {
 	private readonly signal: AbortSignal | undefined;
 	private readonly result: SingleResult;
 	private progress: SingleResult | undefined;
+	private appendUsage?: ExtensionAPI["appendUsage"];
+	private usageRecord?: UsageRecord;
+	private usageError?: string;
 	private buffer = "";
 	private jsonTransportBytes = 0;
 	private jsonTransportEventCount = 0;
@@ -914,7 +918,9 @@ export class SubagentProcessRun {
 		control?: SubagentControl,
 		workspace?: SubagentExecutionServer,
 		progress?: SingleResult,
+		appendUsage?: ExtensionAPI["appendUsage"],
 	) {
+		this.appendUsage = appendUsage;
 		this.control = control;
 		this.signal = signal;
 		this.result = result;
@@ -1001,6 +1007,7 @@ export class SubagentProcessRun {
 			}
 		}
 		if (eventType === "message_end" && event.message) {
+			if (this.appendUsage && event.message.usage) this.observeUsage(event.message);
 			const message = appendBoundedMessage(this.result.messages, event.message as Message, lineBytes);
 			if (message.role === "assistant") {
 				this.result.usage.turns++;
@@ -1045,6 +1052,52 @@ export class SubagentProcessRun {
 		}
 	}
 
+	/** One numeric accumulator per child. A model or reporting-mode switch closes the previous group. */
+	private observeUsage(message: Message): void {
+		if (this.usageError || (message.role !== "assistant" && message.role !== "toolResult")) return;
+		const usage = message.usage;
+		if (!usage || typeof usage !== "object") return;
+		const assistant = message.role === "assistant";
+		const rawProvider = assistant ? message.provider : "tool";
+		const rawModel = assistant ? message.responseModel ?? message.model : message.toolName;
+		if (typeof rawProvider !== "string" || !rawProvider || typeof rawModel !== "string" || !rawModel) return;
+		const provider = rawProvider.length <= 256 ? rawProvider : "(oversized provider ID)";
+		const model = rawModel.length <= 256 ? rawModel : "(oversized model ID)";
+		const reported = typeof usage.cacheReadReported === "boolean" ? usage.cacheReadReported : undefined;
+		const kind = assistant ? "subagent" : "subagent-tool";
+		let record = this.usageRecord;
+		if (!record || record.kind !== kind || record.provider !== provider || record.model !== model ||
+			record.usage.cacheReadReported !== reported) {
+			this.flushUsage();
+			if (this.usageError) return;
+			record = this.usageRecord = { kind, provider, model, usage: {
+				input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cacheReadReported: reported,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			} };
+		}
+		const total = record.usage;
+		total.input += finiteUsage(usage.input);
+		total.output += finiteUsage(usage.output);
+		total.cacheRead += finiteUsage(usage.cacheRead);
+		total.cacheWrite += finiteUsage(usage.cacheWrite);
+		total.totalTokens += finiteUsage(usage.totalTokens);
+		if (usage.reasoning !== undefined) total.reasoning = (total.reasoning ?? 0) + finiteUsage(usage.reasoning);
+		if (usage.cacheWrite1h !== undefined) total.cacheWrite1h = (total.cacheWrite1h ?? 0) + finiteUsage(usage.cacheWrite1h);
+		total.cost.input += finiteUsage(usage.cost?.input);
+		total.cost.output += finiteUsage(usage.cost?.output);
+		total.cost.cacheRead += finiteUsage(usage.cost?.cacheRead);
+		total.cost.cacheWrite += finiteUsage(usage.cost?.cacheWrite);
+		total.cost.total += finiteUsage(usage.cost?.total);
+	}
+
+	private flushUsage(): void {
+		const record = this.usageRecord;
+		this.usageRecord = undefined;
+		if (!record) return;
+		try { this.appendUsage!(record); }
+		catch (error) { this.usageError = capText(error instanceof Error ? error.message : String(error), 1024); }
+	}
+
 	private onStderrData(data: Buffer): void {
 		if (!this.settled) this.stderrTail.push(data);
 	}
@@ -1074,6 +1127,9 @@ export class SubagentProcessRun {
 	private settle(exitCode: number): void {
 		if (this.settled) return;
 		this.settled = true;
+		this.flushUsage();
+		this.appendUsage = undefined;
+		if (this.usageError) this.result.stderr += `\nCould not record child usage: ${this.usageError}`;
 		this.dispose();
 		this.completion.resolve(exitCode);
 	}
@@ -1104,6 +1160,7 @@ async function runSingleAgent(
 	execution: ResolvedSubagentExecution | undefined,
 	control: SubagentControl,
 	progress?: SingleResult,
+	appendUsage?: ExtensionAPI["appendUsage"],
 ): Promise<SingleResult> {
 	const agent = findAgent(agents, agentName);
 
@@ -1209,6 +1266,7 @@ async function runSingleAgent(
 			control,
 			workspaceChannel,
 			progress,
+			appendUsage,
 		);
 		const exitCode = await processRun.run();
 		await closeWorkspaceChannel(workspaceChannel);
@@ -1829,7 +1887,7 @@ export default function (pi: ExtensionAPI) {
 							const control = new SubagentControl(tasks, checkpoint, continuation?.messages, continuation?.pending,
 								continuation ? { role: "user", content: `Task: ${task}`, timestamp: Date.now() } : undefined);
 							if (checkpoint) controls.set(record.id, control);
-							try { return await runSingleAgent(policy, agents, requestedAgentNames[index], task, step, childSignal, update, details, executions.get(requestedAgentNames[index]), control, progress?.details.results[index]); }
+							try { return await runSingleAgent(policy, agents, requestedAgentNames[index], task, step, childSignal, update, details, executions.get(requestedAgentNames[index]), control, progress?.details.results[index], pi.appendUsage); }
 							catch (error) {
 								if (error instanceof SubagentProcessCleanupError || error instanceof Error && error.cause instanceof SubagentProcessCleanupError) {
 									// Latch before the scheduler releases this slot to queued work.

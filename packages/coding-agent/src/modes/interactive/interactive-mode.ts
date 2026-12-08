@@ -4285,8 +4285,8 @@ export class InteractiveMode {
 			case "entry_appended":
 				if (event.entry.type === "custom") {
 					this.addCustomEntryToChat(event.entry);
-					this.ui.requestRender();
 				}
+				if (event.entry.type === "custom" || event.entry.type === "usage") this.ui.requestRender();
 				break;
 
 			case "session_info_changed":

@@ -2,6 +2,8 @@
 
 Delegate tasks to specialized subagents with isolated context windows.
 
+Foreground and background children contribute their reported usage to the parent session's statistics and footer. The host records consecutive completions together by source, model and cache-reporting mode when the group changes or the child exits. Only newly observed work contributes usage on checkpoint continuation. Reading task status has no effect on totals. The footer's latest cache hit rate describes the parent's latest model request.
+
 ## Features
 
 - **Isolated context**: Each subagent runs in a separate `pi` process

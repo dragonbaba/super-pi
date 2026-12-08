@@ -10,7 +10,7 @@ const owner = source.statements.find(node => ts.isClassDeclaration(node) && node
 
 test("steady session persistence has no closures, async work, transient containers or hidden history scans", () => {
 	const allowed = new Set([
-		"this._assertWriteReady", "this._hasConversation", "this._flushEntries", "this._persist",
+		"this._assertWriteReady", "this._hasPersistableContent", "this._flushEntries", "this._persist",
 		"this.fileEntries.push", "this.fileEntries.pop", "this.byId.set", "this.byId.delete",
 		"JSON.stringify", "openSync", "writeFileSync", "closeSync",
 	]);
@@ -26,7 +26,7 @@ test("steady session persistence has no closures, async work, transient containe
 			if (ts.isCallExpression(node)) {
 				const target = node.expression.getText(source);
 				assert.ok(allowed.has(target), `audit newly reachable helper: ${target}`);
-				if (target === "this._hasConversation" || target === "this._flushEntries") {
+				if (target === "this._hasPersistableContent" || target === "this._flushEntries") {
 					let parent: ts.Node | undefined = node.parent;
 					while (parent && !(ts.isIfStatement(parent) && parent.expression.getText(source) === "!this.flushed")) parent = parent.parent;
 					assert.ok(parent && ts.isIfStatement(parent) && node.pos >= parent.thenStatement.pos && node.end <= parent.thenStatement.end,

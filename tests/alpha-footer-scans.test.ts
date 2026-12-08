@@ -3,6 +3,37 @@ import test from 'node:test';
 import { visibleWidth } from '@super-pi/tui';
 import { alphaSession } from './helpers/alpha-session.ts';
 import { alphaMessage } from './helpers/alpha-stream.ts';
+import { summarizeFooterUsage } from '../packages/statusline/src/usage.ts';
+import { getUsageCostBreakdown } from '../packages/coding-agent/src/core/usage-totals.ts';
+import type { ExtensionAPI } from '../packages/coding-agent/src/core/extensions/types.ts';
+
+test('extension usage reaches stats and both footer summaries without entering the prompt', async () => {
+  const parent = alphaMessage([{ type: 'text', text: 'parent' }]);
+  parent.usage.input = 5;
+  parent.usage.cacheRead = 5;
+  parent.usage.cost.total = 1;
+  let api!: ExtensionAPI;
+  const f = await alphaSession({ messages: [parent], extensions: [(pi: ExtensionAPI) => { api = pi; }] });
+  try {
+    await f.mode.init();
+    const before = f.session.getSessionStats();
+    const child = structuredClone(parent.usage);
+    child.input = 7; child.cacheRead = 0; child.cost.total = 2;
+    api.appendUsage({ kind: 'subagent', provider: 'test', model: 'child', usage: child });
+    child.input = 99;
+    const after = f.session.getSessionStats();
+    assert.equal(after.totalMessages, before.totalMessages);
+    assert.equal(after.tokens.input, before.tokens.input + 7);
+    assert.equal(after.cost, before.cost + 2);
+    const entries = f.sessionManager.getEntries();
+    const summary = summarizeFooterUsage(entries);
+    assert.equal(summary.cost, 3);
+    assert.equal(summary.latestCacheHitRate, summarizeFooterUsage(entries.slice(0, -1)).latestCacheHitRate);
+    assert.ok(f.internal.footer.render(300).join('').includes('$3.000'));
+    assert.equal(getUsageCostBreakdown(entries).find(row => row.key === 'test/child')?.cost, 2);
+    assert.deepEqual(f.sessionManager.buildSessionContext().messages, [parent]);
+  } finally { await f.release(); }
+});
 
 test('footer consumes appended session names without historical entry copies', async (t) => {
   const message = alphaMessage([{ type: 'text', text: 'fixture' }]);

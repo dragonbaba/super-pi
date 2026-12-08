@@ -242,6 +242,8 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 	extension(pi);
 	pi.getAllTools = () => [...tools.values()];
 	const entries: any[] = [];
+	const usageRecords: any[] = [];
+	pi.appendUsage = (record: unknown) => { usageRecords.push(structuredClone(record)); };
 	pi.appendEntry = (customType: string, data: unknown) => { entries.push({ type: "custom", customType, data }); };
 	const cwd = realpathSync(mkdtempSync(join(fixtureRoot, "workspace-")));
 	const ctx: any = { cwd, mode: "tui", hasUI: false, isIdle: () => true, isProjectTrusted: () => false, getActiveTools: () => ["subagent", "subagent_tasks"], modelRegistry: {}, model: undefined, ui: { notify(text: string, level: string) { notices.push({ text, level }); } } };
@@ -257,7 +259,7 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 	};
 	const control = async (action: string, id?: string, timeoutMs?: number) => (await tools.get("subagent_tasks").execute("control", { action, id, timeoutMs }, undefined)).content[0].text as string;
 	t.after(async () => { if (options.shutdownError) await assert.rejects(hooks.get("session_shutdown")(), options.shutdownError); else await hooks.get("session_shutdown")(); events.clear(); });
-	return { tools, commands, hooks, startHooks, notices, events, ctx, run, control, messages, entries, notified: () => notified, resetNotification: () => { notified = new Promise<void>(resolve => { completion = resolve; }); } };
+	return { tools, commands, hooks, startHooks, notices, events, ctx, run, control, messages, entries, usageRecords, notified: () => notified, resetNotification: () => { notified = new Promise<void>(resolve => { completion = resolve; }); } };
 }
 
 test("real child stderr tail reaches the final tool result alongside an explicit error", async t => {
@@ -315,6 +317,8 @@ test("ordinary children have no turn/token quota or per-turn control writes, eve
 	assert.equal(result.details.results.length, 2);
 	for (const item of result.details.results) { assert.equal(item.exitCode, 0); assert.equal(item.usage.turns, 2); }
 	assert.equal(h.entries.length, 0);
+	assert.deepEqual(h.usageRecords.map(r => [r.kind, r.provider, r.model, r.usage.input, r.usage.output]),
+		[["subagent", "test", "fixture", 2, 4], ["subagent", "test", "fixture", 2, 4]]);
 	assert.equal(h.commands.has("task-budget"), false);
 	assert.match(h.tools.get("subagent").description, /No token, turn or total execution time quotas/);
 });
@@ -461,6 +465,7 @@ test("real completed checkpoint continues under a fresh ID and current authoriza
 	assert.match(await h.control("status", nextId), /completed.*\nCheckpoint available/);
 	assert.match(await h.control("status", id), /original/);
 	assert.equal(h.entries.length, 0, "continuation does not keep a budget ledger");
+	assert.deepEqual(h.usageRecords.map(record => record.usage.totalTokens), [3, 3], "status rereads and checkpoint seed are free");
 });
 
 function ids(result: any): string[] { return result.content[0].text.match(/[a-f0-9-]{36}-\d+/g) ?? []; }

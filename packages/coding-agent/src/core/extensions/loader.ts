@@ -486,6 +486,13 @@ function createExtensionAPI(
 			runtime.sendUserMessage(content, options);
 		},
 
+		appendUsage(record): void {
+			assertActive();
+			if (!runtime.appendUsage) throw new Error("Session usage accounting is unavailable");
+			runtime.appendUsage(record);
+			eventBus.emit("session_usage_appended", undefined);
+		},
+
 		appendEntry(customType: string, data?: unknown): void {
 			assertActive();
 			runtime.appendEntry(customType, data);
