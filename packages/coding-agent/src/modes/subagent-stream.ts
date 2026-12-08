@@ -23,6 +23,7 @@ export class SubagentStream {
     private readonly messageFrame: { type: "message_end"; message: unknown } = { type: "message_end", message: undefined };
     private readonly toolFrame = { type: "", toolCallId: "", toolName: "", isError: undefined as boolean | undefined };
     private readonly endFrame = { type: "agent_end", willRetry: false, requiresUserInput: false };
+    private readonly usageFrame = { type: "subagent_compaction_usage", usage: undefined as unknown };
     private pendingWrites = 0;
     private blocked = false;
     private disposed = false;
@@ -46,7 +47,11 @@ export class SubagentStream {
     readonly onEvent = (event: AgentSessionEvent): void => {
         switch (event.type) {
             case "compaction_end":
-                if (event.result?.usage) this.writeLine(JSON.stringify({ type: "subagent_compaction_usage", usage: event.result.usage }) + "\n");
+                if (event.result?.usage) {
+                    this.usageFrame.usage = event.result.usage;
+                    try { this.writeLine(JSON.stringify(this.usageFrame) + "\n"); }
+                    finally { this.usageFrame.usage = undefined; }
+                }
                 break;
             case "message_end":
                 this.messageFrame.message = event.message;

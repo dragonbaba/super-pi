@@ -24,6 +24,7 @@ test("compaction publishes just its usage to the parent reader once across retry
     await sender.flush(); sender.dispose();
     assert.equal(lines.length, 1);
     assert.deepEqual(JSON.parse(lines[0]), { type: "subagent_compaction_usage", usage });
+    assert.equal((sender as any).usageFrame.usage, undefined);
     const reader = Object.create(SubagentProcessRun.prototype);
     Object.assign(reader, { jsonTransportBytes: 0, jsonTransportEventCount: 0, retainedJsonEventCount: 0,
         appendUsage: (record: unknown) => records.push(record) });
