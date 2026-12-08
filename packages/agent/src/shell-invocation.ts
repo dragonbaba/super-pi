@@ -18,10 +18,14 @@ export function prepareShellInvocation(config: ShellCommandConfig, command: stri
 		return { args: [...config.args, command], env, commandFromStdin: false };
 	}
 
-	const childEnv: NodeJS.ProcessEnv = { ...env, [SHELL_COMMAND_ENV_VAR]: command };
-	// Node passes only the first case-insensitive match to CreateProcess.
-	for (const key in childEnv) {
-		if (key !== SHELL_COMMAND_ENV_VAR && key.toUpperCase() === SHELL_COMMAND_ENV_VAR) delete childEnv[key];
+	const childEnv: NodeJS.ProcessEnv = Object.create(null);
+	// Copy only own entries and set the carrier once. Node passes only the
+	// first case-insensitive match to CreateProcess.
+	const keys = Object.keys(env);
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i]!;
+		if (key.length !== SHELL_COMMAND_ENV_VAR.length || key.toUpperCase() !== SHELL_COMMAND_ENV_VAR) childEnv[key] = env[key];
 	}
+	childEnv[SHELL_COMMAND_ENV_VAR] = command;
 	return { args: ENV_COMMAND_ARGS, env: childEnv, commandFromStdin: false };
 }

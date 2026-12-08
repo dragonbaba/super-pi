@@ -139,7 +139,7 @@ test("shell invocation preserves explicit transports and removes case aliases fr
   assert.deepEqual(stdin, { args: ["-s"], env, commandFromStdin: true });
   if (process.platform === "win32") {
     const invocation = prepareShellInvocation({ shell: "bash.exe", args: ["-c"] }, command, env);
-    assert.deepEqual(invocation.env, { SP_BASH_COMMAND: command });
+    assert.deepEqual(Object.entries(invocation.env), [["SP_BASH_COMMAND", command]]);
     assert.deepEqual(env, { sp_bash_command: "previous" });
   }
 });
