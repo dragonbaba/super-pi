@@ -62,7 +62,7 @@ const theme: EditorTheme = {
 		const terminal = new FakeTerminal(20, 8);
 		const tui = new Renderer(terminal, false);
 		const input = new Input();
-		input.setValue("abc");
+		input.setValue("abc", 0);
 		let cached: string[] | undefined;
 		const overlay = {
 			get focused(): boolean { return input.focused; },
@@ -129,7 +129,7 @@ const theme: EditorTheme = {
 test("Alt resolves fake cursors before selection and before normal-stop document replay", async () => {
 	const terminal = new FakeTerminal(20, 4);
 	const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
-	const input = new Input(); input.setValue("abcd");
+	const input = new Input(); input.setValue("abcd", 0);
 	tui.addChild(input); tui.setFocus(input);
 	const selection = tui as unknown as {
 		selectionAnchor?: { row: number; col: number };
