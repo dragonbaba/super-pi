@@ -144,7 +144,7 @@ Create `~/.sp/agent/config/mcp.json`:
 }
 ```
 
-`command` must be an existing absolute, non-symlink file. Arguments are passed directly without a shell. `${workspace}` may be used in `args` and `cwd`. The child environment is an allowlist consisting of basic OS process variables, explicit `envFrom` names, and explicit `env` values.
+Set `command` to the absolute path of one existing, non-symlink executable or launcher. Put each argument in a separate `args` entry, including arguments containing spaces. On Windows, the launcher runs `.cmd` and `.bat` files through `cmd.exe`. `${workspace}` may be used in `args` and `cwd`. The child environment is an allowlist consisting of basic OS process variables, explicit `envFrom` names, and explicit `env` values.
 
 ### Streamable HTTP
 
