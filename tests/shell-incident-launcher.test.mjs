@@ -86,7 +86,7 @@ function runFixture(t, { name, command, preexisting, denied = false, shim, broke
   assert.equal(facts.sideEffects, 'unknown'); assert.equal(facts.retryGuidance, 'inspect_before_retry');
   assert.equal(spawns[0].shell, false); assert.equal(spawns[0].windowsVerbatimArguments, false);
   if (name === 'bridge' && process.platform === 'win32') assert.equal(typeof spawns[0].bridge, 'string');
-  const transported = spawns[0].bridge ? Buffer.from(spawns[0].bridge, 'base64').toString() : spawns[0].args.at(-1);
+  const transported = spawns[0].bridge ? Buffer.from(spawns[0].bridge, 'base64').toString() : spawns[0].command ?? spawns[0].args.at(-1);
   assert.equal(transported, command, 'approved original input reaches shell unchanged');
   if (!redirect) {
     assert.equal(approvals.length, 1);

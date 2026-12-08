@@ -9,6 +9,9 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import ts from "typescript";
 import { Agent } from "../packages/agent/src/agent.ts";
+import { NodeExecutionEnv } from "../packages/agent/src/harness/env/nodejs.ts";
+import { prepareShellInvocation } from "../packages/agent/src/shell-invocation.ts";
+import { resolveConfigValueUncached } from "../packages/coding-agent/src/core/resolve-config-value.ts";
 import { createBashTool, createLocalBashOperations, createShellToolDefinition } from "../packages/coding-agent/src/core/tools/bash.ts";
 import { createLocalPowerShellOperations, createPowerShellTool } from "../packages/coding-agent/src/core/tools/powershell.ts";
 import { OutputAccumulator } from "../packages/coding-agent/src/core/tools/output-accumulator.ts";
@@ -101,6 +104,45 @@ function findTestBash(): string | undefined {
   const local = "D:\\Git\\bin\\bash.exe";
   return existsSync(local) ? local : undefined;
 }
+
+test("Windows Git Bash executes every byte through foreground, job, harness and configured shell", { skip: process.platform !== "win32" }, async () => {
+  const shellPath = findTestBash();
+  assert.ok(shellPath);
+  const operations = createLocalBashOperations({ shellPath });
+  const longCommand = "payload=" + "a".repeat(10000) + '\nprintf "%s" "${#payload} DONE"';
+  for (const managedBackground of [false, true]) {
+    for (const [command, expected, code] of [
+      ["echo\necho", "\n\n", 0], [longCommand + "; exit 23", "10000 DONE", 23],
+    ] as const) {
+      let output = "";
+      const result = await operations.exec(command, cwd, { managedBackground, onData: chunk => { output += chunk; } });
+      assert.equal(output, expected);
+      assert.equal(result.exitCode, code);
+    }
+  }
+
+  const harness = new NodeExecutionEnv({ cwd, shellPath });
+  const result = await harness.exec(longCommand + '; test -z "${SP_BASH_COMMAND+x}"');
+  assert.deepEqual(result, { ok: true, value: { stdout: "10000 DONE", stderr: "", exitCode: 0 } });
+  assert.equal(resolveConfigValueUncached("!" + longCommand), "10000 DONE");
+});
+
+test("shell invocation preserves explicit transports and removes case aliases from the Windows child only", () => {
+  const command = "echo\necho";
+  const env = { sp_bash_command: "previous" };
+  for (const shell of ["sh", "C:/WindowsApps/bash.exe", "C:/Windows/System32/bash.exe", "pwsh.exe"]) {
+    const invocation = prepareShellInvocation({ shell, args: ["-c"] }, command, env);
+    assert.deepEqual(invocation.args, ["-c", command]);
+    assert.equal(invocation.env, env);
+  }
+  const stdin = prepareShellInvocation({ shell: "bash", args: ["-s"], commandTransport: "stdin" }, command, env);
+  assert.deepEqual(stdin, { args: ["-s"], env, commandFromStdin: true });
+  if (process.platform === "win32") {
+    const invocation = prepareShellInvocation({ shell: "bash.exe", args: ["-c"] }, command, env);
+    assert.deepEqual(invocation.env, { SP_BASH_COMMAND: command });
+    assert.deepEqual(env, { sp_bash_command: "previous" });
+  }
+});
 
 test("built-in Bash descriptor inheritance is measured and unbound script reads refuse", t => {
   const shellPath = findTestBash();
