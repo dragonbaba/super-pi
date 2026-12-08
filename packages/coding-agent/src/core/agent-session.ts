@@ -513,6 +513,15 @@ export interface PromptOptions {
 	preflightResult?: (success: boolean) => void;
 }
 
+interface PreparedUserPrompt {
+	text: string;
+	images?: ImageContent[];
+	submission?: ImageSubmission;
+	behavior?: PromptOptions["streamingBehavior"];
+	nextTurnThrough?: CustomMessage;
+	hook: Awaited<ReturnType<ExtensionRunner["emitBeforeAgentStart"]>>;
+}
+
 /** Result from cycleModel() */
 export interface ModelCycleResult {
 	model: Model<any>;
@@ -875,6 +884,7 @@ export class AgentSession {
 	private _followUpMessages: string[] = [];
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
 	private _pendingNextTurnMessages: CustomMessage[] = [];
+
 	/** Context-only custom messages sent mid-run; appended once the turn's tool results are recorded. */
 	private _pendingCustomMessages: CustomMessage[] = [];
 	/** Delivered messages awaiting synchronization with the agent loop's separate context. */
@@ -3001,7 +3011,32 @@ export class AgentSession {
 	// Prompting
 	// =========================================================================
 
-	private async _runAgentPrompt(messages: AgentMessage | AgentMessage[], onAccepted?: (success: boolean) => void, promptState?: { systemPromptOverride?: string }): Promise<void> {
+	private async _queuePreparedUserPrompt(text: string, images: ImageContent[] | undefined, submission: ImageSubmission | undefined, behavior: PromptOptions["streamingBehavior"]): Promise<void> {
+		if (!behavior) throw new Error("Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
+		if (behavior === "followUp") await this._queueFollowUp(text, images, submission);
+		else await this._queueSteer(text, images, submission);
+	}
+
+	private _acceptUserPrompt(messages: AgentMessage[], state: PreparedUserPrompt): void {
+		// Consume only the context this preparation observed before its hook. A competing
+		// accepted prompt may already have taken it, and the hook may have queued more.
+		if (state.nextTurnThrough) {
+			const pending = this._pendingNextTurnMessages;
+			const last = pending.indexOf(state.nextTurnThrough);
+			for (let i = 0; i <= last; i++) messages.push(pending[i]);
+			if (last >= 0) this._pendingNextTurnMessages = pending.slice(last + 1);
+		}
+		if (state.hook?.messages) {
+			for (const msg of state.hook.messages) {
+				messages.push({ role: "custom", customType: msg.customType, content: msg.content ?? [],
+					display: msg.display, details: msg.details, timestamp: Date.now() });
+			}
+		}
+		this._systemPromptOverride = state.hook?.systemPrompt;
+		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
+	}
+
+	private async _runAgentPrompt(messages: AgentMessage[], onAccepted?: (success: boolean) => void, promptState?: PreparedUserPrompt): Promise<void> {
 		let admitted = false;
 		let needsSettlement = false;
 		const boundary = this._resourceLoader.getExtensions().runtime.executionBoundary;
@@ -3012,12 +3047,20 @@ export class AgentSession {
 			while (this._customMessageFlush) await this._customMessageFlush;
 			boundary.assertCurrent(generation);
 			if (this._operationDisposed) throw new Error("Cannot prompt a disposed session");
+			// A custom-message drain or asynchronous startup hook can yield to another run.
+			// This final check and Agent.prompt's admission have no await between them.
+			if (promptState && this.isStreaming) {
+				await this._queuePreparedUserPrompt(promptState.text, promptState.images, promptState.submission, promptState.behavior);
+				admitted = true;
+				onAccepted?.(true);
+				return;
+			}
 			await this.agent.prompt(messages, () => {
 				admitted = true;
 				needsSettlement = true;
 				if (promptState) {
-					this._systemPromptOverride = promptState.systemPromptOverride;
-					this.agent.state.systemPrompt = promptState.systemPromptOverride ?? this._baseSystemPrompt;
+					this._acceptUserPrompt(messages, promptState);
+					promptState = undefined;
 				}
 				this._interactionPaused = false;
 				this._isAgentRunActive = true;
@@ -3156,7 +3199,8 @@ export class AgentSession {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 		let messages: AgentMessage[] | undefined;
-		let systemPromptOverride: string | undefined;
+		let promptState: PreparedUserPrompt | undefined;
+
 		const admissionSignal = options?.queueOnly ? this._autoCompactionAbortController?.signal : undefined;
 		const boundary = this._resourceLoader.getExtensions().runtime.executionBoundary;
 		let generation: number | undefined;
@@ -3224,18 +3268,10 @@ export class AgentSession {
 			const canonicalImages = submission ? submittedImages!.images : currentImages;
 
 			admissionSignal?.throwIfAborted();
+			boundary.assertCurrent(generation);
 			// If streaming, queue via steer() or followUp() based on option
 			if (this.isStreaming || options?.queueOnly) {
-				if (!options?.streamingBehavior) {
-					throw new Error(
-						"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
-					);
-				}
-				if (options.streamingBehavior === "followUp") {
-					await this._queueFollowUp(canonicalText, canonicalImages, submission);
-				} else {
-					await this._queueSteer(canonicalText, canonicalImages, submission);
-				}
+				await this._queuePreparedUserPrompt(canonicalText, canonicalImages, submission, options?.streamingBehavior);
 				preflightResult?.(true);
 				return;
 			}
@@ -3272,7 +3308,14 @@ export class AgentSession {
 				await this._checkCompaction(lastAssistant, false);
 			}
 
-			// Build messages array (custom message if any, then user message)
+			boundary.assertCurrent(generation);
+			if (this.isStreaming) {
+				await this._queuePreparedUserPrompt(canonicalText, canonicalImages, submission, options?.streamingBehavior);
+				preflightResult?.(true);
+				return;
+			}
+
+			// The winning admission appends next-turn and extension context.
 			messages = [];
 
 			// Add user message
@@ -3287,11 +3330,7 @@ export class AgentSession {
 				timestamp: Date.now(),
 			});
 
-			// Inject any pending "nextTurn" messages as context alongside the user message
-			for (const msg of this._pendingNextTurnMessages) {
-				messages.push(msg);
-			}
-			this._pendingNextTurnMessages = [];
+			const nextTurnThrough = this._pendingNextTurnMessages.at(-1);
 
 			// Emit before_agent_start extension event
 			const result = await this._extensionRunner.emitBeforeAgentStart(
@@ -3301,23 +3340,7 @@ export class AgentSession {
 				this._baseSystemPromptOptions,
 				this._baseSystemPromptComposition,
 			);
-			// Add all custom messages from extensions
-			if (result?.messages) {
-				for (const msg of result.messages) {
-					messages.push({
-						role: "custom",
-						customType: msg.customType,
-						// Untyped extensions can pass null/missing content; normalize at ingestion.
-						content: msg.content ?? [],
-						display: msg.display,
-						details: msg.details,
-						timestamp: Date.now(),
-					});
-				}
-			}
-			// A concurrent prompt may win while the hook awaits. Do not publish this
-			// prompt's system state until Agent has granted exclusive admission.
-			systemPromptOverride = result?.systemPrompt;
+			promptState = { text: canonicalText, images: canonicalImages, submission, behavior: options?.streamingBehavior, nextTurnThrough, hook: result };
 		} catch (error) {
 			preflightResult?.(false);
 			throw error;
@@ -3331,7 +3354,7 @@ export class AgentSession {
 
 		try { boundary.assertCurrent(generation); }
 		catch (error) { preflightResult?.(false); throw error; }
-		await this._runAgentPrompt(messages, preflightResult, { systemPromptOverride });
+		await this._runAgentPrompt(messages, preflightResult, promptState);
 	}
 
 	/**
@@ -3549,7 +3572,7 @@ export class AgentSession {
 				this.agent.steer(appMessage);
 			}
 		} else if (options?.triggerTurn) {
-			await this._runAgentPrompt(appMessage);
+			await this._runAgentPrompt([appMessage]);
 		} else if (this.isStreaming) {
 			// Appending now could land between an assistant tool call and its result, which
 			// order-validating providers reject on replay. Nothing is emitted until appended.
