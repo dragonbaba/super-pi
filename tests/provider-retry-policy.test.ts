@@ -10,6 +10,21 @@ function message(errorMessage?: string, stopReason: AssistantMessage["stopReason
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason, errorMessage };
 }
 
+test("Google SDK settlement preserves the transient finish reason and partial text", async t => {
+	const { stream } = await import("../packages/ai/src/api/google-generative-ai.ts");
+	const { GOOGLE_MODELS } = await import("../packages/ai/src/providers/google.models.ts");
+	const candidate = { content: { role: "model", parts: [{ text: "partial" }] }, finishReason: "MALFORMED_RESPONSE" };
+	t.mock.method(globalThis, "fetch", async () => new Response("data: " + JSON.stringify({ candidates: [candidate] }) + "\n\n",
+		{ headers: { "Content-Type": "text/event-stream" } }));
+	const result = await stream(GOOGLE_MODELS["gemini-3-flash-preview"],
+		{ messages: [{ role: "user", content: "start", timestamp: 1 }] }, { apiKey: "fixture", maxRetries: 0 }).result();
+	assert.equal(result.rawStopReason, "MALFORMED_RESPONSE");
+	assert.equal(result.errorMessage, "Provider stopped with: MALFORMED_RESPONSE");
+	assert.equal(result.stopReason, "error");
+	assert.equal(result.content[0]?.type === "text" && result.content[0].text, "partial");
+	assert.equal(isRetryableAssistantError(result), true);
+});
+
 const capacity = "Selected model is at capacity";
 const policy = { enabled: true, maxRetries: 2, baseDelayMs: 0 };
 
@@ -19,6 +34,9 @@ const transientErrors = [
 	"servers are currently busy",
 	"The pending stream has been canceled",
 	"The pending stream has been canceled (caused by: socket closed)",
+	"Provider stopped with: MALFORMED_RESPONSE",
+	"upstream_error: upstream SSE stream failed",
+	"Throttling error: Too many tokens, please wait before trying again.",
 ];
 
 for (const error of transientErrors) {
@@ -49,7 +67,11 @@ test("transient wording preserves terminal quota priority, aborts and disabled/z
 			assert.equal(attempts, 1);
 		}
 	}
-	for (const error of ["400 invalid_request_error: invalid parameter", "401 invalid_api_key", "Request canceled", "Provider stopped with: unmapped_error"]) {
+	for (const error of [
+		"400 invalid_request_error: invalid parameter", "401 invalid_api_key", "Request canceled", "Provider stopped with: unmapped_error",
+		"Validation error: Throttling error: Too many tokens", "401 invalid_api_key: upstream_error: upstream SSE stream failed",
+		"Provider stopped with: MALFORMED_FUNCTION_CALL", "Provider stopped with: SAFETY",
+	]) {
 		assert.equal(isRetryableAssistantError(message(error)), false);
 	}
 });

@@ -341,7 +341,7 @@ export function resolveGoogleFunctionCallingMode(
 /**
  * Map Gemini FinishReason to our StopReason.
  */
-export function mapStopReason(reason: FinishReason): StopReason {
+export function mapStopReason(reason: FinishReason | "MALFORMED_RESPONSE"): StopReason {
 	switch (reason) {
 		case FinishReason.STOP:
 			return "stop";
@@ -359,6 +359,7 @@ export function mapStopReason(reason: FinishReason): StopReason {
 		case FinishReason.FINISH_REASON_UNSPECIFIED:
 		case FinishReason.OTHER:
 		case FinishReason.LANGUAGE:
+		case "MALFORMED_RESPONSE":
 		case FinishReason.MALFORMED_FUNCTION_CALL:
 		case FinishReason.UNEXPECTED_TOOL_CALL:
 		case FinishReason.NO_IMAGE:
