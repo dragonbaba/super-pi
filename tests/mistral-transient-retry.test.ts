@@ -70,7 +70,7 @@ test("Mistral caller cancellation stays terminal even when the response reports 
 	assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
 
-for (const failure of ["server_busy", "servers are currently busy", "The pending stream has been canceled", "finish-error"]) {
+for (const failure of ["server_busy", "servers are currently busy", "The pending stream has been canceled", "upstream_error: upstream SSE stream failed", "finish-error"]) {
 	test(`AgentSession recovers from ${failure} without replaying completed tools`, async t => {
 		const root = mkdtempSync(join(tmpdir(), "sp-mistral-retry-"));
 		let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;

@@ -47,6 +47,10 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// "Provider returned error" responses (#2264).
 	"provider.?returned.?error",
 	"exceeded request buffer limit while retrying upstream",
+	"^(?:error: )?upstream_error: upstream SSE stream failed\\b",
+	"^Provider stopped with: MALFORMED_RESPONSE$",
+	// Stable prefix emitted for AWS ThrottlingException by formatBedrockError.
+	"^Throttling error:",
 
 	// Network, proxy, and fetch transport failures. This includes OpenAI Codex
 	// raw-fetch failures such as "upstream connect", "connection refused", and
