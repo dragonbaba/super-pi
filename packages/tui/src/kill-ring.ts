@@ -40,6 +40,10 @@ export class KillRing {
 		}
 	}
 
+	clear(): void {
+		this.ring.length = 0;
+	}
+
 	get length(): number {
 		return this.ring.length;
 	}

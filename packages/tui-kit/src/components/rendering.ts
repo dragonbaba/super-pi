@@ -91,7 +91,10 @@ export function safeMenuText(value: unknown) {
 export function handleSearchInput(input: Input, data: string) {
 	input.handleInput(data);
 	const value = replaceTerminalControls(input.getValue());
-	if (value !== input.getValue()) input.setValue(value);
+	if (value === input.getValue()) return;
+	// Older supported TUI hosts preserve the current cursor in setValue.
+	if (typeof input.normalizeValue === "function") input.normalizeValue(value);
+	else input.setValue(value);
 }
 
 export function replaceTerminalControls(value: unknown) {

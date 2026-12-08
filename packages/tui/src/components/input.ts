@@ -41,9 +41,31 @@ export class Input implements Component, Focusable {
 		return this.value;
 	}
 
-	setValue(value: string, cursor = this.cursor): void {
+	/** Start editing a prefilled or cleared field. Undo starts at this value. */
+	setValue(value: string, cursor = value.length): void {
+		this.undoStack.clear();
+		this.killRing.clear();
+		this.lastAction = null;
+		this.isInPaste = false;
+		this.pasteBuffer = "";
 		this.value = value;
 		this.cursor = Math.max(0, Math.min(cursor, value.length));
+	}
+
+	/** Clear the current field as a user edit, allowing a single undo. */
+	clear(): void {
+		if (this.value) this.pushUndo();
+		this.isInPaste = false;
+		this.pasteBuffer = "";
+		this.value = "";
+		this.cursor = 0;
+		this.lastAction = null;
+	}
+
+	/** Apply post-input normalization as part of the current edit. */
+	normalizeValue(value: string): void {
+		this.value = value;
+		this.cursor = Math.min(this.cursor, value.length);
 	}
 
 	handleInput(data: string): void {
