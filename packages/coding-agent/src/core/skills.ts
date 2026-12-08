@@ -277,6 +277,12 @@ function loadSkillsFromDirInternal(
 	return { skills, diagnostics };
 }
 
+// YAML scalar values may be slices of the entire SKILL.md. Own just the
+// retained metadata, preserving every UTF-16 code unit including lone surrogates.
+function ownSkillField(value: string): string {
+	return Buffer.from(value, "utf16le").toString("utf16le");
+}
+
 function loadSkillFromFile(
 	filePath: string,
 	source: string,
@@ -311,8 +317,8 @@ function loadSkillFromFile(
 
 		return {
 			skill: {
-				name,
-				description: frontmatter.description,
+				name: frontmatter.name ? ownSkillField(name) : name,
+				description: ownSkillField(frontmatter.description),
 				filePath,
 				baseDir: skillDir,
 				sourceInfo: createSkillSourceInfo(filePath, skillDir, source),
