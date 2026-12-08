@@ -16,6 +16,7 @@
   },
   "files": [
     "src",
+    "schemas",
     "README.md",
     "LICENSE",
     "LICENSE-MIT",

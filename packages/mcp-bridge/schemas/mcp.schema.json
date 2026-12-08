@@ -1,0 +1,204 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Super Pi global MCP configuration",
+  "type": "object",
+  "required": ["version"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "allowProjectConfig": {
+      "type": "boolean",
+      "default": false,
+      "description": "Read project configuration only in trusted workspaces."
+    },
+    "servers": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": { "$ref": "#/definitions/serverId" },
+      "additionalProperties": { "$ref": "#/definitions/server" }
+    }
+  },
+  "definitions": {
+    "serverId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"
+    },
+    "envName": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+    },
+    "shortString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\u0000\\r\\n]+$"
+    },
+    "longString": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "pattern": "^[^\\u0000\\r\\n]+$"
+    },
+    "oauth": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "authServerMetadataUrl": {
+              "allOf": [
+                { "$ref": "#/definitions/longString" }
+              ],
+              "description": "HTTPS authorization server metadata URL, or loopback HTTP. Omit credentials and fragments."
+            },
+            "scope": { "$ref": "#/definitions/shortString" },
+            "clientId": { "$ref": "#/definitions/shortString" },
+            "clientMetadataUrl": {
+              "allOf": [
+                { "$ref": "#/definitions/shortString" }
+              ],
+              "description": "Canonical HTTPS client metadata document URL with a non-root path and no credentials or fragment."
+            },
+            "callbackPort": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "dependencies": {
+            "clientId": ["callbackPort"],
+            "clientMetadataUrl": ["callbackPort"]
+          }
+        }
+      ]
+    },
+    "serverFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "onDemand": {
+          "type": "boolean",
+          "default": false,
+          "description": "Connect when the server's tools are requested."
+        },
+        "transport": {
+          "enum": ["stdio", "http", "sse"],
+          "default": "stdio"
+        },
+        "command": {
+          "allOf": [
+            { "$ref": "#/definitions/shortString" }
+          ],
+          "description": "Absolute path to one existing non-symlink executable or launcher. Put arguments in args."
+        },
+        "args": {
+          "type": "array",
+          "maxItems": 128,
+          "items": { "$ref": "#/definitions/longString" },
+          "description": "One argument per item. ${workspace} expands to the workspace directory."
+        },
+        "cwd": {
+          "allOf": [
+            { "$ref": "#/definitions/shortString" }
+          ],
+          "default": "${workspace}",
+          "description": "Existing working directory for the child process."
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/definitions/envName" },
+          "additionalProperties": { "$ref": "#/definitions/longString" }
+        },
+        "envFrom": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/definitions/envName" }
+        },
+        "url": {
+          "allOf": [
+            { "$ref": "#/definitions/longString" }
+          ],
+          "description": "HTTPS server URL, or HTTP on localhost, 127.0.0.1 or [::1]. Omit credentials."
+        },
+        "headers": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$"
+          },
+          "additionalProperties": { "$ref": "#/definitions/longString" },
+          "description": "Single-line values may reference a host environment variable using ${ENV:NAME}."
+        },
+        "oauth": { "$ref": "#/definitions/oauth" },
+        "startupTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 300000,
+          "default": 30000,
+          "description": "Startup timeout in milliseconds."
+        },
+        "toolTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 1800000,
+          "default": 120000,
+          "description": "Tool call timeout in milliseconds."
+        },
+        "maxTools": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128,
+          "default": 64,
+          "description": "Maximum tools accepted from this server."
+        }
+      }
+    },
+    "server": {
+      "type": "object",
+      "allOf": [
+        { "$ref": "#/definitions/serverFields" },
+        {
+          "if": {
+            "properties": {
+              "transport": {
+                "enum": ["http", "sse"]
+              }
+            },
+            "required": ["transport"]
+          },
+          "then": {
+            "properties": { "url": true },
+            "required": ["url"],
+            "if": {
+              "properties": { "oauth": { "not": { "const": false } } },
+              "required": ["oauth"]
+            },
+            "then": {
+              "properties": {
+                "headers": {
+                  "type": "object",
+                  "propertyNames": { "not": { "pattern": "^[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]$" } }
+                }
+              }
+            }
+          },
+          "else": {
+            "required": ["command"],
+            "properties": {
+              "command": true,
+              "oauth": { "const": false }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

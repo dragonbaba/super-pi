@@ -122,11 +122,12 @@ are never automatically replayed.
 
 ## Global configuration
 
-Create `~/.sp/agent/config/mcp.json`:
+Create `~/.sp/agent/config/mcp.json`. The optional `$schema` below enables editor completion and diagnostics for this bridge. For offline use, point it at a local copy of [mcp.schema.json](schemas/mcp.schema.json).
 
 ```json
 {
   "version": 1,
+  "$schema": "https://raw.githubusercontent.com/dragonbaba/super-pi/main/packages/mcp-bridge/schemas/mcp.schema.json",
   "allowProjectConfig": false,
   "servers": {
     "godot": {
@@ -348,16 +349,19 @@ fully trusted: a stdio MCP server is executable code with the user's permissions
 
 Project definitions may add servers or override individual fields of a global
 server with the same ID. For example, a project can change only the timeout of a
-global `docs` server:
+global `docs` server. The [project schema](schemas/project-mcp.schema.json) accepts partial overrides. Keep it beside the global schema when using local copies.
 
 ```json
 {
   "version": 1,
+  "$schema": "https://raw.githubusercontent.com/dragonbaba/super-pi/main/packages/mcp-bridge/schemas/project-mcp.schema.json",
   "servers": {
     "docs": { "toolTimeoutMs": 60000 }
   }
 }
 ```
+
+The schemas describe supported fields and their authoring types. The bridge validates the merged configuration, paths, URL policy, environment references and size limits when it loads the files. It enforces string length in UTF-16 code units. JSON Schema counts Unicode code points.
 
 Absent fields inherit the global value. Arrays and objects replace the entire
 field: `headers: {}` clears configured headers, `args: []` clears arguments, and
