@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { SHELL_COMMAND_ENV_VAR } from "@super-pi/agent-core/shell-invocation";
 import { setTimeout as delay } from "node:timers/promises";
 import { waitForChildProcess } from "./child-process.ts";
 
@@ -73,7 +74,7 @@ export class WindowsShellJob {
 			const limits = Buffer.alloc(144); limits.writeUInt32LE(0x2000, 16);
 			if (!native.set(job, 9, limits, limits.length)) throw new Error(`SetInformationJobObject failed (${native.error()}).`);
 			child = spawn(process.execPath, ["--input-type=commonjs", "-e", HOST_SOURCE], {
-				cwd, env: { ...env, NODE_OPTIONS: "", NODE_PATH: "" }, windowsHide: true,
+				cwd, env: { ...env, [SHELL_COMMAND_ENV_VAR]: undefined, NODE_OPTIONS: "", NODE_PATH: "" }, windowsHide: true,
 				stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe", "ipc"],
 			});
 			if (child.pid) {

@@ -1,4 +1,5 @@
 import { withMsysStdinBridge } from "./msys-stdin.ts";
+import { prepareShellInvocation } from "@super-pi/agent-core/shell-invocation";
 import { consumeBackgroundShellLaunch, consumeForegroundShellLaunch, validateBackgroundShellInput, DEFAULT_BACKGROUND_SHELL_TIMEOUT, MAX_BACKGROUND_SHELL_TIMEOUT, type ShellForegroundControl } from "./shell-background.ts";
 import { shellHeredocKind, CUSTOM_HEREDOC_REFUSAL } from "./shell-heredoc-gate.ts";
 import { prepareShellCwd, getShellCwdBinding, isLocalShellBackend, registerLocalShellBackend } from "./shell-cwd.ts";
@@ -174,21 +175,21 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				throw new Error(`Working directory does not exist: ${cwd}\nCannot execute ${shellName} commands.`);
 			}
 
-			const commandFromStdin = shellConfig.commandTransport === "stdin";
 			const actualCwd = await fsRealpath(cwd);
 			observation.cwd = actualCwd;
 			if (signal?.aborted) { stopReason = "cancelled"; signal.throwIfAborted(); }
 			beforeSpawn?.(actualCwd);
+			const { args, env: childEnv, commandFromStdin } = prepareShellInvocation(shellConfig, command, env ?? getShellEnv());
 			observation.spawnAttempted = true;
 			let windowsJob: WindowsShellJob | undefined;
 			if (managedBackground && process.platform === "win32") {
 				const { WindowsShellJob } = await import("../../utils/windows-shell-job.ts");
-				windowsJob = await WindowsShellJob.spawn(shellConfig.shell, commandFromStdin ? shellConfig.args : [...shellConfig.args, command], actualCwd, env ?? getShellEnv(), commandFromStdin, signal, beforeSpawn);
+				windowsJob = await WindowsShellJob.spawn(shellConfig.shell, args, actualCwd, childEnv, commandFromStdin, signal, beforeSpawn);
 			}
-			const child = windowsJob?.child ?? spawn(shellConfig.shell, commandFromStdin ? shellConfig.args : [...shellConfig.args, command], {
+			const child = windowsJob?.child ?? spawn(shellConfig.shell, args, {
 				cwd: actualCwd,
 				detached: process.platform !== "win32",
-				env: env ?? getShellEnv(),
+				env: childEnv,
 				stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 				windowsHide: true,
 			});

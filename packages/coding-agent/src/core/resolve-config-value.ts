@@ -4,6 +4,7 @@
  */
 
 import { execSync, spawnSync } from "child_process";
+import { prepareShellInvocation } from "@super-pi/agent-core/shell-invocation";
 import { setOwnProperty } from "../utils/record.ts";
 import { getShellConfig } from "../utils/shell.ts";
 
@@ -153,9 +154,10 @@ export function resolveConfigValue(config: string, env?: Record<string, string>)
 
 function executeWithConfiguredShell(command: string): { executed: boolean; value: string | undefined } {
 	try {
-		const { shell, args, commandTransport } = getShellConfig();
-		const commandFromStdin = commandTransport === "stdin";
-		const result = spawnSync(shell, commandFromStdin ? args : [...args, command], {
+		const config = getShellConfig();
+		const { args, env, commandFromStdin } = prepareShellInvocation(config, command, process.env);
+		const result = spawnSync(config.shell, args, {
+			env,
 			encoding: "utf-8",
 			input: commandFromStdin ? command : undefined,
 			timeout: 10000,

@@ -21,7 +21,7 @@ cp.spawn = function observedSpawn(file, args, options) {
     spawns++;
     record({ phase: 'spawn', file, args, cwd: options?.cwd, shell: options?.shell ?? false,
       windowsVerbatimArguments: options?.windowsVerbatimArguments ?? false,
-      bridge: options?.env?.SP_MSYS_STDIN_COMMAND_B64 ?? null });
+      command: options?.env?.SP_BASH_COMMAND, bridge: options?.env?.SP_MSYS_STDIN_COMMAND_B64 ?? null });
   }
   return spawn.apply(this, arguments);
 };

@@ -15,6 +15,7 @@
 			"@super-pi/ai/dist/*": ["./packages/ai/src/*"],
 			"@super-pi/agent-core": ["./packages/agent/src/index.ts"],
 			"@super-pi/agent-core/node": ["./packages/agent/src/node.ts"],
+			"@super-pi/agent-core/shell-invocation": ["./packages/agent/src/shell-invocation.ts"],
 			"@super-pi/agent-core/*": ["./packages/agent/src/*"],
 			"@super-pi/session-backend-sqlite-node": ["./packages/session-backends/sqlite-node/src/index.ts"],
 			"@super-pi/coding-agent": ["./packages/coding-agent/src/index.ts"],

@@ -18,6 +18,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { prepareShellInvocation } from "../../shell-invocation.ts";
 import {
 	type ExecutionEnv,
 	ExecutionError,
@@ -414,14 +415,15 @@ export class NodeExecutionEnv implements ExecutionEnv {
 			};
 
 			try {
-				const commandFromStdin = shellConfig.value.commandTransport === "stdin";
+				const shellEnv = getShellEnv(this.shellEnv, options?.env, options?.inheritEnv);
+				const { args, env, commandFromStdin } = prepareShellInvocation(shellConfig.value, command, shellEnv);
 				child = spawn(
 					shellConfig.value.shell,
-					commandFromStdin ? shellConfig.value.args : [...shellConfig.value.args, command],
+					args,
 					{
 						cwd,
 						detached: process.platform !== "win32",
-						env: getShellEnv(this.shellEnv, options?.env, options?.inheritEnv),
+						env,
 						stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
 						windowsHide: true,
 					},

@@ -14,6 +14,10 @@
 			"types": "./dist/node.d.ts",
 			"import": "./dist/node.js"
 		},
+		"./shell-invocation": {
+			"types": "./dist/shell-invocation.d.ts",
+			"import": "./dist/shell-invocation.js"
+		},
 		"./package.json": "./package.json"
 	},
 	"files": [
