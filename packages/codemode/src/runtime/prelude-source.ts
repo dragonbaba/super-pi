@@ -516,7 +516,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 
 	return {
 		compile(source) {
-			return AsyncFunctionCtor("tools", "console", source);
+			return AsyncFunctionCtor(source);
 		},
 		fireTimer(id) {
 			const entry = timers && timers.get(id);

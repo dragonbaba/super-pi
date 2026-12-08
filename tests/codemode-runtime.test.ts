@@ -13,6 +13,26 @@ import { BoundedJson } from "../packages/codemode/src/bounded-json.ts";
 import { BridgeBudget, isWorkerToHostMessage } from "../packages/codemode/src/runtime/protocol.ts";
 import { assignCodemodeIdentifiers, renderToolSignature } from "../packages/codemode/src/declarations.ts";
 
+test("local bindings may shadow CodeMode globals without changing later scripts", async () => {
+	const sandbox = new CodemodeSandbox({ reuseWorker: true, tools: [{ name: "echo", execute: args => args }] });
+	try {
+		for (const keyword of ["const", "let"]) {
+			for (const name of ["tools", "console"]) {
+				const script = await sandbox.execute(keyword + " " + name + " = 17; return " + name);
+				assert.equal(script.ok, true, JSON.stringify(script));
+				assert.equal(script.value, 17);
+				assert.equal(script.calls.length, 0);
+			}
+		}
+		const next = await sandbox.execute('console.log("ready"); return await tools.echo({ n: 3 });');
+		assert.equal(next.ok, true);
+		assert.deepEqual(next.value, { n: 3 });
+		assert.equal(next.calls.length, 1);
+	} finally {
+		await sandbox.close();
+	}
+});
+
 test("runtime retains unobserved global failures and pending helper cancellation without counting them as tools",async()=>{
 	let pendingSignal:AbortSignal|undefined;
 	const sandbox=new CodemodeSandbox({reuseWorker:true,globals:[
