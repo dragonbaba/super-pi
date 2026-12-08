@@ -4851,8 +4851,8 @@ export class AgentSession {
 				appendEntry: (customType, data) => {
 					this._appendSessionEntry(customType, data);
 				},
-				appendUsage: record => {
-					const entry = this.sessionManager.appendUsage(record);
+				appendSubagentUsage: record => {
+					const entry = this.sessionManager.appendSubagentUsage(record);
 					this._emit({ type: "entry_appended", entry });
 				},
 				appendFileEntry: this._appendNativeFileEntry,

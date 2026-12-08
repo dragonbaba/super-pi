@@ -239,11 +239,11 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 	let notified = new Promise<void>(resolve => { completion = resolve; });
 	const pi: any = { events, registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: (name: string, command: any) => commands.set(name, command), on: (name: string, hook: any) => { hooks.set(name, hook); if (name === "before_agent_start") startHooks.push(hook); }, sendMessage: (message: any) => { messages.push(message); completion(); } };
 	if (options.boundary) pi.registerExecutionOwner = (name: string, owner: any) => options.boundary!.register(name, owner);
+	const usageRecords: any[] = [];
+	pi.recordSubagentUsage = (record: unknown) => { usageRecords.push(structuredClone(record)); };
 	extension(pi);
 	pi.getAllTools = () => [...tools.values()];
 	const entries: any[] = [];
-	const usageRecords: any[] = [];
-	pi.appendUsage = (record: unknown) => { usageRecords.push(structuredClone(record)); };
 	pi.appendEntry = (customType: string, data: unknown) => { entries.push({ type: "custom", customType, data }); };
 	const cwd = realpathSync(mkdtempSync(join(fixtureRoot, "workspace-")));
 	const ctx: any = { cwd, mode: "tui", hasUI: false, isIdle: () => true, isProjectTrusted: () => false, getActiveTools: () => ["subagent", "subagent_tasks"], modelRegistry: {}, model: undefined, ui: { notify(text: string, level: string) { notices.push({ text, level }); } } };
@@ -484,6 +484,7 @@ test("foreground handoff retains the same child and slot, detaches parent abort 
 	await h.commands.get("tasks").handler(`background ${id}`, h.ctx); assert.equal(h.notices.at(-1)?.level, "error");
 	await h.notified(); assert.equal(h.messages.length, 1); assert.equal(updates, 1);
 	assert.ok(h.messages[0].content.includes(id)); assert.match(await h.control("status", id), /completed.*fixture result/s);
+	assert.deepEqual(h.usageRecords.map(record => record.usage.totalTokens), [3], "handoff and completion notification record once");
 	assert.equal(readdirSync(h.ctx.cwd).filter(file => file.endsWith(".ready.json")).length, 1);
 	assert.throws(() => process.kill(pid, 0), /ESRCH/);
 	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued · 0\/8 reserved/);
@@ -563,6 +564,7 @@ test("transferred foreground children keep failure, cancellation, authority and 
 		if (mode === "failure" || mode === "cancel") {
 			await h.notified(); assert.equal(h.messages.length, 1);
 			assert.match(await h.control("status", id), mode === "failure" ? /failed/ : /cancelled/);
+			assert.deepEqual(h.usageRecords.map(record => record.usage.totalTokens), mode === "failure" ? [3] : []);
 		} else {
 			if (mode === "permission") await h.control("wait", id, 3000);
 			assert.equal(h.messages.length, 0);

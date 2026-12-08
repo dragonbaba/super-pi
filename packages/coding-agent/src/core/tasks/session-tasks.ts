@@ -85,6 +85,12 @@ export class SessionTasks {
 		};
 		const host: TaskHost = {
 			events: ownedEvents,
+			recordSubagentUsage: record => {
+				runtime.assertActive();
+				if (!runtime.appendSubagentUsage) throw new Error("Session usage accounting is unavailable");
+				runtime.appendSubagentUsage(record);
+				ownedEvents.emit("session_usage_appended", undefined);
+			},
 			getAllTools: () => runtime.getAllTools(),
 			sendMessage: (message, options) => runtime.sendMessage(message, options),
 			registerTool: definition => { this.definition = definition as ToolDefinition; },

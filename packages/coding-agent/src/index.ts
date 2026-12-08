@@ -344,7 +344,6 @@ export {
 	parseSessionEntries,
 	type SessionContext,
 	type SessionEntry,
-	type UsageRecord,
 	type SessionEntryBase,
 	type SessionHeader,
 	type SessionInfo,

@@ -28,7 +28,7 @@ test("external usage notifications visit only newly appended entries and tolerat
 	hooks.get("session_start")({}, ctx);
 	const visit = t.mock.method(manager, "visitAppendedEntries");
 	const cursor = manager.getAppendCursor();
-	manager.appendUsage({ kind: "subagent", provider: "test", model: "child", usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0,
+	manager.appendSubagentUsage({ kind: "subagent", provider: "test", model: "child", usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0,
 		totalTokens: 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 } } });
 	const wake = events.get("session_usage_appended");
 	wake(); wake();

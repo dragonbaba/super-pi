@@ -42,7 +42,7 @@ test("usage-only sessions survive reopen and fork with no provider messages", t 
 	t.after(() => rmSync(root, { recursive: true, force: true }));
 	const manager = SessionManager.create(root, root);
 	const usage = assistant(2).usage;
-	const entry = manager.appendUsage({ kind: "subagent", model: "fixture", provider: "test", usage });
+	const entry = manager.appendSubagentUsage({ kind: "subagent", model: "fixture", provider: "test", usage });
 	const reopened = SessionManager.open(manager.getSessionFile()!);
 	assert.equal(reopened.getEntry(entry.id)?.type, "usage");
 	assert.deepEqual(reopened.buildSessionContext().messages, []);

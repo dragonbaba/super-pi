@@ -1581,8 +1581,6 @@ export interface ExtensionAPI {
 
 	/** Append a custom entry to the session for state persistence (not sent to LLM). */
 	appendEntry<T = unknown>(customType: string, data?: T): void;
-	/** Record model usage that the session messages do not already carry. */
-	appendUsage(record: UsageRecord): void;
 
 	// =========================================================================
 	// Session Metadata
@@ -2021,7 +2019,7 @@ export interface ExtensionActions {
 	sendMessage: SendMessageHandler;
 	sendUserMessage: SendUserMessageHandler;
 	appendEntry: AppendEntryHandler;
-	appendUsage?: (record: UsageRecord) => void;
+	appendSubagentUsage?: (record: UsageRecord) => void;
 	/** Native file journal publication; the public extension appendEntry stays void. */
 	appendFileEntry?: (customType: string, data: unknown) => string;
 	setSessionName: SetSessionNameHandler;

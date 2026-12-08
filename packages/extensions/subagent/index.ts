@@ -1,4 +1,4 @@
-import { registerManagedTasks, configureTaskHistory, formatManagedTask, formatTaskCompletion, formatTaskCheckpoint } from "../managed-tasks.ts";
+import { registerManagedTasks, configureTaskHistory, formatManagedTask, formatTaskCompletion, formatTaskCheckpoint, type RecordSubagentUsage, type UsageRecord } from "../managed-tasks.ts";
 /**
  * Subagent Tool - Delegate tasks to specialized agents
  *
@@ -31,7 +31,6 @@ import {
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
-	type UsageRecord,
 	withFileMutationQueue,
 } from "@super-pi/coding-agent";
 import { Text, RELEASE_COMPONENT_RENDER_CACHE } from "@super-pi/tui";
@@ -893,7 +892,7 @@ export class SubagentProcessRun {
 	private readonly signal: AbortSignal | undefined;
 	private readonly result: SingleResult;
 	private progress: SingleResult | undefined;
-	private appendUsage?: ExtensionAPI["appendUsage"];
+	private appendUsage?: RecordSubagentUsage;
 	private usageRecord?: UsageRecord;
 	private usageError?: string;
 	private buffer = "";
@@ -918,7 +917,7 @@ export class SubagentProcessRun {
 		control?: SubagentControl,
 		workspace?: SubagentExecutionServer,
 		progress?: SingleResult,
-		appendUsage?: ExtensionAPI["appendUsage"],
+		appendUsage?: RecordSubagentUsage,
 	) {
 		this.appendUsage = appendUsage;
 		this.control = control;
@@ -1160,7 +1159,7 @@ async function runSingleAgent(
 	execution: ResolvedSubagentExecution | undefined,
 	control: SubagentControl,
 	progress?: SingleResult,
-	appendUsage?: ExtensionAPI["appendUsage"],
+	appendUsage?: RecordSubagentUsage,
 ): Promise<SingleResult> {
 	const agent = findAgent(agents, agentName);
 
@@ -1887,7 +1886,7 @@ export default function (pi: ExtensionAPI) {
 							const control = new SubagentControl(tasks, checkpoint, continuation?.messages, continuation?.pending,
 								continuation ? { role: "user", content: `Task: ${task}`, timestamp: Date.now() } : undefined);
 							if (checkpoint) controls.set(record.id, control);
-							try { return await runSingleAgent(policy, agents, requestedAgentNames[index], task, step, childSignal, update, details, executions.get(requestedAgentNames[index]), control, progress?.details.results[index], pi.appendUsage); }
+							try { return await runSingleAgent(policy, agents, requestedAgentNames[index], task, step, childSignal, update, details, executions.get(requestedAgentNames[index]), control, progress?.details.results[index], taskRegistration.recordSubagentUsage); }
 							catch (error) {
 								if (error instanceof SubagentProcessCleanupError || error instanceof Error && error.cause instanceof SubagentProcessCleanupError) {
 									// Latch before the scheduler releases this slot to queued work.

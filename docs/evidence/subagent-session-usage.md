@@ -2,6 +2,8 @@
 
 Two offline child processes each reported two model completions. The parent previously displayed per-child totals but persisted zero billable usage for these completions. The new extension entry carries source, provider, model and numeric usage outside the model conversation. The child reader keeps one group and flushes on identity or cache-reporting changes and exit. Status queries and checkpoint seeds do not produce usage records.
 
+The recorder belongs to the internal managed task registration. An upgrade/downgrade fixture opened an old journal on the new host, appended a child usage record, reopened and appended a message on the old host, then reopened on the new host. Both messages and the usage record survived.
+
 The native footer uses its existing append cursor. The bundled statusline takes its snapshot on session start/tree and visits the append tail on usage notifications. An unchanged cursor skips duplicate notifications. Status reads, refreshes and child model usage preserve the parent request's latest cache hit rate.
 
 Windows, Node 26.13.0, same-process-path comparison on separate Node invocations before and after. For 50,000 completed assistant messages across ten child owners, both readers retained the same 700,000-token total in child details. The new path published ten grouped records. CPU was 31/32 ms, sampled peak heap 69,953,904/70,589,904 bytes and final heap 46,898,536/46,778,680 bytes. All 11 baseline and 22 candidate weak references cleared after controlled GC. The added allocations occur at group creation and publication. This sample exercises the reader and callback and excludes session file I/O.

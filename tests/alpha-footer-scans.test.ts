@@ -6,20 +6,24 @@ import { alphaMessage } from './helpers/alpha-stream.ts';
 import { summarizeFooterUsage } from '../packages/statusline/src/usage.ts';
 import { getUsageCostBreakdown } from '../packages/coding-agent/src/core/usage-totals.ts';
 import type { ExtensionAPI } from '../packages/coding-agent/src/core/extensions/types.ts';
+import { registerManagedTasks, type ManagedTaskRegistration } from '../packages/coding-agent/src/core/tasks/managed-tasks.ts';
+import { SubagentTasks } from '../packages/coding-agent/src/core/tasks/tasks.ts';
 
 test('extension usage reaches stats and both footer summaries without entering the prompt', async () => {
   const parent = alphaMessage([{ type: 'text', text: 'parent' }]);
   parent.usage.input = 5;
   parent.usage.cacheRead = 5;
   parent.usage.cost.total = 1;
-  let api!: ExtensionAPI;
-  const f = await alphaSession({ messages: [parent], extensions: [(pi: ExtensionAPI) => { api = pi; }] });
+  let registration!: ManagedTaskRegistration;
+  const f = await alphaSession({ messages: [parent], extensions: [(pi: ExtensionAPI) => {
+    registration = registerManagedTasks(pi, 'subagent', { tasks: new SubagentTasks(1), guidance: 'test', list: () => '' });
+  }] });
   try {
     await f.mode.init();
     const before = f.session.getSessionStats();
     const child = structuredClone(parent.usage);
     child.input = 7; child.cacheRead = 0; child.cost.total = 2;
-    api.appendUsage({ kind: 'subagent', provider: 'test', model: 'child', usage: child });
+    registration.recordSubagentUsage!({ kind: 'subagent', provider: 'test', model: 'child', usage: child });
     child.input = 99;
     const after = f.session.getSessionStats();
     assert.equal(after.totalMessages, before.totalMessages);
