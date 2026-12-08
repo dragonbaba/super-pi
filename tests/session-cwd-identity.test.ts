@@ -63,6 +63,19 @@ test("default session directory aliases preserve bucket discovery and all-scope 
 	assert.equal(getDefaultSessionDir(f.cwd), defaultDir, "historical bucket name is unchanged");
 });
 
+test("a cwd override preserves custom source folders and lazily creates a relocated default destination", t => {
+	const f = fixture(t);
+	const custom = writeSession(f.sessions, "custom", f.cwd);
+	assert.equal(SessionManager.open(custom, undefined, f.other).getSessionDir(), f.sessions);
+	const original = SessionManager.create(f.cwd);
+	const leaf = original.appendMessage({ role: "user", content: "first", timestamp: 1 });
+	const resumed = SessionManager.open(original.getSessionFile()!, undefined, f.other);
+	assert.equal(fs.existsSync(resumed.getSessionDir()), false);
+	const branch = resumed.createBranchedSession(leaf)!;
+	assert.equal(fs.existsSync(branch), true);
+	assert.equal(SessionManager.open(branch).getCwd(), f.other);
+});
+
 test("missing cwd matches only exact lexical identity; empty/non-string headers are excluded", async t => {
 	const f = fixture(t), missing = join(f.root, "Missing"), expected = writeSession(f.sessions, "missing", missing);
 	writeSession(f.sessions, "other-missing", `${missing}-other`, 2000);

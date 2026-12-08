@@ -1,13 +1,61 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { join } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { ENV_AGENT_DIR } from '../packages/coding-agent/src/config.ts';
+import { formatResumeCommand } from '../packages/coding-agent/src/modes/interactive/interactive-mode.ts';
 import { SessionManager } from '../packages/coding-agent/src/core/session-manager.ts';
 import { alphaSession } from './helpers/alpha-session.ts';
 import { alphaMessage, finalStream } from './helpers/alpha-stream.ts';
 import { g2_raw_result_probe } from './fixtures/g2-raw-result-probe.ts';
 import { createJiti } from 'jiti';
 const { default: planMode } = await createJiti(import.meta.url).import<typeof import('../packages/plan-mode/src/plan-mode.ts')>('../packages/plan-mode/src/plan-mode.ts');
+
+test('resuming a moved project keeps its source and forks and creates sessions in the effective cwd', async t => {
+  const f = await alphaSession({ allowReplacements: true });
+  const oldAgent = process.env[ENV_AGENT_DIR];
+  process.env[ENV_AGENT_DIR] = join(f.root, 'isolated agent');
+  t.after(async () => {
+    try { await f.release(); }
+    finally {
+      if (oldAgent === undefined) delete process.env[ENV_AGENT_DIR];
+      else process.env[ENV_AGENT_DIR] = oldAgent;
+    }
+  });
+  const missing = join(f.root, 'missing');
+  const original = SessionManager.create(missing);
+  const leaf = original.appendMessage({ role: 'user', content: 'clone this', timestamp: 1 });
+  const file = original.getSessionFile()!;
+  const originalId = original.getSessionId();
+  assert.equal(SessionManager.open(file, original.getSessionDir(), f.root).getSessionDir(), original.getSessionDir());
+  assert.equal((await f.runtime.switchSession(file, { cwdOverride: f.root })).cancelled, false);
+  const resumed = f.runtime.session.sessionManager;
+  assert.equal(resumed.getHeader()?.cwd, missing);
+  assert.equal(resumed.getSessionId(), originalId);
+  const saved = readFileSync(file);
+  const destination = resumed.getSessionDir();
+  assert.notEqual(destination, original.getSessionDir());
+  assert.equal(resumed.usesDefaultSessionDir(), true);
+  assert.equal(resumed.getSessionFile(), file);
+  assert.equal(existsSync(destination), false);
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  try {
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    assert.ok(formatResumeCommand(resumed)?.endsWith(`--session '${file}'`));
+  } finally {
+    if (tty) Object.defineProperty(process.stdout, 'isTTY', tty);
+    else Reflect.deleteProperty(process.stdout, 'isTTY');
+  }
+  assert.equal((await f.runtime.fork(leaf, { position: 'at' })).cancelled, false);
+  const cloned = f.runtime.session.sessionManager;
+  assert.equal(cloned.getHeader()?.cwd, f.root);
+  assert.equal(cloned.getHeader()?.parentSession, file);
+  assert.equal(dirname(cloned.getSessionFile()!), destination);
+  assert.equal(existsSync(cloned.getSessionFile()!), true);
+  assert.equal((await f.runtime.newSession()).cancelled, false);
+  assert.equal(dirname(f.runtime.session.sessionFile!), destination);
+  assert.deepEqual(readFileSync(file), saved);
+});
 
 for (const mode of ['fullscreen'] as const) test(`real new/fork/resume preserves UI reset and source boundaries: ${mode}`, { timeout: 5000 }, async (t) => {
   let starts = 0; let shutdowns = 0; let resets = 0;
