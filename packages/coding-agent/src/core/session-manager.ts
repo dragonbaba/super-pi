@@ -997,6 +997,11 @@ export class SessionManager {
 		}
 	}
 
+	private newSessionFilePath(timestamp: string, id: string): string {
+		if (this.persist && !existsSync(this.sessionDir)) mkdirSync(this.sessionDir, { recursive: true });
+		return join(this.sessionDir, `${timestamp.replace(/[:.]/g, "-")}_${id}.jsonl`);
+	}
+
 	newSession(options?: NewSessionOptions): string | undefined {
 		if (options?.id !== undefined) {
 			assertValidSessionId(options.id);
@@ -1024,8 +1029,7 @@ export class SessionManager {
 		this.contextGeneration++;
 
 		if (this.persist) {
-			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-			this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
+			this.sessionFile = this.newSessionFilePath(timestamp, this.sessionId);
 		}
 		return this.sessionFile;
 	}
@@ -1599,8 +1603,7 @@ export class SessionManager {
 
 		const newSessionId = createSessionId();
 		const timestamp = new Date().toISOString();
-		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
-		const newSessionFile = join(this.getSessionDir(), `${fileTimestamp}_${newSessionId}.jsonl`);
+		const newSessionFile = this.newSessionFilePath(timestamp, newSessionId);
 
 		const header: SessionHeader = {
 			type: "session",
@@ -1691,7 +1694,7 @@ export class SessionManager {
 	/**
 	 * Open a specific session file.
 	 * @param path Path to session file
-	 * @param sessionDir Optional session directory for /new or /branch. If omitted, derives from file's parent.
+	 * @param sessionDir Optional session directory for /new or /branch. Defaults to the file's parent. Relocating a default-stored session uses the new cwd's default directory.
 	 * @param cwdOverride Optional cwd override instead of the session header cwd.
 	 */
 	static open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager {
@@ -1711,9 +1714,16 @@ export class SessionManager {
 			}
 		}
 		const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
-		// If no sessionDir provided, derive from file's parent directory
 		const dir = sessionDir ? normalizePath(sessionDir) : resolve(resolvedPath, "..");
-		return new SessionManager(cwd, dir, resolvedPath, true, undefined, preloadedFileEntries);
+		const manager = new SessionManager(cwd, dir, resolvedPath, true, undefined, preloadedFileEntries);
+		if (cwdOverride !== undefined && sessionDir === undefined) {
+			const sourceHeader = manager.getHeader();
+			const storedCwd = sourceHeader && getSessionHeaderCwd(sourceHeader);
+			if (storedCwd && storedCwd !== manager.cwd && isDefaultSessionDirectory(dir, storedCwd)) {
+				manager.sessionDir = getDefaultSessionDirPath(manager.cwd);
+			}
+		}
+		return manager;
 	}
 
 	/**
