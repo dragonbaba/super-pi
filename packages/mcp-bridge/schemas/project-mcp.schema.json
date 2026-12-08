@@ -1,0 +1,18 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Super Pi project MCP configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "servers": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": { "$ref": "mcp.schema.json#/definitions/serverId" },
+      "additionalProperties": { "$ref": "mcp.schema.json#/definitions/serverFields" },
+      "description": "Existing global servers inherit omitted fields. New servers need a complete definition after merging."
+    }
+  }
+}
