@@ -884,7 +884,7 @@ export class AgentSession {
 	private _followUpMessages: string[] = [];
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
 	private _pendingNextTurnMessages: CustomMessage[] = [];
-	private _preparingUserPrompts = 0;
+
 	/** Context-only custom messages sent mid-run; appended once the turn's tool results are recorded. */
 	private _pendingCustomMessages: CustomMessage[] = [];
 	/** Delivered messages awaiting synchronization with the agent loop's separate context. */
@@ -3200,7 +3200,7 @@ export class AgentSession {
 		const preflightResult = options?.preflightResult;
 		let messages: AgentMessage[] | undefined;
 		let promptState: PreparedUserPrompt | undefined;
-		let preparing = false;
+
 		const admissionSignal = options?.queueOnly ? this._autoCompactionAbortController?.signal : undefined;
 		const boundary = this._resourceLoader.getExtensions().runtime.executionBoundary;
 		let generation: number | undefined;
@@ -3240,7 +3240,7 @@ export class AgentSession {
 					currentText,
 					currentImages,
 					options?.source ?? "interactive",
-					this.isStreaming || options?.queueOnly || this._preparingUserPrompts > 0 ? options?.streamingBehavior : undefined,
+					this.isStreaming || options?.queueOnly ? options?.streamingBehavior : undefined,
 					submission?.id,
 				);
 				if (inputResult.action === "handled") {
@@ -3270,7 +3270,7 @@ export class AgentSession {
 			admissionSignal?.throwIfAborted();
 			boundary.assertCurrent(generation);
 			// If streaming, queue via steer() or followUp() based on option
-			if (this.isStreaming || options?.queueOnly || (options?.streamingBehavior && this._preparingUserPrompts > 0)) {
+			if (this.isStreaming || options?.queueOnly) {
 				await this._queuePreparedUserPrompt(canonicalText, canonicalImages, submission, options?.streamingBehavior);
 				preflightResult?.(true);
 				return;
@@ -3309,13 +3309,12 @@ export class AgentSession {
 			}
 
 			boundary.assertCurrent(generation);
-			if (this.isStreaming || (options?.streamingBehavior && this._preparingUserPrompts > 0)) {
+			if (this.isStreaming) {
 				await this._queuePreparedUserPrompt(canonicalText, canonicalImages, submission, options?.streamingBehavior);
 				preflightResult?.(true);
 				return;
 			}
-			preparing = true;
-			this._preparingUserPrompts++;
+
 			// The winning admission appends next-turn and extension context.
 			messages = [];
 
@@ -3346,7 +3345,6 @@ export class AgentSession {
 			preflightResult?.(false);
 			throw error;
 		} finally {
-			if (preparing) this._preparingUserPrompts--;
 			if (generation !== undefined) boundary.endPreparation();
 		}
 
@@ -3567,7 +3565,7 @@ export class AgentSession {
 			this._pendingCustomMessages.push(appMessage);
 			// The SDK Promise joins persistence; extension pi.sendMessage is fire-and-forget.
 			if (!this.isStreaming) await this._flushPendingCustomMessages();
-		} else if ((this.isStreaming && options?.triggerTurn !== false) || (options?.triggerTurn && this._preparingUserPrompts > 0)) {
+		} else if (this.isStreaming && options?.triggerTurn !== false) {
 			if (options?.deliverAs === "followUp") {
 				this.agent.followUp(appMessage);
 			} else {
