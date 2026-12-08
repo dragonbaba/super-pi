@@ -3904,7 +3904,7 @@ export class InteractiveMode {
 		}
 	}
 
-	private async submitImageDraft(text: string, mode: "steer" | "followUp" = "steer"): Promise<void> {
+	private async submitImageDraft(text: string, mode?: "steer" | "followUp"): Promise<void> {
 		if (this.blockPendingClipboardSubmit(text)) return;
 		if (this.imageSubmissionRecovery) { this.editor.setText(text); this.showWarning("上次提交尚未接受，请等待预检或使用 /image-recover、/image-discard 处理失败提交"); return; }
 		if (this.session.isCompacting) {
@@ -3919,13 +3919,15 @@ export class InteractiveMode {
 		const sessionId = this.sessionManager.getSessionId();
 		this.editor.setText("");
 		if (this.session.isCompacting) {
-			this.compactionQueuedMessages.push({ text, mode, images: submitted.images, submission: submitted.submission });
+			this.compactionQueuedMessages.push({ text, mode: mode ?? "steer", images: submitted.images, submission: submitted.submission });
 			this.updatePendingMessagesDisplay(); return;
 		}
 		const recovery = { state: "pending" as "pending" | "failed", text, ...submitted, error: undefined as string | undefined };
 		this.imageSubmissionRecovery = recovery; this.refreshImageDraft();
 		try {
-			await this.session.prompt(text, { images: submitted.images, submission: submitted.submission, streamingBehavior: mode,
+			// Ordinary Enter on an idle image draft owns its recovery if it loses admission.
+			const streamingBehavior = mode ?? (this.session.isStreaming ? "steer" : undefined);
+			await this.session.prompt(text, { images: submitted.images, submission: submitted.submission, streamingBehavior,
 				preflightResult: accepted => {
 					if (accepted && this.imageSubmissionRecovery === recovery) { this.imageSubmissionRecovery = undefined; this.refreshImageDraft(); }
 				},

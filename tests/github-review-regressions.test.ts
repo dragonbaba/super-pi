@@ -218,10 +218,12 @@ test("rejected competing prompt cannot overwrite the admitted system prompt", as
  })] });
  try {
   f.session.agent.state.tools.push({ name: "probe", label: "probe", description: "probe", parameters: { type: "object", properties: {} } as any, execute: async () => ({ content: [], details: {} }) });
+  await f.session.sendCustomMessage({ customType: "fixture", content: "winner context", display: false }, { deliverAs: "nextTurn" });
   const losing = f.session.prompt("loser"); const rejected = assert.rejects(losing, /already processing/); await entered.promise;
   const winner = f.session.prompt("winner"); await provider.promise; resume.resolve(); await rejected;
   assert.equal((f.session as any)._systemPromptOverride, "WINNER"); assert.equal(f.session.agent.state.systemPrompt, "WINNER");
   assert.deepEqual(prompts, ["WINNER"]); finish.resolve(); await winner; assert.deepEqual(prompts, ["WINNER", "WINNER"]);
+  assert.equal(f.session.messages.filter(m => m.role === "custom" && m.content === "winner context").length, 1);
  } finally { resume.resolve(); finish.resolve(); await f.release(); }
 });
 
