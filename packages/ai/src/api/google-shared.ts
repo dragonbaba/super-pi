@@ -51,13 +51,15 @@ export function retainThoughtSignature(existing: string | undefined, incoming: s
 	return existing;
 }
 
-// Thought signatures must be base64 for Google APIs (TYPE_BYTES).
+// ProtoJSON bytes accept either base64 alphabet with optional padding.
 const base64SignaturePattern = /^[A-Za-z0-9+/]+={0,2}$/;
+const urlSafeSignaturePattern = /^[A-Za-z0-9_-]+={0,2}$/;
 
 function isValidThoughtSignature(signature: string | undefined): boolean {
-	if (!signature) return false;
-	if (signature.length % 4 !== 0) return false;
-	return base64SignaturePattern.test(signature);
+	if (typeof signature !== "string" || signature.length === 0) return false;
+	const remainder = signature.length % 4;
+	if (remainder === 1 || (remainder !== 0 && signature.endsWith("="))) return false;
+	return base64SignaturePattern.test(signature) || urlSafeSignaturePattern.test(signature);
 }
 
 /**
