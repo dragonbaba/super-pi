@@ -395,7 +395,9 @@ export function deriveModelCapabilities(model: Model<Api>): Readonly<ModelCapabi
 		thoughtSignatureRoundTrip:
 			enrichment?.thoughtSignatureRoundTrip ??
 			(api === "anthropic-messages" || api === "google-generative-ai" || api === "google-vertex" ||
-				api === "openai-responses" || api === "openai-codex-responses" || api === "azure-openai-responses"),
+				api === "openai-responses" || api === "openai-codex-responses" || api === "azure-openai-responses" ||
+				(api === "openai-completions" && (model.provider === "openrouter" || model.provider === "bifrost") &&
+					(model.id.startsWith("anthropic/claude-") || model.id.startsWith("claude-")))),
 		promptCache: Object.freeze(promptCacheCapability(model)),
 		previousResponseId:
 			api === "openai-responses" || api === "openai-codex-responses" || api === "azure-openai-responses",
@@ -572,6 +574,7 @@ export function contextForModelCapabilities<TApi extends Api>(model: Model<TApi>
 			...message,
 			content,
 			stopReason: message.stopReason === "toolUse" ? "stop" : message.stopReason,
+			openAIReasoningDetails: undefined,
 			responseId: undefined,
 			deferred: undefined,
 		});

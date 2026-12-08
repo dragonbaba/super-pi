@@ -27,6 +27,8 @@ OpenAI-compatible request assembly applies defaults, merges only non-structural 
 
 The authority fields are independent: `parallelTools`, `strictToolSchema`, `previousResponseId`, prompt-cache retention, signature round-trip, and remote compaction are each enforced even when their parent feature is otherwise enabled. `reasoning.mode` selects the provider wire mechanism (`levels`, `budget`, or `adaptive`); model IDs participate only when provider profiles are constructed. `thoughtSignatureRoundTrip=false` strips same-model thinking, text, and tool signatures, and `remoteCompaction=false` prevents provider-native compaction calls.
 
+Claude Chat Completions on OpenRouter and Bifrost preserve ordered `reasoning_details` for the next request to the same provider, API and model. The session journal retains the details across reloads. Older journals can still replay encrypted details attached to tool calls.
+
 `streamedToolArguments` is observational metadata describing how tool-call arguments arrive in response streams. It is not a request gate and does not cause a protocol field to be sent.
 
 ## Conversation-local thinking effort
