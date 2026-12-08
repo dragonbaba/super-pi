@@ -68,7 +68,7 @@ export interface SessionEntryBase {
 }
 
 export interface UsageRecord {
-	kind: "subagent" | "subagent-tool";
+	kind: "subagent" | "subagent-tool" | "subagent-compaction";
 	provider: string;
 	model: string;
 	usage: Usage;
@@ -1278,7 +1278,7 @@ export class SessionManager {
 	/** @internal Owned by the managed subagent task registration. */
 	appendSubagentUsage(record: UsageRecord): ExternalUsageEntry {
 		const { kind, provider, model, note, usage } = record;
-		if ((kind !== "subagent" && kind !== "subagent-tool") || typeof provider !== "string" || !provider ||
+		if ((kind !== "subagent" && kind !== "subagent-tool" && kind !== "subagent-compaction") || typeof provider !== "string" || !provider ||
 			typeof model !== "string" || !model || (note !== undefined && typeof note !== "string") ||
 			!isUsage(usage)) throw new Error("Invalid extension usage record");
 		const entry: ExternalUsageEntry = {

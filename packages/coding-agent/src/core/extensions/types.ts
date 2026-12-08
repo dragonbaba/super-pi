@@ -2019,7 +2019,7 @@ export interface ExtensionActions {
 	sendMessage: SendMessageHandler;
 	sendUserMessage: SendUserMessageHandler;
 	appendEntry: AppendEntryHandler;
-	appendSubagentUsage?: (record: UsageRecord) => void;
+	captureSubagentUsage?: (events: EventBus) => (record: UsageRecord) => void;
 	/** Native file journal publication; the public extension appendEntry stays void. */
 	appendFileEntry?: (customType: string, data: unknown) => string;
 	setSessionName: SetSessionNameHandler;

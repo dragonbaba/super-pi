@@ -826,6 +826,7 @@ export class AgentSession {
 	readonly sessionManager: SessionManager;
 	private _sessionLease: SessionLease | undefined;
 	private _sessionLeaseRelease: Promise<void> | undefined;
+	private _usageRecordingClosed = false;
 	private _sessionLeaseShutdown: Promise<unknown> | undefined;
 	readonly settingsManager: SettingsManager;
 
@@ -2165,6 +2166,7 @@ export class AgentSession {
 		} finally {
 			// On failure leave only the conservative live-pid record, not a heartbeat
 			// or a callback retaining this session. Never report a failed unlink as release.
+			this._usageRecordingClosed = true;
 			lease?.retainProtection();
 			this._sessionLease = undefined;
 		}
@@ -4851,9 +4853,16 @@ export class AgentSession {
 				appendEntry: (customType, data) => {
 					this._appendSessionEntry(customType, data);
 				},
-				appendSubagentUsage: record => {
-					const entry = this.sessionManager.appendSubagentUsage(record);
-					this._emit({ type: "entry_appended", entry });
+				captureSubagentUsage: events => {
+					const manager = this.sessionManager, id = manager.getSessionId();
+					return record => {
+						if (this._usageRecordingClosed || manager.getSessionId() !== id) throw new Error("Child usage session closed or replaced");
+						const entry = manager.appendSubagentUsage(record);
+						if (!this._operationDisposed) {
+							this._emit({ type: "entry_appended", entry });
+							events.emit("session_usage_appended", undefined);
+						}
+					};
 				},
 				appendFileEntry: this._appendNativeFileEntry,
 				setSessionName: (name) => {

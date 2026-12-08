@@ -105,7 +105,7 @@ export function getUsageCostBreakdown(entries: SessionEntry[]): UsageCostBreakdo
 			key = `${entry.message.provider}/${entry.message.responseModel ?? entry.message.model}`;
 			usage = entry.message.usage;
 		} else if (entry.type === "usage") {
-			key = `${entry.provider}/${entry.model}`;
+			key = entry.kind === "subagent-compaction" ? "Tools/summaries" : `${entry.provider}/${entry.model}`;
 			usage = entry.usage;
 		} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
 			key = "Tools/summaries";

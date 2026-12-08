@@ -9,7 +9,7 @@ export type RecordSubagentUsage = (record: UsageRecord) => void;
 
 export type TaskHost = Pick<ExtensionAPI, "events" | "getAllTools" | "sendMessage" | "registerTool" | "registerCommand" | "on"> & {
 	addTaskGuidance?(guidance: string): void;
-	recordSubagentUsage?: RecordSubagentUsage;
+	captureSubagentUsage?: () => RecordSubagentUsage;
 };
 
 type Kind = "shell" | "subagent";
@@ -23,14 +23,14 @@ export interface ManagedTaskProvider {
 	steer?(task: ManagedSubagentTask, text: string, ctx: ExtensionContext): string;
 }
 interface TaskDirectory {
-	recordSubagentUsage?: RecordSubagentUsage;
+	captureSubagentUsage?: () => RecordSubagentUsage;
 	providers: Map<Kind, ManagedTaskProvider>;
 	refreshStatus(): void;
 	parameters: ToolDefinition["parameters"];
 	stopDiscovery(): void;
 }
 export interface ManagedTaskRegistration {
-	recordSubagentUsage?: RecordSubagentUsage;
+	captureSubagentUsage?: () => RecordSubagentUsage;
 	unregister(): void;
 	controlsAvailable(ctx: ExtensionContext, toolName?: string): boolean;
 }
@@ -133,7 +133,7 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 			try { ui.setStatus("background-tasks", status); displayed = status; }
 			catch { /* UI teardown must not affect task execution. */ }
 		}
-		directory = { providers: owned, parameters, refreshStatus, recordSubagentUsage: pi.recordSubagentUsage, stopDiscovery: () => {} };
+		directory = { providers: owned, parameters, refreshStatus, captureSubagentUsage: pi.captureSubagentUsage, stopDiscovery: () => {} };
 		const created = directory;
 		const unsubscribe = pi.events.on(DIRECTORY_EVENT, value => { (value as typeof request).directory = created; });
 		directory.stopDiscovery = () => { ui = undefined; unsubscribe(); };
@@ -221,7 +221,7 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 	if (pi.addTaskGuidance) pi.addTaskGuidance(provider.guidance);
 	else pi.on("before_agent_start", event => ({ systemPrompt: `${event.systemPrompt}\n\n${provider.guidance}` }));
 	return {
-		recordSubagentUsage: kind === "subagent" ? owned.recordSubagentUsage : undefined,
+		captureSubagentUsage: kind === "subagent" ? owned.captureSubagentUsage : undefined,
 		unregister() {
 			if (owned.providers.get(kind) !== provider) return;
 			owned.providers.delete(kind);

@@ -240,7 +240,7 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 	const pi: any = { events, registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: (name: string, command: any) => commands.set(name, command), on: (name: string, hook: any) => { hooks.set(name, hook); if (name === "before_agent_start") startHooks.push(hook); }, sendMessage: (message: any) => { messages.push(message); completion(); } };
 	if (options.boundary) pi.registerExecutionOwner = (name: string, owner: any) => options.boundary!.register(name, owner);
 	const usageRecords: any[] = [];
-	pi.recordSubagentUsage = (record: unknown) => { usageRecords.push(structuredClone(record)); };
+	pi.captureSubagentUsage = () => (record: unknown) => { usageRecords.push(structuredClone(record)); };
 	extension(pi);
 	pi.getAllTools = () => [...tools.values()];
 	const entries: any[] = [];

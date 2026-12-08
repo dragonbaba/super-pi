@@ -1006,7 +1006,11 @@ export class SubagentProcessRun {
 			}
 		}
 		if (eventType === "message_end" && event.message) {
-			if (this.appendUsage && event.message.usage) this.observeUsage(event.message);
+			if (this.appendUsage && event.message.usage) {
+				const msg = event.message;
+				if (msg.role === "assistant") this.observeUsage("subagent", msg.provider, msg.responseModel ?? msg.model, msg.usage);
+				else if (msg.role === "toolResult") this.observeUsage("subagent-tool", "tool", msg.toolName, msg.usage);
+			}
 			const message = appendBoundedMessage(this.result.messages, event.message as Message, lineBytes);
 			if (message.role === "assistant") {
 				this.result.usage.turns++;
@@ -1027,6 +1031,8 @@ export class SubagentProcessRun {
 			else if (message.role === "assistant" && Array.isArray(message.content)) for (const block of message.content)
 				if (block.type === "toolCall" && typeof block.name === "string") this.result.recentTool = capText(block.name, 80);
 			if (this.progress) copyNativeProgress(this.progress, this.result);
+		} else if (eventType === "subagent_compaction_usage" && this.appendUsage) {
+			this.observeUsage("subagent-compaction", "summary", "unattributed", event.usage);
 		}
 		return true;
 	}
@@ -1052,18 +1058,12 @@ export class SubagentProcessRun {
 	}
 
 	/** One numeric accumulator per child. A model or reporting-mode switch closes the previous group. */
-	private observeUsage(message: Message): void {
-		if (this.usageError || (message.role !== "assistant" && message.role !== "toolResult")) return;
-		const usage = message.usage;
-		if (!usage || typeof usage !== "object") return;
-		const assistant = message.role === "assistant";
-		const rawProvider = assistant ? message.provider : "tool";
-		const rawModel = assistant ? message.responseModel ?? message.model : message.toolName;
+	private observeUsage(kind: UsageRecord["kind"], rawProvider: unknown, rawModel: unknown, usage: UsageRecord["usage"]): void {
+		if (this.usageError || !usage || typeof usage !== "object") return;
 		if (typeof rawProvider !== "string" || !rawProvider || typeof rawModel !== "string" || !rawModel) return;
 		const provider = rawProvider.length <= 256 ? rawProvider : "(oversized provider ID)";
 		const model = rawModel.length <= 256 ? rawModel : "(oversized model ID)";
 		const reported = typeof usage.cacheReadReported === "boolean" ? usage.cacheReadReported : undefined;
-		const kind = assistant ? "subagent" : "subagent-tool";
 		let record = this.usageRecord;
 		if (!record || record.kind !== kind || record.provider !== provider || record.model !== model ||
 			record.usage.cacheReadReported !== reported) {
@@ -1886,7 +1886,7 @@ export default function (pi: ExtensionAPI) {
 							const control = new SubagentControl(tasks, checkpoint, continuation?.messages, continuation?.pending,
 								continuation ? { role: "user", content: `Task: ${task}`, timestamp: Date.now() } : undefined);
 							if (checkpoint) controls.set(record.id, control);
-							try { return await runSingleAgent(policy, agents, requestedAgentNames[index], task, step, childSignal, update, details, executions.get(requestedAgentNames[index]), control, progress?.details.results[index], taskRegistration.recordSubagentUsage); }
+							try { return await runSingleAgent(policy, agents, requestedAgentNames[index], task, step, childSignal, update, details, executions.get(requestedAgentNames[index]), control, progress?.details.results[index], taskRegistration.captureSubagentUsage?.()); }
 							catch (error) {
 								if (error instanceof SubagentProcessCleanupError || error instanceof Error && error.cause instanceof SubagentProcessCleanupError) {
 									// Latch before the scheduler releases this slot to queued work.

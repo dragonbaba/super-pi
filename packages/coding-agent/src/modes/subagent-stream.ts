@@ -10,7 +10,7 @@ const AGENT_ABORTED = '{"type":"agent_settled","aborted":true}\n';
 
 export function isSubagentStreamEvent(event: { readonly type: string }): boolean {
     switch (event.type) {
-        case "message_end": case "tool_execution_start": case "tool_execution_end":
+        case "compaction_end": case "message_end": case "tool_execution_start": case "tool_execution_end":
         case "agent_start": case "turn_start": case "turn_end": case "agent_end": case "agent_settled": return true;
         default: return false;
     }
@@ -45,6 +45,9 @@ export class SubagentStream {
 
     readonly onEvent = (event: AgentSessionEvent): void => {
         switch (event.type) {
+            case "compaction_end":
+                if (event.result?.usage) this.writeLine(JSON.stringify({ type: "subagent_compaction_usage", usage: event.result.usage }) + "\n");
+                break;
             case "message_end":
                 this.messageFrame.message = event.message;
                 try { this.writeLine(JSON.stringify(this.messageFrame) + "\n"); }

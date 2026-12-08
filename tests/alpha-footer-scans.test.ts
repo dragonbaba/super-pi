@@ -23,7 +23,8 @@ test('extension usage reaches stats and both footer summaries without entering t
     const before = f.session.getSessionStats();
     const child = structuredClone(parent.usage);
     child.input = 7; child.cacheRead = 0; child.cost.total = 2;
-    registration.recordSubagentUsage!({ kind: 'subagent', provider: 'test', model: 'child', usage: child });
+    const record = registration.captureSubagentUsage!();
+    record({ kind: 'subagent', provider: 'test', model: 'child', usage: child });
     child.input = 99;
     const after = f.session.getSessionStats();
     assert.equal(after.totalMessages, before.totalMessages);
@@ -36,6 +37,15 @@ test('extension usage reaches stats and both footer summaries without entering t
     assert.ok(f.internal.footer.render(300).join('').includes('$3.000'));
     assert.equal(getUsageCostBreakdown(entries).find(row => row.key === 'test/child')?.cost, 2);
     assert.deepEqual(f.sessionManager.buildSessionContext().messages, [parent]);
+    f.session.dispose();
+    assert.throws(() => registration.captureSubagentUsage!());
+    record({ kind: 'subagent', provider: 'test', model: 'draining', usage: child });
+    await f.session.waitForSessionLeaseRelease();
+    assert.equal(f.session.getSessionStats().cost, after.cost + 2);
+    assert.throws(() => record({ kind: 'subagent', provider: 'test', model: 'late', usage: child }), /closed or replaced/);
+    f.sessionManager.newSession();
+    assert.throws(() => record({ kind: 'subagent', provider: 'test', model: 'late', usage: child }), /closed or replaced/);
+    assert.equal(f.session.getSessionStats().cost, 0);
   } finally { await f.release(); }
 });
 
