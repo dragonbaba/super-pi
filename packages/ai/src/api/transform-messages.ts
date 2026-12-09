@@ -9,6 +9,7 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { getModelCapabilities } from "../model-capabilities.ts";
+import { deepSeekFlashAliasTarget } from "../deepseek-flash-aliases.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
@@ -86,7 +87,7 @@ function transformContentBlock<TApi extends Api>(block: AssistantMessage["conten
 	return block;
 }
 
-function transformMessage<TApi extends Api>(msg: Message, model: Model<TApi>, signatureRoundTrip: boolean, normalizeToolCallId: NormalizeToolCallId<TApi> | undefined, toolCallIdMap: Map<string, string>): Message {
+function transformMessage<TApi extends Api>(msg: Message, model: Model<TApi>, signatureRoundTrip: boolean, usesDeepSeekFlashAliases: boolean, normalizeToolCallId: NormalizeToolCallId<TApi> | undefined, toolCallIdMap: Map<string, string>): Message {
 	// User messages pass through unchanged
 	if (msg.role === "user") {
 		return msg;
@@ -107,7 +108,7 @@ function transformMessage<TApi extends Api>(msg: Message, model: Model<TApi>, si
 		const isSameModel =
 			assistantMsg.provider === model.provider &&
 			assistantMsg.api === model.api &&
-			assistantMsg.model === model.id;
+			(assistantMsg.model === model.id || (usesDeepSeekFlashAliases && deepSeekFlashAliasTarget(assistantMsg.model) === model.id));
 		const replaySignatures = isSameModel && signatureRoundTrip;
 
 		const transformedContent: AssistantMessage["content"] = [];
@@ -159,13 +160,15 @@ export function transformMessages<TApi extends Api>(
 	// histories, old session files) so downstream code can rely on the type contract.
 	const transformed: Message[] = [];
 	const supportsImages = model.input.includes("image");
+	const usesDeepSeekFlashAliases = model.provider === "deepseek" && model.api === "openai-completions" &&
+		model.id === "deepseek-flash" && model.baseUrl === "https://api.deepseek.com";
 	for (const original of messages) {
 		let msg = original.content == null ? { ...original, content: [] } as Message : original;
 		if (!supportsImages) {
 			if (msg.role === "user" && Array.isArray(msg.content)) msg = { ...msg, content: replaceImagesWithPlaceholder(msg.content, NON_VISION_USER_IMAGE_PLACEHOLDER) };
 			else if (msg.role === "toolResult") msg = { ...msg, content: replaceImagesWithPlaceholder(msg.content, NON_VISION_TOOL_IMAGE_PLACEHOLDER) };
 		}
-		transformed.push(transformMessage(msg, model, signatureRoundTrip, normalizeToolCallId, toolCallIdMap));
+		transformed.push(transformMessage(msg, model, signatureRoundTrip, usesDeepSeekFlashAliases, normalizeToolCallId, toolCallIdMap));
 	}
 
 	// Second pass: insert synthetic empty tool results for orphaned tool calls

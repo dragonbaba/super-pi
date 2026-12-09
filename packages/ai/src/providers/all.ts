@@ -70,9 +70,12 @@ export function getBuiltinProviders(): BuiltinProvider[] {
 	return Object.keys(MODELS) as BuiltinProvider[];
 }
 
-/** Generation timestamp shared by all built-in provider catalogs. */
-export function getBuiltinModelDataGeneratedAt(): number | undefined {
-	const generatedAt = Date.parse(modelDataManifest.generatedAt);
+/** Generation timestamp for a built-in catalog, including individually refreshed snapshots. */
+export function getBuiltinModelDataGeneratedAt(providerId?: string): number | undefined {
+	const byProvider = "generatedAtByProvider" in modelDataManifest
+		? modelDataManifest.generatedAtByProvider as Partial<Record<string, string>>
+		: undefined;
+	const generatedAt = Date.parse((providerId && byProvider?.[providerId]) || modelDataManifest.generatedAt);
 	return Number.isNaN(generatedAt) ? undefined : generatedAt;
 }
 

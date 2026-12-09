@@ -1,0 +1,35 @@
+name: Model catalog freshness
+
+on:
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-catalog-freshness
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.x
+      - name: Generate candidate provider catalogs
+        run: node packages/ai/scripts/generate-models.ts --strict --json-only --json-output "$RUNNER_TEMP/model-catalog"
+      - name: Report IDs that need review
+        run: |
+          set -o pipefail
+          node packages/ai/scripts/check-catalog-freshness.ts "$RUNNER_TEMP/model-catalog" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-model-catalog
+          path: ${{ runner.temp }}/model-catalog/providers
+          if-no-files-found: ignore

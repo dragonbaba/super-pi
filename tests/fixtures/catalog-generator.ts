@@ -75,6 +75,19 @@ export const sourceProviders = [
 	"kimi-for-coding", "moonshotai", "moonshotai-cn", "xiaomi", "xiaomi-token-plan-cn", "xiaomi-token-plan-ams",
 	"xiaomi-token-plan-sgp", "alibaba-token-plan", "alibaba-token-plan-cn", "baseten", "fireworks-ai",
 ] as const;
+export function openCodeGoFixtureModel(id: string, route = "chat-completions") {
+	return {
+		id, name: id, type: "chat", capabilities: { tools: { supported: true } },
+		modalities: { input: ["text"] }, limit: { context: 1000, output: 100 },
+		recommended_api: route,
+		api: {
+			"chat-completions": { base_url: "https://opencode.ai/inference/go/openai/v1" },
+			"generate-content": { base_url: "https://opencode.ai/inference/go/google/v1beta" },
+			messages: { base_url: "https://opencode.ai/inference/go/anthropic/v1" },
+		},
+	};
+}
+
 export function catalogFixtures(cost: unknown = tieredCost): Record<string, any> {
 	const modelsDev: Record<string, unknown> = {};
 	for (const provider of sourceProviders) {
@@ -88,6 +101,8 @@ export function catalogFixtures(cost: unknown = tieredCost): Record<string, any>
 	}
 	return {
 		"https://models.dev/api.json": modelsDev,
+		"https://opencode.ai/inference/v1/models": { data: [openCodeGoFixtureModel("gpt-tier-fixture")] },
+		"https://opencode.ai/inference/go/v1/models": { data: [openCodeGoFixtureModel("gpt-tier-fixture")] },
 		"https://integrate.api.nvidia.com/v1/models": { data: [{ id: "gpt-tier-fixture" }] },
 		"https://openrouter.ai/api/v1/models": { data: [] },
 		"https://ai-gateway.vercel.sh/v1/models": { data: [] },

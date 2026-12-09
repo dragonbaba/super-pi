@@ -2073,7 +2073,7 @@ test("manifest-loaded compaction packages preserve selection and configuration i
         assert.equal(f.requests.at(-1)!.payload.input.some((item: any) => item.type === "compaction_trigger"), false);
         assert.equal((f.manager.getEntries().filter(entry => entry.type === "compaction").at(-1) as any).details?.remoteCompaction, undefined);
 
-        await f.session.setModel({ ...f.model, provider: "deepseek", id: "deepseek-v4-flash", api: "openai-completions" });
+        await f.session.setModel({ ...f.model, provider: "deepseek", id: "deepseek-flash", api: "openai-completions" });
         assert.equal(current.runtime.compactionStrategies.get("provider-aware")!.prepare(f.session.extensionRunner.createContext()), undefined);
         configure("provider-aware-compaction.json", { policies: ["deepseek-self-preserve-v1"] });
         freshHistory("EXPLICIT_SELF_PRESET");

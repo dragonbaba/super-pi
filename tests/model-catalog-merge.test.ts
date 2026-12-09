@@ -6,7 +6,7 @@ import { InMemoryModelsStore, MODELS_STORE_PROFILE_REVISION } from "../packages/
 import { createModels, type Provider } from "../packages/ai/src/models.ts";
 import type { Api, Model } from "../packages/ai/src/types.ts";
 import { mergeCatalogModels } from "../packages/coding-agent/src/core/model-catalog-merge.ts";
-import { withRemoteCatalog } from "../packages/coding-agent/src/core/remote-catalog-provider.ts";
+import { REMOTE_CATALOG_REFRESH_INTERVAL_MS, withRemoteCatalog } from "../packages/coding-agent/src/core/remote-catalog-provider.ts";
 
 function model(id: string, name = id): Model<Api> {
 	return { id, name, api: "openai-responses", provider: "fixture", baseUrl: "https://fixture.invalid",
@@ -58,6 +58,44 @@ function fixtureProvider(baseline: readonly Model<Api>[]): Provider {
 		stream() { throw new Error("not used"); }, streamSimple() { throw new Error("not used"); } };
 }
 
+test("forced public refresh works without auth and retries a failed stale-cache check", async (t) => {
+	const checkedAt = Date.now() - REMOTE_CATALOG_REFRESH_INTERVAL_MS - 1000;
+	const rows = [model("new")];
+	let status = 403;
+	let requests = 0;
+	const server = createServer((request, response) => {
+		requests++;
+		assert.equal(request.headers.authorization, undefined);
+		response.writeHead(status, { "last-modified": new Date(3000).toUTCString() }).end(JSON.stringify(rows));
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	t.after(async () => {
+		server.closeAllConnections();
+		await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+	});
+	const address = server.address();
+	assert.ok(address && typeof address !== "string");
+	const store = new InMemoryModelsStore();
+	await store.write("fixture", {
+		models: [model("cached")], lastModified: 2000, checkedAt, profileRevision: MODELS_STORE_PROFILE_REVISION,
+	});
+	const credentials = new InMemoryCredentialStore();
+	const registry = createModels({ modelsStore: store, credentials });
+	registry.setProvider(withRemoteCatalog(fixtureProvider([model("built-in")]), `http://127.0.0.1:${address.port}`));
+	assert.equal((await registry.refresh({ force: true })).errors.size, 1);
+	assert.equal(requests, 1);
+	assert.equal((await store.read("fixture"))?.checkedAt, checkedAt);
+	assert.ok(registry.getModel("fixture", "cached"));
+
+	status = 200;
+	await credentials.modify("fixture", async () => ({ type: "api_key", key: "fixture-only" }));
+	assert.equal((await registry.refresh()).errors.size, 0);
+	assert.equal(requests, 2);
+	assert.ok(registry.getModel("fixture", "new"));
+	await registry.refresh();
+	assert.equal(requests, 2);
+});
+
 test("older catalogs retain missing model IDs without replacing newer built-in definitions", async () => {
 	for (const lastModified of [undefined, 0, 999, 1000, 1001]) {
 		const baseline = model("shared", "built-in");
@@ -84,6 +122,54 @@ test("older catalogs retain missing model IDs without replacing newer built-in d
 		}
 	}
 });
+
+for (const id of ["deepseek", "opencode", "opencode-go"]) {
+	test(`${id} retires models and retains the latest catalog across offline restarts`, async (t) => {
+		const baseline = { ...model("shipped"), provider: id };
+		const stale = { ...model("retired"), provider: id };
+		const current = { ...model("current"), provider: id, cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } };
+		const free = { ...model("free"), provider: id };
+		let modified = 3000;
+		let rows = id === "opencode" ? [current, free] : [current];
+		const server = createServer((_request, response) => {
+			response.writeHead(200, { "last-modified": new Date(modified).toUTCString() }).end(JSON.stringify(rows));
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		t.after(async () => {
+			server.closeAllConnections();
+			await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+		});
+		const address = server.address();
+		assert.ok(address && typeof address !== "string");
+		const url = `http://127.0.0.1:${address.port}`;
+		const store = new InMemoryModelsStore();
+		await store.write(id, { models: [stale], lastModified: 1000, profileRevision: MODELS_STORE_PROFILE_REVISION });
+		const credentials = new InMemoryCredentialStore();
+		await credentials.modify(id, async () => ({ type: "api_key", key: "fixture-only" }));
+		const createRegistry = () => {
+			const registry = createModels({ modelsStore: store, credentials });
+			registry.setProvider(withRemoteCatalog({ ...fixtureProvider([baseline]), id }, url, 2000));
+			return registry;
+		};
+		const registry = createRegistry();
+		await registry.refresh({ allowNetwork: false });
+		assert.ok(registry.getModel(id, baseline.id));
+		assert.equal(registry.getModel(id, stale.id), undefined);
+		assert.equal((await registry.refresh({ allowNetwork: true, force: true })).errors.size, 0);
+		assert.ok(registry.getModel(id, current.id));
+		assert.equal(registry.getModel(id, baseline.id), undefined);
+		assert.equal(registry.getModel(id, free.id), undefined);
+
+		modified = 1000;
+		rows = [stale];
+		assert.equal((await registry.refresh({ allowNetwork: true, force: true })).errors.size, 0);
+		const reopened = createRegistry();
+		await reopened.refresh({ allowNetwork: false });
+		assert.ok(reopened.getModel(id, current.id));
+		assert.equal(reopened.getModel(id, baseline.id), undefined);
+		assert.equal(reopened.getModel(id, stale.id), undefined);
+	});
+}
 
 test("catalog refresh replaces the legacy client snapshot and restores new IDs offline", async () => {
 	const rows = [model("shared", "remote"), model("remote-only")];

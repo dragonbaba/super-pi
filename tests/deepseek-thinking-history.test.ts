@@ -5,7 +5,7 @@ import { deepseekProvider } from "../packages/ai/src/providers/deepseek.ts";
 import { DEEPSEEK_MODELS } from "../packages/ai/src/providers/deepseek.models.ts";
 import type { Context } from "../packages/ai/src/types.ts";
 
-for (const id of ["deepseek-v4-pro", "deepseek-v4-flash"] as const) test(id + " replays ordinary and tool-turn reasoning through the provider", async () => {
+for (const id of ["deepseek-v4-pro", "deepseek-flash"] as const) test(id + " replays ordinary and tool-turn reasoning through the provider", async () => {
 	const model = DEEPSEEK_MODELS[id], provider = deepseekProvider();
 	const context: Context = { messages: [{ role: "user", content: "Inspect", timestamp: 1 }],
 		tools: [{ name: "inspect", description: "Inspect fixture", parameters: Type.Object({}) }] };
@@ -22,15 +22,18 @@ for (const id of ["deepseek-v4-pro", "deepseek-v4-flash"] as const) test(id + " 
 	const options = { apiKey: "fixture", fetch, reasoning: "high" as const, maxRetries: 0 };
 	const first = await provider.streamSimple(model, context, options).result();
 	assert.equal(first.stopReason, "stop", first.errorMessage);
-	context.messages.push(first, { role: "user", content: "Use the tool", timestamp: 2 });
+	const oldTextTurn = id === "deepseek-flash" ? { ...first, model: "deepseek-v4-flash-vision-exp" } : first;
+	context.messages.push(oldTextTurn, { role: "user", content: "Use the tool", timestamp: 2 });
 	const second = await provider.streamSimple(model, context, options).result();
 	assert.equal(second.stopReason, "toolUse", second.errorMessage);
-	context.messages.push(second, { role: "toolResult", toolName: "inspect", toolCallId: "call", content: [{ type: "text", text: "ok" }], isError: false, timestamp: 3 });
+	const oldToolTurn = id === "deepseek-flash" ? { ...second, model: "deepseek-v4-flash" } : second;
+	context.messages.push(oldToolTurn, { role: "toolResult", toolName: "inspect", toolCallId: "call", content: [{ type: "text", text: "ok" }], isError: false, timestamp: 3 });
 	const third = await provider.streamSimple(model, context, options).result();
 	assert.equal(third.stopReason, "stop", third.errorMessage);
 	assert.deepEqual(sent[2]!.messages.filter((m: { role: string }) => m.role === "assistant")
 		.map((m: { reasoning_content?: string }) => m.reasoning_content), ["text reasoning", "tool reasoning"]);
-	const foreign = { ...first, model: "another-model" };
+	assert.equal(sent[2]!.messages.find((m: { tool_calls?: unknown[] }) => m.tool_calls)?.tool_calls[0].id, "call");
+	const foreign = { ...first, provider: "another-provider", model: "deepseek-v4-flash" };
 	const opaque = { ...first, content: [{ type: "thinking" as const, redacted: true, thinking: "redacted marker", thinkingSignature: "opaque signature" },
 		{ type: "text" as const, text: "Done" }] };
 	await provider.streamSimple(model, { ...context, messages: [context.messages[0]!, foreign, opaque] }, options).result();

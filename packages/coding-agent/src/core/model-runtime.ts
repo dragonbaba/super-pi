@@ -14,6 +14,7 @@ import {
 	type CredentialInfo,
 	type CredentialStore,
 	createModels,
+	deepSeekFlashAliasTarget,
 	type DeferredCancelOptions,
 	type DeferredFetchOptions,
 	type DeferredHandle,
@@ -176,13 +177,12 @@ export class ModelRuntime implements Models {
 			(modelsPath
 				? new FileModelsStore(options.modelsStorePath ?? join(getAgentDir(), "models-store.json"))
 				: new InMemoryCodingAgentModelsStore());
-		const builtinModelDataGeneratedAt = builtinProviderCatalog.getBuiltinModelDataGeneratedAt();
 		const providers = builtinProviderCatalog
 			.builtinProviders()
 			.map((provider) =>
 				provider.id === "radius"
 					? provider
-					: withRemoteCatalog(provider, options.catalogBaseUrl, builtinModelDataGeneratedAt),
+					: withRemoteCatalog(provider, options.catalogBaseUrl, builtinProviderCatalog.getBuiltinModelDataGeneratedAt(provider.id)),
 			);
 		const runtime = new ModelRuntime(
 			credentials,
@@ -422,7 +422,14 @@ export class ModelRuntime implements Models {
 	}
 
 	getModel(providerId: string, modelId: string): Model<Api> | undefined {
-		return this.models.getModel(providerId, modelId);
+		const exact = this.models.getModel(providerId, modelId);
+		if (exact) return exact;
+		// DeepSeek still accepts these aliases for the same Flash deployment.
+		if (providerId === "deepseek") {
+			const canonicalId = deepSeekFlashAliasTarget(modelId);
+			if (canonicalId) return this.models.getModel(providerId, canonicalId);
+		}
+		return undefined;
 	}
 
 	/**

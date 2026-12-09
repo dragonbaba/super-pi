@@ -3,6 +3,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
+import { isRetiredCatalogModel } from "../src/catalog-retirements.ts";
 import {
 	getAiGatewayCost,
 	getModelsDevCost,
@@ -116,6 +117,18 @@ interface ModelsDevProvider {
 }
 
 type ModelsDevCatalog = Record<string, ModelsDevProvider>;
+
+interface OpenCodeModel {
+	id: string;
+	name: string;
+	type: string;
+	capabilities?: { tools?: { supported?: boolean } };
+	modalities: { input: string[] };
+	limit: { context: number; output: number };
+	recommended_api: string;
+	api: Record<string, { base_url: string } | undefined>;
+	cost?: { text?: { input?: { price?: number }; output?: { price?: number } } };
+}
 
 interface NvidiaNimModelListItem {
 	id: string;
@@ -237,14 +250,6 @@ const ZAI_GLM52_THINKING_LEVEL_MAP = {
 	minimal: null,
 	low: "high",
 	medium: "high",
-	high: "high",
-	max: "max",
-} as const;
-const OPENCODE_GO_GLM52_THINKING_LEVEL_MAP = {
-	off: null,
-	minimal: null,
-	low: null,
-	medium: null,
 	high: "high",
 	max: "max",
 } as const;
@@ -423,7 +428,6 @@ const OPENCODE_OPENAI_COMPLETIONS_LONG_CACHE_RETENTION_UNSUPPORTED_MODELS = new 
 	"opencode:kimi-k2.5",
 	"opencode:kimi-k2.6",
 	"opencode:minimax-m2.7",
-	"opencode-go:kimi-k2.6",
 ]);
 
 // GitHub's "Models with extended capabilities" table lists these Copilot models as supporting
@@ -873,6 +877,9 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 				: DEEPSEEK_V4_THINKING_LEVEL_MAP,
 		);
 	}
+	if (model.provider === "deepseek" || (model.provider === "opencode-go" && model.id === "deepseek-v4.1-flash")) {
+		mergeThinkingLevelMap(model, { ...DEEPSEEK_V4_THINKING_LEVEL_MAP, low: "low" });
+	}
 	if (isGoogleThinkingApi(model) && isGemini3ProModel(model.id)) {
 		mergeThinkingLevelMap(model, { off: null, minimal: null, low: "LOW", medium: null, high: "HIGH" });
 	}
@@ -909,13 +916,6 @@ function applyThinkingLevelMetadata(model: Model<any>): void {
 	}
 	if (model.provider === "fireworks" && model.id.includes("glm-5p2")) {
 		mergeThinkingLevelMap(model, { off: "none", minimal: null, low: "high", medium: "high", max: "max" });
-	}
-	if (model.provider === "opencode-go" && model.id === "glm-5.2") {
-		mergeThinkingLevelMap(model, OPENCODE_GO_GLM52_THINKING_LEVEL_MAP);
-	}
-	if (model.provider === "opencode-go" && model.id === "kimi-k2.6") {
-		// OpenCode Go exposes Kimi K2.6 thinking as on/off, not distinct effort tiers.
-		mergeThinkingLevelMap(model, { minimal: null, low: null, medium: null });
 	}
 	if (model.provider === "opencode" && model.id === "grok-build-0.1") {
 		// OpenCode Zen Grok Build reasons by default but rejects explicit reasoningEffort.
@@ -1232,6 +1232,74 @@ function processFireworksModels(provider: ModelsDevProvider | undefined): Model<
 		recordModelsDevReasoningOptions("fireworks", modelId, model);
 	}
 
+	return models;
+}
+
+async function loadOpenCodeModels(
+	provider: "opencode" | "opencode-go",
+	metadata: ModelsDevProvider | undefined,
+): Promise<Model<Api>[]> {
+	const baseUrl = provider === "opencode-go" ? "https://opencode.ai/inference/go" : "https://opencode.ai/inference";
+	const response = await fetch(`${baseUrl}/v1/models`);
+	if (!response.ok) throw new Error(`${provider} models API returned ${response.status}`);
+	const catalog = (await response.json()) as { data: OpenCodeModel[] };
+	const models: Model<Api>[] = [];
+	for (const entry of catalog.data) {
+		if (entry.type !== "chat" || entry.capabilities?.tools?.supported !== true) continue;
+		// Console's free-tier chat models require the OpenCode client.
+		const textCost = entry.cost?.text;
+		if (provider === "opencode" && textCost?.input?.price === 0 && textCost.output?.price === 0) continue;
+
+		const source = metadata?.models?.[entry.id];
+		if (!source?.cost) throw new Error(`Missing models.dev pricing for ${provider} model ${entry.id}`);
+		// The agent's Gemini adapter uses GenerateContent.
+		const route = entry.recommended_api === "interactions" ? "generate-content" : entry.recommended_api;
+		const endpoint = entry.api[route];
+		if (!endpoint) throw new Error(`Missing ${provider} endpoint for ${entry.id}: ${route}`);
+		let api: Api;
+		let baseUrl = endpoint.base_url;
+		let compat: Model<Api>["compat"];
+		switch (route) {
+			case "chat-completions":
+				api = "openai-completions";
+				compat = { maxTokensField: "max_tokens" };
+				if (source.provider?.npm === "@ai-sdk/alibaba") compat.cacheControlFormat = "anthropic";
+				if (OPENCODE_OPENAI_COMPLETIONS_LONG_CACHE_RETENTION_UNSUPPORTED_MODELS.has(`${provider}:${entry.id}`)) {
+					compat.supportsLongCacheRetention = false;
+				}
+				break;
+			case "responses":
+				api = "openai-responses";
+				compat = { sessionAffinityFormat: "openai-nosession" };
+				if (entry.id === "grok-build-0.1") compat.supportsReasoningEffort = false;
+				break;
+			case "messages":
+				api = "anthropic-messages";
+				baseUrl = baseUrl.replace(/\/v1$/, ""); // The Anthropic SDK appends /v1/messages.
+				break;
+			case "generate-content":
+				api = "google-generative-ai";
+				break;
+			default:
+				throw new Error(`Unsupported ${provider} API for ${entry.id}: ${route}`);
+		}
+
+		models.push({
+			id: entry.id,
+			name: entry.name,
+			api,
+			provider,
+			baseUrl,
+			reasoning: source.reasoning === true,
+			input: entry.modalities.input.some((item) => item === "image" || item.startsWith("image/")) ? ["text", "image"] : ["text"],
+			cost: getModelsDevCost(source.cost),
+			contextWindow: entry.limit.context,
+			maxTokens: entry.limit.output,
+			...(compat ? { compat } : {}),
+		});
+		recordModelsDevReasoningOptions(provider, entry.id, source);
+	}
+	if (models.length === 0) throw new Error(`${provider} models API returned no tool-capable chat models`);
 	return models;
 }
 
@@ -1701,108 +1769,11 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 
 		models.push(...processBasetenModels(data.baseten));
 
-		// Process OpenCode models (Zen and Go)
-		// API mapping based on provider.npm field:
-		// - @ai-sdk/openai → openai-responses
-		// - @ai-sdk/anthropic → anthropic-messages
-		// - @ai-sdk/google → google-generative-ai
-		// - null/undefined/@ai-sdk/openai-compatible → openai-completions
-		const opencodeVariants = [
-			{ key: "opencode", provider: "opencode", basePath: "https://opencode.ai/zen" },
-			{ key: "opencode-go", provider: "opencode-go", basePath: "https://opencode.ai/zen/go" },
-		] as const;
-
-		for (const variant of opencodeVariants) {
-			if (!data[variant.key]?.models) continue;
-
-			for (const [modelId, model] of Object.entries(data[variant.key].models)) {
-				const m = model as ModelsDevModel;
-				if (m.tool_call !== true) continue;
-				if (m.status === "deprecated") continue;
-
-				const npm = m.provider?.npm;
-				let api: Api;
-				let baseUrl: string;
-				let compat: OpenAICompletionsCompat | OpenAIResponsesCompat | undefined;
-
-				if (npm === "@ai-sdk/openai") {
-					api = "openai-responses";
-					baseUrl = `${variant.basePath}/v1`;
-					compat = { sessionAffinityFormat: "openai-nosession" };
-				} else if (npm === "@ai-sdk/anthropic") {
-					api = "anthropic-messages";
-					// Anthropic SDK appends /v1/messages to baseURL
-					baseUrl = variant.basePath;
-				} else if (npm === "@ai-sdk/google") {
-					api = "google-generative-ai";
-					baseUrl = variant.provider === "opencode-go" ? "https://opencode.ai/inference/go/google/v1beta" : `${variant.basePath}/v1`;
-				} else if (npm === "@ai-sdk/alibaba") {
-					api = "openai-completions";
-					baseUrl = `${variant.basePath}/v1`;
-					compat = { cacheControlFormat: "anthropic" };
-				} else {
-					// null, undefined, or @ai-sdk/openai-compatible
-					api = "openai-completions";
-					baseUrl = `${variant.basePath}/v1`;
-				}
-
-				if (variant.provider === "opencode" && modelId === "grok-build-0.1") {
-					compat = { ...(compat ?? {}), supportsReasoningEffort: false };
-				}
-
-				if ((variant.provider === "opencode" || variant.provider === "opencode-go") && modelId === "kimi-k2.6") {
-					// OpenCode Kimi K2.6 accepts Anthropic-style thinking objects
-					// and rejects string thinking values or combined reasoning_effort.
-					compat = { ...(compat ?? {}), thinkingFormat: "deepseek", supportsReasoningEffort: false };
-				}
-
-				// Fix known mismatches between models.dev npm data and actual
-				// OpenCode Go endpoint behaviour. models.dev reports these models
-				// as @ai-sdk/anthropic, but the OpenCode Go endpoints either don't
-				// accept Anthropic SDK auth (MiniMax M2.7) or are served through
-				// the OpenAI-compatible /v1/chat/completions path (Qwen 3.5/3.6).
-				// Switch them to openai-completions so requests use Bearer auth
-				// and the standard /v1/chat/completions endpoint.
-				if (variant.provider === "opencode-go") {
-					if (modelId === "minimax-m2.7") {
-						api = "openai-completions";
-						baseUrl = `${variant.basePath}/v1`;
-					}
-					if (modelId === "qwen3.5-plus" || modelId === "qwen3.6-plus") {
-						api = "openai-completions";
-						baseUrl = `${variant.basePath}/v1`;
-						// Qwen/DashScope uses enable_thinking at the top level.
-						compat = { ...(compat ?? {}), thinkingFormat: "qwen" };
-					}
-				}
-
-				if (api === "openai-completions") {
-					compat = { ...(compat ?? {}), maxTokensField: "max_tokens" };
-					if (
-						OPENCODE_OPENAI_COMPLETIONS_LONG_CACHE_RETENTION_UNSUPPORTED_MODELS.has(
-							`${variant.provider}:${modelId}`,
-						)
-					) {
-						compat = { ...compat, supportsLongCacheRetention: false };
-					}
-				}
-
-				models.push({
-					id: modelId,
-					name: m.name || modelId,
-					api,
-					provider: variant.provider,
-					baseUrl,
-					reasoning: m.reasoning === true,
-					input: m.modalities?.input?.includes("image") ? ["text", "image"] : ["text"],
-					cost: getModelsDevCost(m.cost),
-					...(compat ? { compat } : {}),
-					contextWindow: m.limit?.context || 4096,
-					maxTokens: m.limit?.output || 4096,
-				});
-				recordModelsDevReasoningOptions(variant.provider, modelId, m);
-			}
-		}
+		const [zenModels, goModels] = await Promise.all([
+			loadOpenCodeModels("opencode", data.opencode),
+			loadOpenCodeModels("opencode-go", data["opencode-go"]),
+		]);
+		models.push(...zenModels, ...goModels);
 
 		// Process GitHub Copilot models
 		if (data["github-copilot"]?.models) {
@@ -2154,8 +2125,7 @@ async function generateModels() {
 	// Combine models (models.dev has priority)
 	const allModels = [...modelsDevModels, ...openRouterModels, ...aiGatewayModels].filter(
 		(model) =>
-			!(model.provider === "xai" && XAI_BUILTIN_EXCLUDED_MODEL_IDS.has(model.id)) &&
-			!((model.provider === "opencode" || model.provider === "opencode-go") && model.id === "gpt-5.3-codex-spark"),
+			!(model.provider === "xai" && XAI_BUILTIN_EXCLUDED_MODEL_IDS.has(model.id)),
 	);
 
 	// Temporary overrides until upstream model metadata is corrected.
@@ -2301,24 +2271,26 @@ async function generateModels() {
 		requiresReasoningContentOnAssistantMessages: true,
 		thinkingFormat: "deepseek",
 	};
+	// https://api-docs.deepseek.com/quick_start/pricing/ lists the canonical IDs
+	// and time-dependent prices. Use peak rates for the fixed-rate estimator.
 	const deepseekV4Models: Model<"openai-completions">[] = [
 		{
-			id: "deepseek-v4-flash",
-			name: "DeepSeek V4 Flash",
+			id: "deepseek-flash",
+			name: "DeepSeek V4.1 Flash",
 			api: "openai-completions",
 			baseUrl: "https://api.deepseek.com",
 			provider: "deepseek",
 			reasoning: true,
-			input: ["text"],
+			input: ["text", "image"],
 			cost: {
-				input: 0.14,
-				output: 0.28,
-				cacheRead: 0.0028,
+				input: 0.3,
+				output: 1.2,
+				cacheRead: 0.006,
 				cacheWrite: 0,
 			},
-			contextWindow: 1000000,
-			maxTokens: 384000,
-			compat: deepseekCompat,
+			contextWindow: 1048576,
+			maxTokens: 393216,
+			compat: { ...deepseekCompat, maxTokensField: "max_tokens" },
 		},
 		{
 			id: "deepseek-v4-pro",
@@ -2329,14 +2301,14 @@ async function generateModels() {
 			reasoning: true,
 			input: ["text"],
 			cost: {
-				input: 0.435,
-				output: 0.87,
-				cacheRead: 0.003625,
+				input: 1.32,
+				output: 3.96,
+				cacheRead: 0.044,
 				cacheWrite: 0,
 			},
-			contextWindow: 1000000,
-			maxTokens: 384000,
-			compat: deepseekCompat,
+			contextWindow: 1048576,
+			maxTokens: 393216,
+			compat: { ...deepseekCompat, maxTokensField: "max_tokens" },
 		},
 	];
 	allModels.push(...deepseekV4Models);
@@ -2634,6 +2606,7 @@ async function generateModels() {
 	// Group by provider and deduplicate by model ID
 	const providers: Record<string, Record<string, Model<any>>> = {};
 	for (const model of allModels) {
+		if (isRetiredCatalogModel(model.provider, model.id)) continue;
 		if (!providers[model.provider]) {
 			providers[model.provider] = {};
 		}

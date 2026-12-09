@@ -691,6 +691,7 @@ export function composeModelProvider(
 		auth: { ...(apiKey ? { apiKey } : {}), ...(oauth ? { oauth } : {}) },
 		profileModel: base?.profileModel,
 		getModels,
+		publicCatalog: base?.publicCatalog && !extension?.refreshModels && !extension?.oauth?.modifyModels,
 		refreshModels:
 			base?.refreshModels || extension?.refreshModels || extension?.oauth?.modifyModels
 				? async (context) => {

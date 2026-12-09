@@ -27,7 +27,7 @@ test("model-only credential commands resolve configured sources and preserve cre
 		assert.ifError(result.error);
 		return result;
 	};
-	const model = ["--model", "deepseek-v4-flash"];
+	const model = ["--model", "deepseek-flash"];
 	const explicit = print("print-api-key", "--provider", "deepseek", ...model);
 	assert.equal(explicit.status, 0);
 	assert.equal(explicit.stdout.trim(), env.DEEPSEEK_API_KEY);

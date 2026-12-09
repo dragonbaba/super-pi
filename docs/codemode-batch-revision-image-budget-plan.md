@@ -272,7 +272,7 @@ store 保存有界状态，不保存本脚本 ref。结果处理循环不改变�
 
 ### 9.1 DeepSeek 的协议选择与已发现缺口
 
-[DeepSeek 官方 Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)现已提供 `/responses`，可作为独立接入路线；这不表示仓库内置 provider 已经切换。当前 deepseek.ts 仍选 openai-completions，目录为 deepseek-v4-flash/pro 且 input 为 text；官方当前 Responses 示例使用 deepseek-flash，并声明其图片输入与工具图片输出。不能只替换 api 字符串而沿用旧目录、能力和请求选项，也不能把官方能力套给其他中转商的同名模型。
+仓库内置 DeepSeek 继续使用 `openai-completions`。2026-12-09 更新的目录包含支持图片输入的 `deepseek-flash` 和纯文本的 `deepseek-v4-pro`。切换到 Responses 仍需单独验证工具图片输出、推理回放和各模型的兼容性。 [官方 Responses 文档](https://api-docs.deepseek.com/guides/responses_api/)
 
 - DeepSeek Responses 是无状态协议：不支持 previous_response_id、conversation、服务端 store；完整历史仍须上传。reasoning 的正文 content 可回传，encrypted_content/summary 不支持；不支持的顶层选项按官方说明会忽略。原生 OpenAI 的加密 reasoning 和 DeepSeek 明文 reasoning 必须分别验证，不能互相伪造。
 - 现有流解析器处理 response.reasoning_text.delta，结束时把完整 reasoning item 放入 thinkingSignature。R0 已修复默认能力缺项导致下一包丢失回放字段的问题，保留显式关闭和跨目标边界，不以丢弃 thinking 规避。
@@ -280,7 +280,7 @@ store 保存有界状态，不保存本脚本 ref。结果处理循环不改变�
 
 本次协议选择建议：现有纯文本/函数调用继续使用 Chat 默认；后续将 Responses 做成可选内置路线，优先验证截图及工具图片场景，再决定是否迁移默认。当前未修改 provider、模型目录或个人配置，也没有执行迁移。依据如下：
 
-- [Chat 接口](https://api-docs.deepseek.com/api/create-chat-completion/)也支持图片和工具；图片能力需按当前 deepseek-flash 目录声明，不能把现有 text-only 的 deepseek-v4-flash 直接当成当前视觉模型。模型目录更新与协议切换分开验证。
+- `deepseek-flash` 的 Chat 接口支持图片输入和工具调用。 [官方 Chat 接口](https://api-docs.deepseek.com/api/create-chat-completion/)
 - 两种接口都上传完整历史，Responses 无服务端续接；[缓存](https://api-docs.deepseek.com/guides/kv_cache/)由服务端自动处理，不能据此承诺请求体更小或速度更快。当前未配置官方 DeepSeek 认证，没有真实协议性能对照。
 - 仓库已有 Chat reasoning_content 回传及 DeepSeek thinking 参数；官方[thinking 文档](https://api-docs.deepseek.com/guides/thinking_mode/)要求带 tools 时保留所有历史回合的 reasoning_content。Responses 的 reasoning 正文回放已通过通用合成回归，仍需官方真实接口验证。
 - 当前 Responses serializer 把图片留在对应 function_call_output 中；Chat serializer 将工具图片附到额外 user 消息。对 Super Pi 工具图片关联，Responses 是值得验证的接入方向，但此差异不证明模型质量或延迟一定更好。

@@ -19,7 +19,7 @@ import { completeSimple, type Context, type Tool } from "@super-pi/ai/compat";
 import { CompactionPolicyConfigurationError, loadPolicyMask, parsePolicyMask, type CompactionPresetId } from "./policy-config.ts";
 
 const SUPPORTED_SP_VERSION = /^(?:0\.84|1\.\d+)\./;
-const DEFAULT_FALLBACK_MODEL = "deepseek/deepseek-v4-flash";
+const DEFAULT_FALLBACK_MODEL = "deepseek/deepseek-flash";
 const KIMI_RESERVE_TOKENS = 32_768;
 const PROJECT_CONFIG_PATH = join(".sp", "config", "provider-aware-compaction.json");
 const COMPACTION_TELEMETRY_TYPE = "compaction-telemetry-v1";
@@ -250,7 +250,7 @@ export function defaultCompactionPolicy(model: ActiveModel, enabledPolicies = 0)
   if ((enabledPolicies & 1) && model.provider === "superapi-claude") {
     return { id: "claude-deepseek-fallback-v1", summaryModel: DEFAULT_FALLBACK_MODEL };
   }
-  if ((enabledPolicies & 2) && model.provider === "deepseek" && model.id === "deepseek-v4-flash") {
+  if ((enabledPolicies & 2) && model.provider === "deepseek" && model.id === "deepseek-flash") {
     return { id: "deepseek-self-preserve-v1", summaryModel: "self" };
   }
   if ((enabledPolicies & 4) && model.provider === "kimi-coding" && model.id === "k3-256k") {

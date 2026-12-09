@@ -4,7 +4,9 @@ import {
 	type Model,
 	type ModelsStoreEntry,
 	type Provider,
+	isRetiredCatalogModel,
 	legacyRuntimeProfileDiagnostics,
+	replacesBundledCatalog,
 	stripModelProfileMetadata,
 	stripModelRuntimeProfile,
 	withModelProfile,
@@ -19,7 +21,10 @@ const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 // catalog must fail independently instead of aborting every provider refresh.
 const REMOTE_CATALOG_REQUEST_TIMEOUT_MS = 10_000;
 const REMOTE_CATALOG_MAX_RETRIES = 1;
-export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
+export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+// The bundled generator checks these providers' public inventories directly.
+// An older secondary feed must not add back rows absent from that inventory.
+const DIRECT_INVENTORY_PROVIDERS = new Set(["nvidia", "openrouter", "vercel-ai-gateway"]);
 
 function parseCatalog(providerId: string, value: unknown): Model<Api>[] {
 	const entries = Array.isArray(value)
@@ -82,22 +87,44 @@ function remoteModels(
 	return entry.models;
 }
 
-/** Add a persisted pi.dev catalog overlay to a static built-in provider. */
+/** Refresh a static built-in provider from the persisted pi.dev catalog. */
 export function withRemoteCatalog(
 	provider: Provider,
 	catalogBaseUrl: string = DEFAULT_CATALOG_BASE_URL,
 	localGeneratedAt?: number,
 ): Provider {
+	// These providers publish complete chat catalogs. A retired ID must disappear
+	// when a newer snapshot supersedes the bundled one.
+	const isZen = provider.id === "opencode";
+	const replacesBaseline = replacesBundledCatalog(provider.id);
+	const needsNewerOverlay = replacesBaseline || DIRECT_INVENTORY_PROVIDERS.has(provider.id);
 	let dynamicModels: readonly Model<Api>[] = [];
 	let mergedModels: readonly Model<Api>[] | undefined;
 
+	function selectRemoteModels(entry: ModelsStoreEntry | undefined): readonly Model<Api>[] {
+		if (needsNewerOverlay && (entry?.lastModified === undefined || entry.lastModified <= (localGeneratedAt ?? 0))) {
+			return [];
+		}
+		if (!replacesBaseline) {
+			return remoteModels(provider, entry, localGeneratedAt).filter((model) => !isRetiredCatalogModel(provider.id, model.id));
+		}
+		return entry?.models.filter((model) =>
+			model.provider === provider.id &&
+			!isRetiredCatalogModel(provider.id, model.id) &&
+			(!isZen || model.costKnown === false || model.cost?.input !== 0 || model.cost?.output !== 0)
+		) ?? [];
+	}
+
 	return {
 		...provider,
-		getModels: () => (mergedModels ??= mergeCatalogModels(provider.getModels(), dynamicModels)),
+		publicCatalog: provider.refreshModels === undefined,
+		getModels: () => replacesBaseline
+			? (dynamicModels.length > 0 ? dynamicModels : provider.getModels())
+			: (mergedModels ??= mergeCatalogModels(provider.getModels(), dynamicModels)),
 		refreshModels: async (context) => {
 			const stored = context.stored;
 			const legacyRuntimeProfile = stored !== undefined && stored.profileRevision !== MODELS_STORE_PROFILE_REVISION;
-			const restored = remoteModels(provider, stored, localGeneratedAt)
+			const restored = selectRemoteModels(stored)
 				.filter((model) => model.provider === provider.id)
 				.map((model) => profileRemoteModel(provider, model, legacyRuntimeProfile));
 			if (
@@ -152,6 +179,10 @@ export function withRemoteCatalog(
 				return;
 			}
 			if (response.status === 404 || response.status === 501) {
+				if (replacesBaseline) {
+					// An unavailable feed is not a new authoritative snapshot.
+					throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
+				}
 				await context.publish({
 					persist: {
 						...(stored ?? { models: [] }),
@@ -168,14 +199,7 @@ export function withRemoteCatalog(
 				return;
 			}
 			if (!response.ok) {
-				// Transient failure: the cached body and its validator stay valid, so keep the
-				// etag and let the next refresh revalidate instead of downloading the catalog.
-				await context.publish({
-					persist: {
-						...(stored ?? { models: [] }),
-						checkedAt,
-					},
-				});
+				// Leave the last successful check and its validator in place.
 				throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
 			}
 			const rawRefreshed = parseCatalog(provider.id, await response.json());
@@ -187,7 +211,16 @@ export function withRemoteCatalog(
 				lastModified: Number.isNaN(lastModified) ? 0 : lastModified,
 				etag: response.headers.get("etag") ?? undefined,
 			};
-			const published = remoteModels(provider, entry, localGeneratedAt).map((model) => profileRemoteModel(provider, model));
+			const selected = selectRemoteModels(entry);
+			if (replacesBaseline && (rawRefreshed.length === 0 || entry.lastModified === 0 ||
+				(entry.lastModified > (localGeneratedAt ?? 0) && selected.length === 0))) {
+				throw new Error(`Incomplete model catalog for ${provider.id}`);
+			}
+			if (replacesBaseline && stored && entry.lastModified < (stored.lastModified ?? 0)) {
+				await context.publish({ persist: { ...stored, checkedAt } });
+				return;
+			}
+			const published = selected.map((model) => profileRemoteModel(provider, model));
 			await context.publish({
 				persist: entry,
 				update: () => {

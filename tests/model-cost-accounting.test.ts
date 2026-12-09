@@ -89,7 +89,7 @@ test("known paid and genuinely free OpenRouter models retain distinct accounting
 	assert.equal(paidCost.output, expectedOutput);
 	assert.equal(paidCost.total, expectedInput + expectedOutput);
 
-	for (const id of ["openrouter/free", "cohere/north-mini-code:free"]) {
+	for (const id of ["openrouter/free", "google/gemma-4-31b-it:free"]) {
 		const free = model(id);
 		assert.equal(free.costKnown, true, id);
 		assert.deepEqual(calculateCost(free, usage()), {

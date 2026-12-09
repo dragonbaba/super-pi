@@ -8,6 +8,7 @@ import {
 	type AuthOperationOptions,
 	type KnownProvider,
 	type Model,
+	deepSeekFlashAliasTarget,
 	getSupportedThinkingLevels,
 	modelsAreEqual,
 } from "@super-pi/ai";
@@ -38,7 +39,7 @@ export const defaultModelPerProvider: Record<KnownProvider, string> = {
 	cerebras: "zai-glm-4.7",
 	zai: "glm-5.1",
 	"zai-coding-cn": "glm-5.1",
-	mistral: "devstral-medium-latest",
+	mistral: "mistral-large-latest",
 	minimax: "MiniMax-M2.7",
 	"minimax-cn": "MiniMax-M2.7",
 	moonshotai: "kimi-k2.6",
@@ -50,15 +51,15 @@ export const defaultModelPerProvider: Record<KnownProvider, string> = {
 	opencode: "kimi-k3",
 	"opencode-go": "kimi-k3.1-pro",
 	"kimi-coding": "kimi-for-coding",
-	"cloudflare-workers-ai": "@cf/moonshotai/kimi-k2.6",
-	"cloudflare-ai-gateway": "workers-ai/@cf/moonshotai/kimi-k2.6",
+	"cloudflare-workers-ai": "@cf/zai-org/glm-5.3",
+	"cloudflare-ai-gateway": "workers-ai/@cf/openai/gpt-oss-120b",
 	"qwen-token-plan": "qwen3.7-max",
 	"qwen-token-plan-cn": "qwen3.7-max",
 	"qwen-token-plan-individual": "qwen3.8-max",
-	xiaomi: "mimo-v2.5-pro",
-	"xiaomi-token-plan-cn": "mimo-v2.5-pro",
-	"xiaomi-token-plan-ams": "mimo-v2.5-pro",
-	"xiaomi-token-plan-sgp": "mimo-v2.5-pro",
+	xiaomi: "mimo-v2.6-pro",
+	"xiaomi-token-plan-cn": "mimo-v2.6-pro",
+	"xiaomi-token-plan-ams": "mimo-v2.6-pro",
+	"xiaomi-token-plan-sgp": "mimo-v2.6-pro",
 };
 
 export interface ScopedModel {
@@ -472,16 +473,34 @@ export function resolveCliModel(options: {
 	// explicit provider to avoid silently selecting an unusable provider.
 	if (!provider) {
 		const lower = cliModel.toLowerCase();
-		const exactMatches = availableModels.filter(
+		let exactMatches = availableModels.filter(
 			(m) => m.id.toLowerCase() === lower || `${m.provider}/${m.id}`.toLowerCase() === lower,
 		);
+		let thinkingLevel: ThinkingLevel | undefined;
+		let canonicalId = deepSeekFlashAliasTarget(lower);
+		if (!canonicalId && exactMatches.length === 0) {
+			const separator = lower.lastIndexOf(":");
+			const suffix = separator === -1 ? "" : cliModel.substring(separator + 1);
+			if (isValidThinkingLevel(suffix)) {
+				const bareId = lower.substring(0, separator);
+				canonicalId = deepSeekFlashAliasTarget(bareId);
+				if (canonicalId) {
+					thinkingLevel = suffix;
+					exactMatches = availableModels.filter((model) => model.id.toLowerCase() === bareId);
+				}
+			}
+		}
+		if (canonicalId && !exactMatches.some((model) => model.provider === "deepseek")) {
+			const canonical = modelRuntime.getModel("deepseek", canonicalId);
+			if (canonical) exactMatches.push(canonical);
+		}
 		if (exactMatches.length === 1) {
-			return knownModelResult(exactMatches[0]);
+			return knownModelResult(exactMatches[0], thinkingLevel);
 		}
 		if (exactMatches.length > 1) {
 			const authenticatedExactMatches = exactMatches.filter((m) => modelRuntime.hasConfiguredAuth(m.provider));
 			if (authenticatedExactMatches.length === 1) {
-				return knownModelResult(authenticatedExactMatches[0]);
+				return knownModelResult(authenticatedExactMatches[0], thinkingLevel);
 			}
 
 			const matches = exactMatches
@@ -513,6 +532,15 @@ export function resolveCliModel(options: {
 	let resolution = parseModelPattern(pattern, candidates, {
 		allowInvalidThinkingLevelFallback: false,
 	});
+	if (!resolution.model && provider === "deepseek") {
+		const separator = pattern.indexOf(":");
+		const id = separator === -1 ? pattern : pattern.substring(0, separator);
+		const canonicalId = deepSeekFlashAliasTarget(id.toLowerCase());
+		if (canonicalId) {
+			const suffix = separator === -1 ? "" : pattern.substring(separator);
+			resolution = parseModelPattern(canonicalId + suffix, candidates, { allowInvalidThinkingLevelFallback: false });
+		}
+	}
 	if (!provider && resolution.model) {
 		let fuzzyPattern = pattern;
 		if (resolution.thinkingLevel) fuzzyPattern = pattern.substring(0, pattern.lastIndexOf(":"));

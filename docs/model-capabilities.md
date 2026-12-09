@@ -13,6 +13,12 @@ Every model published by `ModelRuntime` carries metadata describing where its pr
 
 `costKnown=false` distinguishes unknown pricing from a genuinely free model. Numeric cost fields remain zero for compatibility with existing accounting code, but consumers should display the price as unknown.
 
+DeepSeek, OpenCode Go and OpenCode Zen use the bundled provider snapshot offline. A newer complete remote catalog supersedes that snapshot, including removals. An older cached catalog cannot restore retired entries. Explicit `models.json` definitions are still available for custom endpoints. The OpenCode generator gets model IDs, API routes, modalities and limits from the corresponding provider model list. It uses models.dev for pricing and thinking metadata. Zen free-tier chat models are only available from the OpenCode client. [OpenCode Go catalog](https://opencode.ai/docs/console/go/#models) · [OpenCode Console catalog](https://opencode.ai/docs/console/models/#model-list)
+
+Online startup and the model picker check configured providers when their last successful check is at least an hour old. A failed request keeps the last usable snapshot and remains eligible for retry. `superpi update --models` forces a check, including public catalogs for providers without inference credentials. A partial failure returns an error and keeps the last usable catalog for each failing provider.
+
+The [catalog freshness workflow](../.github/workflows/model-catalog-freshness.yml) compares bundled IDs with live generator inputs every six hours on the default branch. Its job summary lists added and missing IDs and its artifact contains the candidate catalogs for review. The published Pi feed, plan and regional APIs, and offline builds can have different update times. Use the provider's account-specific directory when checking access for a particular project or plan.
+
 ## Capability Manifest V1
 
 `ModelCapabilitiesV1` records input modalities, serial/parallel tool behavior, strict schemas, streamed arguments, reasoning style, signature round-trip, prompt-cache mode, previous-response continuation, WebSocket continuation, deferred tools, remote compaction, and token limits.
