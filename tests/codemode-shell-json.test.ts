@@ -6,7 +6,7 @@ import { createBashToolDefinition } from "../packages/coding-agent/src/core/tool
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 import { body, sessionFixture } from "./codemode-recovery/fixture.ts";
 
-test("script parse failures distinguish successful truncated shell output and recover without replay", async t => {
+test("script parse failures preserve shell status and recover truncated output without replay", async t => {
   const owned = createOwnedTaskFixture("codemode-shell-json-");
   const oldTemps = [process.env.TMP, process.env.TEMP, process.env.TMPDIR];
   process.env.TMP = owned.root; process.env.TEMP = owned.root; process.env.TMPDIR = owned.root;
@@ -16,11 +16,12 @@ test("script parse failures distinguish successful truncated shell output and re
   const shell = createBashToolDefinition(owned.root, { exposeSessionEnvironment: false, operations: {
     async exec(command, cwd, options) {
       calls.push(command);
-      const text = command === "large" ? payload : command === "recover"
+      const exitCode = command === "nonzero" ? 49 : 0;
+      const text = command === "large" || command === "nonzero" ? payload : command === "recover"
         ? JSON.stringify({ count: JSON.parse(readFileSync(saved, "utf8")).items.length })
         : command === "invalid" ? "not json" : '{"ok":true}';
       options.onData(Buffer.from(text));
-      return { exitCode: 0, termination: "exit", observation: { started: true, cwd, exitCode: 0, signal: null, outputDrained: true } };
+      return { exitCode, termination: "exit", observation: { started: true, cwd, exitCode, signal: null, outputDrained: true } };
     },
   } });
   const f = await sessionFixture(t, { fixtureRoot: owned.root, g2: false, customTools: [shell], allowReplacements: true });
@@ -39,8 +40,8 @@ test("script parse failures distinguish successful truncated shell output and re
   saved = fact.outputPath;
   assert.ok(saved.startsWith(owned.root));
   assert.deepEqual(JSON.parse(readFileSync(saved, "utf8")), JSON.parse(payload));
-  assert.match(body(first.content), /CODEMODE_SCRIPT.*successful bash output is truncated/);
-  assert.match(body(first.content), /Do not repeat completed commands/);
+  assert.match(body(first.content), /use readOutput on a listed Data reference/);
+  assert.match(body(first.content), /Do not rerun completed tools to recover output/);
   assert.match(body(first.content), /bash: exited; exit=0; output truncated/);
   const next = (await f.run('const r=await tools.bash({command:"recover"});text(JSON.parse(r.content[0].text).count);text(load("uncommitted")??null);')).result;
   assert.equal(next.isError, false, body(next.content));
@@ -50,7 +51,15 @@ test("script parse failures distinguish successful truncated shell output and re
   assert.equal(plain.isError, false); assert.equal(plain.details.codemode.calls[0].outputTruncated, false);
   const invalid = (await f.run('const r=await tools.bash({command:"invalid"});JSON.parse(r.content[0].text);')).result;
   assert.equal(invalid.isError, true);
-  assert.doesNotMatch(body(invalid.content), /successful bash output is truncated/);
+  assert.doesNotMatch(body(invalid.content), /output truncated/);
+  const nonzero = (await f.run('const r=await tools.bash({command:"nonzero"});text(r.details.shellExecution.exitCode);')).result;
+  assert.equal(nonzero.isError, false, "ordinary exit status is inspectable without throwing");
+  assert.match(body(nonzero.content), /Shell commands with nonzero exit: 1\./);
+  assert.match(body(nonzero.content), /bash: exited; exit=49; output truncated/);
+  const postprocess = (await f.run('const r=await tools.bash({command:"nonzero"}); JSON.parse(r.content[0].text);')).result;
+  assert.equal(postprocess.isError, true);
+  assert.match(body(postprocess.content), /Shell commands with nonzero exit: 1\./);
+  assert.doesNotMatch(body(postprocess.content), /successful bash output/);
 });
 
 test("PowerShell named rows survive JSON output and a later CodeMode store read", { skip: process.platform !== "win32" }, async t => {

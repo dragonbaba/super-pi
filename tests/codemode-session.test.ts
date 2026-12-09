@@ -210,6 +210,21 @@ test("a semicolon diagnostic immediately after a backtick explains embedded sour
 	assert.ok(corrected!.content.some(b => b.type === "text" && b.text.includes(line)));
 });
 
+test("bare shell syntax is diagnosed before trying any child tool", async t => {
+	const f = await fixture(t, { tools: ["bash"] });
+	const { results } = await f.run([
+		'grep -n hello file.txt\ntext(result)',
+		'const result = await tools.bash({command:"grep -n hello file.txt"}); text(result.content[0].text);',
+	], undefined, true);
+	const [failed, corrected] = results;
+	assert.equal(failed!.isError, true);
+	assert.deepEqual((failed!.details as any).codemode.calls, []);
+	assert.match(JSON.stringify(failed!.content), /Script did not start.*shell tool's command string/);
+	assert.equal(corrected!.isError, false);
+	assert.equal((corrected!.details as any).codemode.calls[0].exitCode, 0);
+	assert.match(JSON.stringify(corrected!.content), /1:hello/);
+});
+
 test("an ordinary JavaScript string leaves braced variable expansion to Bash", async t => {
 	const f = await fixture(t, { tools: ["bash"] });
 	const { results } = await f.run([
@@ -227,13 +242,17 @@ test("an ordinary JavaScript string leaves braced variable expansion to Bash", a
 test("native captured JSON survives postprocessing failure and is read in the next script without replay", async t => {
 	const f = await fixture(t, { tools: ["bash", "read"] });
 	writeFileSync(join(f.cwd, "producer.cjs"), `const fs=require("node:fs");fs.appendFileSync("calls.txt","1");console.log(JSON.stringify({status:"completed",results:Array.from({length:344},(_,id)=>({id,status:id<4?"Failed":"Passed",text:"x".repeat(240)}))}));`);
-	const first = await f.run(['const r=await tools.bash({command:"node producer.cjs"}); const page=await readOutput(r.outputs[0].ref,{format:"json",path:["results"],limit:4}); text(page.data.length); throw new Error("postprocessing fixture");']);
+	const first = await f.run(['await tools.bash({command:"node producer.cjs"}); text(unboundResult);']);
 	const failed = first.results.at(-1)!;
 	assert.equal(failed.isError, true);
 	const facts = (failed.details as any).codemode.calls;
 	assert.equal(facts.length, 1); assert.equal(facts[0].isError, false); assert.equal(facts[0].exitCode, 0); assert.equal(facts[0].resultComplete, true);
 	const ref = facts[0].outputRefs[0].ref;
-	assert.match(JSON.stringify(failed.content), /postprocessing fixture/);
+	const diagnostic = JSON.stringify(failed.content);
+	assert.match(diagnostic, /unboundResult is not defined.*bind the awaited call/);
+	assert.match(diagnostic, /use readOutput on a listed Data reference/);
+	assert.match(diagnostic, /Do not rerun completed tools to recover output/);
+	assert.match(diagnostic, /bash: exited; exit=0; output truncated/);
 	const recoveryScript = `const page=await readOutput(${JSON.stringify(ref)},{format:"json",path:["results"],offset:340,limit:4});text({ids:page.data.map(x=>x.id),next:page.nextOffset});`;
 	const recovered = (await f.run([recoveryScript])).results.at(-1)!;
 	assert.equal(recovered.isError, false, JSON.stringify(recovered));

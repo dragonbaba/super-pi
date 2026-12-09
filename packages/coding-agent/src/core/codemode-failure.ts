@@ -22,11 +22,7 @@ export function codemodeChildDiagnosticEnd(text: string, offset: number, preview
 	return end;
 }
 
-export function codemodeIsChildFailure(text: string, ref: string | undefined, preview: string, outputPath?: string): boolean {
-	if (!ref || text.charCodeAt(0) !== 91 || !text.startsWith(ref, 1) || !text.startsWith("] ", ref.length + 1)) return false;
-	return codemodeChildDiagnosticEnd(text, ref.length + 3, preview, outputPath) === text.length;
-}
-
+/** Recognize historical diagnostics when rendering saved sessions. */
 export function codemodeTruncatedSuccessSuffix(toolName: string): string {
 	return `; successful ${toolName.slice(0, 80)} output is truncated. Its content is display text, not a complete document. Inspect the existing Output path when available. Do not repeat completed commands.`;
 }
