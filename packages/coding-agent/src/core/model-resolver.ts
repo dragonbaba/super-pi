@@ -8,6 +8,7 @@ import {
 	type AuthOperationOptions,
 	type KnownProvider,
 	type Model,
+	deepSeekFlashAliasTarget,
 	getSupportedThinkingLevels,
 	modelsAreEqual,
 } from "@super-pi/ai";
@@ -472,16 +473,34 @@ export function resolveCliModel(options: {
 	// explicit provider to avoid silently selecting an unusable provider.
 	if (!provider) {
 		const lower = cliModel.toLowerCase();
-		const exactMatches = availableModels.filter(
+		let exactMatches = availableModels.filter(
 			(m) => m.id.toLowerCase() === lower || `${m.provider}/${m.id}`.toLowerCase() === lower,
 		);
+		let thinkingLevel: ThinkingLevel | undefined;
+		let canonicalId = deepSeekFlashAliasTarget(lower);
+		if (!canonicalId && exactMatches.length === 0) {
+			const separator = lower.lastIndexOf(":");
+			const suffix = separator === -1 ? "" : cliModel.substring(separator + 1);
+			if (isValidThinkingLevel(suffix)) {
+				const bareId = lower.substring(0, separator);
+				canonicalId = deepSeekFlashAliasTarget(bareId);
+				if (canonicalId) {
+					thinkingLevel = suffix;
+					exactMatches = availableModels.filter((model) => model.id.toLowerCase() === bareId);
+				}
+			}
+		}
+		if (canonicalId && !exactMatches.some((model) => model.provider === "deepseek")) {
+			const canonical = modelRuntime.getModel("deepseek", canonicalId);
+			if (canonical) exactMatches.push(canonical);
+		}
 		if (exactMatches.length === 1) {
-			return knownModelResult(exactMatches[0]);
+			return knownModelResult(exactMatches[0], thinkingLevel);
 		}
 		if (exactMatches.length > 1) {
 			const authenticatedExactMatches = exactMatches.filter((m) => modelRuntime.hasConfiguredAuth(m.provider));
 			if (authenticatedExactMatches.length === 1) {
-				return knownModelResult(authenticatedExactMatches[0]);
+				return knownModelResult(authenticatedExactMatches[0], thinkingLevel);
 			}
 
 			const matches = exactMatches
@@ -516,10 +535,10 @@ export function resolveCliModel(options: {
 	if (!resolution.model && provider === "deepseek") {
 		const separator = pattern.indexOf(":");
 		const id = separator === -1 ? pattern : pattern.substring(0, separator);
-		const alias = modelRuntime.getModel(provider, id.toLowerCase());
-		if (alias && alias.id !== id.toLowerCase()) {
+		const canonicalId = deepSeekFlashAliasTarget(id.toLowerCase());
+		if (canonicalId) {
 			const suffix = separator === -1 ? "" : pattern.substring(separator);
-			resolution = parseModelPattern(alias.id + suffix, candidates, { allowInvalidThinkingLevelFallback: false });
+			resolution = parseModelPattern(canonicalId + suffix, candidates, { allowInvalidThinkingLevelFallback: false });
 		}
 	}
 	if (!provider && resolution.model) {

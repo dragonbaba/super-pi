@@ -31,11 +31,27 @@ test("saved and explicit DeepSeek Flash aliases select the canonical model witho
 	const runtime = await ModelRuntime.create({
 		credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false,
 	});
-	t.mock.method(runtime, "hasConfiguredAuth", (candidate: string) => candidate === "deepseek");
+	const authenticated = new Set(["deepseek"]);
+	t.mock.method(runtime, "hasConfiguredAuth", (candidate: string) => authenticated.has(candidate));
 	assert.deepEqual(runtime.getModels("deepseek").map((model) => model.id).sort(), ["deepseek-flash", "deepseek-v4-pro"]);
 	const restored = await restoreModelFromSession("deepseek", "deepseek-v4-flash", undefined, false, runtime);
 	assert.equal(restored.model?.id, "deepseek-flash");
 	const explicit = resolveCliModel({ cliModel: "deepseek/deepseek-v4-flash-vision-exp:high", modelRuntime: runtime });
 	assert.equal(explicit.model?.id, "deepseek-flash");
 	assert.equal(explicit.thinkingLevel, "high");
+	assert.ok(runtime.getModels("qwen-token-plan").some((model) => model.id === "deepseek-v4-flash"));
+	for (const cliModel of ["deepseek-v4-flash", "deepseek-v4-flash:high"]) {
+		const bare = resolveCliModel({ cliModel, modelRuntime: runtime });
+		assert.equal(bare.error, undefined);
+		assert.equal(bare.model?.provider, "deepseek");
+		assert.equal(bare.model?.id, "deepseek-flash");
+		assert.equal(bare.thinkingLevel, cliModel.endsWith(":high") ? "high" : undefined);
+	}
+	authenticated.add("qwen-token-plan");
+	const ambiguous = resolveCliModel({ cliModel: "deepseek-v4-flash", modelRuntime: runtime });
+	assert.match(ambiguous.error ?? "", /deepseek\/deepseek-flash.*qwen-token-plan\/deepseek-v4-flash/);
+	authenticated.delete("deepseek");
+	const qwen = resolveCliModel({ cliModel: "deepseek-v4-flash:high", modelRuntime: runtime });
+	assert.equal(qwen.model?.provider, "qwen-token-plan");
+	assert.equal(qwen.model?.id, "deepseek-v4-flash");
 });

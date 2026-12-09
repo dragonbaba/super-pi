@@ -14,6 +14,7 @@ import {
 	type CredentialInfo,
 	type CredentialStore,
 	createModels,
+	deepSeekFlashAliasTarget,
 	type DeferredCancelOptions,
 	type DeferredFetchOptions,
 	type DeferredHandle,
@@ -424,8 +425,9 @@ export class ModelRuntime implements Models {
 		const exact = this.models.getModel(providerId, modelId);
 		if (exact) return exact;
 		// DeepSeek still accepts these aliases for the same Flash deployment.
-		if (providerId === "deepseek" && (modelId === "deepseek-v4-flash" || modelId === "deepseek-v4-flash-vision-exp")) {
-			return this.models.getModel(providerId, "deepseek-flash");
+		if (providerId === "deepseek") {
+			const canonicalId = deepSeekFlashAliasTarget(modelId);
+			if (canonicalId) return this.models.getModel(providerId, canonicalId);
 		}
 		return undefined;
 	}

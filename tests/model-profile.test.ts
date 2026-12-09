@@ -94,7 +94,7 @@ test("OpenRouter distinguishes unknown router prices from known and genuinely fr
 	}
 	assert.equal(models.find((model) => model.id === "openai/gpt-4o-mini")?.costKnown, true);
 	assert.equal(models.find((model) => model.id === "openrouter/free")?.costKnown, true);
-	assert.equal(models.find((model) => model.id === "cohere/north-mini-code:free")?.costKnown, true);
+	assert.equal(models.find((model) => model.id === "google/gemma-4-31b-it:free")?.costKnown, true);
 });
 
 test("models.json models are explicit custom profiles and preserve declared limits", async (t) => {
