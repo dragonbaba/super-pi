@@ -1,10 +1,10 @@
 import { execFile, type ExecFileException } from "node:child_process";
-import { readFileSync } from "fs";
+import { isWSL } from "./wsl.ts";
 
 import { clipboard, type ClipboardModule } from "./clipboard-native.ts";
 import { ClipboardImageReadError, NativeClipboardError, readNativeClipboard } from "./clipboard-native-process.ts";
 import { loadPhoton } from "./photon.ts";
-import { CLIPBOARD_IMAGE_LIMIT_PATTERN, CLIPBOARD_LINE_BREAK_PATTERN, CLIPBOARD_WSL_RELEASE_PATTERN } from "./image-input-regex.ts";
+import { CLIPBOARD_IMAGE_LIMIT_PATTERN, CLIPBOARD_LINE_BREAK_PATTERN } from "./image-input-regex.ts";
 
 export type ClipboardImage = {
 	bytes: Uint8Array;
@@ -136,18 +136,7 @@ async function readClipboardImageViaWlPaste(signal?: AbortSignal): Promise<Clipb
 	return { bytes: data.stdout, mimeType: baseMimeType(selectedType) };
 }
 
-export function isWSL(env: NodeJS.ProcessEnv = process.env): boolean {
-	if (env.WSL_DISTRO_NAME || env.WSLENV) {
-		return true;
-	}
-
-	try {
-		const release = readFileSync("/proc/version", "utf-8");
-		return CLIPBOARD_WSL_RELEASE_PATTERN.test(release);
-	} catch {
-		return false;
-	}
-}
+export { isWSL };
 
 /**
  * On WSL, the Linux clipboard (Wayland/X11) does not receive image data from
