@@ -21,6 +21,7 @@ const retired = new Map<string, ReadonlySet<string>>([
 		"devstral-2512", "devstral-latest", "devstral-medium-latest", "glm-5-2", "zai-glm-5-2",
 		"magistral-medium-latest", "magistral-small", "mistral-medium-2505", "mistral-medium-2508",
 	])],
+	["openai-codex", new Set(["gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5"])],
 	["xiaomi", retiredXiaomi],
 	["xiaomi-token-plan-ams", retiredXiaomi],
 	["xiaomi-token-plan-cn", retiredXiaomi],
@@ -34,10 +35,17 @@ export function isRetiredCatalogModel(provider: string, id: string): boolean {
 	return retired.get(provider)?.has(id) ?? false;
 }
 
+export function isSelectableCatalogModel(provider: string, id: string): boolean {
+	// The Codex account catalog marks these legacy models hidden. Explicit
+	// configurations may still use them where the account retains access.
+	if (provider === "openai-codex" && (id === "gpt-5.6-sol" || id === "gpt-5.6-terra")) return false;
+	return !isRetiredCatalogModel(provider, id);
+}
+
 // These upstream feeds describe the whole supported chat offering. Other
 // providers may expose only a subset or depend on region, deployment or plan.
 const completeCatalogProviders = new Set([
-	"anthropic", "deepseek", "groq", "opencode", "opencode-go",
+	"anthropic", "deepseek", "groq", "openai-codex", "opencode", "opencode-go",
 	"xiaomi",
 ]);
 

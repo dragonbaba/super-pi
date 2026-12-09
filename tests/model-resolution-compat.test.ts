@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-store.ts";
 import type { Api, Model } from "../packages/ai/src/types.ts";
 import { nvidiaProvider } from "../packages/ai/src/providers/nvidia.ts";
 import { findInitialModel, resolveCliModel, resolveModelScopeFromModels, restoreModelFromSession } from "../packages/coding-agent/src/core/model-resolver.ts";
 import { parseArgs } from "../packages/coding-agent/src/cli/args.ts";
-import type { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
+import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 
 function model(provider: string, id: string): Model<Api> {
 	return {
@@ -149,4 +150,17 @@ test("NVIDIA startup still handles a restricted catalog or missing authenticatio
 		});
 		assert.equal(result.model, authenticated.length ? custom : undefined);
 	}
+});
+test("Codex selects a current default and rejects retired IDs without affecting API-key models", async (t) => {
+	const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+	const codexModels = modelRuntime.getModels("openai-codex");
+	t.mock.method(modelRuntime, "getAvailableSnapshot", () => codexModels);
+	const initial = await findInitialModel({ isContinuing: false, scopedModels: [], modelRuntime });
+	assert.equal(initial.model?.id, "gpt-6.2-sol");
+	for (const id of ["gpt-5.3-codex-spark", "gpt-5.4", "gpt-5.4-mini", "gpt-5.5"]) {
+		const retired = resolveCliModel({ cliProvider: "openai-codex", cliModel: id, modelRuntime });
+		assert.equal(retired.model, undefined);
+		assert.ok(retired.error);
+	}
+	assert.equal(resolveCliModel({ cliProvider: "openai", cliModel: "gpt-5.4", modelRuntime }).model?.id, "gpt-5.4");
 });

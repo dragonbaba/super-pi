@@ -19,6 +19,7 @@ import {
 	type DeferredFetchOptions,
 	type DeferredHandle,
 	lazyStream,
+	isRetiredCatalogModel,
 	type LoginOptions,
 	type Model,
 	type Models,
@@ -438,6 +439,7 @@ export class ModelRuntime implements Models {
 	 * limits, pricing, modalities, reasoning, cache, or compatibility fields are copied.
 	 */
 	createConservativeFallbackModel(providerId: string, modelId: string): Model<Api> | undefined {
+		if (providerId === "openai-codex" && isRetiredCatalogModel(providerId, modelId.toLowerCase())) return undefined;
 		const provider = this.models.getProvider(providerId);
 		if (!provider) return undefined;
 		const configured = this.config.getProvider(providerId);

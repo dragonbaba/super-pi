@@ -40,10 +40,10 @@ for (const api of ["responses", "codex"] as const) {
 	});
 }
 
-test("GPT-5.6 Sol catalog uses Standard API rates before tier pricing, including long context", () => {
+test("GPT-5.6 Luna catalog uses Standard API rates before tier pricing, including long context", () => {
 	for (const provider of ["openai", "openai-codex"] as const) {
-		const model = getBuiltinModel(provider, "gpt-5.6-sol")!;
-		assert.deepEqual(model.cost, { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5,
-			tiers: [{ inputTokensAbove: 272000, input: 8, output: 30, cacheRead: 0.8, cacheWrite: 10 }] });
+		const model = getBuiltinModel(provider, "gpt-5.6-luna")!;
+		assert.deepEqual(model.cost, { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25,
+			tiers: [{ inputTokensAbove: 272000, input: 0.4, output: 1.8, cacheRead: 0.04, cacheWrite: 0.5 }] });
 	}
 });

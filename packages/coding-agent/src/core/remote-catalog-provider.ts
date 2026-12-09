@@ -4,7 +4,7 @@ import {
 	type Model,
 	type ModelsStoreEntry,
 	type Provider,
-	isRetiredCatalogModel,
+	isSelectableCatalogModel,
 	legacyRuntimeProfileDiagnostics,
 	replacesBundledCatalog,
 	stripModelProfileMetadata,
@@ -106,11 +106,11 @@ export function withRemoteCatalog(
 			return [];
 		}
 		if (!replacesBaseline) {
-			return remoteModels(provider, entry, localGeneratedAt).filter((model) => !isRetiredCatalogModel(provider.id, model.id));
+			return remoteModels(provider, entry, localGeneratedAt).filter((model) => isSelectableCatalogModel(provider.id, model.id));
 		}
 		return entry?.models.filter((model) =>
 			model.provider === provider.id &&
-			!isRetiredCatalogModel(provider.id, model.id) &&
+			isSelectableCatalogModel(provider.id, model.id) &&
 			(!isZen || model.costKnown === false || model.cost?.input !== 0 || model.cost?.output !== 0)
 		) ?? [];
 	}

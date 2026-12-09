@@ -34,7 +34,7 @@ export * from "./images-models.ts";
 export * from "./models.ts";
 export * from "./model-capabilities.ts";
 export * from "./models-store.ts";
-export { isRetiredCatalogModel, replacesBundledCatalog } from "./catalog-retirements.ts";
+export { isRetiredCatalogModel, isSelectableCatalogModel, replacesBundledCatalog } from "./catalog-retirements.ts";
 export { deepSeekFlashAliasTarget } from "./deepseek-flash-aliases.ts";
 export * from "./providers/faux.ts";
 export * from "./session-resources.ts";
