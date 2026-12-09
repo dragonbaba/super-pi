@@ -186,7 +186,7 @@ export class CodemodeController {
 		this.saveResult = saveResult;
 		this.definition = { name: CODEMODE_NAME, label: "Codemode", description: CODEMODE_DESCRIPTION,
 			promptSnippet: "Run JavaScript to call ordinary tools via tools.NAME(args) or callTool(name,args)",
-			promptGuidelines: ["Call ordinary tools inside codemode with await tools.NAME(args), including the first call. Call control tools directly. Group known independent reads or checks with batch(). Continue computable steps in-script; show only the originals needed for your next decision. Native revisions permit same-script edits under normal authorization."],
+			promptGuidelines: ["Write JavaScript inside codemode. Put shell text in the shell tool's command string and bind the awaited result before using it. Call control tools directly. Group known independent reads or checks with batch(). Continue computable steps in-script and return only the fields or source ranges needed for your next decision. Native revisions permit same-script edits under normal authorization."],
 			parameters: CODEMODE_PARAMETERS, constrainedSampling: CODEMODE_SAMPLING, orchestration: true, executionMode: "sequential",
 			prepareArguments: args => typeof args === "string" ? { code: args } : args as { code: string },
 			execute: (_id, args, signal, _update, ctx, context) => this.execute((args as { code: string }).code, context, signal, ctx) };

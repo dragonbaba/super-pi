@@ -56,7 +56,8 @@
 
 - [宿主机跨工作区写入和 Auto 审核](execution-environments.md)涵盖相邻 worktree、Git 操作及显式元数据文件编辑。
 
-- [Codemode 使用说明](codemode.md)：脚本与顶层任务工具调用、逐题回改与自定义回答、树状卡片、原始输出分页与多字段读取、图片、读取与修改、批处理结果核验、工具发现和分支存储。
+- [Codemode 使用说明](codemode.md)：脚本、运行前提与文件版本检查，长输出保存和分页，顶层任务工具、树状卡片、图片、批处理核验和分支存储。
+- [CodeMode 执行前预防](evidence/codemode-preflight-guidance.md)记录模型说明与会话回归验证。
 - [CodeMode 源码运行边界](evidence/codemode-runtime-source-boundary-2026-11-17.md)：取消独立源码字符拦截，保留 VM、时间、协议和取消边界，验证完整长脚本与失败后的下一次执行。
 - [自动压缩百分比验证](evidence/auto-compaction-percentage-2026-11-17.md)：供应商/模型隔离保存、触发边界、缓存前缀及查询/footer 分配和释放证据。
 - [压缩边界与保留尾部](evidence/compaction-request-boundaries-2026-11-18.md)：失败长脚本的边界精简、自动压缩预览预算、请求用量代次、失败后的停止与恢复及跨供应商前缀验证。
