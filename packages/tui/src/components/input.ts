@@ -1,5 +1,5 @@
 import { getKeybindings } from "../keybindings.ts";
-import { decodeKittyPrintable } from "../keys.ts";
+import { decodeTextInput } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
 import { CARRIAGE_RETURN_PATTERN, CRLF_PATTERN, LINE_FEED_PATTERN, TAB_PATTERN } from "../regex.ts";
 import { type Component, CURSOR_MARKER, type Focusable, renderFakeCursor } from "../tui.ts";
@@ -211,29 +211,8 @@ export class Input implements Component, Focusable {
 			return;
 		}
 
-		// Kitty CSI-u printable character (e.g. \x1b[97u for 'a').
-		// Terminals with Kitty protocol flag 1 (disambiguate) send CSI-u for all keys,
-		// including plain printable characters. Decode before the control-char check
-		// since CSI-u sequences contain \x1b which would be rejected.
-		const kittyPrintable = decodeKittyPrintable(data);
-		if (kittyPrintable !== undefined) {
-			this.insertCharacter(kittyPrintable);
-			return;
-		}
-
-		// Regular character input - accept printable characters including Unicode,
-		// but reject control characters (C0: 0x00-0x1F, DEL: 0x7F, C1: 0x80-0x9F)
-		let hasControlChars = false;
-		for (const ch of data) {
-			const code = ch.charCodeAt(0);
-			if (code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
-				hasControlChars = true;
-				break;
-			}
-		}
-		if (!hasControlChars) {
-			this.insertCharacter(data);
-		}
+		const text = decodeTextInput(data);
+		if (text !== undefined) this.insertCharacter(text);
 	}
 
 	private insertCharacter(char: string): void {

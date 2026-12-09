@@ -21,6 +21,7 @@
 import {
 	KITTY_ARROW_KEY_PATTERN,
 	KITTY_CSI_U_PATTERN,
+	TEXT_CONTROL_PATTERN,
 	KITTY_FUNCTION_KEY_PATTERN,
 	KITTY_HOME_END_PATTERN,
 	MODIFY_OTHER_KEYS_PATTERN,
@@ -793,9 +794,15 @@ function formatKeyNameWithModifiers(keyName: string, modifier: number): string |
 	return mods.length > 0 ? `${mods.join("+")}+${keyName}` : keyName;
 }
 
-function parseKeyId(
-	keyId: string,
-): { key: string; ctrl: boolean; shift: boolean; alt: boolean; super: boolean } | null {
+export interface ParsedKeyId {
+	key: string;
+	ctrl: boolean;
+	shift: boolean;
+	alt: boolean;
+	super: boolean;
+}
+
+export function parseKeyId(keyId: string): ParsedKeyId | null {
 	const parts = keyId.toLowerCase().split("+");
 	const key = parts[parts.length - 1];
 	if (!key) return null;
@@ -837,7 +844,10 @@ export function normalizeKeyId(keyId: KeyId): string | undefined {
  */
 export function matchesKey(data: string, keyId: KeyId): boolean {
 	const parsed = parseKeyId(keyId);
-	if (!parsed) return false;
+	return parsed !== null && matchesParsedKey(data, parsed);
+}
+
+export function matchesParsedKey(data: string, parsed: ParsedKeyId): boolean {
 
 	const { key, ctrl, shift, alt, super: superModifier } = parsed;
 	let modifier = 0;
@@ -1366,7 +1376,7 @@ const KITTY_PRINTABLE_ALLOWED_MODIFIERS = MODIFIERS.shift | LOCK_MASK;
  */
 export function decodeKittyPrintable(data: string): string | undefined {
 	const match = data.match(KITTY_CSI_U_PATTERN);
-	if (!match) return undefined;
+	if (!match || match[5] === "3") return undefined;
 
 	// CSI-u groups: <codepoint>[:<shifted>[:<base>]];<mod>[:<event>]u
 	const codepoint = Number.parseInt(match[1] ?? "", 10);
@@ -1389,14 +1399,9 @@ export function decodeKittyPrintable(data: string): string | undefined {
 		effectiveCodepoint = shiftedKey;
 	}
 	effectiveCodepoint = normalizeKittyFunctionalCodepoint(effectiveCodepoint);
-	// Drop control characters or invalid codepoints.
-	if (!Number.isFinite(effectiveCodepoint) || effectiveCodepoint < 32) return undefined;
-
-	try {
-		return String.fromCodePoint(effectiveCodepoint);
-	} catch {
-		return undefined;
-	}
+	// Kitty reserves this range for functional keys. Printable keypad aliases were normalized above.
+	if (effectiveCodepoint >= 57344 && effectiveCodepoint <= 63743) return undefined;
+	return printableCodepoint(effectiveCodepoint);
 }
 
 function decodeModifyOtherKeysPrintable(data: string): string | undefined {
@@ -1404,15 +1409,22 @@ function decodeModifyOtherKeysPrintable(data: string): string | undefined {
 	if (!parsed) return undefined;
 	const modifier = parsed.modifier & ~LOCK_MASK;
 	if ((modifier & ~MODIFIERS.shift) !== 0) return undefined;
-	if (!Number.isFinite(parsed.codepoint) || parsed.codepoint < 32) return undefined;
+	return printableCodepoint(parsed.codepoint);
+}
 
-	try {
-		return String.fromCodePoint(parsed.codepoint);
-	} catch {
-		return undefined;
-	}
+function printableCodepoint(codepoint: number): string | undefined {
+	if (!Number.isInteger(codepoint) || codepoint < 32 || (codepoint >= 127 && codepoint <= 159)
+		|| (codepoint >= 0xd800 && codepoint <= 0xdfff) || codepoint > 0x10ffff) return undefined;
+	return String.fromCodePoint(codepoint);
 }
 
 export function decodePrintableKey(data: string): string | undefined {
-	return decodeKittyPrintable(data) ?? decodeModifyOtherKeysPrintable(data);
+	if (!data.startsWith("\x1b[")) return undefined;
+	return data.endsWith("u") ? decodeKittyPrintable(data) : decodeModifyOtherKeysPrintable(data);
+}
+
+/** Text accepted by a focused input after its configured shortcuts have been handled. */
+export function decodeTextInput(data: string): string | undefined {
+	if (data.charCodeAt(0) === 27) return decodePrintableKey(data);
+	return data.length > 0 && !TEXT_CONTROL_PATTERN.test(data) ? data : undefined;
 }
