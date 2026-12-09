@@ -42,6 +42,7 @@
 - [模型能力参考](model-capabilities.md)：能力字段和模型目录说明。
 - [CLI 帮助源码](../packages/coding-agent/src/cli/args.ts)：CLI 参数、`--list-models`、`--mode`、工具范围和环境变量清单。
 - [认证命令源码](../packages/coding-agent/src/cli/auth-command.ts)：`auth check`、`auth print-api-key` 和 `auth print-bearer-token` 的职责与参数。
+- [按模型解析 CLI 凭据](evidence/model-only-credential.md)覆盖环境变量、自定义模型、OAuth 类型与同名模型。
 - [Super Pi 配置资源](../.sp/config/README.md)：仓库随源码加载的 package 列表与个人配置边界。
 
 `/login` 用于交互式 provider 认证，`/model` 用于选择模型；`auth print` 命令会输出凭据，适合明确的外部集成，不应作为首次配置教程中的普通步骤。
