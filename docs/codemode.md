@@ -4,7 +4,22 @@ Super Pi 默认通过 Codemode 执行普通工具。模型直接调用 `codemode
 
 ## 基本调用与树状卡片
 
-脚本内从第一次调用起就使用 `await tools.bash({command:"pwd"})`。从 `ALL_TOOLS` 取得名称后可用 `await tools[name](args)`。直接写 `bash(...)` 会在启动子工具之前触发 `bash is not defined`。
+### 执行前检查
+
+**脚本和返回值。** `code` 从第一行起使用 JavaScript。把 shell 命令放进当前已激活工具的 `command` 字符串内，使用对应 shell 的语法。从 `ALL_TOOLS` 取得名称后可用 `await tools[name](args)`。需要消费返回值时先用 `const` 接住，再用同一个变量名读取内容或状态。
+
+```js
+const result = await tools.bash({ command: "pwd" });
+text(result.content[0]?.text);
+```
+
+**执行前提。** 依赖陌生解释器、模块或批处理输入时，先在实际工作目录和环境中验证一个代表性输入。用同一个解释器探测导入。根据 `details.shellExecution.exitCode` 和代表性产物决定是否扩大执行范围。先保留生产命令的退出码，再从日志取样。
+
+**修改的版本。** 修改已有文件前获取目标的当前原生读结果，或按[读取与修改](#读取与修改)复用可延续的自提交版本。对同一目标依次读取、计算和修改。若中间有其他操作可能改动目标，重新读取并匹配原文。沙箱编辑继续按该工具的 schema 传入 snapshot。
+
+**输出范围。** 先确定下一步需要哪些字段、行或失败样本。已知行范围时直接用 `tools.read({ path, offset, limit })`，其中 `offset` 从 1 开始。批量查询可以一次完成，向模型返回计数、相关失败和路径。预计报告或日志很长时，在首次执行时让生产者写入任务文件，保留退出码和路径，再按需读取。结构化输出按[原始输出与结构化数据](#原始输出与结构化数据)取字段或页；分页时沿用返回的 `nextOffset`。
+
+### 运行与查看结果
 
 后台完成通知为每项列出的任务提供状态查询参数。将整组参数传给顶层 `tasks`，子代理也可使用已暴露的顶层 `subagent_tasks`。任务 ID 包含末尾序号。
 
@@ -114,6 +129,8 @@ await tools.edit({ path: "notes.txt", snapshot: written.details.snapshot, edits:
 需要短暂等待时可用 `await new Promise(resolve => setTimeout(resolve, 1000))`。
 
 工具的 `content` 由展示块组成。通过[原始输出与结构化数据](#原始输出与结构化数据)的 `readOutput` 读取受信来源；无数据引用时再使用工具已有的结果接口或保存路径。不要解析截断尾部、删除显示标记猜补缺失内容，或重新运行已成功的命令。`details.spillFileCapped` 表示日志也不完整。流已排空与返回文本完整是两件事；CodeMode 的 `resultComplete` 表示捕获完成，`outputTruncated` 单独表示原生 shell 返回文本截断。脚本后处理失败仍会显示错误并撤销本次 store 写入，成功的命令及副作用不会回滚。
+
+工具树的短预览、CodeMode 的整体展示预算和生产者捕获是三个边界。预览裁剪后可查看详情；遇到 `CODEMODE_DISPLAY_LIMITED`，按摘要中的 `Output` 路径分段读取。若数据引用仍有效，可用 `readOutput` 读取已捕获内容。引用标记 `complete: false` 或保存文件标记已达上限时，只能从该来源读取已保留的部分。需要完整长输出的任务应在执行前安排保存位置。
 `setTimeout(callback, ms, ...args)` 返回数值 ID，`clearTimeout(id)` 可取消它。每次脚本最多创建 256 个定时器，延时必须是 0～300000 ms 的有限数值；回调必须是函数。等待计入脚本 `timeout_ms`，即使同时存在待完成的工具调用。脚本返回、`exit()`、失败或取消时释放剩余定时器，未等待的回调不会延长已完成脚本的生命周期。没有 `setInterval`。对 `SANDBOX_CLOSED` 等终态错误，等待后重复工具调用不能恢复工作区。
 
 `image(...)` 和 `show(ref)` 展示的图片会在脚本结束后尝试保存为私有临时文件，结果中的 `Image files: read .../images.json` 指向清单。下一回合用普通 `read` 读取清单，按其中的绝对路径读取、复制或移动图片；文件操作仍受原有工具权限控制。清单中的 `image` 是本次结果里从 1 开始的图片序号，重复图片共用文件。
