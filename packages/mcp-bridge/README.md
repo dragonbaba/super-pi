@@ -8,6 +8,12 @@ The source `superpi` launcher selects the package manifest entry by default. Rep
 
 Large text and typed resource/audio results require configured ToolResult presentation and a sufficient token budget. Recovery uses the existing session artifact owner (`session.readToolResultArtifact`); it is local recovery, not server pagination. Small inline text and supported inline images retain their existing path. If a configured budget cannot contain even failure text, the final error has zero model text and preserves its explicit configuration reason in canonical ToolResult details.
 
+## Protocol selection
+
+The bridge negotiates an MCP revision with `initialize` before listing tools. Choose a server endpoint that accepts this handshake. A server offering only the 2026-07-28 stateless protocol requires a client that implements `server/discover`. The transport name (stdio or HTTP) and the server package version do not identify the negotiated MCP revision. [MCP lifecycle](https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle)
+
+If `/mcp-status` reports that the server does not recognize the initialize method, check the endpoint and its protocol documentation. Rejection of the initialize arguments can also indicate a parameter mismatch. Authorization errors have their own status and login action.
+
 ## Commands
 
 - `/mcp` — interactive server status, tool inspection, sign-in/sign-out and reload.
