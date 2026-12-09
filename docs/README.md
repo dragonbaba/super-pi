@@ -11,6 +11,7 @@
 - [本地构建](building.md)：统一入口、依赖顺序、并发控制、失败处理和实测结果。
 - [Kimi 与 OpenCode Go 离线构建修复](evidence/offline-kimi-opencode-catalog-2026-11-19.md) 记录模型目录刷新后的编译错误、修复及验证。
 - [OpenCode 默认模型](evidence/opencode-served-defaults.md)记录 Zen 和 Go 的服务目录核验、自动选择和恢复行为。
+- [OpenRouter 生图请求路由](evidence/openrouter-image-endpoint.md)记录模型端点、旧目录记录、图像响应和内存验证。
 - [离线模型目录恢复](evidence/recovered-model-catalog.md) 记录静态目录新增条目和现有模型参数的来源及校验。
 - [沙箱路径与网络](execution-environments.md#路径网络与工具安装)：工作区绝对路径、来宾 cwd、全局网络开关和依赖安装。
 - [Coding-agent 说明](../packages/coding-agent/README.md)：全屏退出、Windows PowerShell、扩展观察者和运行时细节。

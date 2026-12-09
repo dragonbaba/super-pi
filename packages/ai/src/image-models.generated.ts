@@ -11,6 +11,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -26,6 +27,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -41,6 +43,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -56,6 +59,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -71,6 +75,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["image", "text"],
 			output: ["image"],
 			cost: {
@@ -176,6 +181,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -191,6 +197,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -206,6 +213,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -326,6 +334,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -371,6 +380,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -386,6 +396,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -401,6 +412,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -416,6 +428,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -431,6 +444,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -446,6 +460,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -461,6 +476,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -476,6 +492,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -491,6 +508,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -506,6 +524,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -521,6 +540,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -536,6 +556,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -551,6 +572,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -566,6 +588,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -581,6 +604,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -596,6 +620,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {
@@ -611,6 +636,7 @@ export const IMAGE_MODELS = {
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: "https://openrouter.ai/api/v1",
+			openRouterEndpoint: "images",
 			input: ["text", "image"],
 			output: ["image"],
 			cost: {

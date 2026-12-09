@@ -710,6 +710,8 @@ for (const block of response.content) {
 
 Image generation uses a separate API surface from text/chat generation, mirroring the chat-side design: an `ImagesModels` collection holds `ImagesProvider`s, reads are sync, and auth resolves through the owning provider. Image generation is a one-shot API: `generateImages()` waits for the provider response and returns the final `AssistantImages` result — do not use the chat/stream APIs for it.
 
+OpenRouter models that require the dedicated Image API send prompts and image references to `/images`. Models that support chat image generation keep their chat request and response format. Both routes accept an optional `sessionId` in generation options. Custom model records may select the dedicated route with `openRouterEndpoint: "images"`.
+
 ### Basic Image Generation
 
 ```typescript

@@ -38,6 +38,11 @@ type OpenRouterImageGenerationResponse = ChatCompletion & {
 	choices: OpenRouterImageGenerationChoice[];
 };
 
+interface ImageApiResponse {
+	data: { b64_json?: string; media_type?: string }[];
+	usage?: Parameters<typeof parseUsage>[0] & { cost?: number };
+}
+
 export const generateImages: ImagesFunction<"openrouter-images", ImagesOptions> = async (
 	model: ImagesModel<"openrouter-images">,
 	context: ImagesContext,
@@ -58,21 +63,21 @@ export const generateImages: ImagesFunction<"openrouter-images", ImagesOptions> 
 			throw new Error(`No API key for provider: ${model.provider}`);
 		}
 		const client = createClient(model, apiKey, options?.headers, options?.fetch);
-		let params = buildParams(model, context);
+		const dedicated = model.openRouterEndpoint === "images";
+		const params: (ReturnType<typeof buildImageParams> | OpenRouterImagesCreateParams) & { session_id?: string } =
+			dedicated ? buildImageParams(model.id, context) : buildParams(model, context);
+		if (options?.sessionId) params.session_id = options.sessionId;
 		const nextParams = await options?.onPayload?.(params, model);
-		if (nextParams !== undefined) {
-			params = nextParams as typeof params;
-		}
 		const requestOptions = {
+			body: nextParams === undefined ? params : nextParams,
 			...(options?.signal ? { signal: options.signal } : {}),
 			...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 			maxRetries: 0,
 		};
 		const { data: response, response: rawResponse } = await retryProviderRequest(
-			() =>
-				client.chat.completions
-					.create(params as unknown as ChatCompletionCreateParamsNonStreaming, requestOptions)
-					.withResponse(),
+			() => client.post<OpenRouterImageGenerationResponse | ImageApiResponse>(
+				dedicated ? "/images" : "/chat/completions", requestOptions,
+			).withResponse(),
 			{
 				maxRetries: options?.maxRetries,
 				maxRetryDelayMs: options?.maxRetryDelayMs,
@@ -81,6 +86,10 @@ export const generateImages: ImagesFunction<"openrouter-images", ImagesOptions> 
 		);
 		await options?.onResponse?.({ status: rawResponse.status, headers: headersToRecord(rawResponse.headers) }, model);
 
+		if (dedicated) {
+			readImageResponse(response as ImageApiResponse, output, model);
+			return output;
+		}
 		const imageResponse = response as OpenRouterImageGenerationResponse;
 		output.responseId = imageResponse.id;
 		if (imageResponse.usage) {
@@ -109,11 +118,33 @@ export const generateImages: ImagesFunction<"openrouter-images", ImagesOptions> 
 
 		return output;
 	} catch (error) {
+		output.output.length = 0;
 		output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 		output.errorMessage = formatProviderError(normalizeProviderError(error));
 		return output;
 	}
 };
+
+function readImageResponse(response: ImageApiResponse, output: AssistantImages, model: ImagesModel<"openrouter-images">): void {
+	if (!Array.isArray(response?.data) || !response.data.length) throw new Error("OpenRouter returned no generated images");
+	for (const item of response.data) {
+		const data = item?.b64_json;
+		if (typeof data !== "string" || !data) throw new Error("OpenRouter returned an image without base64 data");
+		if (data.startsWith("data:")) {
+			const embedded = DATA_IMAGE_URL_PATTERN.exec(data);
+			if (!embedded) throw new Error("Invalid OpenRouter image data URL");
+			output.output.push({ type: "image", mimeType: embedded[1], data: embedded[2] });
+		} else {
+			const mimeType = typeof item.media_type === "string" ? item.media_type.trim() : "";
+			if (!mimeType) throw new Error("OpenRouter returned an image without a media type");
+			output.output.push({ type: "image", mimeType, data });
+		}
+	}
+	if (response.usage) {
+		output.usage = parseUsage(response.usage, model);
+		if (typeof response.usage.cost === "number") output.usage.cost.total = response.usage.cost;
+	}
+}
 
 function createClient(
 	model: ImagesModel<"openrouter-images">,
@@ -133,6 +164,19 @@ function createClient(
 type OpenRouterImagesCreateParams = Omit<ChatCompletionCreateParamsNonStreaming, "modalities"> & {
 	modalities: Array<"image" | "text">;
 };
+
+function buildImageParams(model: string, context: ImagesContext) {
+	const text: string[] = [];
+	const references: ChatCompletionContentPartImage[] = [];
+	for (const item of context.input) {
+		if (item.type === "text") text.push(sanitizeSurrogates(item.text));
+		else references.push({ type: "image_url", image_url: { url: `data:${item.mimeType};base64,${item.data}` } });
+	}
+	return {
+		model, prompt: text.join("\n\n"), response_format: "b64_json",
+		...(references.length ? { input_references: references } : {}),
+	};
+}
 
 function buildParams(model: ImagesModel<"openrouter-images">, context: ImagesContext): OpenRouterImagesCreateParams {
 	const content: ChatCompletionContentPart[] = context.input.map((item): ChatCompletionContentPart => {
