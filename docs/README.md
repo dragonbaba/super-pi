@@ -22,6 +22,7 @@
 - [Claude Chat Completions 签名回传](evidence/completions-reasoning-details.md)覆盖流式分块、会话恢复和模型切换。
 - [Gemini 签名编码](evidence/gemini-signature-encoding.md)记录同一模型下一次请求对 URL-safe Base64 的回传。
 - [Provider 短暂故障的重试](evidence/provider-transient-recovery.md)覆盖 Google 响应异常、网关 SSE 中断和 Bedrock 节流。
+- [请求体字节上限](evidence/decoded-request-body-limit.md)记录 OpenCode Go 返回字节数时的重试和缩减行为。
 - [Pi 1.7 回放与压缩](evidence/pi-170-replay-compaction.md)记录工具调用回放、压缩判定和长会话恢复的变更及验证。
 - [会话内思考强度](evidence/pi-170-thinking-effort.md)记录支持路由的请求前缀和离线性能对照。
 - [流式分隔符扫描](evidence/pi-170-fragmented-input.md)记录 Codex SSE、RPC JSONL 和终端粘贴的扫描量、分配及回收结果。

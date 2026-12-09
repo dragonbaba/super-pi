@@ -1,4 +1,5 @@
 import type { AssistantMessage } from "../types.ts";
+import { isRequestBodyTooLarge } from "./request-body-size.ts";
 
 function buildProviderErrorPattern(patterns: readonly string[]): RegExp {
 	return new RegExp(patterns.join("|"), "i");
@@ -33,12 +34,8 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"model is at capacity",
 	"rate.?limit",
 	"too many requests",
-	"429",
-	"500",
-	"502",
-	"503",
-	"504",
-	"524",
+	// Keep byte counts and token counts containing a status code out of retries.
+	"(?:^|\\D)(?:429|500|502|503|504|524)(?!\\d)",
 	"service.?unavailable",
 	"server.?error",
 	"internal.?error",
@@ -246,6 +243,6 @@ export async function retryAssistantCall(
 export function isRetryableAssistantError(message: AssistantMessage): boolean {
 	if (message.stopReason !== "error" || !message.errorMessage) return false;
 	const errorMessage = message.errorMessage;
-	if (NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorMessage)) return false;
+	if (NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorMessage) || isRequestBodyTooLarge(message)) return false;
 	return RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);
 }
