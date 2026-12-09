@@ -1353,8 +1353,13 @@ export class Markdown implements Component {
 					!latexToken.pending && this.options.renderLatex !== false
 						? (renderLatex(latexToken.text, DISPLAY_LATEX_OPTIONS) ?? latexToken.raw.trim())
 						: latexToken.raw.trim();
-				for (const line of rendered.split("\n")) {
-					lines.push(this.applyDefaultStyle(line));
+				const applyText = styleContext?.applyText ?? this.applyDefaultInlineText;
+				let start = 0;
+				for (;;) {
+					const newline = rendered.indexOf("\n", start);
+					lines.push(applyText(rendered.slice(start, newline < 0 ? rendered.length : newline)));
+					if (newline < 0) break;
+					start = newline + 1;
 				}
 				if (nextTokenType && nextTokenType !== "space") {
 					lines.push("");
@@ -1456,7 +1461,8 @@ export class Markdown implements Component {
 			case "html":
 				// Render HTML as plain text (escaped for terminal)
 				if ("raw" in token && typeof token.raw === "string") {
-					lines.push(this.applyDefaultStyle(token.raw.trim()));
+					const applyText = styleContext?.applyText ?? this.applyDefaultInlineText;
+					lines.push(applyText(token.raw.trim()));
 				}
 				break;
 
@@ -1613,7 +1619,7 @@ export class Markdown implements Component {
 					: "- ";
 			const taskMarker = item.task ? `[${item.checked ? "x" : " "}] ` : "";
 			const marker = bullet + taskMarker;
-			const firstPrefix = indent + this.theme.listBullet(marker);
+			const firstPrefix = indent + this.theme.listBullet(marker) + (styleContext?.stylePrefix ?? "");
 			const continuationPrefix = indent + " ".repeat(visibleWidth(marker));
 			const itemWidth = Math.max(1, width - visibleWidth(firstPrefix));
 			let renderedAnyLine = false;
