@@ -20,7 +20,7 @@ import { completedFileBatchFailure } from "./files/file-batch-outcome.ts";
 import { isCleanShellCancellation, readShellExecution } from "./tools/shell-execution.ts";
 import { truncateTail } from "./tools/truncate.ts";
 import { acceptedShellTaskId, codemodeFailureReason, codemodeFailureWindow, codemodeInputSummary, codemodeOutputDigests, codemodeTextDigest, CODEMODE_DISPLAY_PREVIEW_CHARS, type CodemodeChildDisplay } from "./codemode-display.ts";
-import { codemodeChildDiagnostic, codemodeIsChildFailure, codemodeTruncatedSuccessSuffix } from "./codemode-failure.ts";
+import { codemodeChildDiagnostic } from "./codemode-failure.ts";
 
 /** Result quota excludes input. Only native-read path/range primitives survive dispatch. */
 interface ChildRecord { result: ToolResultMessage; input: Record<string, unknown> | undefined; chars: number; contentChars: number; imageChars: number;
@@ -74,14 +74,6 @@ const ALLOW_FAILURE = Object.freeze({ allowFailure: true });
 const REQUEST_REVIEW = Object.freeze({ review: true });
 const REVIEW_ALLOW_FAILURE = Object.freeze({ review: true, allowFailure: true });
 
-/** Exception context only; successful tool effects and script failure stay distinct. */
-function scriptFailureMessage(error: string, facts: readonly ChildFact[]): string {
-	for (const fact of facts) if (fact.isError && codemodeIsChildFailure(error, fact.ref, fact.preview, fact.outputPath)) return error;
-	for (const fact of facts) {
-		if (!fact.isError && fact.outputTruncated) return error + codemodeTruncatedSuccessSuffix(fact.toolName);
-	}
-	return error;
-}
 /** Host-local distinction only; ordinary rejection handling is proved by the VM. */
 class ChildToolFailure extends Error {}
 
@@ -691,8 +683,11 @@ export class CodemodeController {
 			if (invocation.pending) await new Promise<void>(resolve => { invocation.resolveIdle = resolve; });
 			invocation.facts.sort(compareChildSequence);
 			let succeeded = 0, failedChildren = 0, handledFailures = 0, mayHaveSideEffects = false;
+			let nonzeroExits = 0, hasOutputRecovery = false;
 			for (const fact of invocation.facts) {
 				if (fact.executed) mayHaveSideEffects = true;
+				if (fact.executionStatus === "exited" && typeof fact.exitCode === "number" && fact.exitCode !== 0) nonzeroExits++;
+				if (fact.outputPath || fact.outputRefs?.length) hasOutputRecovery = true;
 				if (!fact.isError && !fact.systemFailure) { succeeded++; continue; }
 				failedChildren++;
 				fact.failureHandled = !fact.systemFailure && (fact.failureHandled === true
@@ -724,13 +719,18 @@ export class CodemodeController {
 						hint = " Check the JavaScript string delimiters around this location. A template must close with a backtick, including after interpolation.";
 					} else if (location?.afterBacktick === true) {
 						hint = " Check the backtick immediately before this position. If it belongs to embedded text, put that line in an ordinary quoted JavaScript string.";
+					} else if (error.name === "SyntaxError" && reason === "expecting ';'") {
+						hint = " If this line is a shell command, put it in the active shell tool's command string.";
 					}
 					content.push({ type: "text", text: `[CODEMODE_SCRIPT] ${error.name ?? "Error"}: Script did not start${position}. ${reason}${hint}` });
 					if (location?.excerpt) content.push({ type: "text", text: `[Script source] ${stripVTControlCharacters(JSON.stringify(location.excerpt))}` });
 				} else if (primaryHelper) {
 					content.push({ type: "text", text: `[CODEMODE_HELPER] ${primaryHelper}: ${error.message}` });
 				} else {
-					content.push({ type: "text", text: `[CODEMODE_${error.kind.toUpperCase()}] ${scriptFailureMessage(error.message, invocation.facts)}` });
+					const hint = error.name === "ReferenceError" && error.originCallId === undefined
+						? " If this name is meant to hold a tool result, bind the awaited call to a variable before using that name."
+						: "";
+					content.push({ type: "text", text: `[CODEMODE_${error.kind.toUpperCase()}] ${error.message}${hint}` });
 				}
 			}
 			if (result.unobservedGlobals) for (const failure of result.unobservedGlobals) if ((result.ok || failure.id !== result.error.originCallId) && !hasRuntimeFact(invocation.facts, failure.id)) content.push({ type: "text",
@@ -744,8 +744,10 @@ export class CodemodeController {
 			const shownOffset = content.length + 1;
 			for (const block of invocation.shown) content.push(block);
 			let summary = `[CODEMODE_${failed ? "FAILED" : failedChildren ? "PARTIAL" : "OK"}] Child calls: ${invocation.facts.length}. Completed without tool error: ${succeeded}; failed: ${failedChildren}; unhandled: ${unhandled}.`;
+			if (nonzeroExits) summary += ` Shell commands with nonzero exit: ${nonzeroExits}.`;
 			if (handledFailures) summary += ` Handled failures: ${handledFailures}.`;
 			if (!failed && failedChildren && !succeeded) summary += " Script completed with handled failures; no child succeeded.";
+			if (failed && hasOutputRecovery) summary += "\nFor existing output, use readOutput on a listed Data reference or read a listed Output path. Do not rerun completed tools to recover output.";
 			if (invocation.displayLimited) summary += "\n[CODEMODE_DISPLAY_LIMITED] Display budget reached; output omitted/truncated. Use read on the saved Output paths below; do not repeat completed tools. Each saved result is capped at 5 MiB, with an explicit marker if later bytes were not saved.";
 			const imageSave = saveCodemodeImages(content);
 			const imageFiles = imageSave ? await imageSave : undefined;
