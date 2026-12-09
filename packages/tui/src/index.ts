@@ -86,6 +86,7 @@ export {
 // Keyboard input handling
 export {
 	decodeKittyPrintable,
+	decodeTextInput,
 	isKeyRelease,
 	isKeyRepeat,
 	isKittyProtocolActive,
@@ -175,6 +176,7 @@ export { TuiAltScreen, type TuiAltScreenOptions } from "./tui-alt-screen.ts";
 export { type TuiRenderMetrics, TuiRenderInstrumentation, utf8ByteLength } from "./render-instrumentation.ts";
 // Utilities
 export {
+	getGraphemeSegmenter,
 	graphemeWidth,
 	getOsc8LinkAtColumn,
 	sliceByColumn,

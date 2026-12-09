@@ -1,4 +1,4 @@
-import { type KeyId, matchesKey, normalizeKeyId } from "./keys.ts";
+import { type KeyId, matchesParsedKey, normalizeKeyId, type ParsedKeyId, parseKeyId } from "./keys.ts";
 
 /**
  * Global keybinding registry.
@@ -110,11 +110,11 @@ export const TUI_KEYBINDINGS = {
 	"tui.editor.pageUp": { defaultKeys: ["pageUp", "ctrl+pageUp"], description: "Page up" },
 	"tui.editor.pageDown": { defaultKeys: ["pageDown", "ctrl+pageDown"], description: "Page down" },
 	"tui.editor.deleteCharBackward": {
-		defaultKeys: "backspace",
+		defaultKeys: ["backspace", "shift+backspace"],
 		description: "Delete character backward",
 	},
 	"tui.editor.deleteCharForward": {
-		defaultKeys: ["delete", "ctrl+d"],
+		defaultKeys: ["delete", "ctrl+d", "shift+delete"],
 		description: "Delete character forward",
 	},
 	"tui.editor.deleteWordBackward": {
@@ -201,7 +201,7 @@ function normalizeKeys(keys: KeyId | KeyId[] | undefined): KeyId[] {
 export class KeybindingsManager {
 	private definitions: KeybindingDefinitions;
 	private userBindings: KeybindingsConfig;
-	private keysById = new Map<Keybinding, KeyId[]>();
+	private keysById = new Map<Keybinding, { keys: KeyId[]; parsed: ParsedKeyId[] }>();
 	private conflicts: KeybindingConflict[] = [];
 	private readonly viewportShortcutOverrides = new Set<string>();
 
@@ -247,20 +247,26 @@ export class KeybindingsManager {
 					return !this.viewportShortcutOverrides.has(identity) && !(boundaryDefault && userClaimIdentities.has(identity));
 				})
 				: keys;
-			this.keysById.set(id as Keybinding, resolved);
+			const parsed: ParsedKeyId[] = [];
+			for (const key of resolved) {
+				const binding = parseKeyId(key);
+				if (binding) parsed.push(binding);
+			}
+			this.keysById.set(id as Keybinding, { keys: resolved, parsed });
 		}
 	}
 
 	matches(data: string, keybinding: Keybinding): boolean {
-		const keys = this.keysById.get(keybinding) ?? [];
-		for (const key of keys) {
-			if (matchesKey(data, key)) return true;
+		const binding = this.keysById.get(keybinding);
+		if (!binding) return false;
+		for (const parsed of binding.parsed) {
+			if (matchesParsedKey(data, parsed)) return true;
 		}
 		return false;
 	}
 
 	getKeys(keybinding: Keybinding): KeyId[] {
-		return [...(this.keysById.get(keybinding) ?? [])];
+		return [...(this.keysById.get(keybinding)?.keys ?? [])];
 	}
 
 	getDefinition(keybinding: Keybinding): KeybindingDefinition {
@@ -295,7 +301,7 @@ export class KeybindingsManager {
 	getResolvedBindings(): KeybindingsConfig {
 		const resolved: KeybindingsConfig = {};
 		for (const id of Object.keys(this.definitions)) {
-			const keys = this.keysById.get(id as Keybinding) ?? [];
+			const keys = this.keysById.get(id as Keybinding)?.keys ?? [];
 			resolved[id] = keys.length === 1 ? keys[0]! : [...keys];
 		}
 		return resolved;

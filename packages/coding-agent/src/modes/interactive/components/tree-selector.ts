@@ -1,7 +1,9 @@
 import {
 	type Component,
 	Container,
+	decodeTextInput,
 	type Focusable,
+	getGraphemeSegmenter,
 	getKeybindings,
 	Input,
 	type Keybinding,
@@ -1119,7 +1121,9 @@ class TreeList implements Component {
 			this.applyFilter();
 		} else if (kb.matches(keyData, "tui.editor.deleteCharBackward")) {
 			if (this.searchQuery.length > 0) {
-				this.searchQuery = this.searchQuery.slice(0, -1);
+				const end = this.searchQuery.length - 1;
+				const start = getGraphemeSegmenter().segment(this.searchQuery).containing(end)!.index;
+				this.searchQuery = this.searchQuery.slice(0, start);
 				this.foldedNodes.clear();
 				this.applyFilter();
 			}
@@ -1131,13 +1135,9 @@ class TreeList implements Component {
 		} else if (kb.matches(keyData, "app.tree.toggleLabelTimestamp")) {
 			this.showLabelTimestamps = !this.showLabelTimestamps;
 		} else {
-			let hasControlChars = false;
-			for (const ch of keyData) {
-				const code = ch.charCodeAt(0);
-				if (code < 32 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) { hasControlChars = true; break; }
-			}
-			if (!hasControlChars && keyData.length > 0) {
-				this.searchQuery += keyData;
+			const text = decodeTextInput(keyData);
+			if (text !== undefined) {
+				this.searchQuery += text;
 				this.foldedNodes.clear();
 				this.applyFilter();
 			}
