@@ -5,7 +5,7 @@ export { createMcpClient } from "./client.js";
 import { OwnedStdioTransport } from "./stdio-transport.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, ListRootsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { McpCall, McpCallError } from "./call.js";
 import { convertMcpResult } from "./result.js";
 import { McpAuthorizationRequiredError, parseScopeChallenge } from "./oauth-scope.js";
@@ -22,6 +22,15 @@ import {
   sanitizeText,
   validateJsonShape,
 } from "./security.js";
+
+function connectionFailureDetail(error, initializing) {
+  if (error instanceof McpCatalogError) return sanitizeText(error.message, 160);
+  if (initializing && error instanceof McpError) {
+    if (error.code === ErrorCode.MethodNotFound) return "server does not recognize the initialize method. Check that the endpoint supports MCP initialization";
+    if (error.code === ErrorCode.InvalidParams) return "server rejected the initialize arguments. Check the endpoint and its supported MCP protocol";
+  }
+  return "";
+}
 
 function timeoutSignal(parent, timeoutMs) {
   const controller = new AbortController();
@@ -405,6 +414,7 @@ export class McpBridgeRuntime {
     state.status = "connecting";
     state.error = null;
     this.states.set(config.id, state);
+    let initializing = false;
     try {
       if (state.client || state.transport) await closeMcpState(state);
       if (this.closed || signal?.aborted) throw signal?.reason ?? new Error("MCP startup aborted");
@@ -425,7 +435,9 @@ export class McpBridgeRuntime {
       const startup = timeoutSignal(signal, config.startupTimeoutMs);
       let listed;
       try {
+        initializing = true;
         await client.connect(transport, { signal: startup.signal, timeout: config.startupTimeoutMs });
+        initializing = false;
         if (this.closed || startup.signal.aborted) throw startup.signal.reason ?? new Error("MCP startup aborted");
         listed = await client.listAllTools(config.maxTools, { signal: startup.signal, timeout: config.startupTimeoutMs });
         if (this.closed || startup.signal.aborted) throw startup.signal.reason ?? new Error("MCP startup aborted");
@@ -459,8 +471,8 @@ export class McpBridgeRuntime {
     } catch (error) {
       const code = signal?.aborted || this.closed ? "aborted"
         : error instanceof McpAuthorizationRequiredError || state.connectFetch?.authorizationRequired ? "authorization-required" : "protocol-error";
-      // Only the bridge's own catalog checks are named; server and SDK text stays out of the status.
-      const local = code === "protocol-error" && error instanceof McpCatalogError ? sanitizeText(error.message, 160) : "";
+      // Only local diagnostics reach status. Remote JSON-RPC text can contain secrets.
+      const local = code === "protocol-error" ? connectionFailureDetail(error, initializing) : "";
       state.error = code === "authorization-required" ? `MCP authorization required. Run /mcp-login ${config.id}`
         : local ? `MCP connection failed: ${local}.` : "MCP connection failed (protocol-error).";
       await closeMcpState(state);

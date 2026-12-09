@@ -25,11 +25,14 @@ function fixture(t: TestContext, pages: any[], overrides = {}) {
 	const config = { id: "fixture", source: "fixture", transport: "http", url: "https://fixture.invalid/mcp", headers: {},
 		maxTools: 64, startupTimeoutMs: 3000, toolTimeoutMs: 3000, ...overrides };
 	const runtime = new McpBridgeRuntime({ registerTool(value: any) { registered.set(value.name, value); } }, root, cache);
-	const control = { pages, result: { content: [{ type: "text", text: "ok" }] } as any, calls: [] as string[], cursors: [] as unknown[], initializes: 0 };
+	const control = { pages, rpcFailure: undefined as { method: string; code: number } | undefined, result: { content: [{ type: "text", text: "ok" }] } as any, calls: [] as string[], cursors: [] as unknown[], initializes: 0 };
 	t.mock.method(globalThis, "fetch", async (_input: any, init: RequestInit) => {
 		if (init.method !== "POST") return new Response(null, { status: 405 });
 		const request = JSON.parse(init.body as string);
 		if (request.method.startsWith("notifications/")) return new Response(null, { status: 202 });
+		if (request.method === control.rpcFailure?.method) {
+			return Response.json({ jsonrpc: "2.0", id: request.id, error: { code: control.rpcFailure!.code, message: "PRIVATE_REMOTE_PAYLOAD" } });
+		}
 		let result;
 		if (request.method === "initialize") {
 			control.initializes++; result = { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "pagination", version: "1" } };
@@ -51,6 +54,26 @@ function fixture(t: TestContext, pages: any[], overrides = {}) {
 	});
 	return { root, cache, config, runtime, control, registered, connect: (signal?: AbortSignal) => runtime.connect(config, signal) };
 }
+
+test("MCP status distinguishes initialize rejection from a later method rejection and clears it on reconnect", async t => {
+	const f = fixture(t, [{ tools: [tool("first")] }]);
+	for (const code of [-32601, -32602]) {
+		f.control.rpcFailure = { method: "initialize", code };
+		await assert.rejects(f.connect(), { code: "protocol-error" });
+		const status = f.runtime.statusText();
+		assert.match(status, code === -32601 ? /initialize method/ : /initialize arguments/);
+		assert.doesNotMatch(status, /PRIVATE_REMOTE_PAYLOAD/);
+		assert.deepEqual(f.control.calls, []);
+	}
+	f.control.rpcFailure = { method: "tools/list", code: -32601 };
+	await assert.rejects(f.connect(), { code: "protocol-error" });
+	assert.doesNotMatch(f.runtime.statusText(), /initialize|PRIVATE_REMOTE_PAYLOAD/);
+	f.control.rpcFailure = undefined;
+	await f.connect();
+	assert.match(f.runtime.statusText(), /connected/);
+	assert.doesNotMatch(f.runtime.statusText(), /initialize|protocol-error/);
+	assert.deepEqual(f.runtime.toolNames(), ["mcp__fixture__first"]);
+});
 
 test("MCP discovery registers, searches, calls and caches every tool across three pages", async t => {
 	const f = fixture(t, [{ tools: [tool("first")], nextCursor: "1" }, { tools: [], nextCursor: "2" }, { tools: [tool("last")] }]);
