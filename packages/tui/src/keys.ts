@@ -21,6 +21,7 @@
 import {
 	KITTY_ARROW_KEY_PATTERN,
 	KITTY_CSI_U_PATTERN,
+	TEXT_CONTROL_PATTERN,
 	KITTY_FUNCTION_KEY_PATTERN,
 	KITTY_HOME_END_PATTERN,
 	MODIFY_OTHER_KEYS_PATTERN,
@@ -1421,8 +1422,6 @@ export function decodePrintableKey(data: string): string | undefined {
 	if (!data.startsWith("\x1b[")) return undefined;
 	return data.endsWith("u") ? decodeKittyPrintable(data) : decodeModifyOtherKeysPrintable(data);
 }
-
-const TEXT_CONTROL_PATTERN = /[\x00-\x1f\x7f-\x9f]/;
 
 /** Text accepted by a focused input after its configured shortcuts have been handled. */
 export function decodeTextInput(data: string): string | undefined {
