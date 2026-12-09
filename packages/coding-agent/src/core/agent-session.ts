@@ -5551,7 +5551,6 @@ export class AgentSession {
 	 * Context overflow errors are NOT retryable (handled by compaction instead).
 	 */
 	private _isRetryableError(message: AssistantMessage): boolean {
-		if (isRequestBodyTooLarge(message)) return false;
 		if (message.errorMessage?.includes("Image submission blocked:")) return false;
 		if (isRequestBudgetBlock(message.errorMessage) || isAutoCompactionBlock(message.errorMessage)) return false;
 		// Context overflow is handled by compaction, not retry.

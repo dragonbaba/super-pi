@@ -115,6 +115,9 @@ for(const adapter of ADAPTERS) for (const presentation of [false,true]) for (con
       if(failure==="api-switch"&&uploads.length===1)session.agent.state.model={...model,api:adapter.api==="openai-responses"?"azure-openai-responses":"openai-responses"};
       assert.doesNotMatch(body,/cacheSourceBytes|requestViews/);
       if(failure==="bare413"&&uploads.length===1)return new Response(null,{status:413});
+      if (failure === "no-images" && adapter.api === "openai-completions" && !presentation) {
+        return Response.json({ error: { message: "decoded body exceeds 50331648 bytes", type: "invalid_request_error" } }, { status: 400 });
+      }
       if(failure==="no-images")return new Response(JSON.stringify({error:{message:"request_too_large"}}),{status:413,headers:{"content-type":"application/json"}});
       if (failure!=="blocked" && failure!=="text-only" && (uploads.length===1 || failure==="twice" || failure==="connection" && uploads.length===2)) return new Response(JSON.stringify({error:{message:"Failed to buffer the request body: length limit exceeded",type:"request_too_large"}}),{status:413,headers:{"content-type":"application/json"}});
       return successResponse(adapter.api);

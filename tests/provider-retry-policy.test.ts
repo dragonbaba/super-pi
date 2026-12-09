@@ -76,6 +76,19 @@ test("transient wording preserves terminal quota priority, aborts and disabled/z
 	}
 });
 
+test("request byte limits and embedded digits never start an unchanged retry", async () => {
+	for (const text of ["decoded body exceeds 50331648 bytes", "HTTP 503: decoded body exceeds 1024 bytes",
+		"validation failed at offset 150031", "received 42900 tokens"]) {
+		const failed = message(text);
+		let requests = 0;
+		assert.equal(await retryAssistantCall(async () => { requests++; return failed; }, policy, undefined), failed);
+		assert.equal(requests, 1, text);
+	}
+	for (const text of ["HTTP 503 Service Unavailable", "429: too many requests", "gateway status=502"]) {
+		assert.equal(isRetryableAssistantError(message(text)), true, text);
+	}
+});
+
 test("transient retries retain exponential backoff, bounded attempts and cancellation cleanup", async () => {
 	for (const error of transientErrors) {
 		const controller = new AbortController();

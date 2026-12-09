@@ -229,6 +229,12 @@ test("PNG request views preserve format and alpha without altering the source", 
 test("body classifier separates payload size from token, connection, format and rate failures", () => {
   for (const message of ["413 Failed to buffer the request body: length limit exceeded","HTTP 413: rejected","request_too_large","Payload too large"]) assert.equal(isRequestBodyTooLarge({ stopReason:"error",errorMessage:message }),true,message);
   for (const message of ["Connection error.","request body missing field","line 413 failed","too many tokens","429 rate limit: request body too large"]) assert.equal(isRequestBodyTooLarge({stopReason:"error",errorMessage:message}),false,message);
+  assert.equal(isRequestBodyTooLarge({stopReason:"error",errorMessage:"decoded body exceeds 50331648 bytes"}),true);
+  assert.equal(isRequestBodyTooLarge({message:"decoded body exceeds 429 bytes"}),true);
+  assert.equal(isRequestBodyTooLarge({status:429,message:"decoded body exceeds 50331648 bytes"}),false);
+  assert.equal(isRequestBodyTooLarge({errorMessage:"403: decoded body exceeds 1024 bytes"}),false);
+  assert.equal(isRequestBodyTooLarge({stopReason:"error",errorMessage:"429: decoded body exceeds 50331648 bytes"}),false);
+  assert.equal(isRequestBodyTooLarge({stopReason:"error",errorMessage:"decoded body exceeds 50331648 tokens"}),false);
   assert.equal(isRequestBodyTooLarge({status:413,message:"rate limit"}),true);
   assert.equal(isRequestBodyTooLarge({provider:"cerebras",stopReason:"error",errorMessage:"413 status code (no body)"}),false);
 });
