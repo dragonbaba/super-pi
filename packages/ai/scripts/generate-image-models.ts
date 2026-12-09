@@ -21,6 +21,7 @@ interface OpenRouterModelRecord {
 	id: string;
 	name: string;
 	context_length?: number;
+	endpoints?: string[];
 	architecture?: {
 		input_modalities?: string[];
 		output_modalities?: string[];
@@ -72,6 +73,8 @@ export function parseOpenRouterImageModels(
 			api: "openrouter-images",
 			provider: "openrouter",
 			baseUrl: OPENROUTER_BASE_URL,
+			...(Array.isArray(model.endpoints) && model.endpoints.includes("/api/v1/images") && !model.endpoints.includes("/api/v1/chat/completions")
+				? { openRouterEndpoint: "images" as const } : {}),
 			input,
 			output,
 			cost: {
@@ -116,7 +119,7 @@ function generateImageModelsFile(models: ImagesModel<"openrouter-images">[]): st
 			name: ${JSON.stringify(model.name)},
 			api: ${JSON.stringify(model.api)},
 			provider: ${JSON.stringify(model.provider)},
-			baseUrl: ${JSON.stringify(model.baseUrl)},
+			baseUrl: ${JSON.stringify(model.baseUrl)},${model.openRouterEndpoint ? `\n\t\t\topenRouterEndpoint: ${JSON.stringify(model.openRouterEndpoint)},` : ""}
 			input: ${JSON.stringify(model.input)},
 			output: ${JSON.stringify(model.output)},
 			cost: ${JSON.stringify(model.cost, null, 2).replace(/^/gm, "\t")}

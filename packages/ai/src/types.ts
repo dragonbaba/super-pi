@@ -415,6 +415,8 @@ export interface ProviderImages {
 }
 
 export interface ImagesOptions extends ProviderRequestOptions<ImagesModel<ImagesApi>> {
+	/** Optional session association for providers that support it. */
+	sessionId?: string;
 	/**
 	 * Optional metadata to include in API requests.
 	 * Providers extract the fields they understand and ignore the rest.
@@ -1018,5 +1020,7 @@ export interface ImagesModel<TApi extends ImagesApi>
 	extends Omit<Model<Api>, "api" | "provider" | "reasoning" | "contextWindow" | "maxTokens" | "compat"> {
 	api: TApi;
 	provider: ImagesProviderId;
+	/** Dedicated OpenRouter route. Omitted for legacy chat image models. */
+	openRouterEndpoint?: "images";
 	output: ("text" | "image")[];
 }
