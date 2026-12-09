@@ -61,7 +61,7 @@ test('server exit after a complete batch and a partial batch fails, and the next
     const queued = runDiagnostics(pool, f.adapter, { root: f.root, files: [f.files[f.files.length - 1]] }, 5000, undefined, ctx, 'queued');
     const [failed] = await Promise.all([active, assert.rejects(queued, /exited|closed|stopping|stdin/i)]);
     assert.equal(failed.isError, true); assert.equal(failed.details.status, 'failed');
-    assert(failed.details.summary.files >= DIAGNOSTIC_BATCH_SIZE);
+    assert.equal(failed.details.summary.files, DIAGNOSTIC_BATCH_SIZE + 1);
     assert.equal(failed.details.unconfirmedFiles.length, MAX_COLLECTED_FILES - failed.details.summary.files);
     const result = await runDiagnostics(pool, f.adapter, { root: f.root, files: [f.files[0]] }, 5000, undefined, ctx, 'batch');
     assert.equal(result.details.summary.files, 1);
