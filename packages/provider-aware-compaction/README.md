@@ -12,8 +12,8 @@ No presets are enabled by default. Installing this package, setting `SP_PORTABLE
 
 | Preset ID | Active model | Summary model | Policy |
 |---|---|---|---|
-| `claude-deepseek-fallback-v1` | `superapi-claude/*` | `deepseek/deepseek-v4-flash` | Cross-provider fallback with exact-state preservation |
-| `deepseek-self-preserve-v1` | `deepseek/deepseek-v4-flash` | self | Original system/tools/message prefix replay plus one trailing compaction instruction; current mapped thinking level |
+| `claude-deepseek-fallback-v1` | `superapi-claude/*` | `deepseek/deepseek-flash` | Cross-provider fallback with exact-state preservation |
+| `deepseek-self-preserve-v1` | `deepseek/deepseek-flash` | self | Original system/tools/message prefix replay plus one trailing compaction instruction; current mapped thinking level |
 | `kimi-self-preserve-32k-v1` | `kimi-coding/k3-256k` | self | Same-provider preservation focus and a 32K reserve (26,214-token summary cap) |
 
 All other models—including xAI Grok and DeepSeek V4 Pro—are untouched.
@@ -71,7 +71,7 @@ Embedding callers can pass `options.policies` to `createProviderAwareCompactionE
 - `SP_PORTABLE_COMPACTION_ALLOW_CROSS_PROVIDER=1`: explicitly approve cross-provider summarization for this process.
 - `SP_PORTABLE_COMPACTION_ALLOW_CROSS_PROVIDER=0`: deny cross-provider summarization for this process.
 - `SP_PORTABLE_COMPACTION_TARGET_PROVIDER`: replace preset selection with one explicit custom target provider.
-- `SP_PORTABLE_COMPACTION_FALLBACK_MODEL`: custom fallback `provider/model`; default `deepseek/deepseek-v4-flash`.
+- `SP_PORTABLE_COMPACTION_FALLBACK_MODEL`: custom fallback `provider/model`; default `deepseek/deepseek-flash`.
 
 ## Evidence
 

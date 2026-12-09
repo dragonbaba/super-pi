@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-store.ts";
-import { findInitialModel, restoreModelFromSession } from "../packages/coding-agent/src/core/model-resolver.ts";
+import { findInitialModel, resolveCliModel, restoreModelFromSession } from "../packages/coding-agent/src/core/model-resolver.ts";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 
 for (const [provider, id] of [["opencode", "kimi-k3"], ["opencode-go", "kimi-k3.1-pro"]] as const) {
@@ -26,3 +26,16 @@ for (const [provider, id] of [["opencode", "kimi-k3"], ["opencode-go", "kimi-k3.
 		assert.equal(explicit.model?.id, existing);
 	});
 }
+
+test("saved and explicit DeepSeek Flash aliases select the canonical model without listing duplicates", async (t) => {
+	const runtime = await ModelRuntime.create({
+		credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false,
+	});
+	t.mock.method(runtime, "hasConfiguredAuth", (candidate: string) => candidate === "deepseek");
+	assert.deepEqual(runtime.getModels("deepseek").map((model) => model.id).sort(), ["deepseek-flash", "deepseek-v4-pro"]);
+	const restored = await restoreModelFromSession("deepseek", "deepseek-v4-flash", undefined, false, runtime);
+	assert.equal(restored.model?.id, "deepseek-flash");
+	const explicit = resolveCliModel({ cliModel: "deepseek/deepseek-v4-flash-vision-exp:high", modelRuntime: runtime });
+	assert.equal(explicit.model?.id, "deepseek-flash");
+	assert.equal(explicit.thinkingLevel, "high");
+});

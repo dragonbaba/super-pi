@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isRetiredCatalogModel } from "../src/catalog-retirements.ts";
 
 export const MODEL_DATA_SCHEMA_VERSION = 3;
 export const MODEL_DATA_MANIFEST_FILE = ".manifest.json";
@@ -10,6 +11,7 @@ export type ModelDataStructure = Record<string, Record<string, string>>;
 export interface ModelDataManifest {
 	schemaVersion: number;
 	generatedAt: string;
+	generatedAtByProvider?: Record<string, string>;
 	structureHash: string;
 	files: Record<string, string>;
 }
@@ -128,10 +130,12 @@ export function createModelDataManifest(
 	structure: ModelDataStructure,
 	fileContents: Readonly<Record<string, string>>,
 	generatedAt: string,
+	generatedAtByProvider?: Readonly<Record<string, string>>,
 ): ModelDataManifest {
 	return {
 		schemaVersion: MODEL_DATA_SCHEMA_VERSION,
 		generatedAt,
+		...(generatedAtByProvider ? { generatedAtByProvider: sortedRecord(Object.entries(generatedAtByProvider)) } : {}),
 		structureHash: modelDataStructureHash(structure),
 		files: sortedRecord(Object.entries(fileContents).map(([file, content]) => [file, sha256(content)] as const)),
 	};
@@ -145,6 +149,7 @@ function validateModelValue(
 	errors: string[],
 ): void {
 	const label = `${providerId}/${modelId}`;
+	if (isRetiredCatalogModel(providerId, modelId)) errors.push(`${label} is retired`);
 	if (!isRecord(value)) {
 		errors.push(`${label} must be an object`);
 		return;
@@ -215,6 +220,17 @@ export function validateModelDataDirectory(structure: ModelDataStructure, dataDi
 	}
 	if (typeof manifest?.generatedAt !== "string" || Number.isNaN(Date.parse(manifest.generatedAt))) {
 		errors.push("model data manifest has an invalid generation timestamp");
+	}
+	if (manifest?.generatedAtByProvider !== undefined) {
+		if (!isRecord(manifest.generatedAtByProvider)) {
+			errors.push("model data manifest has invalid per-provider generation timestamps");
+		} else {
+			for (const [providerId, timestamp] of Object.entries(manifest.generatedAtByProvider)) {
+				if (!Object.hasOwn(structure, providerId) || typeof timestamp !== "string" || Number.isNaN(Date.parse(timestamp))) {
+					errors.push(`model data manifest has an invalid generation timestamp for ${providerId}`);
+				}
+			}
+		}
 	}
 	const expectedStructureHash = modelDataStructureHash(structure);
 	if (manifest?.structureHash !== expectedStructureHash) {

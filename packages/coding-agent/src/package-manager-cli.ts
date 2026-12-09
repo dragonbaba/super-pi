@@ -416,9 +416,7 @@ async function refreshModelCatalogs(agentDir: string): Promise<void> {
 		}
 		if (result.errors.size > 0) {
 			const details = Array.from(result.errors, ([provider, error]) => `${provider}: ${error.message}`).join("; ");
-			console.error(
-				chalk.yellow(`Warning: Some model catalogs could not be refreshed; cached catalogs remain available: ${details}`),
-			);
+			throw new Error(`Some model catalogs could not be refreshed; cached catalogs remain available: ${details}`);
 		}
 	} finally {
 		clearTimeout(timeout);

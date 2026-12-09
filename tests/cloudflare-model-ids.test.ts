@@ -10,6 +10,7 @@ import { CLOUDFLARE_AI_GATEWAY_ANTHROPIC_BASE_URL, CLOUDFLARE_AI_GATEWAY_COMPAT_
 	CLOUDFLARE_AI_GATEWAY_OPENAI_BASE_URL } from "../packages/ai/src/api/cloudflare.ts";
 import { createModels, createProvider } from "../packages/ai/src/models.ts";
 import { InMemoryModelsStore, MODELS_STORE_PROFILE_REVISION } from "../packages/ai/src/models-store.ts";
+import { getBuiltinModelDataGeneratedAt } from "../packages/ai/src/providers/all.ts";
 import { cloudflareAIGatewayProvider } from "../packages/ai/src/providers/cloudflare-ai-gateway.ts";
 import { cloudflareStreams } from "../packages/ai/src/providers/cloudflare-stream.ts";
 import type { Model } from "../packages/ai/src/types.ts";
@@ -20,7 +21,6 @@ import { FileModelsStore } from "../packages/coding-agent/src/core/models-store.
 import { composeModelProvider } from "../packages/coding-agent/src/core/provider-composer.ts";
 import { withRemoteCatalog } from "../packages/coding-agent/src/core/remote-catalog-provider.ts";
 import { catalogFixtures, generateCatalog, tieredCost } from "./fixtures/catalog-generator.ts";
-import manifest from "../packages/ai/src/providers/data/.manifest.json" with { type: "json" };
 
 const providerId = "cloudflare-ai-gateway";
 const renamed = [
@@ -169,7 +169,7 @@ test("Cloudflare canonical model overrides and explicit custom IDs remain caller
 	}
 });
 
-const generatedAt = Date.parse(manifest.generatedAt);
+const generatedAt = getBuiltinModelDataGeneratedAt(providerId)!;
 const cacheLastModified = generatedAt + 60_000;
 const gatewayEnv = { CLOUDFLARE_ACCOUNT_ID: "fixture-account", CLOUDFLARE_GATEWAY_ID: "fixture-gateway" };
 

@@ -34,6 +34,7 @@ export * from "./images-models.ts";
 export * from "./models.ts";
 export * from "./model-capabilities.ts";
 export * from "./models-store.ts";
+export { isRetiredCatalogModel, replacesBundledCatalog } from "./catalog-retirements.ts";
 export * from "./providers/faux.ts";
 export * from "./session-resources.ts";
 export * from "./types.ts";

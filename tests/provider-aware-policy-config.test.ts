@@ -19,7 +19,7 @@ test("provider-aware presets require explicit configuration independent of data-
   const models = [
     { provider: "kimi-coding", id: "k3-256k", api: "openai-completions" },
     { provider: "superapi-claude", id: "claude-test", api: "anthropic-messages" },
-    { provider: "deepseek", id: "deepseek-v4-flash", api: "openai-completions" },
+    { provider: "deepseek", id: "deepseek-flash", api: "openai-completions" },
   ];
   let trusted = true, queries = 0, summaries = 0, notices = 0;
   const context: any = { cwd, model: models[0], isProjectTrusted: () => trusted, hasUI: true, ui: { notify() { notices++; } },
@@ -41,7 +41,7 @@ test("provider-aware presets require explicit configuration independent of data-
     write(projectFile, { allowCrossProviderSummary: true });
     assert.equal(strategy.prepare(context), undefined, "permission alone never enables a preset");
     process.env.SP_PORTABLE_COMPACTION_FALLBACK = "1";
-    assert.equal(install({ fallbackModel: "deepseek/deepseek-v4-flash" }).strategy.prepare(context), undefined);
+    assert.equal(install({ fallbackModel: "deepseek/deepseek-flash" }).strategy.prepare(context), undefined);
     context.model = models[0]; write(globalFile, { policies: [kimi] });
     assert.equal(typeof strategy.prepare(context), "function", "missing project policies inherit global selection");
     write(projectFile, { policies: [] }); assert.equal(strategy.prepare(context), undefined);
@@ -77,7 +77,7 @@ test("provider-aware presets require explicit configuration independent of data-
     assert.ok((await strategy.prepare(context)(event, context)).compaction, "existing explicit process permission still works");
     assert.equal(queries, 1); assert.equal(summaries, 2);
     process.env.SP_PORTABLE_COMPACTION_ALLOW_CROSS_PROVIDER = "0";
-    const custom = install({ targetProvider: "superapi-claude", fallbackModel: "deepseek/deepseek-v4-flash", policies: [] }).strategy;
+    const custom = install({ targetProvider: "superapi-claude", fallbackModel: "deepseek/deepseek-flash", policies: [] }).strategy;
     assert.equal(typeof custom.prepare(context), "function", "explicit target retains precedence over presets");
     assert.deepEqual(await custom.prepare(context)(event, context), { cancel: true });
     process.env.SP_PORTABLE_COMPACTION_FALLBACK = "0";

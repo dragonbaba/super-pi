@@ -15,7 +15,7 @@ import type { Context } from "../packages/ai/src/types.ts";
 const disabled = /\[ANTHROPIC_SUBSCRIPTION_DISABLED\]/;
 const token = "sk-ant-oat01-synthetic-only";
 const provider = anthropicProvider();
-const model = provider.getModels().find(m => m.id === "claude-sonnet-4-5")!;
+const model = provider.getModels().find(m => m.id === "claude-haiku-4-5")!;
 const context: Context = { messages: [{ role: "user", content: "offline", timestamp: 1 }] };
 const signal = new AbortController().signal;
 function env(values: Record<string, string> = {}): AuthContext {

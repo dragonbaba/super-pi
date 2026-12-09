@@ -38,7 +38,7 @@ export const defaultModelPerProvider: Record<KnownProvider, string> = {
 	cerebras: "zai-glm-4.7",
 	zai: "glm-5.1",
 	"zai-coding-cn": "glm-5.1",
-	mistral: "devstral-medium-latest",
+	mistral: "mistral-large-latest",
 	minimax: "MiniMax-M2.7",
 	"minimax-cn": "MiniMax-M2.7",
 	moonshotai: "kimi-k2.6",
@@ -50,15 +50,15 @@ export const defaultModelPerProvider: Record<KnownProvider, string> = {
 	opencode: "kimi-k3",
 	"opencode-go": "kimi-k3.1-pro",
 	"kimi-coding": "kimi-for-coding",
-	"cloudflare-workers-ai": "@cf/moonshotai/kimi-k2.6",
-	"cloudflare-ai-gateway": "workers-ai/@cf/moonshotai/kimi-k2.6",
+	"cloudflare-workers-ai": "@cf/zai-org/glm-5.3",
+	"cloudflare-ai-gateway": "workers-ai/@cf/openai/gpt-oss-120b",
 	"qwen-token-plan": "qwen3.7-max",
 	"qwen-token-plan-cn": "qwen3.7-max",
 	"qwen-token-plan-individual": "qwen3.8-max",
-	xiaomi: "mimo-v2.5-pro",
-	"xiaomi-token-plan-cn": "mimo-v2.5-pro",
-	"xiaomi-token-plan-ams": "mimo-v2.5-pro",
-	"xiaomi-token-plan-sgp": "mimo-v2.5-pro",
+	xiaomi: "mimo-v2.6-pro",
+	"xiaomi-token-plan-cn": "mimo-v2.6-pro",
+	"xiaomi-token-plan-ams": "mimo-v2.6-pro",
+	"xiaomi-token-plan-sgp": "mimo-v2.6-pro",
 };
 
 export interface ScopedModel {
@@ -513,6 +513,15 @@ export function resolveCliModel(options: {
 	let resolution = parseModelPattern(pattern, candidates, {
 		allowInvalidThinkingLevelFallback: false,
 	});
+	if (!resolution.model && provider === "deepseek") {
+		const separator = pattern.indexOf(":");
+		const id = separator === -1 ? pattern : pattern.substring(0, separator);
+		const alias = modelRuntime.getModel(provider, id.toLowerCase());
+		if (alias && alias.id !== id.toLowerCase()) {
+			const suffix = separator === -1 ? "" : pattern.substring(separator);
+			resolution = parseModelPattern(alias.id + suffix, candidates, { allowInvalidThinkingLevelFallback: false });
+		}
+	}
 	if (!provider && resolution.model) {
 		let fuzzyPattern = pattern;
 		if (resolution.thinkingLevel) fuzzyPattern = pattern.substring(0, pattern.lastIndexOf(":"));

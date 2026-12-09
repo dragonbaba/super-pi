@@ -7,7 +7,7 @@ export interface ModelsStoreEntry {
 	profileRevision?: number;
 	/** Unix timestamp from the remote catalog's Last-Modified header. */
 	lastModified?: number;
-	/** Unix timestamp of the last completed remote check. */
+	/** Unix timestamp of the last successful remote check. */
 	checkedAt?: number;
 	/**
 	 * Opaque validator from the remote catalog's ETag header, stored verbatim

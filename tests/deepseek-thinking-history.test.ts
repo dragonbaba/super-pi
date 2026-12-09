@@ -5,7 +5,7 @@ import { deepseekProvider } from "../packages/ai/src/providers/deepseek.ts";
 import { DEEPSEEK_MODELS } from "../packages/ai/src/providers/deepseek.models.ts";
 import type { Context } from "../packages/ai/src/types.ts";
 
-for (const id of ["deepseek-v4-pro", "deepseek-v4-flash"] as const) test(id + " replays ordinary and tool-turn reasoning through the provider", async () => {
+for (const id of ["deepseek-v4-pro", "deepseek-flash"] as const) test(id + " replays ordinary and tool-turn reasoning through the provider", async () => {
 	const model = DEEPSEEK_MODELS[id], provider = deepseekProvider();
 	const context: Context = { messages: [{ role: "user", content: "Inspect", timestamp: 1 }],
 		tools: [{ name: "inspect", description: "Inspect fixture", parameters: Type.Object({}) }] };

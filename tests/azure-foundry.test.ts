@@ -167,7 +167,7 @@ test("Azure Chat missing or invalid endpoints and cancellation terminate without
 	assert.equal(captured.requests.length, 0);
 });
 
-test("Azure catalog generation applies Foundry metadata after native DeepSeek defaults", async () => {
+test("Azure catalog generation keeps Foundry metadata independent of native DeepSeek", async () => {
 	const fixtures = catalogFixtures();
 	fixtures["https://models.dev/api.json"].deepseek = { models: { "deepseek-v4-pro": {
 		id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", tool_call: true, reasoning: true,
@@ -182,6 +182,8 @@ test("Azure catalog generation applies Foundry metadata after native DeepSeek de
 	assert.deepEqual(model.thinkingLevelMap, shipped.thinkingLevelMap);
 	assert.deepEqual(model.compat, shipped.compat);
 	assert.deepEqual(model.cost, shipped.cost);
+	assert.equal(model.contextWindow, shipped.contextWindow);
+	assert.equal(model.maxTokens, shipped.maxTokens);
 	assert.equal(generated.deepseek![chatModel.id]!.thinkingLevelMap?.max, "max");
 	assert.equal((generated.deepseek![chatModel.id]! as Model<"openai-completions">).compat?.thinkingFormat, "deepseek");
 });

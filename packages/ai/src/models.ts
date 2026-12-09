@@ -144,6 +144,8 @@ export interface Provider<TApi extends Api = Api> {
 	 * shared abort signal for blocking work.
 	 */
 	refreshModels?(context: RefreshModelsContext): Promise<void>;
+	/** A forced catalog refresh can run without inference credentials. */
+	readonly publicCatalog?: boolean;
 
 	/**
 	 * Optional provider policy for credential-specific model availability.
@@ -406,6 +408,10 @@ class ModelsImpl implements MutableModels {
 				const { generation, controller } = this.beginProviderRefresh(provider.id);
 				const signal = AbortSignal.any([callerSignal, controller.signal]);
 				const operation = (async () => {
+				if (allowNetwork && options.force && provider.publicCatalog) {
+					await this.runProviderRefreshPhase(provider, undefined, true, true, generation, signal);
+					return;
+				}
 					let storedCredential: Credential | undefined;
 					let credentialError: unknown;
 					try {

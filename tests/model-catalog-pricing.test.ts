@@ -3,7 +3,7 @@ import test from "node:test";
 import { calculateCost } from "../packages/ai/src/models.ts";
 import { getAiGatewayCost, getModelsDevCost, getOpenRouterCost } from "../packages/ai/scripts/catalog-pricing.ts";
 import type { Api, Model, Usage } from "../packages/ai/src/types.ts";
-import { catalogFixtures, generateCatalog, tieredCost } from "./fixtures/catalog-generator.ts";
+import { catalogFixtures, generateCatalog, openCodeGoFixtureModel, tieredCost } from "./fixtures/catalog-generator.ts";
 
 const providers = [
 	"amazon-bedrock", "anthropic", "google", "google-vertex", "openai", "azure-openai-responses", "groq", "cerebras",
@@ -43,14 +43,31 @@ for (const provider of providers) {
 	});
 }
 
-test("OpenCode Go Google models use the Go inference endpoint", async () => {
+test("OpenCode Go uses official catalog membership and protocol routes", async () => {
 	const fixtures = catalogFixtures();
 	const models = fixtures["https://models.dev/api.json"]["opencode-go"].models;
-	models["gemini-fixture"] = { ...models["gpt-tier-fixture"], provider: { npm: "@ai-sdk/google" } };
+	models["gemini-fixture"] = { ...models["gpt-tier-fixture"], provider: { npm: "@ai-sdk/openai" } };
+	models["messages-fixture"] = { ...models["gpt-tier-fixture"] };
+	models["retired-fixture"] = { ...models["gpt-tier-fixture"] };
+	const official = fixtures["https://opencode.ai/inference/go/v1/models"].data;
+	official.push(
+		{ ...openCodeGoFixtureModel("gemini-fixture", "interactions"), modalities: { input: ["text", "image/png"] } },
+		openCodeGoFixtureModel("messages-fixture", "messages"),
+		{ ...openCodeGoFixtureModel("embedding-fixture"), type: "embedding" },
+	);
+	const zen = fixtures["https://opencode.ai/inference/v1/models"].data;
+	zen.push({
+		...openCodeGoFixtureModel("client-only-free"),
+		cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+	});
 	const catalog = await generateCatalog(fixtures);
+	assert.deepEqual(Object.keys(catalog.opencode), ["gpt-tier-fixture"]);
+	assert.deepEqual(Object.keys(catalog["opencode-go"]), ["gemini-fixture", "gpt-tier-fixture", "messages-fixture"]);
 	const model = catalog["opencode-go"]["gemini-fixture"]!;
 	assert.equal(model.api, "google-generative-ai");
 	assert.equal(model.baseUrl, "https://opencode.ai/inference/go/google/v1beta");
+	assert.deepEqual(model.input, ["text", "image"]);
+	assert.equal(catalog["opencode-go"]["messages-fixture"]!.baseUrl, "https://opencode.ai/inference/go/anthropic");
 });
 
 test("kimi-coding uses the split CN plan for its kimi.com endpoint", async () => {
