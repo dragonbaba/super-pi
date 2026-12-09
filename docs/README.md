@@ -13,6 +13,7 @@
 - [OpenCode 默认模型](evidence/opencode-served-defaults.md)记录 Zen 和 Go 的服务目录核验、自动选择和恢复行为。
 - [DeepSeek 与 OpenCode 模型目录](evidence/deepseek-opencode-model-catalogs-2026-12-09.md)记录官方模型核验、旧条目清理和离线验证。
 - [模型目录时效审计](evidence/model-catalog-freshness-2026-12-09.md)记录各提供商的已确认下架项、刷新机制和待复核差异。
+- [OpenAI Codex 订阅模型目录](evidence/openai-codex-catalog-2026-12-09.md)记录旧模型退役、隐藏模型和官方目录核对结果。
 - [OpenRouter 生图请求路由](evidence/openrouter-image-endpoint.md)记录模型端点、旧目录记录、图像响应和内存验证。
 - [离线模型目录恢复](evidence/recovered-model-catalog.md) 记录静态目录新增条目和现有模型参数的来源及校验。
 - [沙箱路径与网络](execution-environments.md#路径网络与工具安装)：工作区绝对路径、来宾 cwd、全局网络开关和依赖安装。

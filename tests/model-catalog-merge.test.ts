@@ -171,6 +171,26 @@ for (const id of ["deepseek", "opencode", "opencode-go"]) {
 	});
 }
 
+test("Codex shared catalogs keep retired and hidden models out when restoring a newer snapshot", async () => {
+	const providerId = "openai-codex";
+	const baseline = { ...model("gpt-6.2-sol"), provider: providerId };
+	const modelsStore = new InMemoryModelsStore();
+	await modelsStore.write(providerId, {
+		models: [
+			baseline,
+			{ ...baseline, id: "gpt-5.4" },
+			{ ...baseline, id: "gpt-5.6-sol" },
+			{ ...baseline, id: "gpt-5.6-terra" },
+		],
+		lastModified: 3000,
+		profileRevision: MODELS_STORE_PROFILE_REVISION,
+	});
+	const registry = createModels({ modelsStore });
+	registry.setProvider(withRemoteCatalog({ ...fixtureProvider([baseline]), id: providerId }, undefined, 2000));
+	assert.equal((await registry.refresh({ allowNetwork: false })).errors.size, 0);
+	assert.deepEqual(registry.getModels(providerId).map(({ id }) => id), ["gpt-6.2-sol"]);
+});
+
 test("catalog refresh replaces the legacy client snapshot and restores new IDs offline", async () => {
 	const rows = [model("shared", "remote"), model("remote-only")];
 	const requests: Array<string | undefined> = [];

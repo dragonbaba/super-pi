@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { isRetiredCatalogModel } from "../src/catalog-retirements.ts";
+import { isSelectableCatalogModel } from "../src/catalog-retirements.ts";
 
 export const MODEL_DATA_SCHEMA_VERSION = 3;
 export const MODEL_DATA_MANIFEST_FILE = ".manifest.json";
@@ -149,7 +149,7 @@ function validateModelValue(
 	errors: string[],
 ): void {
 	const label = `${providerId}/${modelId}`;
-	if (isRetiredCatalogModel(providerId, modelId)) errors.push(`${label} is retired`);
+	if (!isSelectableCatalogModel(providerId, modelId)) errors.push(`${label} is retired or hidden from the shared catalog`);
 	if (!isRecord(value)) {
 		errors.push(`${label} must be an object`);
 		return;

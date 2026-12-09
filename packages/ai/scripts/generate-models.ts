@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
-import { isRetiredCatalogModel } from "../src/catalog-retirements.ts";
+import { isSelectableCatalogModel } from "../src/catalog-retirements.ts";
 import {
 	getAiGatewayCost,
 	getModelsDevCost,
@@ -2394,100 +2394,49 @@ async function generateModels() {
 		}
 	}
 
-	// OpenAI Codex (ChatGPT OAuth) models
-	// NOTE: These are not fetched from models.dev; we keep a small, explicit list to avoid aliases.
-	// Older model limits are based on observed server behavior; GPT-5.6 follows Codex's 272k catalog limit (formerly 372k).
-	const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
-	const CODEX_CONTEXT = 272000;
-	const CODEX_GPT_56_CONTEXT = 272000;
-	const CODEX_SPARK_CONTEXT = 128000;
-	const CODEX_MAX_TOKENS = 128000;
-	const codexModels: Model<"openai-codex-responses">[] = [
-		{
-			id: "gpt-5.3-codex-spark",
-			name: "GPT-5.3 Codex Spark",
+	// Visible ChatGPT-sign-in models and default context windows from the
+	// official Codex catalog. API model metadata supplies names and prices.
+	const codexContextWindows = {
+		"gpt-6.2-sol": 500000,
+		"gpt-6.2-astra": 272000,
+		"gpt-6.1-terra": 500000,
+		"gpt-6.1-sol": 500000,
+		"gpt-6-astra": 272000,
+		"gpt-6-sol": 272000,
+		"gpt-6-luna": 272000,
+		"gpt-5.6-luna": 272000,
+	};
+	const codexModels: Model<"openai-codex-responses">[] = [];
+	for (const [id, contextWindow] of Object.entries(codexContextWindows)) {
+		const source = allModels.find((model) => model.provider === "openai" && model.id === id);
+		if (!source) continue;
+		codexModels.push({
+			id,
+			name: source.name,
 			api: "openai-codex-responses",
 			provider: "openai-codex",
-			baseUrl: CODEX_BASE_URL,
-			reasoning: true,
-			input: ["text"],
-			cost: { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0 },
-			contextWindow: CODEX_SPARK_CONTEXT,
-			maxTokens: CODEX_MAX_TOKENS,
-		},
-		{
-			id: "gpt-5.4",
-			name: "GPT-5.4",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: CODEX_BASE_URL,
+			baseUrl: "https://chatgpt.com/backend-api",
 			reasoning: true,
 			input: ["text", "image"],
-			cost: withOpenAiLongContextPricing({ input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 }),
-			contextWindow: CODEX_CONTEXT,
-			maxTokens: CODEX_MAX_TOKENS,
-		},
-		{
-			id: "gpt-5.4-mini",
-			name: "GPT-5.4 mini",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: CODEX_BASE_URL,
-			reasoning: true,
-			input: ["text", "image"],
-			cost: { input: 0.75, output: 4.5, cacheRead: 0.075, cacheWrite: 0 },
-			contextWindow: CODEX_CONTEXT,
-			maxTokens: CODEX_MAX_TOKENS,
-		},
-		{
-			id: "gpt-5.5",
-			name: "GPT-5.5",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: CODEX_BASE_URL,
-			reasoning: true,
-			input: ["text", "image"],
-			cost: withOpenAiLongContextPricing({ input: 5, output: 30, cacheRead: 0.5, cacheWrite: 0 }),
-			contextWindow: CODEX_CONTEXT,
-			maxTokens: CODEX_MAX_TOKENS,
-		},
-		{
-			id: "gpt-5.6-luna",
-			name: "GPT-5.6 Luna",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: CODEX_BASE_URL,
-			reasoning: true,
-			input: ["text", "image"],
-			cost: withOpenAiLongContextPricing(OPENAI_GPT_56_STANDARD_COSTS["gpt-5.6-luna"]),
-			contextWindow: CODEX_GPT_56_CONTEXT,
-			maxTokens: CODEX_MAX_TOKENS,
-		},
-		{
-			id: "gpt-5.6-sol",
-			name: "GPT-5.6 Sol",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: CODEX_BASE_URL,
-			reasoning: true,
-			input: ["text", "image"],
-			cost: withOpenAiLongContextPricing(OPENAI_GPT_56_STANDARD_COSTS["gpt-5.6-sol"]),
-			contextWindow: CODEX_GPT_56_CONTEXT,
-			maxTokens: CODEX_MAX_TOKENS,
-		},
-		{
-			id: "gpt-5.6-terra",
-			name: "GPT-5.6 Terra",
-			api: "openai-codex-responses",
-			provider: "openai-codex",
-			baseUrl: CODEX_BASE_URL,
-			reasoning: true,
-			input: ["text", "image"],
-			cost: withOpenAiLongContextPricing(OPENAI_GPT_56_STANDARD_COSTS["gpt-5.6-terra"]),
-			contextWindow: CODEX_GPT_56_CONTEXT,
-			maxTokens: CODEX_MAX_TOKENS,
-		},
-	];
+			cost: source.cost,
+			contextWindow,
+			maxTokens: source.maxTokens,
+			thinkingLevelMap: {
+				off: id === "gpt-6-luna" || id === "gpt-6-sol" || id === "gpt-6.1-terra" ? "none" : null,
+				minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
+			},
+			compat: {
+				supportsOpenAIGrammarTools: true,
+				supportsAdditionalTools: true,
+				supportsToolSearch: true,
+				supportsMidConvoSystemMessages: true,
+				...(id.startsWith("gpt-6") ? { supportsMidConvoEffort: true } : {}),
+			},
+		});
+	}
+	if (generatorOptions.strict) {
+		assertExactModelIds("OpenAI Codex", Object.keys(codexContextWindows), codexModels.map((model) => model.id));
+	}
 	allModels.push(...codexModels);
 
 	// Add missing Mistral Medium 3.5 model until models.dev includes it
@@ -2606,7 +2555,7 @@ async function generateModels() {
 	// Group by provider and deduplicate by model ID
 	const providers: Record<string, Record<string, Model<any>>> = {};
 	for (const model of allModels) {
-		if (isRetiredCatalogModel(model.provider, model.id)) continue;
+		if (!isSelectableCatalogModel(model.provider, model.id)) continue;
 		if (!providers[model.provider]) {
 			providers[model.provider] = {};
 		}
