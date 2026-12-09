@@ -155,7 +155,7 @@ async function walkDirectoryWithFd(
 	}
 
 	if (query) {
-		args.push(buildFdPathQuery(query));
+		args.push("--", buildFdPathQuery(query));
 	}
 
 	return await new Promise((resolve) => {
