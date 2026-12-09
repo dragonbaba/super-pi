@@ -18,6 +18,7 @@
 - [连字符开头的文件名补全](evidence/fd-completion-pattern.md)覆盖实际 fd 搜索和忽略规则。
 - [WSL 图片粘贴和 Git 分支更新](evidence/wsl-terminal-defaults.md)记录环境识别、挂载盘监听和探测次数。
 - [GNU Screen 终端色彩](evidence/screen-color-mode.md)记录终端能力识别和实际输出的 ANSI 颜色格式。
+- [Markdown 引用前景色](evidence/markdown-quote-colors.md)覆盖嵌套列表、HTML、公式、窄屏换行和渲染开销。
 - [CodeMode 诊断来源](evidence/codemode-diagnostic-origin.md)记录异常传播、独立失败和非零退出的验证。
 - [CodeMode 调用与后台任务查询](evidence/codemode-task-status-guidance.md)记录从完成通知查询原任务的回归验证。
 - [CodeMode 首次 Bash 调用与宿主权限确认](evidence/codemode-bash-host-temp.md)记录 Git Bash 临时文件与确认框默认选项的验证。
