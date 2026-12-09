@@ -130,7 +130,7 @@ await tools.edit({ path: "notes.txt", snapshot: written.details.snapshot, edits:
 
 工具的 `content` 由展示块组成。通过[原始输出与结构化数据](#原始输出与结构化数据)的 `readOutput` 读取受信来源；无数据引用时再使用工具已有的结果接口或保存路径。不要解析截断尾部、删除显示标记猜补缺失内容，或重新运行已成功的命令。`details.spillFileCapped` 表示日志也不完整。流已排空与返回文本完整是两件事；CodeMode 的 `resultComplete` 表示捕获完成，`outputTruncated` 单独表示原生 shell 返回文本截断。脚本后处理失败仍会显示错误并撤销本次 store 写入，成功的命令及副作用不会回滚。
 
-工具树的短预览、CodeMode 的整体展示预算和生产者捕获是三个边界。预览裁剪后可查看详情；遇到 `CODEMODE_DISPLAY_LIMITED`，按摘要中的 `Output` 路径分段读取。若数据引用仍有效，可用 `readOutput` 读取已捕获内容。引用标记 `complete: false` 或保存文件标记已达上限时，只能从该来源读取已保留的部分。需要完整长输出的任务应在执行前安排保存位置。
+工具树的短预览、CodeMode 的整体展示预算和生产者捕获是三个边界。预览裁剪后可查看详情；遇到 `CODEMODE_DISPLAY_LIMITED`，按摘要中的 `Output` 路径分段读取。脚本整轮展示达到预算时，结果会提示用 `read` 找回溢出文件。后续模型预算只保留完整的恢复提示；预算不足时通过 continuation 读取原文。溢出文件保存失败时保留已记录的脚本和子工具状态，若数据引用仍有效，可用 `readOutput` 读取已捕获内容。引用标记 `complete: false` 或保存文件标记已达上限时，只能从该来源读取已保留的部分。需要完整长输出的任务应在执行前安排保存位置。
 `setTimeout(callback, ms, ...args)` 返回数值 ID，`clearTimeout(id)` 可取消它。每次脚本最多创建 256 个定时器，延时必须是 0～300000 ms 的有限数值；回调必须是函数。等待计入脚本 `timeout_ms`，即使同时存在待完成的工具调用。脚本返回、`exit()`、失败或取消时释放剩余定时器，未等待的回调不会延长已完成脚本的生命周期。没有 `setInterval`。对 `SANDBOX_CLOSED` 等终态错误，等待后重复工具调用不能恢复工作区。
 
 `image(...)` 和 `show(ref)` 展示的图片会在脚本结束后尝试保存为私有临时文件，结果中的 `Image files: read .../images.json` 指向清单。下一回合用普通 `read` 读取清单，按其中的绝对路径读取、复制或移动图片；文件操作仍受原有工具权限控制。清单中的 `image` 是本次结果里从 1 开始的图片序号，重复图片共用文件。
