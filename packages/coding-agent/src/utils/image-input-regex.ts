@@ -8,7 +8,7 @@ export const IMAGE_PATH_CONTROL_PATTERN = /[\r\n\x00]/;
 export const IMAGE_FILE_EXTENSION_PATTERN = /\.(png|jpe?g|webp|gif)$/i;
 export const IMAGE_ABSOLUTE_PATH_PATTERN = /^(?:[a-z]:[\\/]|\/|file:)/i;
 export const CLIPBOARD_LINE_BREAK_PATTERN = /\r?\n/;
-export const CLIPBOARD_WSL_RELEASE_PATTERN = /microsoft|wsl/i;
+
 export const CLIPBOARD_IMAGE_LIMIT_PATTERN = /Image exceeds (pixel|byte) limit/;
 
 // Global patterns are used only by replace with literal replacement strings.

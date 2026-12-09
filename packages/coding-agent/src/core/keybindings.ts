@@ -11,6 +11,7 @@ import { join } from "path";
 import { getAgentDir, getConfigDir } from "../config.ts";
 import { setOwnProperty } from "../utils/record.ts";
 import { stripBom } from "../utils/text.ts";
+import { isWSL } from "../utils/wsl.ts";
 
 export interface AppKeybindings {
 	"app.interrupt": true;
@@ -111,7 +112,7 @@ export const KEYBINDINGS = {
 		description: "Restore queued messages",
 	},
 	"app.clipboard.pasteImage": {
-		defaultKeys: process.platform === "win32" ? ["ctrl+v", "alt+v"] : "ctrl+v",
+		defaultKeys: process.platform === "win32" || (process.platform === "linux" && isWSL()) ? ["ctrl+v", "alt+v"] : "ctrl+v",
 		description: "Paste image from clipboard (text fallback)",
 	},
 	"app.session.new": { defaultKeys: [], description: "Start a new session" },

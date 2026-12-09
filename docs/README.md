@@ -16,6 +16,7 @@
 - [Windows PowerShell 与操作中断](evidence/host-powershell-interruption.md)记录工具可用性、终端中断回放和渲染开销。
 - [终端对话框与会话树键盘输入](evidence/dialog-key-decoding.md)覆盖 Kitty、xterm、删除键改绑和输入性能。
 - [连字符开头的文件名补全](evidence/fd-completion-pattern.md)覆盖实际 fd 搜索和忽略规则。
+- [WSL 图片粘贴和 Git 分支更新](evidence/wsl-terminal-defaults.md)记录环境识别、挂载盘监听和探测次数。
 - [CodeMode 诊断来源](evidence/codemode-diagnostic-origin.md)记录异常传播、独立失败和非零退出的验证。
 - [CodeMode 调用与后台任务查询](evidence/codemode-task-status-guidance.md)记录从完成通知查询原任务的回归验证。
 - [CodeMode 首次 Bash 调用与宿主权限确认](evidence/codemode-bash-host-temp.md)记录 Git Bash 临时文件与确认框默认选项的验证。
