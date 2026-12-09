@@ -127,9 +127,8 @@ export async function capCodemodeOutput(content: (TextContent | ImageContent)[],
 		await output.closeTempFile();
 	} catch (error) {
 		try { await output.discardTempFile(); }
-		catch (cleanupError) { if (!imageNotice) throw cleanupError; cleanupFailed = true; }
-		if (!imageNotice) throw error;
-		if ((error as NodeJS.ErrnoException).code === "ENOSPC" && imageFiles?.ownedFiles?.length) {
+		catch { cleanupFailed = true; }
+		if (imageNotice && (error as NodeJS.ErrnoException).code === "ENOSPC" && imageFiles?.ownedFiles?.length) {
 			const reclaimed = reclaimCodemodeImages(imageFiles);
 			const summary = content[0];
 			if (summary?.type === "text") summary.text = summary.text.replace(imageNotice, imageFiles.notice);
@@ -137,14 +136,14 @@ export async function capCodemodeOutput(content: (TextContent | ImageContent)[],
 			// No ownership argument on the retry: it cannot reclaim or retry twice.
 			if (reclaimed) return capCodemodeOutput(content, tokens, imageNotice);
 		}
-		// Optional image persistence must not turn completed effects into a failed
-		// parent when the same disk also rejects the text spill. Keep bounded output.
+		// This spill is for display recovery. A write failure does not change
+		// the recorded script outcome or the original child capture.
 		path = undefined;
 		recoveryFailed = true;
 	}
 	finally { await output.closeTempFile(); }
 	const notice: TextContent & { projectionPrefix?: number } = { type: "text", text: recoveryFailed
-		? `[Codemode output truncated; text recovery file unavailable.${cleanupFailed ? " Incomplete spill cleanup failed." : ""} Do not repeat completed side effects.]\n${imageNotice}`
+		? `[Codemode output truncated; text recovery file unavailable.${cleanupFailed ? " Incomplete spill cleanup failed." : ""} Do not repeat completed side effects.]${imageNotice ? "\n" + imageNotice : ""}`
 		: `[Codemode output truncated. ${capped ? "Only the first 5 MiB was saved; later data is unavailable. " : ""}Recover the saved output with read: ${path ?? "unavailable"}. Do not repeat completed side effects.]${imageNotice ? "\n" + imageNotice : ""}` };
 	const scratch: TextContent = { type: "text", text: "" };
 	const sample: (TextContent | ImageContent)[] = [notice];
@@ -160,7 +159,8 @@ export async function capCodemodeOutput(content: (TextContent | ImageContent)[],
 		}
 	}
 	if (remaining < 0) throw new Error("Codemode output budget cannot fit the recovery notice");
-	if (imageNotice) notice.projectionPrefix = notice.text.length;
+	// Keep the recovery notice atomic when the model applies a tighter budget.
+	notice.projectionPrefix = notice.text.length;
 	const projected: (TextContent | ImageContent)[] = [];
 	let truncated = false;
 	let partialText = "";

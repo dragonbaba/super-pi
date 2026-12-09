@@ -2267,6 +2267,48 @@ test("Codemode image file errors preserve completed tools and attachments under 
 	assert.equal(executions, 1);
 });
 
+test("Codemode text spill errors preserve completed tools and captured data", async t => {
+	const f = await fixture(t, { tools: ["bash"] });
+	writeFileSync(join(f.cwd, "producer.cjs"), 'require("node:fs").appendFileSync("calls.txt","1");console.log("available result");');
+	const open = privateOutputFileSystem.openSync;
+	privateOutputFileSystem.openSync = () => { throw Object.assign(new Error("fixture disk full"), { code: "ENOSPC" }); };
+	const result = await (async () => {
+		try {
+			const outcome = await f.run(['// @options: {"max_output_tokens":256}\nawait tools.bash({command:"node producer.cjs"});store("completed",true);text("az".repeat(4000))']);
+			return outcome.results[0]!;
+		} finally { privateOutputFileSystem.openSync = open; }
+	})();
+	const details = (result.details as any).codemode;
+	assert.equal(result.isError, false);
+	assert.equal(details.status, "completed");
+	assert.equal(details.displayLimited, true);
+	assert.equal(details.calls[0].exitCode, 0);
+	assert.match(JSON.stringify(result.content), /text recovery file unavailable/);
+	const ref = details.calls[0].outputRefs[0].ref;
+	const recovered = (await f.run([`text({capture:(await readOutput(${JSON.stringify(ref)},{format:"text",limit:100})).data,committed:load("completed")})`])).results.at(-1)!;
+	assert.equal(recovered.isError, false);
+	assert.match(JSON.stringify(recovered.content), /available result/);
+	assert.ok(recovered.content.some(block => block.type === "text" && block.text.includes('"committed":true')));
+	assert.equal(readFileSync(join(f.cwd, "calls.txt"), "utf8"), "1");
+});
+
+test("Codemode keeps a text-only spill path whole in the next model projection", async t => {
+	const f = await fixture(t, { toolResultPresentation: { enabled: true, budgetTokens: 512 } });
+	const deep = join(f.cwd, ...Array.from({ length: 4 }, (_, index) => `${index}-` + "a0b1c2d3".repeat(10)));
+	mkdirSync(deep, { recursive: true });
+	isolateTemporaryFiles(t, toNamespacedPath(deep));
+	const outcome = await f.run(['// @options: {"max_output_tokens":8192}\ntext("a0b1c2d3".repeat(9000))']);
+	const result = outcome.results[0]!;
+	assert.equal(result.isError, false);
+	const notice = result.content.at(-1);
+	assert.ok(notice?.type === "text");
+	const path = /with read: (.+)\. Do not/.exec(notice.text)?.[1];
+	assert.ok(path);
+	assert.match(readFileSync(path, "utf8"), /(?:a0b1c2d3){9000}/);
+	const visible = outcome.wires[1]!.messages.find(message => message.role === "toolResult")!.content;
+	assert.ok(visible.some(block => block.type === "text" && block.text.includes(path)), "the saved path must survive model projection in full");
+});
+
 test("Codemode keeps a long manifest notice whole in the next model projection", async t => {
 	const f = await fixture(t, { toolResultPresentation: { enabled: true, budgetTokens: 512 } });
 	const deep = join(f.cwd, ...Array.from({ length: 4 }, (_, i) => `${i}-` + "a0b1c2d3".repeat(10)));
