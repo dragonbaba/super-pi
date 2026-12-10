@@ -489,12 +489,15 @@ export class McpBridgeRuntime {
     if (existing && existing !== `${state.config.id}\0${remoteTool.name}`) throw new McpCatalogError(`MCP tool-name collision: ${name}`);
     // Destructive tools ask before execution even when every other hint is less privileged.
     const destructive = remoteTool.annotations?.destructiveHint === true;
-    const signature = createHash("sha256").update(JSON.stringify(parameters)).update("\0").update(remoteTool.description ?? "")
-      .update(destructive ? "\0destructive" : "").digest("hex");
+    const inputJson = JSON.stringify(parameters);
+    const signatureHash = createHash("sha256").update(inputJson).update("\0").update(remoteTool.description ?? "")
+      .update(destructive ? "\0destructive" : "\0ordinary");
+    if (remoteTool.outputSchema) signatureHash.update("\0").update(JSON.stringify(remoteTool.outputSchema));
+    const signature = signatureHash.digest("hex");
     if (existing && this.registeredSchemas.get(name) === signature) return;
     this.registeredSchemas.set(name, signature);
     this.registeredNames.set(name, `${state.config.id}\0${remoteTool.name}`);
-    this.registeredSchemaBytes.set(name, Buffer.byteLength(JSON.stringify(parameters), "utf8")
+    this.registeredSchemaBytes.set(name, Buffer.byteLength(inputJson, "utf8")
       + Buffer.byteLength(remoteTool.description ?? "", "utf8"));
     this.searchIndex.set(
       name,
@@ -512,6 +515,7 @@ export class McpBridgeRuntime {
       description: sanitizeText(fullDescription, 1000),
       fullDescription,
       parameters,
+      outputSchema: remoteTool.outputSchema,
       executionMode: "sequential",
       async execute(toolCallId, args, signal, onUpdate, ctx) {
         try {

@@ -2661,6 +2661,7 @@ export class AgentSession {
 			directControl: DIRECT_CONTROL_NAMES.has(definition.name) || !nestedAllowed(definition),
 			description: definition.description,
 			parameters: definition.parameters,
+			outputSchema: definition.outputSchema,
 			supportsManagedBackground: definition.supportsManagedBackground,
 			promptGuidelines: definition.promptGuidelines,
 			sourceInfo,

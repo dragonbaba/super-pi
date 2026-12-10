@@ -50,9 +50,15 @@ test("schema cache preserves long tool instructions and invalidates old truncate
 	const f = fixture(t), key = Buffer.alloc(32, 7); writeFileSync(f.keyPath, key);
 	const description = "instructions ".repeat(500) + "FINAL_REQUIRED_INSTRUCTION";
 	const cache = new McpSchemaCache();
-	assert.equal(cache.put(CONFIG, f.root, [{ ...TOOLS[0], description }], null), true);
-	assert.equal(new McpSchemaCache().get(CONFIG, f.root).tools[0].description, description);
+	const outputSchema = { type: "object", properties: { answer: { type: "integer" } } };
+	assert.equal(cache.put(CONFIG, f.root, [{ ...TOOLS[0], description, outputSchema }], null), true);
+	const restored = new McpSchemaCache().get(CONFIG, f.root).tools[0];
+	assert.equal(restored.description, description);
+	assert.equal(restored.outputSchema?.properties.answer.type, "integer");
 	const data = JSON.parse(readFileSync(f.path, "utf8"));
+	delete data.entries[0].tools[0].outputSchema;
+	writeFileSync(f.path, JSON.stringify(data));
+	assert.equal(new McpSchemaCache().get(CONFIG, f.root).tools[0].description, description, "old cache remains readable");
 	data.entries[0].fingerprint = createHmac("sha256", key).update("super-pi.mcp-schema-cache.v3\0").update(configFingerprint(CONFIG, f.root)).digest("hex");
 	data.entries[0].tools[0].description = description.slice(0, 999) + "…";
 	writeFileSync(f.path, JSON.stringify(data));

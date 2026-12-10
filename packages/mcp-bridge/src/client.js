@@ -65,7 +65,7 @@ class McpClient extends Client {
           bytes += Buffer.byteLength(JSON.stringify(tool), "utf8");
           if (bytes > MAX_TOOL_CATALOG_BYTES) throw new McpCatalogError("MCP catalog exceeds the size limit");
           tool.inputSchema = canonicalJsonShape(validateJsonShape(tool.inputSchema));
-          if (tool.outputSchema) tool.outputSchema = validateJsonShape(tool.outputSchema);
+          if (tool.outputSchema) tool.outputSchema = canonicalJsonShape(validateJsonShape(tool.outputSchema));
           tools.push(tool);
         }
         cursor = page.nextCursor;

@@ -599,6 +599,12 @@ export class CodemodeController {
 					schema = renderToolSignature({ name: tool.name, inputSchema: tool.parameters as never }, { inputMaxChars: 16_000, identifier: this.identifiers.get(tool.name), outputType: "ToolResult" });
 					if (schema.length > MAX_DESCRIBE_SCHEMA_CHARS) schema = "[Signature exceeds the structural safety limit; use format:'json' for input constraints.]";
 				}
+				if (tool.outputSchema) {
+					let output: string;
+					try { output = this.serializer.stringify(tool.outputSchema, MAX_DESCRIBE_SCHEMA_CHARS) ?? "unknown"; }
+					catch { output = "[Output schema exceeds the documentation limit.]"; }
+					schema += "\nStructured output JSON Schema (the script receives ToolResult):\n" + output;
+				}
 				schemas.push(schema);
 			}
 			snapshot = this.documentationSnapshot = { revision: currentRevision, schemas };

@@ -85,6 +85,14 @@ test("real Codex request prefix stays stable across nested selection and MCP met
   assert.equal(refreshed.tools, first.tools);
   assert.equal(refreshed.instructions, first.instructions);
   assert.equal(refreshed.cacheKey, first.cacheKey);
+  const outputSchema = { type: "object", properties: { fixtureAnswer: { type: "integer" } } };
+  bridge.registerRemoteTool(bridge.states.get("fixture"), { name: "query", description: "Refreshed remote instructions",
+    inputSchema: { type: "object", properties: { revised: { type: "string" } }, required: ["revised"] }, outputSchema });
+  const catalogTool = api!.getAllTools().find(tool => tool.name === "mcp__fixture__query");
+  assert.equal(JSON.stringify(catalogTool?.outputSchema), JSON.stringify(outputSchema));
+  const outputOnly = await probe(["alpha", "beta", "mcp__fixture__query"]);
+  assert.equal(outputOnly.tools, first.tools);
+  assert.equal(outputOnly.instructions, first.instructions);
   const direct = await probe(["alpha", "update_plan"]);
   assert.ok(direct.tools !== first.tools, "direct model control schemas must remain visible");
   api!.registerTool({ ...policy, promptGuidelines: ["An updated authoritative fixture guideline."] });
@@ -95,7 +103,8 @@ test("real Codex request prefix stays stable across nested selection and MCP met
 });
 
 test("canonical catalog names resolve alias collisions for documentation and calls", async t => {
-  const f = await sessionFixture(t, { g2: false, customTools: [local("foo-bar"), local("foo_bar")] });
+  const f = await sessionFixture(t, { g2: false, customTools: [{ ...local("foo-bar"),
+    outputSchema: { type: "object", properties: { fixtureAnswer: { type: "integer" } } } }, local("foo_bar")] });
   const result = (await f.run(`
 const a=ALL_TOOLS.find(tool=>tool.toolName==="foo-bar"), b=ALL_TOOLS.find(tool=>tool.toolName==="foo_bar");
 if(!a||!b||a.name===b.name) throw new Error("catalog identity missing");
@@ -106,5 +115,6 @@ text((await callTool(a.toolName,{})).content[0].text === "foo-bar" && (await cal
   assert.equal(result.isError, false, body(result.content));
   assert.match(body(result.content), /Tool: foo-bar/);
   assert.match(body(result.content), /Tool: foo_bar/);
+  assert.match(body(result.content), /fixtureAnswer/);
   assert.match(body(result.content), /CANONICAL_CALLS_OK/);
 });
