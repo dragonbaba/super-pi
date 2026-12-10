@@ -49,7 +49,7 @@ const paths: Record<string, readonly string[]> = {
 	"packages/coding-agent/src/modes/interactive/components/daxnuts.ts": ["render", "centerColoredLine"],
 	"packages/coding-agent/src/modes/interactive/components/model-selector.ts": ["filterModels", "setScope", "getSelectorItemSearchText"],
 	"packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts": ["refresh", "buildItems", "getFooterText", "getItemSearchText", "getItemIds", "getSortedIds", "clearAll", "enableAll", "move", "handleInput"],
-	"packages/coding-agent/src/modes/interactive/components/tree-selector.ts": ["render", "renderHorizontalViewport", "getEntryDisplayText", "formatToolCall", "shortenPath", "recalculateVisualStructure", "findVisibleAncestor", "getGutter", "normalizeEntryText", "applyFilter", "passesFilter", "formatHelpKeys", "compactRawKeys", "handleInput"],
+	"packages/coding-agent/src/modes/interactive/components/tree-selector.ts": ["render", "renderHorizontalViewport", "getEntryDisplayText", "formatToolCall", "shortenPath", "recalculateVisualStructure", "findVisibleAncestor", "normalizeEntryText", "applyFilter", "passesFilter", "formatHelpKeys", "compactRawKeys", "handleInput"],
 	"packages/tui-kit/src/components/rendering.ts": ["menuHint", "renderFrame", "appendMutedLines", "truncateOwnedLines", "bindingText", "safeMenuText", "replaceTerminalControls"],
 	"packages/tui-kit/src/components/index.ts": ["render", "renderSettingsRows"],
 	"packages/tui-kit/src/components/browse.ts": ["render", "listRows", "detailLines", "browseDetailSource", "browseHint", "detailHint", "renderSearchInput", "boundedLines", "searchableItemText", "bindingText"],
@@ -244,13 +244,45 @@ test("key hint scanning preserves empty parts, modifiers and separators", async 
 	}
 });
 
-test("session tree filters, hidden ancestors, branching gutters and horizontal view retain the baseline golden", async () => {
+test("session tree filters, compact branches and horizontal viewport match the render golden", async () => {
 	const jiti = createJiti(import.meta.url);
 	const { TreeSelectorComponent } = await jiti.import<any>("../packages/coding-agent/src/modes/interactive/components/tree-selector.ts");
 	const { initTheme } = await jiti.import<any>("../packages/coding-agent/src/modes/interactive/theme/theme.ts");
 	initTheme("dark");
 	const golden = JSON.parse(readFileSync(new URL("fixtures/hot-tree-golden.json", import.meta.url), "utf8"));
 	assert.deepEqual(treeGolden(TreeSelectorComponent), golden.values);
+
+	interface Fork {
+		entry: { id: string; parentId: string | null; type: string; message: { role: string; content: string } };
+		children: Fork[];
+	}
+	const node = (id: string, parentId: string | null): Fork => ({
+		entry: { id, parentId, type: "message", message: { role: "user", content: id } }, children: [],
+	});
+	const root = node("main-0", null);
+	let tip = root;
+	const order = [root.entry.id];
+	for (let i = 1; i <= 256; i++) {
+		const side = node(`side-${i}`, tip.entry.id);
+		const main = node(`main-${i}`, tip.entry.id);
+		tip.children.push(side, main);
+		order.push(side.entry.id, main.entry.id);
+		tip = main;
+	}
+	const list = new TreeSelectorComponent([root], tip.entry.id, 24, () => {}, () => {}).getTreeList();
+	assert.deepEqual(list.filteredNodes.map((row: any) => row.node.entry.id), order);
+	assert.equal(Math.max(...list.filteredNodes.map((row: any) => row.indent)), 1);
+	assert.equal(list.getSelectedNode().entry.id, tip.entry.id);
+	list.selectedIndex = 0;
+	assert.equal(list.filteredNodes[list.findBranchSegmentStart("down")].node.entry.id, "main-1");
+	list.foldedNodes.add("main-1");
+	list.applyFilter();
+	assert.deepEqual(list.filteredNodes.map((row: any) => row.node.entry.id), order.slice(0, 3));
+	list.foldedNodes.clear();
+	list.searchQuery = "side-";
+	list.applyFilter();
+	assert.equal(list.filteredNodes.length, 256);
+	assert.ok(list.filteredNodes.every((row: any) => row.indent === 0));
 });
 
 test("Kitty cache reuses its bounded owner entries, retransmits changed generations and releases on disposal", async (t) => {

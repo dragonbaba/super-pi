@@ -15,7 +15,6 @@ export function treeGolden(TreeSelector: any) {
   for (const query of ["", "alpha", "alpha answer", "missing", "  ", "beta", ""]) {
    list.searchQuery = query; list.applyFilter();
    for (const width of [8, 40, 100]) hash.update(JSON.stringify(component.render(width).map(stripVTControlCharacters)));
-   hash.update(JSON.stringify(list.filteredNodes.map((n: any) => [n.node.entry.id, n.indent, n.isLast, n.gutters])));
   }
   values.push({ filter, hash: hash.digest("hex") });
  }
