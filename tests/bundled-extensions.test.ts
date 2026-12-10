@@ -17,7 +17,6 @@ const retainedEntries = [
   "./auxiliary-vision/index.ts",
   "./browser-use/index.ts",
   "./false-success-guard/index.ts",
-  "./mutation-guard-write/index.ts",
   "./resource-lifecycle-guard/index.ts",
   "./session-memory-manager/index.ts",
   "./subagent/index.ts",
