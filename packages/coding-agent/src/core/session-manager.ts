@@ -578,26 +578,32 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	try {
 		const decoder = new StringDecoder("utf8");
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
-		let pending = "";
+		const fragments: string[] = [];
 
 		while (true) {
 			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
 
-			pending += decoder.write(buffer.subarray(0, bytesRead));
+			const chunk = decoder.write(buffer.subarray(0, bytesRead));
 			let lineStart = 0;
-			let newlineIndex = pending.indexOf("\n", lineStart);
+			let newlineIndex = chunk.indexOf("\n", lineStart);
 			while (newlineIndex !== -1) {
-				const entry = parseSessionEntryLine(pending.slice(lineStart, newlineIndex));
+				let line = chunk.slice(lineStart, newlineIndex);
+				if (fragments.length) {
+					fragments.push(line);
+					line = fragments.join("");
+					fragments.length = 0;
+				}
+				const entry = parseSessionEntryLine(line);
 				if (entry) entries.push(entry);
 				lineStart = newlineIndex + 1;
-				newlineIndex = pending.indexOf("\n", lineStart);
+				newlineIndex = chunk.indexOf("\n", lineStart);
 			}
-			pending = pending.slice(lineStart);
+			if (lineStart < chunk.length) fragments.push(chunk.slice(lineStart));
 		}
 
-		pending += decoder.end();
-		const finalEntry = parseSessionEntryLine(pending);
+		fragments.push(decoder.end());
+		const finalEntry = parseSessionEntryLine(fragments.join(""));
 		if (finalEntry) entries.push(finalEntry);
 	} finally {
 		closeSync(fd);

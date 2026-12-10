@@ -8,7 +8,7 @@ import { once } from "node:events";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { getConfigDir } from "../packages/coding-agent/src/config.ts";
-import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
+import { loadEntriesFromFile, SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { RpcClient } from "../packages/coding-agent/src/modes/rpc/rpc-client.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 
@@ -22,6 +22,28 @@ function withDir(run: (dir: string) => void): void {
 }
 
 const lines = (file: string) => readFileSync(file, "utf8").trimEnd().split("\n").map(line => JSON.parse(line));
+
+test("loading an oversized journal record only searches each chunk once", () => withDir(dir => {
+	const file = join(dir, "large.jsonl");
+	const header = { type: "session", id: "fixture" };
+	const prefix = JSON.stringify(header) + "\r\n{broken}\n\n";
+	const text = "a".repeat(1024 * 1024 - prefix.length - '{"data":"'.length - 1) + "😀" + "b".repeat(3 * 1024 * 1024);
+	const entry = { data: text };
+	const tail = { type: "custom", id: "last" };
+	const journal = prefix + JSON.stringify(entry) + "\r\n" + JSON.stringify(tail);
+	writeFileSync(file, journal);
+	const indexOf = String.prototype.indexOf;
+	let searched = 0;
+	try {
+		String.prototype.indexOf = function (needle, start = 0) {
+			const end = indexOf.call(this, needle, start);
+			if (needle === "\n") searched += (end < 0 ? this.length : end + 1) - start;
+			return end;
+		};
+		assert.deepEqual(loadEntriesFromFile(file), [header, entry, tail]);
+	} finally { String.prototype.indexOf = indexOf; }
+	assert.ok(searched <= journal.length, `searched ${searched} units in a ${journal.length}-unit file`);
+}));
 
 test("setup-only sessions leave no file behind", () => withDir(dir => {
 	const manager = SessionManager.create(dir, dir);
