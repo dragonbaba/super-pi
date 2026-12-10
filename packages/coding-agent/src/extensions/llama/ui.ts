@@ -18,6 +18,7 @@ import { DynamicBorder } from "../../modes/interactive/components/dynamic-border
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { LlamaModelInfo, LlamaProgress } from "./client.ts";
+import { llamaDraftOwners } from "./drafts.ts";
 import type { HuggingFaceModel } from "./huggingface.ts";
 
 const DOWNLOAD_VALUE = "\0download";
@@ -43,8 +44,9 @@ function contextLabel(model: LlamaModelInfo): string | undefined {
 	return undefined;
 }
 
-function modelDescription(model: LlamaModelInfo): string {
+function modelDescription(model: LlamaModelInfo, draftFor?: readonly string[]): string {
 	const details: string[] = [];
+	if (draftFor) details.push(`draft for ${draftFor.join(", ")}`);
 	const loaded = model.status.value === "loaded" || model.status.value === "sleeping";
 	if (loaded) details.push("loaded");
 	else if (model.status.value !== "unloaded") details.push(model.status.value);
@@ -324,6 +326,7 @@ class LlamaView implements LlamaUi, Focusable {
 	}
 
 	showModels(serverUrl: string, models: LlamaModelInfo[]): Promise<LlamaManagerAction> {
+		const drafts = llamaDraftOwners(models);
 		const sorted = [...models].sort((left, right) => {
 			const loaded = Number(right.status.value === "loaded") - Number(left.status.value === "loaded");
 			return loaded || left.id.localeCompare(right.id);
@@ -333,7 +336,7 @@ class LlamaView implements LlamaUi, Focusable {
 			...sorted.map((model) => ({
 				value: model.id,
 				label: model.id,
-				description: modelDescription(model),
+				description: modelDescription(model, drafts.get(model.id)),
 			})),
 			{ value: DOWNLOAD_VALUE, label: "Download model…", description: "Hugging Face owner/repository[:quant]" },
 		];

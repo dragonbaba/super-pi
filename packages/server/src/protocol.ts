@@ -61,6 +61,7 @@ type _AiModelFieldsAccountedFor = Assert<
 		Model<Api>,
 		| "id"
 		| "name"
+		| "draftFor" // Used locally during fuzzy selection; RPC publishes selected model metadata.
 		| "api"
 		| "provider"
 		| "baseUrl"

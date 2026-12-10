@@ -976,6 +976,8 @@ export interface ModelCost extends ModelCostRates {
 export interface Model<TApi extends Api> {
 	id: string;
 	name: string;
+	/** Same-provider preset IDs which use this catalog entry as a speculative draft. */
+	draftFor?: readonly string[];
 	api: TApi;
 	provider: ProviderId;
 	baseUrl: string;

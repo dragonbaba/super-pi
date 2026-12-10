@@ -130,6 +130,24 @@ export function findExactModelReferenceMatch(
 	return idMatches.length === 1 ? idMatches[0] : undefined;
 }
 
+function partialModelMatches(pattern: string, models: Model<Api>[]): Model<Api>[] {
+	const query = pattern.toLowerCase();
+	const matches = models.filter(model => model.id.toLowerCase().includes(query) || model.name?.toLowerCase().includes(query));
+	if (!matches.some(model => model.draftFor?.length)) return matches;
+
+	const idsByProvider = new Map<string, Set<string>>();
+	for (const model of matches) {
+		if (model.draftFor?.length) continue;
+		let ids = idsByProvider.get(model.provider);
+		if (!ids) {
+			ids = new Set();
+			idsByProvider.set(model.provider, ids);
+		}
+		ids.add(model.id);
+	}
+	return matches.filter(model => !model.draftFor?.some(id => idsByProvider.get(model.provider)?.has(id)));
+}
+
 /**
  * Try to match a pattern to a model from the available models list.
  * Returns the matched model or undefined if no match found.
@@ -141,11 +159,7 @@ function tryMatchModel(modelPattern: string, availableModels: Model<Api>[]): Mod
 	}
 
 	// No exact match - fall back to partial matching
-	const matches = availableModels.filter(
-		(m) =>
-			m.id.toLowerCase().includes(modelPattern.toLowerCase()) ||
-			m.name?.toLowerCase().includes(modelPattern.toLowerCase()),
-	);
+	const matches = partialModelMatches(modelPattern, availableModels);
 
 	if (matches.length === 0) {
 		return undefined;
@@ -545,18 +559,8 @@ export function resolveCliModel(options: {
 		let fuzzyPattern = pattern;
 		if (resolution.thinkingLevel) fuzzyPattern = pattern.substring(0, pattern.lastIndexOf(":"));
 		if (!findExactModelReferenceMatch(fuzzyPattern, candidates)) {
-			const normalizedPattern = fuzzyPattern.toLowerCase();
-			const fuzzyMatches: Model<any>[] = [];
-			let hasAliasMatch = false;
-			for (const candidate of candidates) {
-				if (
-					candidate.id.toLowerCase().includes(normalizedPattern) ||
-					candidate.name?.toLowerCase().includes(normalizedPattern)
-				) {
-					fuzzyMatches.push(candidate);
-					if (isAlias(candidate.id)) hasAliasMatch = true;
-				}
-			}
+			const fuzzyMatches = partialModelMatches(fuzzyPattern, candidates);
+			const hasAliasMatch = fuzzyMatches.some(candidate => isAlias(candidate.id));
 			const matchingProviders: string[] = [];
 			const matchingReferences: string[] = [];
 			for (const candidate of fuzzyMatches) {
