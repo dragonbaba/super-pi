@@ -24,6 +24,7 @@ import {
 	withModelProfile,
 } from "@super-pi/ai";
 import { getApiProvider } from "@super-pi/ai/compat";
+import type { ProviderModelConfig } from "./extensions/types.ts";
 import type { ModelConfig, ModelsJsonModel, ModelsJsonModelOverride, ModelsJsonProvider } from "./model-config.ts";
 import {
 	clearConfigValueCache,
@@ -102,23 +103,7 @@ export interface ProviderConfigInput {
 	headers?: Record<string, string>;
 	authHeader?: boolean;
 	oauth?: ExtensionOAuthConfig;
-	models?: Array<{
-		id: string;
-		name: string;
-		api?: Api;
-		baseUrl?: string;
-		reasoning: boolean;
-		thinkingLevelMap?: Model<Api>["thinkingLevelMap"];
-		input: ("text" | "image")[];
-		cost: Model<Api>["cost"];
-		contextWindow: number;
-		maxTokens: number;
-		capabilities?: Model<Api>["capabilities"];
-		samplingParams?: Model<Api>["samplingParams"];
-		samplingParamsByThinkingLevel?: Model<Api>["samplingParamsByThinkingLevel"];
-		headers?: Record<string, string>;
-		compat?: Model<Api>["compat"];
-	}>;
+	models?: ProviderModelConfig[];
 	refreshModels?(context: RefreshModelsContext): Promise<NonNullable<ProviderConfigInput["models"]>>;
 }
 
