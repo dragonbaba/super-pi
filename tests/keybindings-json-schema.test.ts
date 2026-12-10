@@ -78,6 +78,15 @@ test("schema metadata preserves global loading, legacy precedence and permissive
 	try {
 		mkdirSync(join(agentDir, "config"));
 		const path = join(agentDir, "config", "keybindings.json");
+		assert.equal(KeybindingsManager.create(agentDir).loadWarning, undefined);
+		writeFileSync(path, '{"app.interrupt":"ctrl+q",}');
+		const manager = KeybindingsManager.create(agentDir);
+		assert.ok(manager.loadWarning?.includes(path));
+		assert.match(manager.loadWarning ?? "", /invalid JSON/i);
+		assert.deepEqual(manager.getKeys("app.interrupt"), ["escape"]);
+		writeFileSync(path, "[]");
+		manager.reload();
+		assert.match(manager.loadWarning ?? "", /JSON object/i);
 		const raw = {
 			$schema: schemaUrl.href,
 			interrupt: "escape", "app.interrupt": "ctrl+q",
@@ -87,7 +96,8 @@ test("schema metadata preserves global loading, legacy precedence and permissive
 		const contents = "\uFEFF" + JSON.stringify(raw, null, 2) + "\n";
 		writeFileSync(path, contents);
 		assert.equal(validate(raw), false, "editor diagnoses malformed/unknown entries");
-		const manager = KeybindingsManager.create(agentDir);
+		manager.reload();
+		assert.equal(manager.loadWarning, undefined);
 		assert.deepEqual(manager.getKeys("app.interrupt"), ["ctrl+q"], "current name overrides the legacy alias");
 		assert.deepEqual(manager.getKeys("tui.altScreen.top"), [], "empty array disables defaults");
 		assert.deepEqual(manager.getKeys("tui.editor.cursorLineStart"), ["home"], "legacy name still loads");

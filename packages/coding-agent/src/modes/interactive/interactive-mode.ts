@@ -2199,6 +2199,10 @@ export class InteractiveMode {
 		}
 
 		if (showDiagnostics) {
+			if (this.keybindings.loadWarning) {
+				this.loadedResourcesContainer.addChild(new Text(theme.fg("warning", this.keybindings.loadWarning), 0, 0));
+				this.loadedResourcesContainer.addChild(new Spacer(1));
+			}
 			const skillDiagnostics = skillsResult.diagnostics;
 			if (skillDiagnostics.length > 0) {
 				const warningLines = this.formatDiagnostics(skillDiagnostics, sourceInfos);
