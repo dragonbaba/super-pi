@@ -1195,6 +1195,17 @@ test("tool selection wildcard and denied activation preserve unavailable PowerSh
 	}
 });
 
+test("a read-only catalog can follow the discovery example without invoking an absent tool", async t => {
+	const f = await fixture(t, { tools: ["read"] });
+	const { wires, results } = await f.run(['const name = "retired_tool"; if ("tool_search" in tools) await tools.tool_search({query:name,exact:true}); await show((await tools.read({path:"file.txt"})).ref);']);
+	const description = wires[0]?.tools?.find(tool => tool.name === "codemode")?.description ?? "";
+	assert.match(description, /if \("tool_search" in tools\) await tools\.tool_search/);
+	assert.match(description, /"mcp_search_tools" in tools/);
+	const result = results[0]!;
+	assert.equal(result.isError, false);
+	assert.deepEqual((result.details as any).codemode.calls.map((call: {toolName: string}) => call.toolName), ["read"]);
+});
+
 test("real tool_search activates allowed tools inside Codemode without exposing denied names", async t => {
 	let catalogReads = 0;
 	const classification: InlineExtension = pi => (toolClassification as ExtensionFactory)({ ...pi,
