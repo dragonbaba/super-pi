@@ -72,7 +72,7 @@ const MAX_MESSAGE_BYTES = 32 * 1024;
 const MAX_RETAINED_TEXT_BYTES = 24 * 1024;
 const MAX_PREVIOUS_CHARS = 50 * 1024;
 const DEFAULT_AGENT_TOOLS = Object.freeze(["read", "grep", "find", "ls"] as const);
-const BUILTIN_AGENT_TOOLS = new Set(["read", "write", "edit", "copy", "delete", "move", "file_batch", "file_result", "grep", "find", "ls", "bash", "powershell"]);
+const BUILTIN_AGENT_TOOLS = new Set(["read", "write", "edit", "copy", "delete", "move", "file_batch", "file_result", "ast_search", "grep", "find", "ls", "bash", "powershell"]);
 const MUTATING_AGENT_TOOLS = new Set(["write", "edit", "copy", "delete", "move", "file_batch", "bash", "powershell"]);
 const CHILD_GUARD_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "child-guard.ts");
 

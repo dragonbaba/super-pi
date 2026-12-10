@@ -74,6 +74,7 @@
 		"copy-assets": "shx mkdir -p dist/modes/interactive/theme && shx cp src/modes/interactive/theme/*.json dist/modes/interactive/theme/ && shx mkdir -p dist/modes/interactive/assets && shx cp src/modes/interactive/assets/*.png dist/modes/interactive/assets/ && shx mkdir -p dist/core/export-html/vendor && shx cp src/core/export-html/template.html src/core/export-html/template.css src/core/export-html/template.js dist/core/export-html/ && shx cp src/core/export-html/vendor/*.js dist/core/export-html/vendor/"
 	},
 	"dependencies": {
+		"@ast-grep/napi": "0.51.3",
 		"@silvia-odwyer/photon-node": "0.3.4",
 		"@super-pi/agent-core": "^1.0.0",
 		"@super-pi/ai": "^1.0.0",

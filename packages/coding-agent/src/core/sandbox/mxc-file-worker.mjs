@@ -1,5 +1,6 @@
 // Controlled file-tool entry inside MXC; no shell parser or host fallback.
 import fs from 'node:fs';
+import { matchSandboxSource } from './ast-search.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
@@ -23,6 +24,7 @@ function local(root, name, mutation = false) {
   if (mutation) need(relative && !relative.split(path.sep).some(part => PROTECTED_NAMES.has(part.toLowerCase())), 'Protected workspace path');
   return target;
 }
+
 function read(file, limit = FILE_LIMIT) {
   const fd = fs.openSync(file, 'r');
   try { return readHandle(fd, limit); } finally { fs.closeSync(fd); }
@@ -258,6 +260,10 @@ function runFileWorker(preparsedRequest) {
       need(isUtf8(bytes) && !bytes.includes(0), 'Unsupported binary file; read supports UTF-8 text and common image formats');
       readWindow(bytes.toString('utf8'), input, reply);
     }
+  } else if (operation === 'ast_search') {
+    phase = 'read';
+    const file = local(root, input.path), bytes = read(file);
+    reply.text = matchSandboxSource(input.path, bytes, input.pattern);
   } else if (operation === 'ls' || operation === 'find' || operation === 'grep') {
     phase = 'read'; const result = search(root, operation, input.path || '.', input.pattern, input.outputMode);
     reply.text = result.text; reply.search = result.search;
@@ -297,4 +303,4 @@ function executePreparedTextMutation(root, operation, input, maxWriteBytes, base
       commit: facts.commit, reason: boundedReason(failure instanceof Error ? failure.message : String(failure)) };
   } finally { unverifiedPublication = previous; }
 }
-export { runFileWorker, prepareTextMutation, executePreparedTextMutation };
+export { read as readStableFile, runFileWorker, prepareTextMutation, executePreparedTextMutation };

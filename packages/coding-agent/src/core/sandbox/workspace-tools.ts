@@ -13,6 +13,7 @@ import { processImage } from "../../utils/image-process.ts";
 import { processedImage } from "../../utils/processed-image.ts";
 import { SubagentScheduler, type TaskWorkspace } from "../tasks/scheduler.ts";
 import { HARD_MAX_CONCURRENT } from "../tasks/limits.ts";
+import { astSearchDescription, astSearchParameters } from "../tools/ast-search.ts";
 import { READ_LINES, IMAGE_LIMIT } from "./mxc-file-limits.mjs";
 import { SandboxFileService, type RunSandboxFilePhase } from "../files/file-sandbox-service.ts";
 import type { SandboxFileServiceFactory } from "../files/session-files.ts";
@@ -84,12 +85,14 @@ export class WorkspaceSandboxTools {
       if (name === "write" || name === "edit" || name === "copy" || name === "delete" || name === "move" || name === "file_batch") continue;
       const parameters = name === "powershell" ? Type.Object({ command: Type.String(), cwd: Type.Optional(Type.String({ description: "Literal working directory inside the primary or added workspace; defaults to the primary workspace." })), timeout: Type.Optional(Type.Number({ minimum: 0.001, maximum: 120 })) })
         : name === "read" ? Type.Object({ path: Type.String(), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: READ_LINES })) })
+        : name === "ast_search" ? astSearchParameters
         : name === "grep" ? Type.Object({ path: Type.Optional(Type.String()), pattern: Type.Optional(Type.String()),
           outputMode: Type.Optional(Type.Union([Type.Literal("content"), Type.Literal("files"), Type.Literal("count")])) })
         : Type.Object({ path: Type.Optional(Type.String()), pattern: Type.Optional(Type.String()) });
       const owner = this;
       const definition: ToolDefinition = { name, label: name + " (Sandbox)", parameters, executionMode: "sequential", modelExposure: "nested",
         description: name === "powershell" ? "Run PowerShell 7 inside the session MXC sandbox. Tool installations are discovered from host PATH. Writes affect the authorized workspace immediately and are not rolled back on failure. No shell or host fallback; descendants stop when the command ends. Timeout at most 120 seconds." + workspace + commandEnvironment
+          : name === "ast_search" ? astSearchDescription + workspace
           : name === "grep" ? "Search sandbox UTF-8 files using a literal substring. outputMode: content (default, matching line prefixes), files (one path per matching file), count (path:matching-line-count, one record per file). Repeated occurrences on one line count once. At most 200 records and 32,768 UTF-16 code units of body. Status prefixes and details.search report scan stops, skipped files and clipped excerpts." + workspace
           : name === "find" || name === "ls" ? "List sandbox paths; find filters file paths by a literal substring. At most 200 records and 32,768 UTF-16 code units of body. Check details.search and status prefixes for scan/output limits." + workspace
           : name === "read" ? "Read UTF-8 text (files up to 2 MiB; at most 2000 lines and 32,768 UTF-16 code units of body per call) or JPEG, PNG, GIF, WebP, BMP images (up to 16 MiB) by file signature. details.read distinguishes windowComplete, hasMore and lineTruncated; nextOffset is safe only at a complete line boundary. A clipped line suffix cannot be recovered with line offsets. Images return native image attachments, resized to inline limits; offset/limit apply only to text. In CodeMode use await show(result.ref) to display the image; do not print shell base64. For text writes/edits pass snapshot: result.details.snapshot (the SHA-256 hash); result.ref is only a display reference, never a file snapshot." + workspace

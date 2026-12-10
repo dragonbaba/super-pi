@@ -20,6 +20,7 @@
 - [Coding-agent 说明](../packages/coding-agent/README.md)：全屏退出、Windows PowerShell、扩展观察者和运行时细节。
 - [Windows PowerShell 与操作中断](evidence/host-powershell-interruption.md)记录工具可用性、终端中断回放和渲染开销。
 - [终端对话框与会话树键盘输入](evidence/dialog-key-decoding.md)覆盖 Kitty、xterm、删除键改绑和输入性能。
+- [只读 AST 搜索](evidence/ast-search.md)记录适用任务、真实模型对照、性能及验证方式。
 - [连字符开头的文件名补全](evidence/fd-completion-pattern.md)覆盖实际 fd 搜索和忽略规则。
 - [WSL 图片粘贴和 Git 分支更新](evidence/wsl-terminal-defaults.md)记录环境识别、挂载盘监听和探测次数。
 - [GNU Screen 终端色彩](evidence/screen-color-mode.md)记录终端能力识别和实际输出的 ANSI 颜色格式。
