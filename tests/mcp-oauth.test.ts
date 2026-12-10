@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 // The bridge intentionally ships JavaScript; these tests exercise its public runtime contract.
 // @ts-expect-error JavaScript extension has no declaration file
-import { McpOAuth, createOAuthFetch } from "../packages/mcp-bridge/src/oauth.js";
+import { McpOAuth, callbackParameters, createOAuthFetch } from "../packages/mcp-bridge/src/oauth.js";
 // @ts-expect-error JavaScript extension has no declaration file
 import mcpBridgeExtension from "../packages/mcp-bridge/src/index.js";
 // @ts-expect-error JavaScript extension has no declaration file
@@ -131,6 +131,12 @@ function fixture(t: TestContext, options: OAuthFixtureOptions = {}) {
 const ISSUER = "https://auth.fixture.invalid";
 const CONFIGURED_METADATA = "https://catalog.fixture.invalid/tenant/metadata.json?version=1";
 const CLIENT_METADATA = "https://super-pi.fixture.invalid/oauth/client.json";
+
+test("MCP OAuth callback parsing rejects an incomplete URL and accepts the next valid target", () => {
+  assert.equal(callbackParameters("GET", "https:", "fixture"), undefined);
+  const valid = callbackParameters("GET", "/callback?state=fixture&code=ok", "fixture");
+  assert.equal(valid?.get("code"), "ok");
+});
 
 async function availableCallbackPort() {
   const server = createServer();
