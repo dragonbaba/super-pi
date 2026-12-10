@@ -196,6 +196,12 @@ export function createOAuthFetch(fetchImpl, signal, discoveryObservation) {
   };
 }
 
+export function callbackParameters(method, target, state) {
+  const url = URL.parse(target ?? "/", "http://127.0.0.1");
+  return method === "GET" && url?.pathname === "/callback" && url.searchParams.get("state") === state
+    ? url.searchParams : undefined;
+}
+
 async function callbackReceiver(port, state, signal) {
   let resolveCallback, rejectCallback;
   const callback = new Promise((resolve, reject) => { resolveCallback = resolve; rejectCallback = reject; });
@@ -203,12 +209,12 @@ async function callbackReceiver(port, state, signal) {
   void callback.catch(() => undefined);
   const server = createServer((request, response) => {
     if ((request.url?.length ?? 0) > 8192) { response.writeHead(414).end(); return; }
-    const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    if (request.method !== "GET" || url.pathname !== "/callback" || url.searchParams.get("state") !== state) {
+    const parameters = callbackParameters(request.method, request.url, state);
+    if (!parameters) {
       response.writeHead(400).end("Invalid authorization callback."); return;
     }
     response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" }).end("Return to Super Pi.");
-    resolveCallback(url.searchParams);
+    resolveCallback(parameters);
   });
   const abort = () => rejectCallback(new Error("MCP OAuth cancelled or timed out"));
   signal.addEventListener("abort", abort, { once: true });
