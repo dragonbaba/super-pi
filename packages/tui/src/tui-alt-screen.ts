@@ -70,6 +70,19 @@ const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
 const END_SYNCHRONIZED_OUTPUT = "\x1b[?2026l";
+// Only shift when the saved row payload pays for setting/restoring margins and IL/DL.
+function scrollSavesOutput(previous: readonly string[], next: readonly string[], top: number, bottom: number, delta: number): boolean {
+	if (Math.abs(delta) >= bottom - top) return false;
+	let saved = 0;
+	for (let row = top; row < bottom; row++) {
+		const source = row + delta;
+		const survives = source >= top && source < bottom && previous[source] === next[row];
+		if (survives && previous[row] !== next[row]) saved += next[row].length;
+		else if (!survives && previous[row] === next[row]) saved -= 3 * next[row].length + 16;
+	}
+	return saved > 32;
+}
+
 const PAGE_SCROLL_OVERLAP = 4;
 const DEFAULT_FULLSCREEN_WHEEL_SCROLL_LINES = 3;
 const BOTTOM_HINT_TEXT = " ↓ Back to bottom · Esc ";
@@ -187,6 +200,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private readonly lineResetBuffer = [""];
 	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
+	private previousScrollTop = 0;
 	private previousScreenHeight = 0;
 	private isWezTerm = false;
 	private layoutRoot: Component | undefined;
@@ -1642,12 +1656,35 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		buffer += evictedImageDeletion;
 
+		const scroll = nextLayout.primaryScrollView;
+		const scrollTop = scroll?.scrollTop ?? 0;
+		let scrollDelta = 0;
+		let regionTop = 0;
+		let regionEnd = 0;
+		if (scroll && scrollTop !== this.previousScrollTop && !redrawImages && !hasImageLine) {
+			const box = getScrollViewBox(nextLayout, scroll);
+			if (box) {
+				regionTop = Math.max(0, box.rect.y, box.clip.y);
+				regionEnd = Math.min(height, nextScreen.length, this.previousScreen.length,
+					box.rect.y + box.rect.height, box.clip.y + box.clip.height);
+				const delta = scrollTop - this.previousScrollTop;
+				if (scrollSavesOutput(this.previousScreen, nextScreen, regionTop, regionEnd, delta)) {
+					scrollDelta = delta;
+					buffer += `\x1b[${regionTop + 1};${regionEnd}r\x1b[${regionTop + 1};1H\x1b[${Math.abs(delta)}${delta > 0 ? "M" : "L"}\x1b[r`;
+				}
+			}
+		}
 		let diffLines = 0;
 		const drawImagesLast = redrawImages && checkCoveredRows && hasImageLine;
 		// WezTerm erases image cells on later intersecting clears or text writes.
 		// Clear every changed row and write text before placing any images.
 		for (let row = 0; row < height; row++) {
-			if (!fullRedraw && !imagesNeedRedraw && nextScreen[row] === this.previousScreen[row]) continue;
+			if (!redrawImages) {
+				if (scrollDelta && row >= regionTop && row < regionEnd) {
+					const source = row + scrollDelta;
+					if (source >= regionTop && source < regionEnd && nextScreen[row] === this.previousScreen[source]) continue;
+				} else if (nextScreen[row] === this.previousScreen[row]) continue;
+			}
 			diffLines++;
 			const line = preparedLines[row] ?? "";
 			buffer += `\x1b[${row + 1};1H\x1b[2K`;
@@ -1674,6 +1711,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.nextScreen = reusableScreen;
 		this.previousRawScreen = rawScreen;
 		this.previousScreenWidth = width;
+		this.previousScrollTop = scrollTop;
 		this.previousScreenHeight = height;
 		if (layoutRootGeneration === this.layoutRootGeneration) {
 			nextLayout.lines = this.previousScreen;

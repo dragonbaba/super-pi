@@ -22,6 +22,7 @@ class HeadlessCaptureTerminal implements Terminal {
 	columns: number;
 	rows: number;
 	readonly kittyProtocolActive = false;
+	lastFrame = "";
 	private readonly emulator: InstanceType<typeof HeadlessTerminal>;
 	private pendingWrites = 0;
 	private frameWriteCompletion: ((generation: number, error?: Error) => void) | undefined;
@@ -43,6 +44,7 @@ class HeadlessCaptureTerminal implements Terminal {
 		this.frameWriteCompletion = listener;
 	}
 	writeFrame(data: string, generation: number): void {
+		this.lastFrame = data;
 		this.write(data);
 		this.frameWriteCompletion?.(generation);
 	}
@@ -90,6 +92,30 @@ function fullReference(transcript: RetainedContainer, width: number): string[] {
 	}
 	return result;
 }
+
+test("text scrolling shifts surviving terminal rows and repaints exposed rows in either direction", async () => {
+	const lines = Array.from({ length: 40 }, (_, row) => `行 ${row} · wide 👋`);
+	const scroll = new ScrollView({ render: () => lines, invalidate() {} }, { primary: true });
+	const terminal = new HeadlessCaptureTerminal(64, 12);
+	const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
+	tui.setLayoutRoot(scroll);
+	try {
+		tui.start();
+		tui.renderNow();
+		for (const top of [1, 4, 2, 0]) {
+			scroll.scrollTo(top);
+			tui.renderNow();
+			await terminal.flush();
+			assert.deepEqual(terminal.logicalLines().map(line => line.trimEnd()), lines.slice(top, top + terminal.rows));
+			assert.match(terminal.lastFrame, /\x1b\[\d+;\d+r/);
+			assert.ok((terminal.lastFrame.match(/\x1b\[2K/g) ?? []).length <= 3);
+		}
+	} finally {
+		tui.stop();
+		await terminal.flush();
+		terminal.dispose();
+	}
+});
 
 test("fullscreen exit writes the complete retained transcript back to main scrollback", async () => {
 	const transcript = new RetainedContainer();
