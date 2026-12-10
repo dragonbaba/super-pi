@@ -3,6 +3,7 @@ import { removeOwnedFixture } from "./helpers/owned-fixture-cleanup.ts";
 import fsPromises, { mkdtemp, writeFile, rm, readFile, appendFile, truncate, rename, symlink, unlink, utimes } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import ts from "typescript";
@@ -17,6 +18,23 @@ async function fixture(run: (path: string, directory: string) => Promise<void>) 
 	try { await run(join(directory, "input.txt"), directory); }
 	finally { removeOwnedFixture(directory); }
 }
+
+test("read identifies SQLite by its file header for whole files, large windows and custom reads", async () => fixture(async (path, directory) => {
+	const tool = createReadToolDefinition(directory);
+	const custom = createReadToolDefinition(directory, { operations: { readFile, access: async () => {} } });
+	const ctx = {} as ExtensionContext;
+	const db = new DatabaseSync(path);
+	try {
+		db.exec("CREATE TABLE inventory(id INTEGER PRIMARY KEY, data BLOB)");
+		await assert.rejects(tool.execute("small", { path }, undefined, undefined, ctx), /SQLite/);
+		await assert.rejects(custom.execute("custom", { path }, undefined, undefined, ctx), /SQLite/);
+		db.exec("INSERT INTO inventory(data) VALUES (zeroblob(524288))");
+		await assert.rejects(tool.execute("large", { path, offset: 2 }, undefined, undefined, ctx), /SQLite/);
+	} finally { db.close(); }
+	await writeFile(path, "SQLite format 3\nordinary text");
+	const result = await tool.execute("text", { path }, undefined, undefined, ctx);
+	assert.deepEqual(result.content, [{ type: "text", text: "SQLite format 3\nordinary text" }]);
+}));
 
 // Full-file readers belong exclusively to tests and benchmarks.
 async function reference(path: string, offset: number, limit: number) {

@@ -10,6 +10,14 @@ export const READ_WINDOW_BYTES = 16 * 1024;
 export const READ_WINDOW_CODE_UNITS = 16 * 1024;
 export const READ_CURSOR_MAX_CHARS = 8192;
 const VERSION = 1;
+const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "ascii");
+
+/** Inspect only bytes supplied by the read, including when the scratch buffer is larger. */
+export function rejectSqliteTextRead(bytes: Buffer, count = bytes.length): void {
+	if (count >= SQLITE_HEADER.length && bytes[0] === SQLITE_HEADER[0] && SQLITE_HEADER.compare(bytes, 0, SQLITE_HEADER.length) === 0) {
+		throw new Error("Unsupported binary file: SQLite database. Inspect tables or records with a read-only SQLite query.");
+	}
+}
 
 /** @internal Nonserializing metadata handoff; never attached to public details. */
 export const READ_EVIDENCE_CAPTURE = Symbol("read-evidence-capture");
@@ -293,9 +301,10 @@ export async function readWindow(
 		if (!info.isFile() || info.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Large-file read requires a regular file with a safe byte size");
 		const size = Number(info.size);
 		if (cursor && (cursor.generation !== identity || cursor.byte > size)) throw new ReadCursorError("stale-cursor");
-		let position = cursor?.byte ?? 0;
+		const resumeByte = cursor?.byte ?? 0;
+		let position = 0;
 		let line = cursor?.line ?? 1;
-		let startByte = position;
+		let startByte = resumeByte;
 		let startLine = line;
 		let selected = !!cursor || offset === 1;
 		let remainingLines = Math.min(limit, 2000);
@@ -314,7 +323,10 @@ export async function readWindow(
 		while (position < size) {
 			checkAbort(signal);
 			const previousPosition = position;
-			const requested = Math.min(buffer.length, size - position);
+			// Persisted cursors can predate format detection. Check their header on
+			// the opened descriptor, reusing this scan's buffer and short-read loop.
+			const resumeHeader = position === 0 && resumeByte > 0;
+			const requested = Math.min(resumeHeader ? SQLITE_HEADER.length : buffer.length, size - position);
 			let count = 0;
 			while (count < requested) {
 				checkAbort(signal);
@@ -331,6 +343,13 @@ export async function readWindow(
 			// True EOF before the descriptor's stated end means this snapshot changed
 			// or its size is overreported. Never decode/trim a short, incomplete chunk.
 			if (count !== requested) throw new ReadCursorError("stale-cursor");
+			if (position === 0) {
+				rejectSqliteTextRead(buffer, count);
+				if (resumeHeader) {
+					position = resumeByte;
+					continue;
+				}
+			}
 			let begin = 0;
 			if (!selected) {
 				while (line < offset) {

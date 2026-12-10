@@ -16,7 +16,7 @@ import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
 import { resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
 import { consumeToolPath } from "../files/tool-path-authorization.ts";
-import { ReadCursorError, readSmallFileIfStable, readWindow, formatReadWindowText, type ReadWindowResult } from "./read-window.ts";
+import { ReadCursorError, readSmallFileIfStable, rejectSqliteTextRead, readWindow, formatReadWindowText, type ReadWindowResult } from "./read-window.ts";
 import { READ_EVIDENCE_CAPTURE, MUTATION_READ_SOURCE, attachReadIdentity, createValidatedReadIdentity, type ValidatedReadIdentity } from "./read-window.ts";
 import { getTextOutput, renderToolPath, replaceTabs, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -308,6 +308,7 @@ export function createReadToolDefinition(
 							} else {
 								// Read text content.
 								const buffer = localTextBuffer ?? await ops.readFile(absolutePath);
+								rejectSqliteTextRead(buffer);
 								const textContent = buffer.toString("utf-8");
 								if (evidenceIdentity && textContent.includes("\0")) evidenceIdentity.precise = false;
 								const allLines = textContent.split("\n");
