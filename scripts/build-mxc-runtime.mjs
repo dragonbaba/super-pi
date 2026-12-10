@@ -22,7 +22,7 @@ function copyAsset(relative) {
     if (copied.has(destination)) return;
     fs.mkdirSync(path.dirname(destination), { recursive: true }); fs.copyFileSync(source, destination); copied.add(destination);
 }
-for (const relative of ["core/sandbox/mxc-file-limits.d.mts", "core/sandbox/mxc-toolchains.mjs", "core/sandbox/mxc-toolchains.d.mts", "utils/image-signature.d.mts"]) copyAsset(relative);
+for (const relative of ["core/sandbox/ast-search-host.mjs", "core/sandbox/mxc-file-limits.d.mts", "core/sandbox/mxc-toolchains.mjs", "core/sandbox/mxc-toolchains.d.mts", "utils/image-signature.d.mts"]) copyAsset(relative);
 for (const name of NATIVE_FILE_RUNTIME_ASSETS) copyAsset(path.join("core/files", name));
 for (const [relative] of MXC_FILE_RUNTIME_ASSETS) {
     copyAsset(path.relative(path.join(root, "src"), path.resolve(root, "src/core/sandbox", relative)));

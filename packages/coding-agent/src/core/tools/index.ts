@@ -1,3 +1,4 @@
+import { createAstSearchTool, createAstSearchToolDefinition } from "./ast-search.ts";
 import { createAskUserTool, createAskUserToolDefinition } from "./ask-user.ts";
 export {
 	type BashOperations,
@@ -96,9 +97,10 @@ import { createWriteTool, createWriteToolDefinition, type WriteToolOptions } fro
 
 export type Tool = AgentTool<any>;
 export type ToolDef = ToolDefinition<any, any>;
-export type ToolName = "read" | "bash" | "powershell" | "edit" | "write" | "grep" | "find" | "ls" | "ask_user";
+export type ToolName = "read" | "bash" | "powershell" | "edit" | "write" | "grep" | "find" | "ls" | "ask_user" | "ast_search";
 export const allToolNames: Set<ToolName> = new Set([
 	"ask_user",
+	"ast_search",
 	"read",
 	"bash",
 	"powershell",
@@ -126,6 +128,7 @@ export interface ToolsOptions {
 
 export function createToolDefinition(toolName: ToolName, cwd: string, options?: ToolsOptions): ToolDef {
 	switch (toolName) {
+		case "ast_search": return createAstSearchToolDefinition(cwd);
 		case "ask_user": return createAskUserToolDefinition();
 		case "read":
 			return createReadToolDefinition(cwd, options?.read);
@@ -150,6 +153,7 @@ export function createToolDefinition(toolName: ToolName, cwd: string, options?: 
 
 export function createTool(toolName: ToolName, cwd: string, options?: ToolsOptions): Tool {
 	switch (toolName) {
+		case "ast_search": return createAstSearchTool(cwd);
 		case "ask_user": return createAskUserTool();
 		case "read":
 			return createReadTool(cwd, options?.read);
@@ -184,6 +188,7 @@ export function createCodingToolDefinitions(cwd: string, options?: ToolsOptions)
 export function createReadOnlyToolDefinitions(cwd: string, options?: ToolsOptions): ToolDef[] {
 	return [
 		createReadToolDefinition(cwd, options?.read),
+		createAstSearchToolDefinition(cwd),
 		createGrepToolDefinition(cwd, options?.grep),
 		createFindToolDefinition(cwd, options?.find),
 		createLsToolDefinition(cwd, options?.ls),
@@ -192,6 +197,7 @@ export function createReadOnlyToolDefinitions(cwd: string, options?: ToolsOption
 
 export function createAllToolDefinitions(cwd: string, options?: ToolsOptions): Record<ToolName, ToolDef> {
 	return {
+		ast_search: createAstSearchToolDefinition(cwd),
 		ask_user: createAskUserToolDefinition(),
 		read: createReadToolDefinition(cwd, options?.read),
 		bash: createBashToolDefinition(cwd, options?.bash),
@@ -216,6 +222,7 @@ export function createCodingTools(cwd: string, options?: ToolsOptions): Tool[] {
 export function createReadOnlyTools(cwd: string, options?: ToolsOptions): Tool[] {
 	return [
 		createReadTool(cwd, options?.read),
+		createAstSearchTool(cwd),
 		createGrepTool(cwd, options?.grep),
 		createFindTool(cwd, options?.find),
 		createLsTool(cwd, options?.ls),
@@ -224,6 +231,7 @@ export function createReadOnlyTools(cwd: string, options?: ToolsOptions): Tool[]
 
 export function createAllTools(cwd: string, options?: ToolsOptions): Record<ToolName, Tool> {
 	return {
+		ast_search: createAstSearchTool(cwd),
 		ask_user: createAskUserTool(),
 		read: createReadTool(cwd, options?.read),
 		bash: createBashTool(cwd, options?.bash),

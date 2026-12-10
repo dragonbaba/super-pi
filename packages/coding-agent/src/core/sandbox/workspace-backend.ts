@@ -131,6 +131,7 @@ export class WorkspaceSandboxBackend {
   private readonly roots: string[] = []; private readonly identities: string[] = [];
   private readonly runner = new MxcProcess(); private readonly shutdown = new AbortController();
   private pending?: Promise<unknown>; private closeOperation?: Promise<void>;
+  private astParserReady = false;
   private closed = false; private starts = 0; private calls = 0;
   private readonly artifacts = new Set<string>(); private readonly network: SandboxNetwork;
   private readonly manifests = new Map<string, Readonly<OwnedManifestFile>>();
@@ -159,7 +160,7 @@ export class WorkspaceSandboxBackend {
   invoke(operation: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<WorkspaceReply> {
     if (this.closed) return Promise.reject(new Error("[SANDBOX_CLOSED] MXC workspace owner is closed"));
     if (operation === "bash") return Promise.reject(new Error("[SANDBOX_UNSUPPORTED] Windows sandbox provides PowerShell 7 only"));
-    if (operation !== "read" && operation !== "grep" && operation !== "find" && operation !== "ls" && operation !== "powershell")
+    if (operation !== "read" && operation !== "grep" && operation !== "ast_search" && operation !== "find" && operation !== "ls" && operation !== "powershell")
       return Promise.reject(new Error("[SANDBOX_UNSUPPORTED] File mutations require the prepared v3 session invocation."));
     if (this.pending) return Promise.reject(new Error("[SANDBOX_BUSY] Wait for the current operation"));
     const combined = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
@@ -296,6 +297,14 @@ export class WorkspaceSandboxBackend {
     input = workspaceInput(this.workspace(), operation, input, this.options.directories ?? []);
     await this.ensureStarted(signal);
     await this.assertWorkspaceCurrent(); signal.throwIfAborted();
+    if (operation === "ast_search" && !this.astParserReady) {
+      // Only the selected native addon joins the private, read-only tools mount.
+      const parserRequire = createRequire(require.resolve("@ast-grep/napi"));
+      const binary = parserRequire.resolve(`@ast-grep/napi-win32-${process.arch}-msvc`);
+      await fs.copyFile(binary, path.join(this.tools!, "core/sandbox/ast-parser.node"));
+      this.astParserReady = true;
+      signal.throwIfAborted();
+    }
     const id = randomUUID().replaceAll("-", ""), shell = operation === "powershell";
     const root = this.workspace(input.workspaceIndex as number | undefined);
     const cwd = shell ? path.resolve(root, typeof input.cwd === "string" ? input.cwd : ".") : root;

@@ -64,8 +64,9 @@ const AUTO_GIT_OPERATIONS = new ProjectRuleSet([
 ]);
 const MAX_AUTO_DENIALS = 10;
 const MUTATIONS = new Set(["edit", "write", "copy", "delete", "move", "file_batch"]);
-const SEARCHES = new Set(["grep", "find", "ls"]);
-const RECURSIVE_SCOPES = new Set([...SEARCHES, "subagent", "copy", "move", "delete", "file_batch"]);
+const RECURSIVE_SEARCHES = ["grep", "find", "ls"];
+const SEARCHES = new Set([...RECURSIVE_SEARCHES, "ast_search"]);
+const RECURSIVE_SCOPES = new Set([...RECURSIVE_SEARCHES, "subagent", "copy", "move", "delete", "file_batch"]);
 const SAFE = new Set(["codemode", "tool_search", "tasks", "file_result"]);
 const SANDBOX_TOOLS = new Set<string>([...SAFE, ...WORKSPACE_TOOL_NAMES]);
 const BLOCKED = "[POLICY_BLOCKED] ";

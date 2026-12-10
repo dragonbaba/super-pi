@@ -9,6 +9,7 @@ export const NATIVE_FILE_RUNTIME_ASSETS = Object.freeze([
 ]);
 export const MXC_FILE_RUNTIME_ASSETS = Object.freeze([
   Object.freeze(['./mxc-file-entry.mjs', 'core/sandbox/worker.mjs']),
+  Object.freeze(['./ast-search.mjs', 'core/sandbox/ast-search.mjs']),
   Object.freeze(['./mxc-file-worker.mjs', 'core/sandbox/mxc-file-worker.mjs']),
   Object.freeze(['./mxc-file-mutation-worker.mjs', 'core/sandbox/mxc-file-mutation-worker.mjs']),
   Object.freeze(['./mxc-file-observation-worker.mjs', 'core/sandbox/mxc-file-observation-worker.mjs']),

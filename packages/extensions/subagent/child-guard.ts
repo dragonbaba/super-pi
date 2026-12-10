@@ -10,7 +10,7 @@ import { OUTSIDE_CD_COMMAND_PATTERN } from "./regex.ts";
 import { installChildControl } from "./child-control.ts";
 import { isFileMutationOperation, fileMutationItem, fileMutationItemCount, validateFileMutationTargets } from "../../coding-agent/src/core/files/file-mutation-input.ts";
 
-const FILE_TOOLS = new Set(["read", "write", "edit", "copy", "delete", "move", "grep", "find", "ls"]);
+const FILE_TOOLS = new Set(["read", "write", "edit", "copy", "delete", "move", "ast_search", "grep", "find", "ls"]);
 const RECURSIVE_FILE_TOOLS = new Set(["grep", "find", "ls"]);
 type FileInput = { path?: unknown; file_path?: unknown; destination?: unknown };
 

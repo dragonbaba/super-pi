@@ -30,6 +30,7 @@ for (const mode of ["read-only", "sandbox-write"] as const) test(`live MXC ${mod
   await fs.writeFile(path.join(project, "gaps", "large"), "x".repeat(FILE_LIMIT) + "needle");
   await fs.writeFile(path.join(project, "long.txt"), "x".repeat(TEXT_LIMIT - 1) + "😀tail");
   await fs.writeFile(path.join(project, "line-boundary.txt"), "x".repeat(TEXT_LIMIT) + "\r\nnext");
+  await fs.writeFile(path.join(additional, "ast.ts"), 'const text = "load(key)";\nload(\n  key\n);\n');
   await fs.writeFile(path.join(additional, "asset.txt"), "additional");
   for (const directory of [".git", ".sp"]) await fs.writeFile(path.join(project, directory, "protected"), "kept");
   const outside = path.join(root, "outside.txt"); await fs.writeFile(outside, "private");
@@ -49,6 +50,9 @@ for (const mode of ["read-only", "sandbox-write"] as const) test(`live MXC ${mod
     const firstReadMs = performance.now() - firstStart;
     assert.notEqual(read.isError, true, JSON.stringify(read)); assert.match(read.content[0].text, /^second/);
     assert.equal(read.details.read.windowComplete, true); assert.equal(read.details.read.hasMore, false);
+    const ast = await invoke("ast_search", { path: path.join(additional, "ast.ts"), pattern: "load($KEY)" });
+    assert.notEqual(ast.isError, true, JSON.stringify(ast));
+    assert.match(ast.content[0].text, /1 match\(es\).*\n2-4 KEY=\[3:3,3:6\)/);
     const warmStart = performance.now(), window = await invoke("read", { path: "input.txt", limit: 1 });
     const reusedReadMs = performance.now() - warmStart;
     assert.equal(window.details.read.windowComplete, true); assert.equal(window.details.read.hasMore, true); assert.equal(window.details.read.nextOffset, 2);

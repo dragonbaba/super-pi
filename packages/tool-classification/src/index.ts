@@ -9,6 +9,7 @@ const CORE_TOOL_NAMES = [
   "codemode",
   "read",
   "grep",
+  "ast_search",
   "find",
   "ls",
   "bash",

@@ -14,8 +14,8 @@ import { parseFileResultReference } from "./file-result-protocol.ts";
 
 export const WORKSPACE_MESSAGE_PREFIX = "sp-workspace-v1:";
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
-const WORKSPACE_TOOLS = new Set(["read", "grep", "find", "ls", "write", "edit", "copy", "delete", "move", "file_batch", "file_result", "bash", "powershell"]);
-const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
+const WORKSPACE_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls", "write", "edit", "copy", "delete", "move", "file_batch", "file_result", "bash", "powershell"]);
+const READ_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls"]);
 const SEARCH_TOOLS = new Set(["grep", "find", "ls"]);
 const READY_TIMEOUT_MS = 30_000;
 const PARENT_EXECUTION_TOOL = Symbol.for("pi.parent-execution-tool.v1");

@@ -196,6 +196,7 @@ function compareActiveToolNames(left: AgentTool, right: AgentTool): number {
 }
 function getBuiltinExecutionPath(name: string, cwd: string) {
 	switch (name) {
+		case "ast_search":
 		case "read": return { access: "read" as const, cwd, argument: "path" };
 		case "grep":
 		case "find":

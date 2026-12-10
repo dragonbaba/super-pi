@@ -21,7 +21,7 @@ export interface SafeSubcommands {
 	gh?: SafeGhSubcommandPath[];
 }
 
-export const SAFE_BUILTIN_PLAN_TOOLS = new Set(["codemode", "read", "bash", "powershell", "grep", "find", "ls"]);
+export const SAFE_BUILTIN_PLAN_TOOLS = new Set(["codemode", "read", "bash", "powershell", "grep", "ast_search", "find", "ls"]);
 export type PlanModeToolPolicy = "read-only" | "limited" | "user-opt-in" | "blocked";
 
 const BLOCKED_BUILTIN_TOOLS = new Set(["edit", "write"]);
