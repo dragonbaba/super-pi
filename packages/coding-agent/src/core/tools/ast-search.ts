@@ -14,7 +14,7 @@ export const astSearchParameters = Type.Object({
 	path: Type.String({ minLength: 1, description: "One JS, TS, JSX, TSX, HTML or CSS source file" }),
 	pattern: Type.String({ minLength: 1, description: "An ast-grep syntax pattern in the file's language" }),
 });
-export const astSearchDescription = "Find code shapes in one UTF-8 source file (up to 2 MiB). Return inclusive 1-based match lines and half-open capture ranges. Example: db.get($KEY) captures one argument, db.get($$$ARGS) captures any number. Use find for paths, grep for text, lsp_navigate for symbol identity. Read-only.";
+export const astSearchDescription = "Find code shapes in one UTF-8 source file (up to 2 MiB). Return inclusive 1-based match lines and half-open capture ranges. Example: db.get($KEY) captures one argument, db.get($$$ARGS) captures any number. Large matches report omitted sequence ranges. Use find for paths, grep for text, lsp_navigate for symbol identity. Read-only.";
 
 export function createAstSearchToolDefinition(cwd: string): ToolDefinition<typeof astSearchParameters> {
 	return {
