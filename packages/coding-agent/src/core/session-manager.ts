@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import {
 	appendFileSync,
 	closeSync,
-	createReadStream,
+	type ReadStream,
 	existsSync,
 	mkdirSync,
 	openSync,
@@ -13,7 +13,8 @@ import {
 	statSync,
 	writeFileSync,
 } from "fs";
-import { readdir, stat } from "fs/promises";
+import { open, readdir, type FileHandle } from "fs/promises";
+import { sameSessionFile, type SessionListCache } from "./session-list-cache.ts";
 import { join, resolve } from "path";
 import { createInterface } from "readline";
 import { StringDecoder } from "string_decoder";
@@ -765,17 +766,23 @@ function getMessageActivityTime(entry: SessionMessageEntry): number | undefined 
 	return Number.isNaN(t) ? undefined : t;
 }
 
-async function buildSessionInfo(filePath: string): Promise<SessionInfo | null> {
+async function buildSessionInfo(filePath: string, cache?: SessionListCache): Promise<SessionInfo | null> {
+	let handle: FileHandle | undefined;
+	let stream: ReadStream | undefined;
 	try {
-		const stats = await stat(filePath);
+		handle = await open(filePath, "r");
+		const stats = await handle.stat({ bigint: true });
+		const cached = cache?.get(filePath, stats);
+		if (cached) return cached;
 		let header: SessionHeader | null = null;
 		let messageCount = 0;
 		let firstMessage = "";
 		let name: string | undefined;
 		let lastActivityTime: number | undefined;
 
+		stream = handle.createReadStream({ encoding: "utf8", autoClose: false });
 		const rl = createInterface({
-			input: createReadStream(filePath, { encoding: "utf8" }),
+			input: stream,
 			crlfDelay: Infinity,
 		});
 
@@ -824,7 +831,7 @@ async function buildSessionInfo(filePath: string): Promise<SessionInfo | null> {
 					? new Date(headerTime)
 					: stats.mtime;
 
-		return {
+		const info = {
 			path: filePath,
 			id: header.id,
 			cwd,
@@ -835,8 +842,13 @@ async function buildSessionInfo(filePath: string): Promise<SessionInfo | null> {
 			messageCount,
 			firstMessage: firstMessage || "(no messages)",
 		};
+		if (cache && sameSessionFile(stats, await handle.stat({ bigint: true }))) cache.store(info, stats);
+		return info;
 	} catch {
 		return null;
+	} finally {
+		stream?.destroy();
+		await handle?.close();
 	}
 }
 
@@ -847,6 +859,7 @@ const MAX_CONCURRENT_SESSION_INFO_LOADS = 10;
 async function buildSessionInfosWithConcurrency(
 	files: string[],
 	onLoaded: () => void,
+	cache?: SessionListCache,
 ): Promise<(SessionInfo | null)[]> {
 	const results: (SessionInfo | null)[] = new Array(files.length).fill(null);
 	const inFlight = new Set<Promise<void>>();
@@ -858,7 +871,7 @@ async function buildSessionInfosWithConcurrency(
 		if (!file) return;
 
 		let task: Promise<void>;
-		task = buildSessionInfo(file)
+		task = buildSessionInfo(file, cache)
 			.then((info) => {
 				results[index] = info;
 			})
@@ -887,8 +900,7 @@ async function buildSessionInfosWithConcurrency(
 async function listSessionsFromDir(
 	dir: string,
 	onProgress?: SessionListProgress,
-	progressOffset = 0,
-	progressTotal?: number,
+	cache?: SessionListCache,
 ): Promise<SessionInfo[]> {
 	const sessions: SessionInfo[] = [];
 	if (!existsSync(dir)) {
@@ -898,13 +910,13 @@ async function listSessionsFromDir(
 	try {
 		const dirEntries = await readdir(dir);
 		const files = dirEntries.filter((f) => f.endsWith(".jsonl")).map((f) => join(dir, f));
-		const total = progressTotal ?? files.length;
+		const total = files.length;
 
 		let loaded = 0;
 		const results = await buildSessionInfosWithConcurrency(files, () => {
 			loaded++;
-			onProgress?.(progressOffset + loaded, total);
-		});
+			onProgress?.(loaded, total);
+		}, cache);
 		for (const info of results) {
 			if (info) {
 				sessions.push(info);
@@ -1860,11 +1872,11 @@ export class SessionManager {
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.sp/agent/sessions/<encoded-cwd>/).
 	 * @param onProgress Optional callback for progress updates (loaded, total)
 	 */
-	static async list(cwd: string, sessionDir?: string, onProgress?: SessionListProgress): Promise<SessionInfo[]> {
+	static async list(cwd: string, sessionDir?: string, onProgress?: SessionListProgress, cache?: SessionListCache): Promise<SessionInfo[]> {
 		const dir = sessionDir ? normalizePath(sessionDir) : getDefaultSessionDir(cwd);
 		const matchesCwd =
 			sessionDir !== undefined && !isDefaultSessionDirectory(dir, cwd) ? createSessionCwdMatcher(cwd) : undefined;
-		const sessions = (await listSessionsFromDir(dir, onProgress)).filter(
+		const sessions = (await listSessionsFromDir(dir, onProgress, cache)).filter(
 			(session) => !matchesCwd || matchesCwd(session.cwd),
 		);
 		sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
@@ -1876,16 +1888,17 @@ export class SessionManager {
 	 * @param onProgress Optional callback for progress updates (loaded, total)
 	 */
 	static async listAll(onProgress?: SessionListProgress): Promise<SessionInfo[]>;
-	static async listAll(sessionDir?: string, onProgress?: SessionListProgress): Promise<SessionInfo[]>;
+	static async listAll(sessionDir?: string, onProgress?: SessionListProgress, cache?: SessionListCache): Promise<SessionInfo[]>;
 	static async listAll(
 		sessionDirOrOnProgress?: string | SessionListProgress,
 		onProgress?: SessionListProgress,
+		cache?: SessionListCache,
 	): Promise<SessionInfo[]> {
 		const customSessionDir =
 			typeof sessionDirOrOnProgress === "string" ? normalizePath(sessionDirOrOnProgress) : undefined;
 		const progress = typeof sessionDirOrOnProgress === "function" ? sessionDirOrOnProgress : onProgress;
 		if (customSessionDir) {
-			const sessions = await listSessionsFromDir(customSessionDir, progress);
+			const sessions = await listSessionsFromDir(customSessionDir, progress, cache);
 			sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
 			return sessions;
 		}
@@ -1922,7 +1935,7 @@ export class SessionManager {
 			const results = await buildSessionInfosWithConcurrency(allFiles, () => {
 				loaded++;
 				progress?.(loaded, totalFiles);
-			});
+			}, cache);
 
 			for (const info of results) {
 				if (info) {

@@ -109,6 +109,7 @@ import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
+import { SessionListCache } from "../../core/session-list-cache.ts";
 import { type SessionEntry, SessionManager, sessionEntryToContextMessages, treeNavigationLeafId } from "../../core/session-manager.ts";
 import { formatToolResultBudgetStatus, parseToolResultBudgetCommand } from "../../core/tool-result-budget-status.ts";
 import { formatAutoCompactionStatus, parseAutoCompactionPercentage } from "../../core/auto-compaction-status.ts";
@@ -521,6 +522,7 @@ function getStreamedToolArgsGeneration(
 
 export class InteractiveMode {
 	private runtimeHost: AgentSessionRuntime;
+	private resumeListCache?: SessionListCache;
 	private cacheOverlapCursor: CacheOverlapCursor | undefined;
 	private renderer: TuiAltScreen;
 	private ui: TUI;
@@ -7189,14 +7191,14 @@ export class InteractiveMode {
 	}
 
 	private showSessionSelector(): void {
+		const cache = this.resumeListCache ??= new SessionListCache();
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
 				(onProgress) =>
-					SessionManager.list(this.sessionManager.getCwd(), this.sessionManager.getSessionDir(), onProgress),
-				(onProgress) =>
-					this.sessionManager.usesDefaultSessionDir()
-						? SessionManager.listAll(onProgress)
-						: SessionManager.listAll(this.sessionManager.getSessionDir(), onProgress),
+					SessionManager.list(this.sessionManager.getCwd(), this.sessionManager.getSessionDir(), onProgress, cache),
+				(onProgress) => SessionManager.listAll(
+					this.sessionManager.usesDefaultSessionDir() ? undefined : this.sessionManager.getSessionDir(), onProgress, cache,
+				),
 				async (sessionPath) => {
 					done();
 					await this.handleResumeSession(sessionPath);
@@ -8699,6 +8701,7 @@ export class InteractiveMode {
 	}
 
 	async stop(): Promise<void> {
+		this.resumeListCache = undefined;
 		if (this.stopCompleted === true) return;
 		const activeOperation = this.stopOperation;
 		if (activeOperation !== undefined) {

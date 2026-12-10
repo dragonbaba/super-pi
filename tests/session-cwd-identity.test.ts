@@ -6,6 +6,7 @@ import { join, toNamespacedPath } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { ENV_AGENT_DIR } from "../packages/coding-agent/src/config.ts";
+import { SessionListCache } from "../packages/coding-agent/src/core/session-list-cache.ts";
 import { CURRENT_SESSION_VERSION, findMostRecentSession, getDefaultSessionDir, SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { removeOwnedFixture } from "./helpers/owned-fixture-cleanup.ts";
 
@@ -25,6 +26,49 @@ function writeSession(dir: string, name: string, cwd: unknown, time = 1000): str
 	fs.utimesSync(path, new Date(time), new Date(time)); return path;
 }
 function link(target: string, alias: string): void { fs.symlinkSync(target, alias, process.platform === "win32" ? "junction" : "dir"); }
+
+test("resume reuses only unchanged readable summaries across scopes and isolates caller edits", async t => {
+	const { sessions, cwd } = fixture(t);
+	const path = writeSession(sessions, "cached", cwd);
+	const cache = new SessionListCache();
+	const originalParse = JSON.parse;
+	let parses = 0;
+	let appendDuringScan = false;
+	t.mock.method(JSON, "parse", (line: string) => {
+		if (line.includes('"cached"')) {
+			parses++;
+			if (appendDuringScan) {
+				appendDuringScan = false;
+				fs.appendFileSync(path, '{"type":"session_info","name":"during scan"}\n');
+			}
+		}
+		return originalParse(line);
+	});
+	const list = () => SessionManager.list(cwd, sessions, undefined, cache);
+	const fresh = await list();
+	assert.equal(parses, 1);
+	fresh[0].created.setTime(5000);
+	fresh[0].name = "caller edit";
+	const [hit] = await SessionManager.listAll(sessions, undefined, cache);
+	assert.equal(parses, 1);
+	assert.equal(hit.created.getTime(), 1000);
+	assert.equal(hit.name, undefined);
+	fs.appendFileSync(path, '{"type":"session_info","name":"changed"}\n');
+	assert.equal((await list())[0].name, "changed");
+	assert.equal(parses, 2);
+	fs.appendFileSync(path, "\n");
+	appendDuringScan = true;
+	await list();
+	assert.equal((await list())[0].name, "during scan");
+	assert.equal(parses, 4);
+	const replacement = writeSession(sessions, "replacement", cwd);
+	fs.renameSync(replacement, path);
+	assert.equal((await list())[0].id, "replacement");
+	fs.renameSync(path, replacement);
+	assert.equal((await list())[0].path, replacement);
+	fs.unlinkSync(replacement);
+	assert.deepEqual(await list(), []);
+});
 
 test("shared sessions match Windows cwd case/drive/namespace aliases and exclude other projects", { skip: process.platform !== "win32" }, async t => {
 	const f = fixture(t), older = writeSession(f.sessions, "older", f.cwd.toLowerCase(), 1000), newer = writeSession(f.sessions, "newer", f.cwd.toUpperCase(), 2000);
