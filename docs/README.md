@@ -45,6 +45,7 @@
 ## 模型、认证和 provider
 
 - [AI/provider API](../packages/ai/README.md)：provider 集合、模型目录、认证解析、工具调用、图片输入和自定义 provider。
+- [新增内置 provider](../packages/ai/README.md#adding-a-new-provider) 的贡献者指南涵盖模型目录、认证、传输协议和契约测试。
 - [模型能力参考](model-capabilities.md)：能力字段和模型目录说明。
 - [CLI 帮助源码](../packages/coding-agent/src/cli/args.ts)：CLI 参数、`--list-models`、`--mode`、工具范围和环境变量清单。
 - [认证命令源码](../packages/coding-agent/src/cli/auth-command.ts)：`auth check`、`auth print-api-key` 和 `auth print-bearer-token` 的职责与参数。
