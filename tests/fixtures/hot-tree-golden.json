@@ -1,25 +1,25 @@
 {
-  "baseline": "6ebe643f1dcf6eded74da3b59bb3f177a720dbee",
+  "layout": "side branches before continuation",
   "values": [
     {
       "filter": "default",
-      "hash": "ed7fcbf030347ecece4bd995d6dbe3c52d276ed2d620bafaa2ab3ec279aa9e41"
+      "hash": "6fe774bc29c66fbd7ff6f342f28657f7cb3cd846df7163788f8cf05dc9cdcee8"
     },
     {
       "filter": "no-tools",
-      "hash": "3079875457fb99e0bd838c5709799096f89a05323ce902beb3cb6697c5740f83"
+      "hash": "083fa16f1497ac3ef9dc7cf67dda9175982bc29bbf3b46ee25f5efee564d011a"
     },
     {
       "filter": "user-only",
-      "hash": "2316b29a74da8b14a1f808d0a5248aec5c3a23ef576f225cbd9e536e55ac9144"
+      "hash": "93a60baea5afa02900b7dfa0b72c54f5f91304c32df5289f723c8a3d773a022d"
     },
     {
       "filter": "labeled-only",
-      "hash": "bf5e46b8105826f2d47e065e2e3655fb9c8487ece033146dc9692e322c7b4bd1"
+      "hash": "46fde113ec89881e0e936bcd15ca684ca0d68eac0d37904118f3130c49ba478a"
     },
     {
       "filter": "all",
-      "hash": "7294b2c12c9f263c6ed16f97629009123af6902c2d78c76d63f596d9044b5d09"
+      "hash": "3d4e410abbaa18262923db4329a50d927a0bfaa690fe391c2094f5b6b7b4977e"
     }
   ]
 }

@@ -19,25 +19,10 @@ import { theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { formatKeyText, keyHint } from "./keybinding-hints.ts";
 
-/** Gutter info: position (displayIndent where connector was) and whether to show │ */
-interface GutterInfo {
-	position: number; // displayIndent level where the connector was shown
-	show: boolean; // true = show │, false = show spaces
-}
-
-/** Flattened tree node for navigation */
 interface FlatNode {
 	node: SessionTreeNode;
-	/** Indentation level (each level = 3 chars) */
 	indent: number;
-	/** Whether to show connector (├─ or └─) - true if parent has multiple children */
-	showConnector: boolean;
-	/** If showConnector, true = last sibling (└─), false = not last (├─) */
-	isLast: boolean;
-	/** Gutter info for each ancestor branch point */
-	gutters: GutterInfo[];
-	/** True if this node is a root under a virtual branching root (multiple roots) */
-	isVirtualRootChild: boolean;
+	sideStart: boolean;
 }
 
 interface HorizontalViewportRow {
@@ -60,11 +45,6 @@ function visibleNodeIds(nodes: FlatNode[]): Set<string> {
 	for (const node of nodes) ids.add(node.node.entry.id);
 	return ids;
 }
-function getGutter(gutters: GutterInfo[], level: number): GutterInfo | undefined {
-	for (const gutter of gutters) if (gutter.position === level) return gutter;
-	return undefined;
-}
-
 function findVisibleAncestor(nodeId: string, entryMap: ReadonlyMap<string, FlatNode>, visibleIds: ReadonlySet<string>): string | null {
 	let currentId = entryMap.get(nodeId)?.node.entry.parentId ?? null;
 	while (currentId !== null) {
@@ -161,7 +141,6 @@ class TreeList implements Component {
 	private filterMode: FilterMode = "default";
 	private searchQuery = "";
 	private toolCallMap: Map<string, ToolCallInfo> = new Map();
-	private multipleRoots = false;
 	private showLabelTimestamps = false;
 	private activePathIds: Set<string> = new Set();
 	private visibleParentMap: Map<string, string | null> = new Map();
@@ -184,7 +163,6 @@ class TreeList implements Component {
 		this.currentLeafId = currentLeafId;
 		this.maxVisibleLines = maxVisibleLines;
 		this.filterMode = initialFilterMode ?? "default";
-		this.multipleRoots = tree.length > 1;
 		this.flatNodes = this.flattenTree(tree);
 		this.buildActivePath();
 		this.applyFilter();
@@ -250,14 +228,7 @@ class TreeList implements Component {
 		const result: FlatNode[] = [];
 		this.toolCallMap.clear();
 
-		// Indentation rules:
-		// - At indent 0: stay at 0 unless parent has >1 children (then +1)
-		// - At indent 1: children always go to indent 2 (visual grouping of subtree)
-		// - At indent 2+: stay flat for single-child chains, +1 only if parent branches
-
-		// Stack items: [node, indent, justBranched, showConnector, isLast, gutters, isVirtualRootChild]
-		type StackItem = [SessionTreeNode, number, boolean, boolean, boolean, GutterInfo[], boolean];
-		const stack: StackItem[] = [];
+		const stack: SessionTreeNode[] = [];
 
 		// Determine which subtrees contain the active leaf (to sort current branch first)
 		// Use iterative post-order traversal to avoid stack overflow
@@ -289,16 +260,11 @@ class TreeList implements Component {
 		}
 
 		// Add roots in reverse order, prioritizing the one containing the active leaf
-		// If multiple roots, treat them as children of a virtual root that branches
-		const multipleRoots = roots.length > 1;
 		const orderedRoots = [...roots].sort((a, b) => Number(containsActive.get(b)) - Number(containsActive.get(a)));
-		for (let i = orderedRoots.length - 1; i >= 0; i--) {
-			const isLast = i === orderedRoots.length - 1;
-			stack.push([orderedRoots[i], multipleRoots ? 1 : 0, multipleRoots, multipleRoots, isLast, [], multipleRoots]);
-		}
+		for (let i = orderedRoots.length - 1; i >= 0; i--) stack.push(orderedRoots[i]);
 
 		while (stack.length > 0) {
-			const [node, indent, justBranched, showConnector, isLast, gutters, isVirtualRootChild] = stack.pop()!;
+			const node = stack.pop()!;
 
 			// Extract tool calls from assistant messages for later lookup
 			const entry = node.entry;
@@ -314,63 +280,14 @@ class TreeList implements Component {
 				}
 			}
 
-			result.push({ node, indent, showConnector, isLast, gutters, isVirtualRootChild });
-
-			const children = node.children;
-			const multipleChildren = children.length > 1;
-
-			// Order children so the branch containing the active leaf comes first
-			const orderedChildren = (() => {
-				const prioritized: SessionTreeNode[] = [];
-				const rest: SessionTreeNode[] = [];
-				for (const child of children) {
-					if (containsActive.get(child)) {
-						prioritized.push(child);
-					} else {
-						rest.push(child);
-					}
-				}
-				return [...prioritized, ...rest];
-			})();
-
-			// Calculate child indent
-			let childIndent: number;
-			if (multipleChildren) {
-				// Parent branches: children get +1
-				childIndent = indent + 1;
-			} else if (justBranched && indent > 0) {
-				// First generation after a branch: +1 for visual grouping
-				childIndent = indent + 1;
-			} else {
-				// Single-child chain: stay flat
-				childIndent = indent;
+			result.push({ node, indent: 0, sideStart: false });
+			let activeChild: SessionTreeNode | undefined;
+			for (let i = node.children.length - 1; i >= 0; i--) {
+				const child = node.children[i];
+				if (containsActive.get(child)) activeChild = child;
+				else stack.push(child);
 			}
-
-			// Build gutters for children
-			// If this node showed a connector, add a gutter entry for descendants
-			// Only add gutter if connector is actually displayed (not suppressed for virtual root children)
-			const connectorDisplayed = showConnector && !isVirtualRootChild;
-			// When connector is displayed, add a gutter entry at the connector's position
-			// Connector is at position (displayIndent - 1), so gutter should be there too
-			const currentDisplayIndent = this.multipleRoots ? Math.max(0, indent - 1) : indent;
-			const connectorPosition = Math.max(0, currentDisplayIndent - 1);
-			const childGutters: GutterInfo[] = connectorDisplayed
-				? [...gutters, { position: connectorPosition, show: !isLast }]
-				: gutters;
-
-			// Add children in reverse order
-			for (let i = orderedChildren.length - 1; i >= 0; i--) {
-				const childIsLast = i === orderedChildren.length - 1;
-				stack.push([
-					orderedChildren[i],
-					childIndent,
-					multipleChildren,
-					multipleChildren,
-					childIsLast,
-					childGutters,
-					false,
-				]);
-			}
+			if (activeChild) stack.push(activeChild);
 		}
 
 		return result;
@@ -486,9 +403,11 @@ class TreeList implements Component {
 	 * Recompute indentation/connectors for the filtered view
 	 *
 	 * Filtering can hide intermediate entries; descendants attach to the nearest visible ancestor.
-	 * Keep indentation semantics aligned with flattenTree() so single-child chains don't drift right.
+	 * Drain side branches before continuing down the first (active-preferred) child.
 	 */
 	private recalculateVisualStructure(): void {
+		this.visibleParentMap.clear();
+		this.visibleChildrenMap.clear();
 		if (this.filteredNodes.length === 0) return;
 
 		const visibleIds = visibleNodeIds(this.filteredNodes);
@@ -499,109 +418,46 @@ class TreeList implements Component {
 			entryMap.set(flatNode.node.entry.id, flatNode);
 		}
 
-		// Find nearest visible ancestor for a node
-
-
-		// Build visible tree structure:
-		// - visibleParent: nodeId → nearest visible ancestor (or null for roots)
-		// - visibleChildren: parentId → list of visible children (in filteredNodes order)
-		const visibleParent = new Map<string, string | null>();
-		const visibleChildren = new Map<string | null, string[]>();
-		visibleChildren.set(null, []); // root-level nodes
-
-		for (const flatNode of this.filteredNodes) {
-			const nodeId = flatNode.node.entry.id;
-			const ancestorId = findVisibleAncestor(nodeId, entryMap, visibleIds);
-			visibleParent.set(nodeId, ancestorId);
-
-			if (!visibleChildren.has(ancestorId)) {
-				visibleChildren.set(ancestorId, []);
-			}
-			visibleChildren.get(ancestorId)!.push(nodeId);
+		const visibleParent = this.visibleParentMap;
+		const visibleChildren = this.visibleChildrenMap;
+		const roots: string[] = [];
+		visibleChildren.set(null, roots);
+		for (const row of this.filteredNodes) {
+			const id = row.node.entry.id;
+			const parent = findVisibleAncestor(id, entryMap, visibleIds);
+			visibleParent.set(id, parent);
+			const siblings = visibleChildren.get(parent);
+			if (siblings) siblings.push(id);
+			else visibleChildren.set(parent, [id]);
 		}
 
-		// Update multipleRoots based on visible roots
-		const visibleRootIds = visibleChildren.get(null)!;
-		this.multipleRoots = visibleRootIds.length > 1;
-
-		// Build a map for quick lookup: nodeId → FlatNode
-		const filteredNodeMap = new Map<string, FlatNode>();
-		for (const flatNode of this.filteredNodes) {
-			filteredNodeMap.set(flatNode.node.entry.id, flatNode);
+		const stack: FlatNode[] = [];
+		for (let i = roots.length - 1; i >= 0; i--) {
+			const row = entryMap.get(roots[i])!;
+			row.indent = 0;
+			row.sideStart = false;
+			stack.push(row);
 		}
-
-		// DFS over the visible tree using flattenTree() indentation semantics
-		// Stack items: [nodeId, indent, justBranched, showConnector, isLast, gutters, isVirtualRootChild]
-		type StackItem = [string, number, boolean, boolean, boolean, GutterInfo[], boolean];
-		const stack: StackItem[] = [];
-
-		// Add visible roots in reverse order (to process in forward order via stack)
-		for (let i = visibleRootIds.length - 1; i >= 0; i--) {
-			const isLast = i === visibleRootIds.length - 1;
-			stack.push([
-				visibleRootIds[i],
-				this.multipleRoots ? 1 : 0,
-				this.multipleRoots,
-				this.multipleRoots,
-				isLast,
-				[],
-				this.multipleRoots,
-			]);
-		}
-
+		let index = 0;
 		while (stack.length > 0) {
-			const [nodeId, indent, justBranched, showConnector, isLast, gutters, isVirtualRootChild] = stack.pop()!;
+			const row = stack.pop()!;
+			this.filteredNodes[index++] = row;
+			const children = visibleChildren.get(row.node.entry.id);
+			if (!children) continue;
 
-			const flatNode = filteredNodeMap.get(nodeId);
-			if (!flatNode) continue;
-
-			// Update this node's visual properties
-			flatNode.indent = indent;
-			flatNode.showConnector = showConnector;
-			flatNode.isLast = isLast;
-			flatNode.gutters = gutters;
-			flatNode.isVirtualRootChild = isVirtualRootChild;
-
-			// Get visible children of this node
-			const children = visibleChildren.get(nodeId) || [];
-			const multipleChildren = children.length > 1;
-
-			// Child indent follows flattenTree(): branch points (and first generation after a branch) shift +1
-			let childIndent: number;
-			if (multipleChildren) {
-				childIndent = indent + 1;
-			} else if (justBranched && indent > 0) {
-				childIndent = indent + 1;
-			} else {
-				childIndent = indent;
-			}
-
-			// Child gutters follow flattenTree() connector/gutter rules
-			const connectorDisplayed = showConnector && !isVirtualRootChild;
-			const currentDisplayIndent = this.multipleRoots ? Math.max(0, indent - 1) : indent;
-			const connectorPosition = Math.max(0, currentDisplayIndent - 1);
-			const childGutters: GutterInfo[] = connectorDisplayed
-				? [...gutters, { position: connectorPosition, show: !isLast }]
-				: gutters;
-
-			// Add children in reverse order (to process in forward order via stack)
-			for (let i = children.length - 1; i >= 0; i--) {
-				const childIsLast = i === children.length - 1;
-				stack.push([
-					children[i],
-					childIndent,
-					multipleChildren,
-					multipleChildren,
-					childIsLast,
-					childGutters,
-					false,
-				]);
+			// Stack the continuation first so all side branches finish above it.
+			// Navigation keeps the active-preferred first child in visibleChildren.
+			const continuation = entryMap.get(children[0])!;
+			continuation.indent = row.indent;
+			continuation.sideStart = false;
+			stack.push(continuation);
+			for (let i = children.length - 1; i >= 1; i--) {
+				const side = entryMap.get(children[i])!;
+				side.indent = row.indent + 1;
+				side.sideStart = true;
+				stack.push(side);
 			}
 		}
-
-		// Store visible tree maps for ancestor/descendant lookups in navigation
-		this.visibleParentMap = visibleParent;
-		this.visibleChildrenMap = visibleChildren;
 	}
 
 	/** Get searchable text content from a node */
@@ -739,50 +595,18 @@ class TreeList implements Component {
 			// Build line: cursor + prefix + path marker + label + content
 			const cursor = isSelected ? theme.fg("accent", "› ") : "  ";
 
-			// If multiple roots, shift display (roots at 0, not 1)
-			const displayIndent = this.multipleRoots ? Math.max(0, flatNode.indent - 1) : flatNode.indent;
-
-			// Build prefix with gutters at their correct positions
-			// Each gutter has a position (displayIndent where its connector was shown)
-			const connector =
-				flatNode.showConnector && !flatNode.isVirtualRootChild ? (flatNode.isLast ? "└─ " : "├─ ") : "";
-			const connectorPosition = connector ? displayIndent - 1 : -1;
-
-			// Build prefix char by char, placing gutters and connector at their positions
-			const totalChars = displayIndent * 3;
-			const prefixChars: string[] = [];
 			const isFolded = this.foldedNodes.has(entry.id);
-			for (let i = 0; i < totalChars; i++) {
-				const level = Math.floor(i / 3);
-				const posInLevel = i % 3;
-
-				// Check if there's a gutter at this level
-				const gutter = getGutter(flatNode.gutters, level);
-				if (gutter) {
-					if (posInLevel === 0) {
-						prefixChars.push(gutter.show ? "│" : " ");
-					} else {
-						prefixChars.push(" ");
-					}
-				} else if (connector && level === connectorPosition) {
-					// Connector at this level, with fold indicator
-					if (posInLevel === 0) {
-						prefixChars.push(flatNode.isLast ? "└" : "├");
-					} else if (posInLevel === 1) {
-						const foldable = this.isFoldable(entry.id);
-						prefixChars.push(isFolded ? "⊞" : foldable ? "⊟" : "─");
-					} else {
-						prefixChars.push(" ");
-					}
-				} else {
-					prefixChars.push(" ");
-				}
+			const rails = "│  ".repeat(flatNode.sideStart ? flatNode.indent - 1 : flatNode.indent);
+			let prefix = rails;
+			if (flatNode.sideStart) {
+				const joint = isFolded ? "⊞" : this.isFoldable(entry.id) ? "⊟" : "─";
+				prefix += `├${joint} `;
 			}
-			const prefix = prefixChars.join("");
-
-			// Fold marker for nodes without connectors (roots)
-			const showsFoldInConnector = flatNode.showConnector && !flatNode.isVirtualRootChild;
-			const foldMarker = isFolded && !showsFoldInConnector ? theme.fg("accent", "⊞ ") : "";
+			let foldMarker = "";
+			if (!flatNode.sideStart) {
+				if (isFolded) foldMarker = theme.fg("accent", "⊞ ");
+				else if (this.visibleParentMap.get(entry.id) != null && this.isFoldable(entry.id)) foldMarker = "⊟ ";
+			}
 
 			// Active path marker - shown right before the entry text
 			const isOnActivePath = this.activePathIds.has(entry.id);
