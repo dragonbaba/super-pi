@@ -229,7 +229,7 @@ test("unknown tools point to catalog discovery without inventing a sandbox globa
 	let calls = 0;
 	const sandbox = new CodemodeSandbox({ tools: [{ name: "read-file", description: "Read a fixture", execute: () => { calls++; return "found"; } }] });
 	try {
-		const failed = await sandbox.execute("await tools.readFile({})");
+		const failed = await sandbox.execute("await tools.readFil({})");
 		assert.equal(failed.ok, false);
 		if (failed.ok) return;
 		assert.equal(failed.error.kind, "script");
@@ -239,7 +239,7 @@ test("unknown tools point to catalog discovery without inventing a sandbox globa
 		assert.doesNotMatch(failed.error.message, /searchTools/);
 		assert.equal(calls, 0);
 		assert.deepEqual(failed.calls, []);
-		const recovered = await sandbox.execute('const tool = ALL_TOOLS.find(t => t.description.includes("fixture")); return [await tools[tool.name]({}), typeof searchTools, typeof describeTools]');
+		const recovered = await sandbox.execute('return [await tools.readFile({}), typeof searchTools, typeof describeTools]');
 		assert.equal(recovered.ok, true);
 		if (recovered.ok) assert.deepEqual(recovered.value, ["found", "undefined", "undefined"]);
 		assert.equal(calls, 1);

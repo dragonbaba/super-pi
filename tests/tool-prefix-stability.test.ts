@@ -104,7 +104,7 @@ test("real Codex request prefix stays stable across nested selection and MCP met
 
 test("canonical catalog names resolve alias collisions for documentation and calls", async t => {
   const f = await sessionFixture(t, { g2: false, customTools: [{ ...local("foo-bar"),
-    outputSchema: { type: "object", properties: { fixtureAnswer: { type: "integer" } } } }, local("foo_bar")] });
+    outputSchema: { type: "object", properties: { fixtureAnswer: { type: "integer" } } } }, local("foo_bar"), local("foobar2"), local("mcp__docs__search")] });
   const result = (await f.run(`
 const a=ALL_TOOLS.find(tool=>tool.toolName==="foo-bar"), b=ALL_TOOLS.find(tool=>tool.toolName==="foo_bar");
 if(!a||!b||a.name===b.name) throw new Error("catalog identity missing");
@@ -117,4 +117,16 @@ text((await callTool(a.toolName,{})).content[0].text === "foo-bar" && (await cal
   assert.match(body(result.content), /Tool: foo_bar/);
   assert.match(body(result.content), /fixtureAnswer/);
   assert.match(body(result.content), /CANONICAL_CALLS_OK/);
+  const variants = (await f.run('await tools.MCP__Docs__search({}); await tools["mcp.docs.search"]({})')).result;
+  assert.equal(variants.isError, false, body(variants.content));
+  assert.deepEqual((variants.details as any).codemode.calls.map((call: any) => call.toolName), ["mcp__docs__search", "mcp__docs__search"]);
+  for (const spelling of ["FOO.BAR", "FOO.BAR.2", "文mcp.docs.search"]) {
+    const rejected = (await f.run(`await tools[${JSON.stringify(spelling)}]({})`)).result;
+    assert.equal(rejected.isError, true, spelling);
+    assert.deepEqual((rejected.details as any).codemode.calls, []);
+  }
+  f.session.setActiveToolsByName(["foo-bar"]);
+  const unique = (await f.run('await tools["FOO.BAR"]({})')).result;
+  assert.equal(unique.isError, false, body(unique.content));
+  assert.equal((unique.details as any).codemode.calls[0].toolName, "foo-bar");
 });

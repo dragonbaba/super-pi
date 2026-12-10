@@ -214,9 +214,27 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	Object.freeze(tools);
 	Object.freeze(allTools);
 
-	// Reading a member that does not exist throws an error that names the close matches, instead of
-	// a later "not a function". \`in\` checks still work.
-	const comparable = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+	const punctuation = /\\p{P}/gu;
+	const comparable = (name) => name.toLowerCase().replace(punctuation, "");
+	// Built on the first non-exact tool lookup and released with this script's VM.
+	let toolSpellings;
+	function resolveToolSpelling(key) {
+		if (!key) return;
+		if (!toolSpellings) {
+			toolSpellings = new Map();
+			for (const tool of allTools) {
+				const canonical = comparable(tool.toolName);
+				toolSpellings.set(canonical, toolSpellings.has(canonical) ? null : tools[tool.name]);
+				if (tool.name !== tool.toolName) {
+					// A generated identifier may be lossy or have a collision suffix. Reserve
+					// that spelling so it cannot resolve to a different registered tool.
+					const identifier = comparable(tool.name);
+					if (identifier !== canonical) toolSpellings.set(identifier, null);
+				}
+			}
+		}
+		return toolSpellings.get(key);
+	}
 	function guard(target, label, names, hint) {
 		return new Proxy(target, {
 			get(object, property, receiver) {
@@ -224,6 +242,10 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 					return Reflect.get(object, property, receiver);
 				}
 				const wanted = comparable(property);
+				if (object === tools) {
+					const match = resolveToolSpelling(wanted);
+					if (match) return match;
+				}
 				const exact = names.filter((name) => comparable(name) === wanted);
 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
 				let message = label + "." + property + " does not exist.";
