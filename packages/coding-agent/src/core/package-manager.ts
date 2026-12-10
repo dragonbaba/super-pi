@@ -1042,17 +1042,20 @@ export class DefaultPackageManager implements PackageManager {
 		const identity = source ? this.getPackageIdentity(source) : undefined;
 		let matched = false;
 		const updateSources: ConfiguredUpdateSource[] = [];
+		const userSources: Array<{ pkg: PackageSource; scope: SourceScope }> = [];
 
 		for (const pkg of globalSettings.packages ?? []) {
 			const sourceStr = typeof pkg === "string" ? pkg : pkg.source;
 			if (identity && this.getPackageIdentity(sourceStr, "user") !== identity) continue;
 			matched = true;
+			userSources.push({ pkg, scope: "user" });
 			updateSources.push({ source: sourceStr, scope: "user" });
 		}
 		for (const pkg of projectSettings.packages ?? []) {
 			const sourceStr = typeof pkg === "string" ? pkg : pkg.source;
 			if (identity && this.getPackageIdentity(sourceStr, "project") !== identity) continue;
 			matched = true;
+			if (this.findAutoloadDeltaBase(pkg, "project", userSources)) continue;
 			updateSources.push({ source: sourceStr, scope: "project" });
 		}
 
@@ -1182,7 +1185,7 @@ export class DefaultPackageManager implements PackageManager {
 		const checks = packageSources
 			.filter(
 				(entry): entry is { pkg: PackageSource; scope: Exclude<SourceScope, "temporary"> } =>
-					entry.scope !== "temporary",
+					entry.scope !== "temporary" && !this.findAutoloadDeltaBase(entry.pkg, entry.scope, packageSources),
 			)
 			.map((entry) => async (): Promise<PackageUpdate | undefined> => {
 				const source = typeof entry.pkg === "string" ? entry.pkg : entry.pkg.source;

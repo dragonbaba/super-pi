@@ -24,6 +24,37 @@ function fixture(t: TestContext, local = false) {
 }
 function link(target: string, alias: string): void { fs.symlinkSync(target, alias, process.platform === "win32" ? "junction" : "dir"); }
 
+test("package update and update checks follow the installation behind project filters", async t => {
+	const f = fixture(t);
+	const shared = "npm:shared", projectOnly = "npm:project-only";
+	f.settings.setPackages([shared]);
+	f.settings.setProjectPackages([{ source: shared, autoload: false }, { source: projectOnly, autoload: false }]);
+	const wasOffline = process.env.SP_OFFLINE;
+	delete process.env.SP_OFFLINE;
+	t.after(() => { if (wasOffline !== undefined) process.env.SP_OFFLINE = wasOffline; });
+
+	// Include a stale project copy so the check would report it if it still scans that scope.
+	for (const [base, name] of [[f.agentDir, "shared"], [join(f.cwd, CONFIG_DIR_NAME), "shared"],
+		[join(f.cwd, CONFIG_DIR_NAME), "project-only"]]) {
+		const dir = join(base, "npm", "node_modules", name);
+		fs.mkdirSync(dir, { recursive: true });
+		fs.writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: "1.0.0" }));
+	}
+	t.mock.method(f.manager as any, "getLatestNpmVersion", async () => "2.0.0");
+	const installs: string[] = [];
+	t.mock.method(f.manager as any, "installNpmBatch", async (specs: string[], scope: string) => {
+		for (const spec of specs) installs.push(scope + "/" + spec);
+	});
+	await f.manager.update(shared);
+	const targeted = installs.splice(0);
+	await f.manager.update();
+	const checks = await f.manager.checkForAvailableUpdates();
+	assert.deepEqual({ targeted, all: installs.sort(), checks: checks.map(entry => entry.scope + "/" + entry.source).sort() }, {
+		targeted: ["user/shared@latest"], all: ["project/project-only@latest", "user/shared@latest"],
+		checks: ["project/npm:project-only", "user/npm:shared"],
+	});
+});
+
 for (const local of [false, true]) {
 	test(`local package removal matches Windows case aliases; projectScope=${local}`, { skip: process.platform !== "win32" }, async t => {
 		const f = fixture(t, local); f.put([relative(f.base, f.pkg).toUpperCase(), relative(f.base, f.other)]);
