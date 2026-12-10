@@ -64,6 +64,7 @@ import {
 	MissingSessionCwdError,
 	type SessionCwdIssue,
 } from "./core/session-cwd.ts";
+import { SessionListCache } from "./core/session-list-cache.ts";
 import { assertValidSessionId, SessionManager } from "./core/session-manager.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import { printTimings, resetTimings, time } from "./core/timings.ts";
@@ -433,9 +434,10 @@ async function createSessionManager(
 
 	if (parsed.resume) {
 		try {
+			const cache = new SessionListCache();
 			const selectedPath = await selectSession(
-				(onProgress) => SessionManager.list(cwd, sessionDir, onProgress),
-				(onProgress) => SessionManager.listAll(sessionDir, onProgress),
+				(onProgress) => SessionManager.list(cwd, sessionDir, onProgress, cache),
+				(onProgress) => SessionManager.listAll(sessionDir, onProgress, cache),
 				settingsManager,
 			);
 			if (!selectedPath) {
