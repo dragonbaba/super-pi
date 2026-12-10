@@ -151,6 +151,8 @@
 
 ## 历史、来源和评估
 
+- [Pi 1.9.0 吸收计划](upstream-pi-1.9.0-implementation-plan.md) 给出五个串行 PR 的范围、复现条件、订阅验证和逐项合并门禁。
+
 - [Pi 历史修复补漏实施与收尾（2026-11-04）](upstream-pi-history-followup-plan.md)：H00–H10 已合并，记录独立 PR、审查/CI、性能与资源回执；历史来源覆盖不等于全部语义审计，V/F 条目继续按证据处理。
 - [Pi 1.5.0 差异评估（2026-11-03）](upstream-pi-1.5.0-diff-assessment.md)：固定版本的历史差异与候选分类，当前交付结果以实施记录为准。
 - [Pi 1.5.0 逐项实施记录](upstream-pi-1.5.0-implementation-plan.md)：已交付任务的根因、最小改动、性能门禁和验收映射，后续补漏见 H00–H10 记录。
