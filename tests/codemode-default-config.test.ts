@@ -30,12 +30,16 @@ test("complete repository default configuration supports Codemode verification a
 		process.argv[1] = join(repo, "packages/coding-agent/dist/cli.js");
 		const configDir = join(repo, ".sp/config");
 		const config = JSON.parse(readFileSync(join(configDir, "settings.json"), "utf8"));
-		assert.equal(config.packages.length, 14);
-		const settings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, packages: config.packages.map((name: string) => resolve(configDir, name)) });
+		const packages: string[] = config.packages.map((name: string) => resolve(configDir, name));
+		const expectedEntries = packages.flatMap(path => {
+			const manifest = JSON.parse(readFileSync(join(path, "package.json"), "utf8"));
+			return manifest.pi.extensions.map((entry: string) => resolve(path, entry));
+		});
+		const settings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, packages });
 		const resources = new DefaultResourceLoader({ cwd, agentDir, settingsManager: settings, noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true });
 		await resources.reload();
 		assert.deepEqual(resources.getExtensions().errors, []);
-		assert.equal(resources.getExtensions().extensions.length, 22);
+		assert.deepEqual(resources.getExtensions().extensions.map(extension => extension.path), expectedEntries);
 		writeFileSync(join(cwd, "file.txt"), "hello\nworld\n");
 		({ session } = await createAgentSession({ cwd, agentDir, resourceLoader: resources, settingsManager: settings, sessionManager: SessionManager.inMemory(cwd),
 			model: { id: "fixture", name: "fixture", api: "openai-responses", provider: "fixture", baseUrl: "https://example.test", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 },
