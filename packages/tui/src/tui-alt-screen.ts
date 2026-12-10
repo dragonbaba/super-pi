@@ -201,6 +201,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScrollTop = 0;
+	// undefined forces a write; -1 denotes a hidden cursor with no IME marker.
+	private previousHiddenCursorRow: number | undefined;
+	private previousHiddenCursorCol = -1;
 	private previousScreenHeight = 0;
 	private isWezTerm = false;
 	private layoutRoot: Component | undefined;
@@ -737,6 +740,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.nextScreen = [];
 		this.previousRawScreen = [];
 		this.previousScreenWidth = 0;
+		this.previousHiddenCursorRow = undefined;
 		this.previousScreenHeight = 0;
 		this.currentLayout = undefined;
 		this.layoutScratch.requestClear();
@@ -1697,14 +1701,20 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 		}
 
-		if (cursorPos) {
-			buffer += `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H`;
-			buffer += this.getShowHardwareCursor() ? "\x1b[?25h" : "\x1b[?25l";
-		} else {
-			buffer += "\x1b[?25l";
+		const cursorRow = cursorPos?.row ?? -1;
+		const cursorCol = cursorPos ? Math.min(width, cursorPos.col) : -1;
+		const showCursor = cursorPos !== null && this.getShowHardwareCursor();
+		// Overlay and lifecycle controls can hide the hardware cursor independently.
+		// Reassert visible cursors; skip only an already-hidden, correctly parked one.
+		if (buffer !== BEGIN_SYNCHRONIZED_OUTPUT || showCursor ||
+			cursorRow !== this.previousHiddenCursorRow || cursorCol !== this.previousHiddenCursorCol) {
+			if (cursorPos) buffer += `\x1b[${cursorRow + 1};${cursorCol + 1}H`;
+			buffer += showCursor ? "\x1b[?25h" : "\x1b[?25l";
+			buffer += END_SYNCHRONIZED_OUTPUT;
+			this.writeTerminalFrame(buffer, diffLines);
+			this.previousHiddenCursorRow = showCursor ? undefined : cursorRow;
+			this.previousHiddenCursorCol = cursorCol;
 		}
-		buffer += END_SYNCHRONIZED_OUTPUT;
-		this.writeTerminalFrame(buffer, diffLines);
 
 		const reusableScreen = this.previousScreen;
 		this.previousScreen = nextScreen;

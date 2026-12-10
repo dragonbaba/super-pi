@@ -13,6 +13,28 @@ const theme: EditorTheme = {
 	selectList: { selectedPrefix: identity, selectedText: identity, description: identity, scrollInfo: identity, noMatch: identity },
 };
 
+test("fullscreen omits repeated hidden cursor writes and still positions IME when only the marker moves", async () => {
+	const terminal = new FakeTerminal(20, 4);
+	const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
+	let line = CURSOR_MARKER + "ab";
+	tui.addChild({ render: () => [line], invalidate() {} });
+	try {
+		tui.start();
+		tui.renderNow();
+		terminal.writes.length = 0;
+		tui.renderNow();
+		assert.equal(terminal.writes.length, 0);
+		line = "a" + CURSOR_MARKER + "b";
+		tui.renderNow();
+		assert.match(terminal.writes.join(""), /\x1b\[1;2H\x1b\[\?25l/);
+		terminal.writes.length = 0;
+		tui.renderNow();
+		assert.equal(terminal.writes.length, 0);
+		tui.renderNow(true);
+		assert.match(terminal.writes.join(""), /\x1b\[2J/);
+	} finally { await tui.dispose({ preserveScreen: true }); }
+});
+
 {
 	const Renderer = TuiAltScreen;
 	for (const kind of ["Input", "Editor"]) {
