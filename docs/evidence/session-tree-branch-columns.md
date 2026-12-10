@@ -6,4 +6,6 @@ In three fresh paired Windows processes, each measured seven sweeps rendering al
 
 Extended the existing tree regression with row order, width, active-child navigation, fold and hidden-parent assertions. The five filter goldens cover rendered text at 8, 40 and 100 columns. Removed assertions against retired internal gutter storage. Typecheck, the offline build (12/12), 19 targeted tests including the AST allocation invariant, and the frame allocation benchmark passed.
 
+The tree-specific allocation probe uses V8 sampling at 4096 bytes, including collected objects. One paired run sampled 4.88 → 1.13 MB during construction and 55.90 → 5.25 MB during a separate 513-frame sweep. The JSON includes allocation sites, sweep CPU/wall medians, peak and post-GC memory, and asserts release. From the repository root run `node --expose-gc scripts/bench/session-tree-layout.mjs 0bde0744a` then `node --expose-gc scripts/bench/session-tree-layout.mjs` on the same machine.
+
 Rerun `node --import tsx --expose-gc --test tests/allocation-cleanup-hot-paths.test.ts tests/tree-navigation-editable.test.ts tests/tui-dialog-key-decoding.test.ts` and `npm run bench:tui-frame-allocations`.
