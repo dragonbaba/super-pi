@@ -189,15 +189,21 @@ test("a remote raw name that equals another tool's qualified name requires disam
 	assert.equal(f.endpoint.calls, 0);
 });
 
-test("exact names win over equally ranked descriptions in either registration order", async t => {
+test("scoped discovery ranks tool-specific text and preserves exact names in either order", async t => {
 	const f = await fixture(t);
 	const names = Array.from({ length: 18 }, (_, i) => "action_" + i);
 	const description = names.join(" ");
 	for (const id of ["forward", "reverse"]) {
 		f.writeConfig({ onDemand: true, headers: { "X-Order": id } }, id);
 		const h = f.host();
-		f.endpoint.tools = (id === "reverse" ? [...names].reverse() : names).map(name => ({ name, description, inputSchema: { type: "object" } }));
+		f.endpoint.tools = (id === "reverse" ? [...names].reverse() : names).map(name => ({
+			name, description: name === "action_17" ? description + " " + id : description, inputSchema: { type: "object" },
+		}));
 		await h.start();
+		const scoped = await h.tools.get("mcp_search_tools").execute("search", { server: id, query: id });
+		const target = "mcp__" + id + "__action_17";
+		assert.deepEqual(scoped.details.matches, [target]);
+		assert.deepEqual(scoped.details.activated, [target]);
 		for (const name of names) {
 			const canonical = "mcp__" + id + "__" + name;
 			assert.deepEqual((await h.search(id + " " + name)).details.matches, [canonical]);

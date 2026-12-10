@@ -16,7 +16,7 @@ Ultra 登录暂缓，恢复实际登录验证需要本应用自己的获批客�
 
 - MCP 结构化输出说明贯穿在线目录、离线缓存、扩展 API 和按需工具文档，见[回归验证](evidence/pi190-mcp-output-schema.md)。CodeMode 固定说明已完成[真实模型配对验证](evidence/pi190-codemode-prompt.md)。按需候选在定时器任务上连续两次增加模型往返，保留现行说明。
 - 按真实暴露模式检验 MCP 参数兼容性。用禁用 CodeMode 的请求构造路径对照默认嵌套路径。确认缺口再独立修复。
-- llama.cpp 模糊选择和 draft 归属见[回归验证](evidence/pi190-llama-drafts.md)。工具名容错和搜索排序单独用当前失败样本评估。已覆盖的环境变量刷新和 stdio 家族回收只有新反例才进入修复。
+- llama.cpp 模糊选择和 draft 归属见[回归验证](evidence/pi190-llama-drafts.md)。MCP 限定服务器搜索已修复[共享服务器名挤掉目标的缺陷](evidence/pi190-scoped-mcp-search.md)。工具名容错单独验证和交付。已覆盖的环境变量刷新和 stdio 家族回收只有新反例才进入修复。
 
 ## 每个 PR 的门禁
 

@@ -501,7 +501,7 @@ export class McpBridgeRuntime {
       + Buffer.byteLength(remoteTool.description ?? "", "utf8"));
     this.searchIndex.set(
       name,
-      `${name} ${state.config.id} ${remoteTool.name} ${remoteTool.description ?? ""}`.toLowerCase(),
+      `${state.config.id} ${name} ${remoteTool.name} ${remoteTool.description ?? ""}`.toLowerCase(),
     );
     const runtime = this;
     const fullDescription = sanitizeText(remoteTool.description ?? `MCP tool ${remoteTool.name}`, MAX_TOOL_CATALOG_BYTES);
@@ -610,13 +610,15 @@ export class McpBridgeRuntime {
     for (const word of query.toLowerCase().split(SEARCH_WORD_SEPARATOR, 18)) if (word && words.length < 16) words.push(word);
     if (words.length === 0) return [];
     const prefix = server === undefined ? undefined : piToolServerPrefix(server);
+    // Inside one server, start at the tool-specific suffix of its qualified name.
+    const searchStart = server === undefined ? 0 : server.toLowerCase().length + 1 + prefix.length;
     const ranked = [];
     for (let index = 0; index <= words.length; index++) ranked.push([]);
     for (const [piName, haystack] of this.searchIndex) {
       if (prefix && !piName.startsWith(prefix)) continue;
       if (eligibleNames !== undefined && !eligibleNames.has(piName)) continue;
       let score = 0;
-      for (const word of words) if (haystack.includes(word)) score++;
+      for (const word of words) if (haystack.includes(word, searchStart)) score++;
       if (score > 0 && ranked[score].length < limit) {
         const config = this.toolConfig(piName);
         if (config && (server === undefined || config.id === server)) ranked[score].push(piName);
