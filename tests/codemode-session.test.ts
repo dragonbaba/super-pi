@@ -59,6 +59,7 @@ async function currentFileChanges(manager: SessionManager, cwd: string) {
     return records;
   } finally { owner.dispose(); }
 }
+const bundledExtensionCount: number = JSON.parse(readFileSync(resolve("packages/extensions/package.json"), "utf8")).pi.extensions.length;
 const { default: planMode } = await jiti.import<{ default: ExtensionFactory }>("../packages/plan-mode/src/index.ts");
 const { default: toolClassification } = await jiti.import<{ default: InlineExtension }>("../packages/tool-classification/src/index.ts");
 const MODEL = { id: "fixture", name: "fixture", api: "openai-responses", provider: "fixture", baseUrl: "https://example.test", reasoning: false,
@@ -81,7 +82,7 @@ async function fixture(t: TestContext, options: Pick<CreateAgentSessionOptions, 
 		noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true, extensionFactories: factories });
 	await resources.reload();
 	assert.deepEqual(resources.getExtensions().errors, []);
-	if (bundle) assert.equal(resources.getExtensions().extensions.length, 9 + factories.length);
+	if (bundle) assert.equal(resources.getExtensions().extensions.length, bundledExtensionCount + factories.length);
 	const manager = persist ? SessionManager.create(cwd, join(root, "sessions")) : SessionManager.inMemory(cwd);
 	const { session } = await createAgentSession({ cwd, agentDir, resourceLoader: resources, settingsManager: settings, sessionManager: manager,
 		model: { ...MODEL, input: ["text"] }, modelRuntime: { hasConfiguredAuth: () => true, checkAuth: async () => ({ type: "api_key" }),
