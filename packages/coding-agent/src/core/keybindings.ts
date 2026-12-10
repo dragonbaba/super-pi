@@ -6,7 +6,7 @@ import {
 	TUI_KEYBINDINGS,
 	KeybindingsManager as TuiKeybindingsManager,
 } from "@super-pi/tui";
-import { existsSync, readFileSync } from "fs";
+import { readFileSync } from "fs";
 import { join } from "path";
 import { getAgentDir, getConfigDir } from "../config.ts";
 import { setOwnProperty } from "../utils/record.ts";
@@ -329,19 +329,25 @@ function orderKeybindingsConfig(config: Record<string, unknown>): Record<string,
 	return ordered;
 }
 
-function loadRawConfig(path: string): Record<string, unknown> | undefined {
-	if (!existsSync(path)) return undefined;
+function loadBindings(path: string): { bindings: KeybindingsConfig; warning?: string } {
+	let reason: string;
 	try {
 		const parsed = JSON.parse(stripBom(readFileSync(path, "utf-8"))) as unknown;
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-		return parsed as Record<string, unknown>;
-	} catch {
-		return undefined;
+		if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+			return { bindings: toKeybindingsConfig(migrateKeybindingsConfig(parsed as Record<string, unknown>).config) };
+		}
+		reason = "expected a JSON object";
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return { bindings: {} };
+		reason = error instanceof SyntaxError ? "invalid JSON" : (code ?? "read error");
 	}
+	return { bindings: {}, warning: `Could not load ${path} (${reason}). Using default keybindings.` };
 }
 
 export class KeybindingsManager extends TuiKeybindingsManager {
 	private configPath: string | undefined;
+	loadWarning?: string;
 
 	constructor(userBindings: KeybindingsConfig = {}, configPath?: string) {
 		super(KEYBINDINGS, userBindings);
@@ -350,24 +356,23 @@ export class KeybindingsManager extends TuiKeybindingsManager {
 
 	static create(agentDir: string = getAgentDir()): KeybindingsManager {
 		const configPath = join(getConfigDir(agentDir), "keybindings.json");
-		const userBindings = KeybindingsManager.loadFromFile(configPath);
-		return new KeybindingsManager(userBindings, configPath);
+		const { bindings, warning } = loadBindings(configPath);
+		const manager = new KeybindingsManager(bindings, configPath);
+		manager.loadWarning = warning;
+		return manager;
 	}
 
 	reload(): void {
 		if (!this.configPath) return;
-		this.setUserBindings(KeybindingsManager.loadFromFile(this.configPath));
+		const { bindings, warning } = loadBindings(this.configPath);
+		this.setUserBindings(bindings);
+		this.loadWarning = warning;
 	}
 
 	getEffectiveConfig(): KeybindingsConfig {
 		return this.getResolvedBindings();
 	}
 
-	private static loadFromFile(path: string): KeybindingsConfig {
-		const rawConfig = loadRawConfig(path);
-		if (!rawConfig) return {};
-		return toKeybindingsConfig(migrateKeybindingsConfig(rawConfig).config);
-	}
 }
 
 export type { Keybinding, KeyId, KeybindingsConfig };
