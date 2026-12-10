@@ -1786,6 +1786,9 @@ export interface ProviderModelConfig {
 	reasoning: boolean;
 	/** Maps pi thinking levels to provider/model-specific values; null marks a level unsupported. */
 	thinkingLevelMap?: Model<Api>["thinkingLevelMap"];
+	/** Default provider sampling parameters and overrides for individual thinking levels. */
+	samplingParams?: Model<Api>["samplingParams"];
+	samplingParamsByThinkingLevel?: Model<Api>["samplingParamsByThinkingLevel"];
 	/** Supported input types. */
 	input: ("text" | "image")[];
 	/** Per-million-token cost rates and optional request-wide input pricing tiers. */

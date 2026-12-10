@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import type { ProviderConfig } from "@super-pi/coding-agent";
 import { InMemoryModelsStore } from "../packages/ai/src/models-store.ts";
 import { createModels, createProvider, getSupportedThinkingLevels } from "../packages/ai/src/models.ts";
 import {
@@ -276,6 +277,20 @@ test("extension provider overlays mark inherited models explicit-custom", async 
 	const model = runtime.getModel("openai", "gpt-4o");
 	assert.equal(model?.baseUrl, "https://extension-openai.invalid/v1");
 	assert.equal(model?.profileSource, "explicit-custom");
+});
+
+test("extension registration preserves default and thinking-level sampling parameters", async () => {
+	const runtime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
+	const config = {
+		baseUrl: "https://fixture.invalid/v1",
+		apiKey: "offline-fixture",
+		models: [{ ...fixtureModel(), samplingParamsByThinkingLevel: { high: { top_p: 0.6 } },
+			samplingParams: { temperature: 0.5 } }],
+	} satisfies ProviderConfig;
+	runtime.registerProvider("sampling-fixture", config);
+	const model = runtime.getModel("sampling-fixture", "fixture-model");
+	assert.deepEqual(model?.samplingParams, { temperature: 0.5 });
+	assert.deepEqual(model?.samplingParamsByThinkingLevel, { high: { top_p: 0.6 } });
 });
 
 test("restored provider catalog entries are profiled and invalid cached manifests are safely rebuilt", async () => {
