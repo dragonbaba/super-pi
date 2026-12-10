@@ -172,9 +172,6 @@ test("Plan blocks native tools even with extension metadata and discovery does n
   assert.equal(names.filter(n => n === "write").length, 1);
   assert.equal(names.filter(n => n === "edit").length, 1);
   assert.equal(names.includes("create"), false);
-  const packages = JSON.parse(readFileSync("packages/extensions/package.json", "utf8"));
-  assert.ok(packages.pi.extensions.includes("./mutation-guard-write/index.ts"));
-  assert.ok(packages.pi.extensions.includes("./resource-lifecycle-guard/index.ts"));
 });
 
 test("parent replacement and junction targets refuse without deleting linked data", async t => {

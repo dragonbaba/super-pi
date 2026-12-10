@@ -1,8 +1,9 @@
 # Mutation Guard: File operations
 
 Current Super Pi installs write/edit/copy/delete/move/file_batch and file_result
-through the session's native `SessionFiles` owner. This extension skips tool
-registration when that owner is present. Native and MXC calls share the v3
+through the session's native `SessionFiles` owner. Hosts without that owner can
+load this compatibility package explicitly with `-e <path-to-mutation-guard-write>/index.ts`.
+The default extension manifest omits this entry. Native and MXC calls share the v3
 preflight, authorization, result journal and paged query path; see
 [current file operations](../../../docs/execution-environments.md#文件结果的完整性)
 and [candidate validation](../../../docs/evidence/file-operations-v3-2026-11-13.md).
