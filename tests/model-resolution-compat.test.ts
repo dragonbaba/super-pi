@@ -6,6 +6,8 @@ import { nvidiaProvider } from "../packages/ai/src/providers/nvidia.ts";
 import { findInitialModel, resolveCliModel, resolveModelScopeFromModels, restoreModelFromSession } from "../packages/coding-agent/src/core/model-resolver.ts";
 import { parseArgs } from "../packages/coding-agent/src/cli/args.ts";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
+import { createLlamaProvider } from "../packages/coding-agent/src/extensions/llama/provider.ts";
+import type { LlamaModelInfo } from "../packages/coding-agent/src/extensions/llama/client.ts";
 
 function model(provider: string, id: string): Model<Api> {
 	return {
@@ -44,6 +46,29 @@ function runtime(models: Model<Api>[], authenticated: string[] = []): ModelRunti
 		}),
 	} as unknown as ModelRuntime;
 }
+
+test("llama.cpp fuzzy selection prefers the matching preset over its available draft", () => {
+	const llama = createLlamaProvider();
+	const preset: LlamaModelInfo = { id: "qwen3.8-main", source: "preset",
+		status: { value: "unloaded", args: ["--hf-repo-draft", "Vendor/Qwen3.8-draft"] } };
+	const draft: LlamaModelInfo = { id: "vendor/qwen3.8-draft:q4", source: "cache", status: { value: "loaded" } };
+	const pick = (pattern: string) => resolveCliModel({ cliProvider: "llama.cpp", cliModel: pattern,
+		modelRuntime: runtime([...llama.provider.getModels()]) }).model?.id;
+	llama.setCatalog([draft, preset], "http://fixture.invalid", { routerAutoload: true });
+	assert.equal(pick("qwen3.8"), preset.id);
+	assert.deepEqual(llama.provider.getModels().find(entry => entry.id === draft.id)?.draftFor, [preset.id]);
+	assert.equal(pick(draft.id), draft.id);
+	assert.equal(pick("draft"), draft.id);
+	llama.setCatalog([draft, preset], "http://fixture.invalid");
+	assert.equal(pick("qwen3.8"), draft.id, "unavailable preset");
+	draft.status.value = "unloaded";
+	llama.setCatalog([draft, preset], "http://fixture.invalid", { routerAutoload: true });
+	assert.equal(pick("qwen3.8"), preset.id);
+	draft.status.value = "loaded";
+	preset.status.args = ["--hf-repo-draft", "vendor/qwen3.8-draft:q8"];
+	llama.setCatalog([draft, preset], "http://fixture.invalid", { routerAutoload: true });
+	assert.equal(pick("qwen3.8"), draft.id, "unrelated quantization retains the existing tie-break");
+});
 
 test("--models trailing comma cannot add an unrelated model to the resolved cycle", () => {
 	const models = [model("fixture", "unrelated"), model("fixture", "chosen")];

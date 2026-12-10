@@ -11,6 +11,7 @@ import {
 } from "@super-pi/ai";
 import { stream, streamSimple } from "@super-pi/ai/compat";
 import { LlamaClient, type LlamaModelInfo, llamaInferenceUrl, normalizeLlamaServerUrl } from "./client.ts";
+import { llamaDraftOwners } from "./drafts.ts";
 
 export const LLAMA_PROVIDER_ID = "llama.cpp";
 export const DEFAULT_LLAMA_SERVER_URL = "http://127.0.0.1:8080";
@@ -82,8 +83,13 @@ function selectLlamaModels(
 	routerAutoload: boolean,
 ): Model<"openai-completions">[] {
 	const selected: Model<"openai-completions">[] = [];
+	const drafts = llamaDraftOwners(catalog);
 	for (const model of catalog) {
-		if (modelIsSelectable(model, routerAutoload)) selected.push(toPiModel(model, serverUrl));
+		if (!modelIsSelectable(model, routerAutoload)) continue;
+		const entry = toPiModel(model, serverUrl);
+		const owners = drafts.get(model.id);
+		if (owners) entry.draftFor = owners;
+		selected.push(entry);
 	}
 	return selected;
 }
