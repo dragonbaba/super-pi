@@ -15,6 +15,7 @@ type Fixture = "production-alt";
 type AltControl =
 	| "stable"
 	| "scroll-up"
+	| "scroll-step"
 	| "bottom-hint"
 	| "overlay"
 	| "overlay-multiple"
@@ -263,11 +264,15 @@ function createFixture(
 	instrumentation.reset();
 	for (const child of plainChildren) child.renderCalls = 0;
 	active.renderCalls = 0;
+	let scrollDirection = -1;
 	return {
 		tui,
 		instrumentation,
 		active,
-		advanceActive,
+		advanceActive: altControl === "scroll-step" ? () => {
+			transcriptScrollView.scrollBy(scrollDirection);
+			scrollDirection = -scrollDirection;
+		} : advanceActive,
 		plainChildren,
 		getBottomHintDiagnostics: () => tui.getBottomHintDiagnostics(),
 		getAltLayoutRetainedReferenceCounts: () => tui.getAltLayoutRetainedReferenceCounts(),
@@ -347,12 +352,12 @@ const height = readIntegerOption("--height", 40);
 const altControlIndex = process.argv.indexOf("--alt-control");
 const altControlArgument = (altControlIndex === -1 ? "stable" : process.argv[altControlIndex + 1]) as AltControl;
 if (
-	!["stable", "scroll-up", "bottom-hint", "overlay", "overlay-multiple", "selection", "selection-multi", "cursor-ime", "mixed"].includes(
+	!["stable", "scroll-up", "scroll-step", "bottom-hint", "overlay", "overlay-multiple", "selection", "selection-multi", "cursor-ime", "mixed"].includes(
 		altControlArgument,
 	)
 ) {
 	throw new Error(
-		"--alt-control must be stable, scroll-up, bottom-hint, overlay, overlay-multiple, selection, selection-multi, cursor-ime, or mixed",
+		"--alt-control must be stable, scroll-up, scroll-step, bottom-hint, overlay, overlay-multiple, selection, selection-multi, cursor-ime, or mixed",
 	);
 }
 if (typeof globalThis.gc !== "function") throw new Error("tui-frame-allocations requires --expose-gc");
