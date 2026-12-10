@@ -153,14 +153,22 @@ function isHexDigest(value) {
 
 function normalizeCachedTool(tool) {
   if (!tool || typeof tool !== "object" || typeof tool.name !== "string" || tool.name.length === 0 || tool.name.length > 512) return null;
-  let inputSchema;
-  try { inputSchema = validateJsonShape(tool.inputSchema ?? { type: "object", properties: {} }, MAX_SCHEMA_BYTES); }
+  let inputSchema, outputSchema;
+  try {
+    inputSchema = validateJsonShape(tool.inputSchema ?? { type: "object", properties: {} }, MAX_SCHEMA_BYTES);
+    if (tool.outputSchema !== undefined) {
+      outputSchema = validateJsonShape(tool.outputSchema, MAX_SCHEMA_BYTES);
+      if (outputSchema?.type !== "object") return null;
+      outputSchema = canonicalJsonShape(outputSchema);
+    }
+  }
   catch { return null; }
   if (!inputSchema || inputSchema.type !== "object" || Array.isArray(inputSchema)) return null;
   return {
     name: tool.name,
     description: sanitizeText(tool.description ?? `MCP tool ${tool.name}`, MAX_TOOL_CATALOG_BYTES),
     inputSchema: canonicalJsonShape(inputSchema),
+    outputSchema,
     // Cached tools are callable before reconnection, so keep the one hint approval reads.
     // One shared frozen value and a fixed shape; `undefined` is omitted when serialized.
     annotations: tool.annotations?.destructiveHint === true ? DESTRUCTIVE_ANNOTATIONS : undefined,

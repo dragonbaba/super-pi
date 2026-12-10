@@ -527,6 +527,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	description: string;
 	/** Host-only bounded instructions for on-demand documentation, when description is summarized. */
 	fullDescription?: string;
+	/** Optional structured output contract for on-demand documentation. */
+	outputSchema?: Record<string, unknown>;
 	/** Optional one-line snippet for the Available tools section in the default system prompt. Custom tools are omitted from that section when this is not provided. */
 	promptSnippet?: string;
 	/** Optional guideline bullets appended to the default system prompt Guidelines section when this tool is active. */
@@ -1872,7 +1874,7 @@ export type GetSessionNameHandler = () => string | undefined;
 export type GetActiveToolsHandler = () => string[];
 
 /** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
-export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters" | "promptGuidelines" | "supportsManagedBackground"> & {
+export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "supportsManagedBackground"> & {
 	/** The tool requires top-level invocation even when the CodeMode gateway is available. */
 	directControl?: boolean;
 	/** False when host/probe state prevents ordinary activation; does not grant authorization. */

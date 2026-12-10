@@ -509,6 +509,8 @@ export interface AgentTool<TParameters extends TSchema = TSchema, TDetails = any
 	supportsManagedBackground?: boolean;
 	/** Host-only bounded instructions for on-demand documentation; never an inline provider description. */
 	fullDescription?: string;
+	/** Documentation for structured output, separate from the script-visible result wrapper. */
+	outputSchema?: Record<string, unknown>;
 	/** Human-readable label for UI display. */
 	label: string;
 	/**
