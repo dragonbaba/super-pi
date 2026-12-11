@@ -244,6 +244,14 @@ export class LspClient {
 				textDocument: {
 					codeAction: {
 						dynamicRegistration: false,
+						codeActionLiteralSupport: {
+							codeActionKind: {
+								valueSet: [
+									"", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+									"refactor.rewrite", "source", "source.fixAll", "source.organizeImports",
+								],
+							},
+						},
 						resolveSupport: { properties: ["edit"] },
 					},
 					diagnostic: { dynamicRegistration: false, relatedDocumentSupport: true },

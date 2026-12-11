@@ -22,6 +22,7 @@ import { SessionManager } from "../packages/coding-agent/src/core/session-manage
 import { createExtensionRuntime } from "../packages/coding-agent/src/core/extensions/loader.ts";
 import { Type } from "typebox";
 import { MAX_ACTIVE_OPERATIONS } from "../packages/lsp/src/limits.ts";
+import { collectWorkspaceEdits } from "../packages/lsp/src/text-edits.ts";
 
 const jiti = createJiti(import.meta.url);
 const { loadRuntime } = await jiti.import<any>("../packages/lsp/src/adapters.ts");
@@ -464,7 +465,17 @@ test("tool uses session cwd, preserves received count and discloses unverified e
   } finally { try { await registration.events.get("session_shutdown")({}, ctx); } finally { f.release(); } }
 });
 
-test("strict validation can fail for silence while source fixes retain an empty diagnostic context", async () => {
+test("workspace edits match Windows drive aliases while preserving the rest of the URI", () => {
+  const target = "file:///D:/Example/main.rs";
+  const edits = [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: "pub " }];
+  for (const uri of ["file:///d:/Example/main.rs", "file:///d%3A/Example/main.rs", "file:///D:/example/main.rs", "file:///E:/Example/main.rs"]) {
+    const expected = process.platform === "win32" && uri.startsWith("file:///d") ? edits : [];
+    assert.deepEqual(collectWorkspaceEdits({ changes: { [uri]: edits } }, target), expected);
+    assert.deepEqual(collectWorkspaceEdits({ documentChanges: [{ textDocument: { uri }, edits }] }, target), expected);
+  }
+});
+
+test("strict validation can fail for silence while a deferred source fix resolves with empty diagnostics", async () => {
   const f = fixture("push-silent"), pool = new LspClientPool();
   const ctx = { ui: { setStatus() {} } };
   try {
