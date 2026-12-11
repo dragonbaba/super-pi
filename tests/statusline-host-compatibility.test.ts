@@ -39,6 +39,60 @@ test("external usage notifications visit only newly appended entries and tolerat
 	assert.equal(visit.mock.callCount(), 1);
 });
 
+test("footer lifecycle skips hidden history and restores visible usage across reload and tree changes", async t => {
+	const { registerStatusline } = await import(new URL("../packages/statusline/dist/statusline.js", import.meta.url).href);
+	const { settingsFilePath } = await import(new URL("../packages/statusline/dist/settings.js", import.meta.url).href);
+	const { SessionManager } = await import("../packages/coding-agent/src/core/session-manager.ts");
+	const root = mkdtempSync(join(tmpdir(), "statusline-history-"));
+	const previous = process.env.SP_CODING_AGENT_DIR;
+	process.env.SP_CODING_AGENT_DIR = root;
+	const manager = SessionManager.inMemory(root);
+	const hooks = new Map(), events = new Map();
+	let footer: { render(width: number): string[]; dispose(): void } | undefined;
+	t.after(() => {
+		footer?.dispose();
+		if (previous === undefined) delete process.env.SP_CODING_AGENT_DIR;
+		else process.env.SP_CODING_AGENT_DIR = previous;
+		rmSync(root, { recursive: true, force: true });
+	});
+	const settings = settingsFilePath(root);
+	mkdirSync(join(root, "config"), { recursive: true });
+	const config = (segments: string[]) => writeFileSync(settings, JSON.stringify({ segments }));
+	config(["tokens", "cache", "cost"]);
+	const ctx = { mode: "rpc", cwd: root, sessionManager: manager, getContextUsage: t.mock.fn(), isProjectTrusted: () => false,
+		ui: { setStatus() {}, notify() {}, setFooter(factory?: Function) {
+			footer?.dispose();
+			footer = factory?.({ requestRender() {} }, { fg: (_key: string, text: string) => text },
+				{ onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
+		} } };
+	registerStatusline({ on: (name: string, cb: Function) => hooks.set(name, cb),
+		events: { on: (name: string, cb: Function) => events.set(name, cb) }, getThinkingLevel: () => "off" });
+	for (let i = 0; i < 10_000; i++) manager.appendCustomEntry("noise");
+	const append = () => manager.appendSubagentUsage({ kind: "subagent", model: "fixture", provider: "fixture",
+		usage: { input: 7, output: 3, cacheRead: 2, cacheWrite: 1, totalTokens: 13,
+			cost: { input: 0.25, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 } } });
+	append();
+	const reads = t.mock.method(manager, "getEntries");
+	const start = () => hooks.get("session_start")({}, ctx);
+	const tree = () => hooks.get("session_tree")({}, ctx);
+	start(); tree();
+	assert.equal(reads.mock.callCount(), 0);
+	assert.equal(ctx.getContextUsage.mock.callCount(), 0);
+	ctx.mode = "tui";
+	config(["time"]); start(); tree();
+	assert.equal(reads.mock.callCount(), 0);
+	config(["tokens", "cache", "cost"]); start();
+	const shown = () => footer!.render(200).join("").replace(/\x1b\[[\d;]*m/g, "");
+	assert.match(shown(), /↑7 ↓3/); assert.match(shown(), /R2 W1/); assert.match(shown(), /0\.250/);
+	append(); events.get("session_usage_appended")(); events.get("session_usage_appended")();
+	const updated = shown();
+	assert.match(updated, /↑14 ↓6/); assert.match(updated, /R4 W2/); assert.match(updated, /0\.500/);
+	tree();
+	assert.equal(shown(), updated);
+	assert.equal(reads.mock.callCount(), 2);
+	hooks.get("session_shutdown")({}, ctx);
+});
+
 test("warm background status rows reuse the projection across frames and release on invalidation", async () => {
 	const { ExtensionStatusRows } = await import(new URL("../packages/statusline/dist/render.js", import.meta.url).href);
 	const { createDefaultConfig } = await import(new URL("../packages/statusline/dist/settings.js", import.meta.url).href);
