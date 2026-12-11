@@ -682,17 +682,18 @@ export function removeExactSyncedMemories(
   };
 }
 
+const HAN_KEYWORD = /^\p{Script=Han}+$/u;
+
 /**
- * Search memories using FTS5.
+ * Search Han keywords as substrings and other queries using FTS5.
  */
 export function searchMemories(
   dbManager: DatabaseManager,
   query: string,
   options: { project?: string | null; currentProject?: string | null; target?: string; category?: MemoryCategory; limit?: number } = {}
 ): SqliteMemoryEntry[] {
-  if (query.trim().length === 0) {
-    return [];
-  }
+  const keyword = query.trim();
+  if (keyword.length === 0) return [];
 
   const db = dbManager.getDb();
   const { project, target, category } = options;
@@ -706,11 +707,11 @@ export function searchMemories(
 
   let ftsParseError = false;
 
-  const runSearch = (matchQuery: string): SqliteMemoryEntry[] => {
+  const runSearch = (matchQuery: string, literal = false): SqliteMemoryEntry[] => {
     const conditions: string[] = [];
     const params: unknown[] = [];
 
-    conditions.push('m.id IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?)');
+    conditions.push(literal ? 'instr(m.content, ?) > 0' : 'm.id IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?)');
     params.push(matchQuery);
 
     if (project !== undefined) {
@@ -772,6 +773,8 @@ export function searchMemories(
     }
   };
 
+  // The existing tokenizer treats an uninterrupted Han sentence as one token.
+  if (HAN_KEYWORD.test(keyword)) return runSearch(keyword, true);
   const exactResults = runSearch(normalizedQuery);
   if (exactResults.length > 0) {
     return exactResults;

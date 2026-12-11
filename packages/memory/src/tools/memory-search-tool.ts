@@ -20,7 +20,7 @@ export function registerMemorySearchTool(pi: ExtensionAPI, dbManager: DatabaseMa
     label: 'Memory Search',
     description: 'Search durable user, project, global, or failure memories by query and optional scope filters. Returns matching entries with project context and dates.',
     parameters: Type.Object({
-      query: Type.String({ minLength: 1, maxLength: 1000, description: 'Search query. Use natural language or specific terms.' }),
+      query: Type.String({ minLength: 1, maxLength: 1000, description: 'Search query. A single unquoted Han keyword matches inside Chinese text. Other queries use full-text search.' }),
       project: Type.Optional(Type.Unsafe({ type: ['string', 'null'], maxLength: 500, description: 'Exact project identity; null means global only. Omit for global plus the current project. Use "*" only for an explicit cross-project search.' })),
       target: Type.Optional(StringEnum(['memory', 'user', 'failure'] as const, { description: 'Filter by target type (memory, user, or failure).' })),
       category: Type.Optional(StringEnum(['failure', 'correction', 'insight', 'preference', 'convention', 'tool-quirk'] as const, { description: 'Filter by memory category.' })),
