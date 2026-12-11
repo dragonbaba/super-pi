@@ -85,15 +85,35 @@ function textEditRangesConflict(
 	return Math.max(left.start, right.start) < Math.min(left.end, right.end);
 }
 
+const WINDOWS_FILE_DRIVE = /^file:\/\/\/([A-Za-z])(?::|%3[Aa])(?=\/)/;
+
+function matchesEditTarget(candidate: string | undefined, uri: string): boolean {
+	if (candidate === uri) return true;
+	if (process.platform !== "win32" || !candidate) return false;
+	const targetDrive = WINDOWS_FILE_DRIVE.exec(uri);
+	const candidateDrive = WINDOWS_FILE_DRIVE.exec(candidate);
+	// Windows directories can be case-sensitive. Only fold the drive letter.
+	return !!targetDrive && !!candidateDrive
+		&& targetDrive[1].toUpperCase() === candidateDrive[1].toUpperCase()
+		&& uri.slice(targetDrive[0].length) === candidate.slice(candidateDrive[0].length);
+}
+
 export function collectWorkspaceEdits(edit: WorkspaceEdit | undefined, uri: string): readonly LspTextEdit[] {
 	if (!edit) return EMPTY_READONLY_ARRAY;
 	if (edit.documentChanges) {
 		const matchingEdits: LspTextEdit[] = [];
 		for (const change of edit.documentChanges) {
-			if (change.textDocument?.uri === uri && change.edits) matchingEdits.push(...change.edits);
+			if (matchesEditTarget(change.textDocument?.uri, uri) && change.edits) matchingEdits.push(...change.edits);
 		}
 		return matchingEdits.length > 0 ? matchingEdits : EMPTY_READONLY_ARRAY;
 	}
 
-	return edit.changes?.[uri] ?? EMPTY_READONLY_ARRAY;
+	const changes = edit.changes;
+	if (changes?.[uri]) return changes[uri];
+	if (changes && process.platform === "win32") {
+		for (const candidate of Object.keys(changes)) {
+			if (matchesEditTarget(candidate, uri)) return changes[candidate];
+		}
+	}
+	return EMPTY_READONLY_ARRAY;
 }
