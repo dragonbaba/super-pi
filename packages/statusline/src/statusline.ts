@@ -213,18 +213,24 @@ export function registerStatusline(pi: ExtensionAPI) {
 		refresh();
 	});
 
+	function restoreFooterHistory(ctx: ExtensionContext) {
+		const segments = ctx.mode === "tui" ? loaded?.config.segments : undefined;
+		runtime.contextUsage = segments?.includes("context") ? ctx.getContextUsage() : undefined;
+		const showsTotals = segments && (segments.includes("tokens") || segments.includes("cache") || segments.includes("cost"));
+		runtime.usageSummary = showsTotals ? summarizeFooterUsage(ctx.sessionManager.getEntries()) : createEmptyFooterUsageSummary();
+		usageCursor = ctx.sessionManager.getAppendCursor?.() ?? 0;
+	}
+
 	const agentDir = getAgentDir();
 	pi.on("session_start", (_event, ctx) => {
 		runtime.turnCount = 0;
-		runtime.contextUsage = ctx.getContextUsage();
 		runtime.compactionPending = false;
-		runtime.usageSummary = summarizeFooterUsage(ctx.sessionManager.getEntries());
-		usageCursor = ctx.sessionManager.getAppendCursor?.() ?? 0;
 		runtime.activeTools.clear();
 		runtime.isStreaming = false;
 		runtime.generationStartedAtMs = undefined;
 		runtime.tokenSpeed = undefined;
 		loaded = loadStatuslineSettingsForAgent(agentDir);
+		restoreFooterHistory(ctx);
 		const settingsNotice = consumeStatuslineSettingsNotice();
 		if (settingsNotice) ctx.ui.notify(settingsNotice, "warning");
 		if (loaded.diagnostics.length > 0) {
@@ -236,10 +242,8 @@ export function registerStatusline(pi: ExtensionAPI) {
 
 	pi.on("session_tree", (_event, ctx) => {
 		runtime.generationStartedAtMs = undefined;
-		runtime.contextUsage = ctx.getContextUsage();
 		runtime.compactionPending = false;
-		runtime.usageSummary = summarizeFooterUsage(ctx.sessionManager.getEntries());
-		usageCursor = ctx.sessionManager.getAppendCursor?.() ?? 0;
+		restoreFooterHistory(ctx);
 		runtime.tokenSpeed = undefined;
 		installFooter(ctx);
 		refresh();

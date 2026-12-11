@@ -17,3 +17,9 @@ A synthetic 20,000-row store with ten global/project partitions and one matching
 Two concurrent idle shutdown notifications previously appended two state entries. The registered handlers now share shutdown work, skip unchanged state and compare the active branch's latest Plan record before saving pending thinking changes. A completion recovered on startup remains recoverable, while a superseded completion result still receives its clearing checkpoint. Runtime thinking changes no longer modify an object already handed to the session manager.
 
 Regression coverage opens the same journal with two independent session managers. After the newer instance saves its plan, closing the older idle instance preserves the exact journal bytes and reopened leaf. Run `node --test tests/plan-idle-shutdown.test.ts` after the offline build. This changes lifecycle and explicit state publication outside frame and provider hot paths.
+
+## Statusline history restore
+
+Start an RPC session containing 10,001 entries and dispatch a session-tree change. The old handlers fetched both full arrays (20,002 entry references). The compiled extension now fetches zero arrays and makes zero context-usage queries across those two events. A time-only TUI footer also skips the full usage summary. The append cursor still advances at restore.
+
+The same fixture reloads with token, cache and cost segments visible. The rendered values reflect the original usage, one new subagent usage record and a duplicate wakeup. Rebuilding on a tree change renders identical totals. Run `node --test tests/statusline-host-compatibility.test.ts` after the offline build. The change is limited to session start and tree navigation. Existing frame rendering and usage event delivery are untouched.
