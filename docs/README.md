@@ -153,6 +153,8 @@
 
 ## 历史、来源和评估
 
+- [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
+
 - [Pi 1.9.0 吸收计划](upstream-pi-1.9.0-implementation-plan.md) 给出五个串行 PR 的范围、复现条件、订阅验证和逐项合并门禁。
 
 - [Pi 历史修复补漏实施与收尾（2026-11-04）](upstream-pi-history-followup-plan.md)：H00–H10 已合并，记录独立 PR、审查/CI、性能与资源回执；历史来源覆盖不等于全部语义审计，V/F 条目继续按证据处理。
