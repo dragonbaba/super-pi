@@ -77,8 +77,17 @@ const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
 const PLAN_MODE_INSTRUCTION_MESSAGE_TYPE = "plan-mode-instructions-v1";
 type PlanModeInstructionState = "active" | "inactive";
 
-function restorePlanModeInstructionState(ctx: ExtensionContext): PlanModeInstructionState | undefined {
-	const branch = ctx.sessionManager.getBranch();
+type SessionBranch = ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
+
+function latestPlanRecordId(branch: SessionBranch): string | undefined {
+	for (let index = branch.length - 1; index >= 0; index--) {
+		const entry = branch[index]!;
+		if (entry.type === "custom" && entry.customType === STATE_ENTRY_TYPE) return entry.id;
+	}
+	return undefined;
+}
+
+function restorePlanModeInstructionState(branch: SessionBranch): PlanModeInstructionState | undefined {
 	for (let index = branch.length - 1; index >= 0; index--) {
 		const entry = branch[index];
 		if (entry.type !== "custom_message") continue;
@@ -142,7 +151,17 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		abortMenu("Plan menu replaced");
 	}, () => { menuController = new AbortController(); }, () => awaitPlanModeSettingsWrites(dependencies.settingsPath), toolSelectionMode, readOnlyShellSubcommands);
 	const implementationRetention = createImplementationRetentionCoordinator();
-	const persistState = () => pi.appendEntry<PlanModeState>(STATE_ENTRY_TYPE, state);
+	let owner: ExtensionContext["sessionManager"] | undefined;
+	let savedState: PlanModeState | undefined;
+	let savedRecordId: string | undefined;
+	let savedLeafId: string | null | undefined;
+	let shutdownTask: Promise<void> | undefined;
+	const persistState = () => {
+		pi.appendEntry<PlanModeState>(STATE_ENTRY_TYPE, state);
+		savedState = state;
+		savedLeafId = owner?.getLeafId?.();
+		savedRecordId = savedLeafId ?? undefined;
+	};
 	const planExports = createPlanExportController({
 		getState: () => state,
 		getSettings: () => settings,
@@ -356,7 +375,14 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		latestCommandContext = undefined;
 		implementationRetention.reset();
 		settings = { thinkingLevel: "inherit" };
-		const restoredState = restorePlanModeState(ctx.sessionManager.getBranch(), STATE_ENTRY_TYPE);
+		owner = ctx.sessionManager;
+		shutdownTask = undefined;
+		savedState = undefined;
+		const branch = ctx.sessionManager.getBranch();
+		const restoredState = restorePlanModeState(branch, STATE_ENTRY_TYPE);
+		const restoredInstruction = restorePlanModeInstructionState(branch);
+		const restoredRecordId = latestPlanRecordId(branch);
+		const restoredLeafId = branch.at(-1)?.id ?? null;
 		const applyStartupFlag = pi.getFlag("plan") === true && !(_event.reason === "new" && restoredState.activeImplementation);
 		const loadedSettings = await (dependencies.readSettings?.() ?? readPlanModeSettings());
 		if (generation !== menuGeneration || menuController.signal.aborted) return;
@@ -367,7 +393,10 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		if (loadedSettings.notice) ctx.ui.notify(loadedSettings.notice, "warning");
 		const publish = (): undefined => {
 			state = restoredState;
-			instructionState = restorePlanModeInstructionState(ctx);
+			savedState = restoredState;
+			savedRecordId = restoredRecordId;
+			savedLeafId = restoredLeafId;
+			instructionState = restoredInstruction;
 			implementationRetention.restore(state.activeImplementation);
 			const persistFlagActivation = applyStartupFlag && !state.enabled;
 			if (persistFlagActivation) {
@@ -407,22 +436,41 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 	});
 
-	pi.on("session_shutdown", async (_event, ctx) => {
-		menuGeneration += 1;
+	pi.on("session_shutdown", (_event, ctx) => {
+		if (ctx.sessionManager !== owner) return;
+		return shutdownTask ??= finishShutdown(ctx);
+	});
+
+	async function finishShutdown(ctx: ExtensionContext) {
+		const generation = ++menuGeneration;
 		abortMenu("Plan-mode session shut down");
 		readyPresentationIntent = undefined;
 		latestCommandContext = undefined;
 		instructionState = undefined;
 		implementationRetention.reset();
 		await awaitPlanModeSettingsWrites(dependencies.settingsPath);
-		captureManualThinkingLevel();
-		persistState();
-		if (state.enabled) {
-			restoreTools();
-			restoreThinkingLevel();
+		if (generation !== menuGeneration) return;
+		try {
+			if (savedState) {
+				captureManualThinkingLevel();
+				const changed = state !== savedState;
+				const checkCompletion = state.enabled && !state.latestPlan && ctx.sessionManager.getLeafId?.() !== savedLeafId;
+				if (changed || checkCompletion) {
+					const branch = ctx.sessionManager.getBranch();
+					if (latestPlanRecordId(branch) === savedRecordId &&
+						(changed || restorePlanModeState(branch, STATE_ENTRY_TYPE).latestPlan)) persistState();
+				}
+			}
+		} finally {
+			if (savedState && state.enabled) {
+				restoreTools();
+				restoreThinkingLevel();
+			}
+			clearUi(ctx);
+			owner = undefined;
+			savedState = undefined;
 		}
-		clearUi(ctx);
-	});
+	}
 
 	pi.on("tool_call", async (event) => {
 		if (!state.enabled) return;
@@ -996,6 +1044,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 		}
 		const configured = configuredThinkingLevel(settings);
 		if (!configured) {
+			if (!state.previousThinkingLevel && !state.appliedThinkingLevel) return;
 			state = {
 				...state,
 				previousThinkingLevel: undefined,
@@ -1004,9 +1053,12 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 			return;
 		}
 		const current = pi.getThinkingLevel();
-		if (!state.appliedThinkingLevel) state.previousThinkingLevel = current;
+		const previousThinkingLevel = state.appliedThinkingLevel ? state.previousThinkingLevel : current;
 		if (current !== configured) setPlanThinkingLevel(pi, configured);
-		state.appliedThinkingLevel = pi.getThinkingLevel();
+		const appliedThinkingLevel = pi.getThinkingLevel();
+		if (state.previousThinkingLevel !== previousThinkingLevel || state.appliedThinkingLevel !== appliedThinkingLevel) {
+			state = { ...state, previousThinkingLevel, appliedThinkingLevel };
+		}
 	}
 
 	function captureManualThinkingLevel() {
