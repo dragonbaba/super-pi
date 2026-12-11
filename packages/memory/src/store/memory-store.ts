@@ -373,6 +373,18 @@ export class MemoryStore {
       };
     }
 
+    // Multiple accepted matches are identical bodies in distinct failure scopes.
+    if (this.stripMetadata(matches[0]!) === newContent) {
+      return this.successResponse(target, "Entry is already up to date.");
+    }
+    const scopes = target === "failure" ? new Set(matches.map(entry => this.decodeEntry(entry).project)) : undefined;
+    for (const entry of entries) {
+      const decoded = this.decodeEntry(entry);
+      if (decoded.text === newContent && (!scopes || scopes.has(decoded.project))) {
+        return { success: false, error: "Replacement content already exists in this scope." };
+      }
+    }
+
     const today = new Date().toISOString().split("T")[0];
     const replacements = new Map(matches.map((entry) => {
       const decoded = this.decodeEntry(entry);
