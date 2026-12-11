@@ -155,6 +155,37 @@ async function bulkFixture(name) {
   return { ...f, options, db, projectStore, close() { db.close(); f.store.close(); projectStore.close(); } };
 }
 
+test('memory_search finds embedded Han keywords in existing databases with all scope filters', async () => {
+  const dir = join(root, 'han-search');
+  const db = new DatabaseManager(dir);
+  try {
+    for (const project of [null, 'active', 'other']) {
+      addMemory(db, '排查渲染卡顿先看主线程', 'memory', project, 'insight');
+    }
+    addMemory(db, '卡顿', 'failure', 'active', 'correction');
+    addMemory(db, 'render latency', 'memory', null);
+    db.close();
+    const reopened = new DatabaseManager(dir);
+    try {
+      const h = createExtensionHarness();
+      registerMemorySearchTool(h.api, reopened, 'active');
+      reopened.getDb().pragma('query_only = ON');
+      const search = async (query, filters = {}) =>
+        (await h.tools.get('memory_search').execute('search', { query, ...filters })).details.count;
+      for (const term of ['渲染卡顿', '卡顿']) {
+        assert.equal(await search(term, { target: 'memory' }), 2);
+        assert.equal(await search(term, { project: null }), 1);
+        assert.equal(await search(term, { project: 'other' }), 1);
+        assert.equal(await search(term, { project: '*', category: 'insight' }), 3);
+        assert.equal(await search(term, { project: '*', limit: 1 }), 1);
+      }
+      assert.equal(await search('卡顿'), 3);
+      assert.equal(await search('render AND latency'), 1);
+      assert.equal(await search('render NOT latency'), 0);
+    } finally { reopened.close(); }
+  } finally { db.close(); }
+});
+
 test('replacement rejects same-scope duplicate bodies without publishing Markdown or search rows', async () => {
   const f = await bulkFixture('replacement-collision');
   const tool = f.harness.tools.get('memory');
