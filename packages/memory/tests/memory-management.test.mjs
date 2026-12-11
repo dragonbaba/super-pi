@@ -155,6 +155,31 @@ async function bulkFixture(name) {
   return { ...f, options, db, projectStore, close() { db.close(); f.store.close(); projectStore.close(); } };
 }
 
+test('replacement rejects same-scope duplicate bodies without publishing Markdown or search rows', async () => {
+  const f = await bulkFixture('replacement-collision');
+  const tool = f.harness.tools.get('memory');
+  const replace = (old_text, content) => tool.execute('replace', { action: 'replace', target: 'user', old_text, content });
+  try {
+    for (const content of ['firstfixture', 'secondfixture']) {
+      assert.equal((await tool.execute('seed', { action: 'add', target: 'user', content })).details.success, true);
+    }
+    const file = join(f.config.memoryDir, 'USER.md');
+    const before = await readFile(file);
+    assert.equal((await replace('firstfixture', 'secondfixture')).details.success, false);
+    assert.equal((await replace('firstfixture', 'firstfixture')).details.success, true);
+    assert.deepEqual(await readFile(file), before);
+    for (const content of ['firstfixture', 'secondfixture']) {
+      assert.deepEqual(searchMemories(f.db, content, { project: null }).map(row => row.content), [content]);
+    }
+    for (const project of ['alpha', 'beta']) {
+      await f.store.addFailure('old shared', { category: 'correction', project });
+    }
+    await f.store.addFailure('new shared', { category: 'correction', project: 'beta' });
+    assert.equal((await f.store.replace('failure', 'old shared', '[correction] new shared')).success, false);
+    assert.equal((await f.store.replace('failure', 'old shared', '[correction] new shared', 'alpha')).success, true);
+  } finally { f.close(); }
+});
+
 test('cancelled memory additions preserve canonical bytes and search, including failure adds', async () => {
   const f = await bulkFixture('cancel-admission'), tool = f.harness.tools.get('memory');
   try {

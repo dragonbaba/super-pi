@@ -11,6 +11,8 @@
 | SearXNG | 排除本轮升级 | 本机 web_search 两次查询各返回 5 条，失败引擎均为 0。两组 Mwmbl 直连对照中，新旧 User-Agent 的返回数分别同为 49 和 114。 |
 | Browser Harness | 排除 0.1.13 → 0.1.16 | 两版在同一隔离 Chrome 中均能导航、截图、关闭自建标签并释放守护进程。测试覆盖本机受管浏览器流程。 |
 
+后续修复的逐项复测记录见[扩展验证记录](evidence/extension-followup-verification.md)。
+
 ## 后续候选与验收顺序
 
 1. **Hermes Memory 的重复替换。** 通过已注册的 memory 工具在临时 USER.md 添加两个不同条目，将第一个替换成第二个，操作报告成功，临时目录中的 Markdown 写入了两份相同正文。先把这个工具入口的复现固化为回归测试，再对同一目标和作用域执行重复检查。验收覆盖原文无变化、已有相同正文、不同项目允许同文的情形，以及拒绝后 Markdown 和派生索引仍一致。[上游修复](https://github.com/chandra447/pi-hermes-memory/pull/306)
