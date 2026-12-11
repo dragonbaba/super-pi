@@ -62,6 +62,7 @@ export interface LoadedGoalState {
 }
 
 interface SessionEntry {
+	parentId?: string | null;
 	type?: string;
 	customType?: string;
 	data?: unknown;
@@ -69,6 +70,9 @@ interface SessionEntry {
 
 interface SessionContext {
 	sessionManager?: {
+		getLeafEntry?: () => SessionEntry | undefined;
+		getEntry?: (id: string) => SessionEntry | undefined;
+		getEntryCount?: () => number;
 		getBranch?: () => SessionEntry[];
 		getEntries?: () => SessionEntry[];
 	};
@@ -87,17 +91,29 @@ export function serializeGoalState(
 }
 
 export function loadGoalStateFromSession(ctx: SessionContext): LoadedGoalState {
-	const entries = ctx.sessionManager?.getBranch?.() ?? ctx.sessionManager?.getEntries?.() ?? [];
-	const canonicalEntry = entries
-		.filter((entry) => entry.type === "custom" && entry.customType === GOAL_STATE_ENTRY_TYPE)
-		.pop();
-	if (canonicalEntry) return loadCanonicalGoalState(canonicalEntry.data);
+	const manager = ctx.sessionManager;
+	let entries: SessionEntry[] | undefined;
+	let remaining: number;
+	let entry: SessionEntry | undefined;
+	if (manager?.getLeafEntry && manager.getEntry && manager.getEntryCount) {
+		remaining = manager.getEntryCount();
+		entry = manager.getLeafEntry();
+	} else {
+		entries = manager?.getBranch?.() ?? manager?.getEntries?.() ?? [];
+		remaining = entries.length;
+		entry = entries[remaining - 1];
+	}
 
-	const legacyEntry = entries
-		.filter(
-			(entry) => entry.type === "custom" && entry.customType === LEGACY_GOALS_STATE_ENTRY_TYPE,
-		)
-		.pop();
+	let legacyEntry: SessionEntry | undefined;
+	while (entry && remaining > 0) {
+		if (entry.type === "custom") {
+			if (entry.customType === GOAL_STATE_ENTRY_TYPE) return loadCanonicalGoalState(entry.data);
+			if (!legacyEntry && entry.customType === LEGACY_GOALS_STATE_ENTRY_TYPE) legacyEntry = entry;
+		}
+		remaining--;
+		if (entries) entry = entries[remaining - 1];
+		else entry = entry.parentId ? manager?.getEntry?.(entry.parentId) : undefined;
+	}
 	return legacyEntry ? loadLegacyGoalsState(legacyEntry.data) : emptyGoalState("none");
 }
 
