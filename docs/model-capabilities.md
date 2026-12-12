@@ -17,6 +17,8 @@ DeepSeek, OpenCode Go and OpenCode Zen use the bundled provider snapshot offline
 
 The shared `openai-codex` picker excludes retired ChatGPT-sign-in models and legacy models marked hidden by the current Codex catalog. Account-level access can vary by plan and workspace. The `openai` provider uses the separate API model lifecycle. [Codex models](https://learn.chatgpt.com/docs/models?surface=cli) · [OpenAI API deprecations](https://developers.openai.com/api/docs/deprecations)
 
+Select `--model openai-codex/gpt-6.3-astra` for GPT-6.3 Astra with ChatGPT sign-in. The offline profile uses the sign-in default of 272,000 context tokens. Super Pi exposes text and image input and fixed reasoning levels through max. Usage estimates use [published API rates](https://developers.openai.com/api/docs/models/gpt-6.3-astra). The default model remains GPT-6.2 Sol.
+
 Online startup and the model picker check configured providers when their last successful check is at least an hour old. A failed request keeps the last usable snapshot and remains eligible for retry. `superpi update --models` forces a check, including public catalogs for providers without inference credentials. A partial failure returns an error and keeps the last usable catalog for each failing provider.
 
 The [catalog freshness workflow](../.github/workflows/model-catalog-freshness.yml) compares bundled IDs with live generator inputs every six hours on the default branch. Its job summary lists added and missing IDs and its artifact contains the candidate catalogs for review. The published Pi feed, plan and regional APIs, and offline builds can have different update times. Use the provider's account-specific directory when checking access for a particular project or plan.

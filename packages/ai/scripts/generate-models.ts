@@ -2397,6 +2397,7 @@ async function generateModels() {
 	// Visible ChatGPT-sign-in models and default context windows from the
 	// official Codex catalog. API model metadata supplies names and prices.
 	const codexContextWindows = {
+		"gpt-6.3-astra": 272000,
 		"gpt-6.2-sol": 500000,
 		"gpt-6.2-astra": 272000,
 		"gpt-6.1-terra": 500000,
@@ -2408,7 +2409,13 @@ async function generateModels() {
 	};
 	const codexModels: Model<"openai-codex-responses">[] = [];
 	for (const [id, contextWindow] of Object.entries(codexContextWindows)) {
-		const source = allModels.find((model) => model.provider === "openai" && model.id === id);
+		// The sign-in launch can precede complete tiered pricing in the API feed.
+		// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+		const source = id === "gpt-6.3-astra" ? {
+			name: "GPT-6.3 Astra",
+			maxTokens: 128000,
+			cost: withOpenAiLongContextPricing({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }),
+		} : allModels.find((model) => model.provider === "openai" && model.id === id);
 		if (!source) continue;
 		codexModels.push({
 			id,
