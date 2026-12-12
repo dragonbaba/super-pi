@@ -57,6 +57,9 @@ const CATEGORY_ALIASES: Readonly<Record<string, readonly string[]>> = {
 
 const CATEGORY_ENTRIES = Object.entries(CATEGORY_ALIASES);
 const CATEGORY_PREFIX_BOUNDARY = /[\s:]/u;
+const MEMORY_LOOKUP = /^(?:搜索\s*记忆|记忆搜索|检索记忆)(?:$|[\s:])/u;
+const WEB_LOOKUP = /^联网搜索(?:$|[\s:])/u;
+const SERVER_QUERY = /^(\S+)\s+\S/u;
 const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = Object.fromEntries(
   CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")]),
 );
@@ -139,6 +142,9 @@ function normalizedTerms(query: string): string[] {
 }
 
 function requestedCategory(query: string): string | undefined {
+  // Route complete intents without adding the generic word 搜索 to the memory category.
+  if (MEMORY_LOOKUP.test(query)) return "memory";
+  if (WEB_LOOKUP.test(query)) return "web_search";
   let longest = 0;
   let requested: string | undefined;
   for (const [category, aliases] of CATEGORY_ENTRIES) {
@@ -151,6 +157,16 @@ function requestedCategory(query: string): string | undefined {
     }
   }
   return requested;
+}
+
+function hasServerScope(query: string, catalog: ToolCatalogSnapshot, plan: boolean, active: ReadonlySet<string>): boolean {
+  const first = SERVER_QUERY.exec(query)?.[1];
+  if (!first) return false;
+  for (const tool of catalog.tools) {
+    if (tool.mcpServer && tool.available !== false && (!plan || active.has(tool.name))
+      && tool.mcpServer.toLowerCase() === first) return true;
+  }
+  return false;
 }
 
 interface ToolCandidate {
@@ -189,7 +205,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
     description: "Search registered inactive Pi tools by capability and activate the best matches for this session. In Plan mode, search only reports tools in the selected plan. Use exact:true when checking a registered name, especially one from earlier history; this never activates category or description matches. Use when the stable core tools cannot perform the task. Use web search for keyword lookup through SearXNG when configured, and browser/browser_exec for reading or interacting with pages in the user's browser. Use browser_debug or a chrome_devtools_* name for local HTML/localhost preview, DOM/JavaScript inspection, UI validation, or an explicitly requested CDP endpoint; these tools can be activated here and may launch an isolated browser. Choose by task and required login/profile, not by which connection failed. Incomplete Browser Harness approval pauses automatic browser switching until user direction; a new CDP profile does not inherit the original login or establish its approval.",
     promptSnippet: "Search and activate conditional tools when the stable core tool pack is insufficient",
     parameters: Type.Object({
-      query: Type.String({ minLength: 1, maxLength: 200, description: "Capability, exact tool name, or category: web search for keyword lookup; browser for page interaction; browser_debug for local preview/DOM/JavaScript/CDP; memory, delegation, skills, or mcp." }),
+      query: Type.String({ minLength: 1, maxLength: 200, description: "Capability, exact tool name, or category: web search for keyword lookup; browser for page interaction; browser_debug for local preview/DOM/JavaScript/CDP; memory, delegation, skills, or mcp. For a server and capability, use mcp_search_tools with the original query after activation." }),
       exact: Type.Optional(Type.Boolean({ description: "Match only the exact registered name, without category or description matches. Use true to check a name remembered from session history; a missing name cannot be activated." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 12, description: "Maximum tools to activate; defaults to 6." })),
     }, { additionalProperties: false }),
@@ -214,7 +230,13 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
       const active = catalog.activeTools;
       const activeSet = new Set(active);
       const planSelection = planOwnsToolSelection(catalog, activeSet);
-      const category = browserDebug ? "browser_debug"
+      // The bridge owns raw/qualified ambiguity, paging, visibility and schema budgets.
+      const scopedMcp = exactName === undefined && requested === undefined && !browserDebug
+        && hasServerScope(query, catalog, planSelection, activeSet);
+      const guidance = scopedMcp
+        ? "If mcp_search_tools is active, pass the original query to it to select the remote capability. " + DISCOVERED_TOOL_GUIDANCE
+        : DISCOVERED_TOOL_GUIDANCE;
+      const category = scopedMcp ? "mcp" : browserDebug ? "browser_debug"
         : requested === "web_search" && ((planSelection && !activeSet.has("web_search")) || !catalog.tools.some(isAvailableWebSearch)) ? "browser" : requested;
       for (const tool of catalog.tools) {
         if (
@@ -258,7 +280,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
       }
       if (exactActive !== undefined || candidates.length === 0) {
         return {
-          content: [{ type: "text", text: `${alreadyActive.length > 0 ? `Matching tools already active: ${alreadyActive.join(", ")}.` : `No inactive tools matched: ${params.query}. Inspect ALL_TOOLS for active tools and top-level schemas for direct controls. Do not repeat this lookup until the catalog changes; choose a current tool for the capability. History does not establish current availability or authorization.`} ${DISCOVERED_TOOL_GUIDANCE}` }],
+          content: [{ type: "text", text: `${alreadyActive.length > 0 ? `Matching tools already active: ${alreadyActive.join(", ")}.` : `No inactive tools matched: ${params.query}. Inspect ALL_TOOLS for active tools and top-level schemas for direct controls. Do not repeat this lookup until the catalog changes; choose a current tool for the capability. History does not establish current availability or authorization.`} ${guidance}` }],
           details: {
             query: params.query,
             matches: [] as ToolCandidate[],
@@ -279,7 +301,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
           type: "text",
           text: (added.length > 0
             ? `Activated conditional tools: ${added.join(", ")}${rejected.length > 0 ? `; rejected: ${rejected.join(", ")}` : ""}`
-            : `Conditional tool activation was rejected: ${rejected.join(", ")}`) + `\n${DISCOVERED_TOOL_GUIDANCE}`,
+            : `Conditional tool activation was rejected: ${rejected.join(", ")}`) + `\n${guidance}`,
         }],
         details: { query: params.query, matches: candidates, added, rejected, alreadyActive },
       };

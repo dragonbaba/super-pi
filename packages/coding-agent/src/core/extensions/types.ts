@@ -1879,6 +1879,8 @@ export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters
 	directControl?: boolean;
 	/** False when host/probe state prevents ordinary activation; does not grant authorization. */
 	available?: boolean;
+	/** Configured MCP server ID for discovery, independent of the shortened registered name. */
+	mcpServer?: string;
 	sourceInfo: SourceInfo;
 };
 
