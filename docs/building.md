@@ -12,6 +12,14 @@ npm run superpi -- --offline --help
 
 `npm run build:offline` 就是正式本地离线构建入口。PowerShell 执行策略若拦截 npm 安装目录中的 `npm.ps1`，可以使用 npm 自带的 `npm.cmd`，不需改永久策略或另建仓库 `.cmd`/`.ps1` 构建脚本；这与在线 npm 包是否发布无关。
 
+## 内置扩展预编译
+
+构建 coding-agent 时，`scripts/build-extension-transforms.mjs` 沿内置 TypeScript 扩展的源码依赖图生成 `dist/core/extensions/bundled-transforms/`，不执行扩展。Node 加载时仍由 jiti 负责解析和执行。其磁盘缓存未命中时，仅当绝对路径、源码、转译参数、jiti 版本和产物校验一致才复用预编译结果。移动仓库、修改源码或产物损坏后会正常按源码转译。重新构建即可更新。禁用缓存、要求重建、启用 source maps、源码宿主及 Bun 保留原路径。
+
+Windows 离线 RPC 实测 5 组，每组新建临时目录隔离 jiti 和 Node 缓存，在同一目录启动第二次测暖启动。从启动到 `get_commands` 成功的中位数冷启动从 2,166 ms 降至 862 ms，暖启动从 743 ms 到 695 ms。各次 36 个命令及顺序一致，抽查同组的 155 个 jiti 文件全部逐字节相同。构建多生成 203 个文件，共 1,706,510 字节。结果仅覆盖本机启动，不测终端渲染或模型请求。
+
+复测时先运行 `npm run build:offline` 和 `node --test tests/bundled-extensions.test.ts`。用隔离的 TMP、TEMP、TMPDIR 和空白用户目录运行 `node scripts/superpi.mjs --offline --mode rpc --no-session`，写入一行 `{"id":"audit","type":"get_commands"}`，在收到成功响应后关闭 stdin。
+
 ## 入口与行为
 
 | 命令 | 行为 |
