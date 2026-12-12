@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import test from "node:test";
 import { Type } from "typebox";
+import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-store.ts";
+import type { Model } from "../packages/ai/src/types.ts";
+import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 import { CodemodeController } from "../packages/coding-agent/src/core/codemode.ts";
 import { stream as streamCodex } from "../packages/ai/src/api/openai-codex-responses.ts";
 import { alphaModelRuntime, alphaSession } from "./helpers/alpha-session.ts";
@@ -31,9 +34,11 @@ test("tool activation, order and schema metadata never rewrite the CodeMode entr
   } finally { await owner.close(); }
 });
 
-test("real Codex request prefix stays stable across nested selection and MCP metadata changes", async t => {
+for (const nativeAstra of [false, true]) test(`real Codex request prefix stays stable across nested selection and MCP metadata changes (native Astra ${nativeAstra})`, async t => {
+  const route = nativeAstra ? (await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null }))
+    .getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses"> : codexModel;
   const sent: Array<{ tools: string; instructions: string; cacheKey: string; rawBytes: number; wireBytes: number }> = [];
-  const runtime = alphaModelRuntime((_model, context, options) => streamCodex(codexModel, context, {
+  const runtime = alphaModelRuntime((_model, context, options) => streamCodex(route, context, {
     ...options, apiKey: codexToken(), transport: "sse", maxRetries: 0,
     fetch: async (_url, init) => {
       assert.ok(typeof init?.body === "string" || init?.body instanceof Uint8Array);
@@ -41,7 +46,11 @@ test("real Codex request prefix stays stable across nested selection and MCP met
       const encoding = new Headers(init.headers).get("content-encoding");
       const raw = encoding === "zstd" ? zstdDecompressSync(wire) : encoding === "gzip" ? gunzipSync(wire) : wire;
       const payload = JSON.parse(raw.toString("utf8"));
-      sent.push({ tools: JSON.stringify(payload.tools), instructions: payload.instructions, cacheKey: payload.prompt_cache_key,
+      if (nativeAstra) {
+        assert.equal(payload.input[0].role, "developer");
+        assert.equal(payload.input[0].content, context.systemPrompt);
+      }
+      sent.push({ tools: JSON.stringify(payload.tools), instructions: nativeAstra ? payload.input[0].content : payload.instructions, cacheKey: payload.prompt_cache_key,
         rawBytes: raw.byteLength, wireBytes: wire.byteLength });
       return new Response(sseFrames(textEvents()), { headers: { "content-type": "text/event-stream" } });
     },
@@ -71,6 +80,7 @@ test("real Codex request prefix stays stable across nested selection and MCP met
     return sent.at(-1)!;
   };
   const first = await probe(["alpha"]);
+  assert.ok(first.cacheKey, "the session must have an actual provider cache key");
   for (const names of [["alpha", "beta"], ["beta", "alpha"], ["alpha", "mcp__fixture__query"], ["mcp__fixture__query", "beta", "alpha"], ["alpha"]]) {
     const next = await probe(names);
     assert.ok(next.tools === first.tools, "actual serialized provider tool definitions changed");
@@ -93,6 +103,7 @@ test("real Codex request prefix stays stable across nested selection and MCP met
   const outputOnly = await probe(["alpha", "beta", "mcp__fixture__query"]);
   assert.equal(outputOnly.tools, first.tools);
   assert.equal(outputOnly.instructions, first.instructions);
+  assert.equal(outputOnly.cacheKey, first.cacheKey);
   const direct = await probe(["alpha", "update_plan"]);
   assert.ok(direct.tools !== first.tools, "direct model control schemas must remain visible");
   api!.registerTool({ ...policy, promptGuidelines: ["An updated authoritative fixture guideline."] });
