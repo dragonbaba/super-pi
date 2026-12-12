@@ -400,7 +400,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                 if (output.codexPersistentDeadline !== undefined || output.codexUltraDelegation) {
                     const mode = codexStepMode(body.input?.at(-1));
                     if (mode !== "persistent") output.codexPersistentDeadline = undefined;
-                    if (mode !== "ultra") output.codexUltraDelegation = undefined;
+                    if (output.codexUltraDelegation && mode !== "ultra") output.codexUltraDelegation = false;
                 }
             }
             options.signal?.throwIfAborted();
@@ -685,6 +685,7 @@ export function buildOpenAICodexRequestBody(
             supportsOpenAIGrammarTools,
         },
     });
+    if (ultra && output) output.codexUltraDelegation = false;
     if (persistent) {
         const now = output?.timestamp ?? Date.now();
         const deadline = persistentDeadline(now, options?.codexTurnStartedAt);

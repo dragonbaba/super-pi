@@ -205,6 +205,14 @@ test("Persistent survives a full agent turn and a journal round trip without cha
   const message = journal.messages.at(-1);
   assert.ok(message?.role === "assistant" && message.codexPersistentDeadline);
   assert.equal(session.settingsManager.getDefaultThinkingLevel(), original);
+  session.setThinkingLevel("ultra");
+  await session.prompt("next without tools");
+  const solo = session.sessionManager.buildSessionContext().messages.at(-1);
+  assert.ok(solo?.role === "assistant");
+  assert.equal(solo.codexUltraDelegation, false);
+  assert.equal(solo.codexPersistentDeadline, undefined);
+  assert.equal(solo.providerThinkingLevel, "xhigh");
+  assert.ok(Number.isFinite(solo.durationMs));
   await session.setModel(ALPHA_MODEL);
   assert.equal(session.thinkingLevel, "off");
   assert.ok(!session.getAvailableThinkingLevels().includes("persistent"));

@@ -90,6 +90,14 @@ test("footer lifecycle skips hidden history and restores visible usage across re
 	tree();
 	assert.equal(shown(), updated);
 	assert.equal(reads.mock.callCount(), 2);
+	config(["thinking"]); start();
+	hooks.get("thinking_level_select")({ level: "persistent" }, ctx);
+	assert.match(shown(), /∞ Persistent/);
+	hooks.get("thinking_level_select")({ level: "ultra" }, ctx);
+	assert.match(shown(), /Ultra/);
+	hooks.get("thinking_level_select")({ level: "medium" }, ctx);
+	assert.doesNotMatch(shown(), /Persistent|Ultra/);
+	assert.equal(reads.mock.callCount(), 2);
 	hooks.get("session_shutdown")({}, ctx);
 });
 

@@ -186,7 +186,7 @@ function buildSegment(
 		case "thinking":
 			return segment(
 				name,
-				runtime.thinkingLevel,
+				runtime.thinkingLevel === "persistent" ? "∞ Persistent" : runtime.thinkingLevel === "ultra" ? "Ultra" : runtime.thinkingLevel,
 				config,
 				thinkingColor(runtime.thinkingLevel),
 				"header",
@@ -308,6 +308,8 @@ function thinkingColor(level: ThinkingLevel): ThemeColor {
 			return "thinkingHigh";
 		case "xhigh":
 			return "thinkingXhigh";
+		case "ultra":
+		case "persistent":
 		case "max":
 			return "thinkingMax" as ThemeColor;
 		default:

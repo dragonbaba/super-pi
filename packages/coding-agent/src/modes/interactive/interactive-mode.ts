@@ -80,6 +80,7 @@ import {
 	computeCacheOverlapTotals,
 } from "../../core/cache-stats.ts";
 import { getCacheTurnProfile, latestCodexRequestSummary } from "../../core/cache-turn-profile.ts";
+import { formatAstraModeUsage } from "../../core/astra-mode-usage.ts";
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
@@ -8333,6 +8334,9 @@ export class InteractiveMode {
 			info += `  Uncached input (tokens): median ${formatLocaleInteger(turnProfile.uncachedMedian)}, p95 ${formatLocaleInteger(turnProfile.uncachedP95)}\n`;
 			info += `  Net prompt growth (tokens): median ${formatLocaleInteger(turnProfile.growthMedian)}\n`;
 		}
+
+		const astraUsage = formatAstraModeUsage(branch);
+		if (astraUsage) info += `\n${theme.bold("Astra modes (current branch, parent responses)")}\n${astraUsage}`;
 
 		if (stats.cost > 0) {
 			info += `\n${theme.bold("Cost")}\n`;

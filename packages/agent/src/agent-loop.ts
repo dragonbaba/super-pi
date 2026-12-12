@@ -226,6 +226,7 @@ async function runLoop(
 	let config = initialConfig;
 	let firstTurn = true;
 	let codexTurnScope = { startedAt: Date.now() };
+	let isFollowUp = false;
 	if (config.runControl?.requiresUserInput) {
 		await emit({ type: "agent_end", messages: newMessages, requiresUserInput: true }); return;
 	}
@@ -250,7 +251,12 @@ async function runLoop(
 			// Process pending messages (inject before next assistant response)
 			if (pendingMessages.length > 0) {
 				for (const message of pendingMessages) {
-					if (message.role === "user") codexTurnScope = { startedAt: Date.now() };
+					// A steer changes the routing identity within the same task. Only a
+					// subsequent user task starts another budget. Task notices do neither.
+					if (message.role === "user") {
+						codexTurnScope = { startedAt: isFollowUp ? Date.now() : codexTurnScope.startedAt };
+						isFollowUp = false;
+					}
 					await emit({ type: "message_start", message });
 					await emit({ type: "message_end", message });
 					currentContext.messages.push(message);
@@ -329,6 +335,7 @@ async function runLoop(
 				return;
 			}
 
+			isFollowUp = false;
 			pendingMessages = (await config.getSteeringMessages?.()) || [];
 		}
 
@@ -336,6 +343,7 @@ async function runLoop(
 		const followUpMessages = (await config.getFollowUpMessages?.()) || [];
 		if (followUpMessages.length > 0) {
 			// Set as pending so inner loop processes them
+			isFollowUp = true;
 			pendingMessages = followUpMessages;
 			continue;
 		}
