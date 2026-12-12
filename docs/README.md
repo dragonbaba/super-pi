@@ -106,6 +106,7 @@
 - [工具分类](../packages/tool-classification/README.md)涵盖首轮顶层工具、按需发现和 Plan 模式的工具范围。[离线验证记录](evidence/stable-direct-controls.md)
 - [SearXNG 网页搜索](web-search.md) 支持自动连接 Windows 本机实例或手动指定自建 JSON API，再通过 `tool_search` 发现 `web_search`。[验证记录](evidence/searxng-web-search-2026-11-18.md)覆盖 Codemode、查询复用和 Windows 多会话退出。
 - [Dynamic instructions](../packages/dynamic-instructions/README.md)：工作区规则和 Skills catalog 的增量更新。
+- [技能发现与使用记录](evidence/skill-discovery-and-usage.md)说明文件头读取、刷新边界以及 `/session` 中可见、展开和读取的统计口径。
 - [Goal mode](../packages/goal/README.md)：持续目标、预算、暂停/恢复和实验队列。
 - [Plan mode](../packages/plan-mode/README.md)：只读探索、结构化提问、计划确认和实现交接。
 - [MCP bridge](../packages/mcp-bridge/README.md)：服务与工具名目录、中文能力词、精确发现、stdio、Streamable HTTP、SSE 和可信 server 边界。[全局配置 schema](../packages/mcp-bridge/schemas/mcp.schema.json) 和[项目配置 schema](../packages/mcp-bridge/schemas/project-mcp.schema.json) 支持编辑器补全与校验。

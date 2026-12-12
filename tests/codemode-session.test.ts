@@ -125,6 +125,30 @@ async function fixture(t: TestContext, options: Pick<CreateAgentSessionOptions, 
 	return { session, cwd, agentDir, resources, settings, manager, run };
 }
 
+test("skill statistics distinguish base visibility, expansion and recorded read previews", async t => {
+	const f = await fixture(t, { tools: ["read"] }, [pi => {
+		pi.on("resources_discover", event => {
+			const dir = join(event.cwd, "example");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "SKILL.md"), "---\nname: example\ndescription: synthetic\n---\nPrivate test body");
+			return { skillPaths: [dir] };
+		});
+	}]);
+	const stats = () => f.session.getSkillUsage(f.manager.getBranch());
+	assert.deepEqual(stats(), { baseVisible: 1, discovered: 1, expandedBlocks: 0, readCalls: 0, bodyPreviews: 0 });
+	const before = f.session.systemPrompt;
+	await f.run([
+		'await tools.read({path:"example/SKILL.md",limit:4});await tools.read({path:"file.txt"});',
+		'await tools.read({path:"example/SKILL.md"});throw new Error("after successful read");',
+		'await tools.read({path:"example/SKILL.md",offset:99999});',
+	], undefined, false, true);
+	assert.deepEqual(stats(), { baseVisible: 1, discovered: 1, expandedBlocks: 0, readCalls: 2, bodyPreviews: 1 });
+	assert.equal(f.session.systemPrompt, before);
+	await f.session.prompt("/skill:example");
+	assert.deepEqual(stats(), { baseVisible: 1, discovered: 1, expandedBlocks: 1, readCalls: 2, bodyPreviews: 1 });
+	assert.equal(f.session.getSkillUsage([]).readCalls, 0);
+});
+
 test("structured and raw source tools accept whole long source without replay", async t => {
 	const f = await fixture(t, { tools: ["read"] });
 	writeFileSync(join(f.cwd, "long-source.txt"), "tail reached");

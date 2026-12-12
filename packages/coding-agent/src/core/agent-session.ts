@@ -162,6 +162,7 @@ import type {
 } from "./prefix-manifest.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionManager } from "./session-manager.ts";
+import { collectSkillUsage } from "./skill-usage.ts";
 import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, sessionEntryToContextMessages, treeNavigationLeafId, type SessionHeader } from "./session-manager.ts";
 import type { SettingsManager } from "./settings-manager.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
@@ -2220,6 +2221,15 @@ export class AgentSession {
 	/** Current effective system prompt (includes any per-turn extension modifications) */
 	get systemPrompt(): string {
 		return this.agent.state.systemPrompt;
+	}
+
+	getSkillUsage(branch: readonly SessionEntry[]) {
+		const skills = this._resourceLoader.getSkills().skills;
+		return {
+			baseVisible: this._baseSystemPromptComposition?.dynamicSources.visibleSkillCount,
+			discovered: skills.length,
+			...collectSkillUsage(branch, skills, this._cwd),
+		};
 	}
 
 	/** Metadata-only manifest captured from the latest effective provider dispatch. */
