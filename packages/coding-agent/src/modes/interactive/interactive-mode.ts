@@ -8279,6 +8279,7 @@ export class InteractiveMode {
 		const cacheOverlap = computeCacheOverlapTotals(entries);
 		const branch = this.sessionManager.getBranch();
 		const turnProfile = getCacheTurnProfile(branch);
+		const skillUsage = this.session.getSkillUsage(branch);
 		const codexTrace = latestCodexRequestSummary(branch);
 
 		// Cost/token totals per provider/model actually used (e.g. OpenRouter `auto`
@@ -8297,6 +8298,12 @@ export class InteractiveMode {
 		info += `${theme.fg("dim", "User:")} ${stats.userMessages}\n`;
 		info += `${theme.fg("dim", "Assistant:")} ${stats.assistantMessages}\n`;
 		info += `${theme.fg("dim", "Tools:")} ${stats.toolCalls} calls, ${stats.toolResults} results\n\n`;
+		if (skillUsage.discovered) {
+			info += `${theme.bold("Skills")} (current catalog and branch)\n`;
+			info += `Base prompt: ${skillUsage.baseVisible ?? "unknown"} of ${skillUsage.discovered} skills listed\n`;
+			info += `Expanded skill blocks: ${skillUsage.expandedBlocks}\n`;
+			info += `Successful read calls: ${skillUsage.readCalls}, body previews: ${skillUsage.bodyPreviews}\n\n`;
+		}
 		info += `${theme.bold("Tokens")}\n`;
 		// "Input" is the full prompt volume. With cache activity, split it into
 		// cached (served from cache) vs uncached (everything else) - the only

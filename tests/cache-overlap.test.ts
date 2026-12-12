@@ -119,6 +119,7 @@ function uiFixture(messages: AssistantMessage[]) {
 	const session = { sessionManager: manager, state: { model: { id: "model", provider: "fixture", contextWindow: 100_000 } },
 		settingsManager: { getShowCacheMissNotices() { return true; } },
 		getContextUsage() { return undefined; }, modelRuntime: { isUsingSubscription() { return false; } },
+		getSkillUsage() { return { discovered: 3, baseVisible: 2, expandedBlocks: 1, readCalls: 4, bodyPreviews: 2 }; },
 		getSessionStats() { return AgentSession.prototype.getSessionStats.call(this as unknown as AgentSession); } };
 	const chat = new Container();
 	const mode = Object.assign(Object.create(InteractiveMode.prototype), { runtimeHost: { session }, chatContainer: chat,
@@ -179,6 +180,9 @@ test("session overlay shows weighted rates and closes on Escape without adding t
 		assert.equal(panel, undefined);
 		assert.equal(chat.children.length, 0);
 		assert.match(output, /Cached: 10,000 \(10\.0%\)/);
+		assert.match(output, /Base prompt: 2 of 3 skills listed/);
+		assert.match(output, /Expanded skill blocks: 1/);
+		assert.match(output, /Successful read calls: 4, body previews: 2/);
 		assert.match(output, /Current branch, same-route follow-ups: 1/);
 		assert.match(output, /Uncached input \(tokens\): median 90,000, p95 90,000/);
 		assert.match(output, /Net prompt growth \(tokens\): median 80,000/);

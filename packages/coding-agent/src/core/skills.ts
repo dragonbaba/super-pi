@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "fs";
 import ignore from "ignore";
 import { basename, dirname, join, relative, resolve, sep } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
@@ -277,6 +277,29 @@ function loadSkillsFromDirInternal(
 	return { skills, diagnostics };
 }
 
+// Probe the common short header only. This is an I/O optimization, not a YAML
+// size limit. Read the rest from the same descriptor if the delimiter straddles
+// the boundary or the header is long. Decode the combined bytes only once then.
+const SKILL_HEADER_PROBE_BYTES = 4096;
+export function readSkillMetadataSource(filePath: string): string {
+	const fd = openSync(filePath, "r");
+	try {
+		const bytes = Buffer.allocUnsafe(SKILL_HEADER_PROBE_BYTES);
+		let used = 0;
+		while (used < bytes.length) {
+			const count = readSync(fd, bytes, used, bytes.length - used, null);
+			if (!count) break;
+			used += count;
+		}
+		const prefix = bytes.toString("utf8", 0, used);
+		if (used < bytes.length || !(prefix.startsWith("---") || prefix.startsWith("\uFEFF---"))
+			|| prefix.includes("\n---", 3) || prefix.includes("\r---", 3)) return prefix;
+		return Buffer.concat([bytes, readFileSync(fd)]).toString("utf8");
+	} finally {
+		closeSync(fd);
+	}
+}
+
 // YAML scalar values may be slices of the entire SKILL.md. Own just the
 // retained metadata, preserving every UTF-16 code unit including lone surrogates.
 function ownSkillField(value: string): string {
@@ -290,7 +313,7 @@ function loadSkillFromFile(
 	const diagnostics: ResourceDiagnostic[] = [];
 
 	try {
-		const rawContent = readFileSync(filePath, "utf-8");
+		const rawContent = readSkillMetadataSource(filePath);
 		const { frontmatter } = parseFrontmatter<SkillFrontmatter>(rawContent);
 		const skillDir = dirname(filePath);
 		const parentDirName = basename(skillDir);

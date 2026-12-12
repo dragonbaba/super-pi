@@ -4,8 +4,43 @@ import { Session } from "node:inspector/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { loadSkillsFromDir } from "../packages/coding-agent/src/core/skills.ts";
+import { formatSkillsForPrompt, loadSkillsFromDir, readSkillMetadataSource } from "../packages/coding-agent/src/core/skills.ts";
 import { removeOwnedFixture } from "./helpers/owned-fixture-cleanup.ts";
+import { collectSkillUsage } from "../packages/coding-agent/src/core/skill-usage.ts";
+import type { SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
+
+test("discovery probes short headers, preserves split UTF-8 and reloads without stale metadata", t => {
+	const root = mkdtempSync(join(tmpdir(), "sp-skill-header-"));
+	t.after(() => removeOwnedFixture(root));
+	const dir = join(root, "example");
+	mkdirSync(dir);
+	const path = join(dir, "SKILL.md");
+	const discover = () => loadSkillsFromDir({ dir: root, source: "user" });
+	for (const eol of ["\r\n", "\n", "\r"]) {
+		const head = ["\uFEFF---", "name: example", "description: 中文", "---", ""].join(eol);
+		writeFileSync(path, head + "private-body".repeat(100000));
+		assert.ok(readSkillMetadataSource(path).length <= 4096);
+		assert.equal(discover().skills[0]?.description, "中文");
+		const direct = [
+			{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "read", id: "r", arguments: { path } }] } },
+			{ type: "message", message: { role: "toolResult", toolName: "read", toolCallId: "r", isError: false,
+				content: [{ type: "text", text: head + "[guide](guide.md)" }] } },
+		] as SessionEntry[];
+		assert.deepEqual(collectSkillUsage(direct, discover().skills, root), { expandedBlocks: 0, readCalls: 1, bodyPreviews: 1 });
+		assert.equal(collectSkillUsage(direct.slice(1), discover().skills, root).readCalls, 0);
+	}
+	const head = "---\nname: example\n# ";
+	writeFileSync(path, head + "x".repeat(4095 - head.length) + "测\ndescription: refreshed\n---\nBody");
+	assert.equal(discover().skills[0]?.description, "refreshed");
+	const start = "---\nname: example\ndescription: hidden\ndisable-model-invocation: true\n#";
+	writeFileSync(path, start + "x".repeat(4093 - start.length) + "\n---\nBody");
+	const current = discover();
+	assert.equal(current.skills.length, 1);
+	assert.equal(formatSkillsForPrompt(current.skills), "");
+	writeFileSync(path, "---\ndescription: missing delimiter\n" + "x".repeat(5000));
+	assert.equal(discover().skills.length, 0);
+	assert.ok(discover().diagnostics.length);
+});
 
 test("keeping discovery metadata releases the source documents", async t => {
 	const root = mkdtempSync(join(tmpdir(), "sp-skill-fields-"));
