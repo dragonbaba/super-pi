@@ -10,6 +10,20 @@
 
 复测用 `node --expose-gc scripts/bench/codex-request-body.ts`。下方请求回归同时验证 6.3 断线重建、历史变化与压缩边界。
 
+### 6.3 长会话离线回归
+
+从本地目录解析 6.3 Astra，通过原生适配器向模拟 WebSocket 发送 32 轮合成对话。使用真实 CodeMode 工具定义，工具请求及输出为合成数据。第 16 轮工具请求后主动断开，重建帧中依序包含 16 对工具调用与结果，每对各一次。64 个普通请求中 2 次发送完整历史，其余 62 次均使用紧邻响应 ID 及单项增量。第 65 帧按最后响应压缩，第 66 帧沿压缩结果续接。全部帧缓存键、工具声明一致，发送端 UTF-8 计量与实际帧逐一相符。首帧 34,747 B，重连 57,492 B，压缩 15,251 B，续接 15,268 B。传输所有者释放后计数与套接字监听器归零。
+
+另用离线 HTTP 捕获 6.3 的 10 次会话请求。前 8 次切换嵌套工具、调整注册顺序、更换本地契约、更新 MCP 输入及输出结构时，首条 developer 消息、工具声明与非空缓存键不变。新增顶层控制工具及修改权威指南分别改变工具声明和指令。这些验证覆盖客户端发送边界，不能推算服务端长期缓存命中率。后台任务与技能分别由独立会话夹具验证。
+
+Windows 本地联合回归 622 项通过，1 项 POSIX 专用测试跳过。复测使用以下命令。
+
+```powershell
+npm run build:offline
+node --expose-gc --test --test-concurrency=2 tests/codex-request-body.test.ts tests/codex-transport-owner.test.ts tests/model-resolution-compat.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts tests/provider-contract/responses-terminal-tool-calls.contract.test.ts tests/cache-overlap.test.ts tests/tool-prefix-stability.test.ts tests/tool-prefix-providers.test.ts tests/dynamic-instructions.test.ts tests/background-shell-tasks.test.ts tests/subagent-management.test.ts tests/task-control.test.ts tests/codemode-r2-description.test.ts tests/codemode-data-output.test.ts tests/codemode-session.test.ts tests/mcp-background-activation.test.ts tests/skill-metadata-retention.test.ts tests/bundled-extensions.test.ts tests/tui-markdown-incremental-wrap.test.ts tests/tui-retained-transcript.test.ts
+npm run check
+```
+
 ## GPT-6.2 Astra 和 Sol
 
 在线合成对照通过 Super Pi 的 ModelRuntime 分别调用两个模型。每组使用独立 session ID、相同的 320 行合成词表、三条简短请求及此前的回复。所有回复均为 READY，每轮输出 5 token。

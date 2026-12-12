@@ -7,10 +7,14 @@ import { isRequestBodyTooLarge } from "../packages/ai/src/utils/request-body-siz
 import { codexModel, codexToken, sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
 import type { TestContext } from "node:test";
 import { applyRemoteHistoryPayloadPatch } from "../packages/openai-server-compaction/src/openai.ts";
+import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-store.ts";
+import type { Context, Model } from "../packages/ai/src/types.ts";
+import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
+import { CodemodeController } from "../packages/coding-agent/src/core/codemode.ts";
 
 const artifact={type:"compaction",encrypted_content:"wire-artifact"};
 const compactEvents=[{type:"response.output_item.done",output_index:0,item:artifact},{type:"response.completed",response:{id:"compacted",status:"completed",output:[artifact]}}];
-function sockets(t:TestContext){
+function sockets(t:TestContext, reply?: (sequence: number) => unknown[]){
   const original=globalThis.WebSocket,frames:string[]=[],bodies:any[]=[],instances:Socket[]=[];
   let mode:"success"|"size"|"network"|"missing-id"|"after-output-size"="success";
   let responseHeaders: Record<string,string> | undefined;
@@ -30,7 +34,7 @@ function sockets(t:TestContext){
         }
         if(mode==="network"){this.emit("error",new Error("synthetic network error"));return;}
         if(mode==="missing-id"){mode="success";this.emit("message",{data:JSON.stringify({type:"error",code:"previous_response_not_found",message:"previous response not found"})});return;}
-        const events=body.input?.some((item:any)=>item.type==="compaction_trigger")?compactEvents:textEvents();
+        const events=body.input?.some((item:any)=>item.type==="compaction_trigger")?compactEvents:reply?.(frames.length) ?? textEvents();
         if(responseHeaders)this.emit("message",{data:JSON.stringify({type:"response.metadata",headers:responseHeaders})});
         for(const event of events)this.emit("message",{data:JSON.stringify(event)});
       });
@@ -45,6 +49,96 @@ function sockets(t:TestContext){
 const model={...codexModel,contextWindow:1000000};
 const context={messages:[{role:"user" as const,content:"synthetic 中文😀 "+"x".repeat(32768),timestamp:0}]};
 function success():Response{return new Response(sseFrames(textEvents()),{headers:{"content-type":"text/event-stream"}});}
+
+test("native Astra retains CodeMode pairs and cache identity over 32 turns, reconnect and compaction", async t => {
+  const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const model = runtime.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+  assert.equal(model.api, "openai-codex-responses");
+  const code = new CodemodeController(() => {});
+  const owner = createOpenAICodexTransportOwner();
+  t.after(() => code.close());
+  t.after(() => owner.dispose());
+  const f = sockets(t, sequence => {
+    const tool = sequence % 2 === 1;
+    const item = tool
+      ? { type: "custom_tool_call", id: "ctc_" + sequence, call_id: "call_" + sequence, name: "codemode", input: "text(" + sequence + ")" }
+      : { type: "message", id: "msg_" + sequence, role: "assistant", content: [{ type: "output_text", text: "done", annotations: [] }] };
+    return [
+      { type: "response.output_item.added", output_index: 0, item: tool ? { ...item, input: "" } : { ...item, content: [] } },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: { id: "resp_" + sequence, status: "completed", output: [item] } },
+    ];
+  });
+  const observed: number[] = [];
+  const options = { apiKey: codexToken(), sessionId: "astra-long", transport: "websocket-cached" as const,
+    codexRemoteCompaction: true, maxRetries: 0, onRequestBodyBytes(bytes: number) { observed.push(bytes); },
+    fetch: async () => { throw new Error("unexpected HTTP replay"); } };
+  const systemPrompt = "Synthetic stable instructions 中文\n".repeat(512);
+  const history: Context = { systemPrompt, messages: [], tools: [code.definition] };
+  for (let turn = 0; turn < 32; turn++) {
+    const sequence = turn * 2 + 1;
+    history.messages.push({ role: "user", content: "Request " + turn, timestamp: sequence });
+    const request = await owner.stream(model, history, options).result();
+    assert.equal(request.stopReason, "toolUse", request.errorMessage);
+    const call = request.content[0];
+    assert.ok(call?.type === "toolCall");
+    assert.equal(call.name, "codemode");
+    assert.equal(call.arguments.code, "text(" + sequence + ")");
+    history.messages.push(request, { role: "toolResult", toolCallId: call.id, toolName: call.name, isError: false,
+      content: [{ type: "text", text: "result " + sequence + " 中文 " + "x".repeat(1024) }], timestamp: sequence });
+    // Cut the connection with a tool call outstanding. The full reconstruction
+    // must carry each historical pair, including this latest result, exactly once.
+    if (turn === 15) f.instances[0]!.close();
+    const answer = await owner.stream(model, history, options).result();
+    assert.equal(answer.stopReason, "stop", answer.errorMessage);
+    history.messages.push(answer);
+    const output = f.bodies.at(-1).input.at(-1);
+    assert.equal(output.type, "custom_tool_call_output");
+    assert.equal(output.call_id, "call_" + sequence);
+    assert.ok(JSON.stringify(output.output).includes("result " + sequence + " 中文"));
+  }
+  assert.equal(f.instances.length, 2);
+  assert.equal(f.frames.length, 64);
+  for (let index = 0; index < f.bodies.length; index++) {
+    const body = f.bodies[index];
+    assert.equal(body.prompt_cache_key, options.sessionId);
+    assert.deepEqual(body.tools, f.bodies[0].tools);
+    assert.equal(body.tools[0].name, "codemode");
+    if (index === 0 || index === 31) {
+      assert.equal(body.previous_response_id, undefined);
+      assert.deepEqual(body.input[0], { role: "developer", content: systemPrompt });
+      const pairs = body.input.filter((item: any) => item.call_id).map((item: any) => [item.type, item.call_id]);
+      const expected = [];
+      for (let id = 1; id <= index; id += 2) expected.push(["custom_tool_call", "call_" + id], ["custom_tool_call_output", "call_" + id]);
+      assert.deepEqual(pairs, expected);
+    } else {
+      assert.equal(body.previous_response_id, "resp_" + index);
+      assert.equal(body.input.length, 1);
+      if (index % 2 === 0) assert.equal(body.input[0].role, "user");
+    }
+  }
+  const payload = buildOpenAICodexRequestBody(model, history, options, options.sessionId);
+  assert.deepEqual((await owner.compact(model, payload, options)).compactionItem, artifact);
+  assert.equal(f.bodies.at(-1).previous_response_id, "resp_64");
+  const next = { role: "user", content: "After compaction" };
+  const continued = await owner.stream(model, history, { ...options,
+    onPayload: body => applyRemoteHistoryPayloadPatch({ payload: body as Record<string, unknown>, explicitHistory: [artifact, next] }),
+  }).result();
+  assert.equal(continued.stopReason, "stop", continued.errorMessage);
+  assert.equal(f.bodies.at(-1).previous_response_id, "compacted");
+  assert.deepEqual(f.bodies.at(-1).input, [next]);
+  assert.equal(f.frames.length, 66);
+  for (const body of f.bodies.slice(64)) {
+    assert.equal(body.prompt_cache_key, options.sessionId);
+    assert.deepEqual(body.tools, f.bodies[0].tools);
+  }
+  assert.deepEqual(observed, f.frames.map(frame => Buffer.byteLength(frame)));
+  t.diagnostic(JSON.stringify({ frames: f.frames.length, initialBytes: observed[0], reconnectBytes: observed[31],
+    compactionBytes: observed[64], resumedBytes: observed[65] }));
+  await owner.dispose();
+  for (const value of Object.values(owner.diagnostics)) assert.equal(value, 0);
+  for (const socket of f.instances) for (const listeners of socket.listeners.values()) assert.equal(listeners.size, 0);
+});
 
 const leadingDeveloperModels = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"];
 for (const id of leadingDeveloperModels) test(id + " preserves stable developer instructions across full, delta and compaction requests", async t => {
