@@ -9,7 +9,7 @@ import {
 	type AssistantMessage,
 	type Context,
 	EventStream,
-	standardReasoning,
+	codexAgentMode, standardReasoning,
 	hasIncompleteToolArguments,
 	type ToolResultMessage,
 	readPolicyDiagnostic,
@@ -313,7 +313,7 @@ async function runLoop(
 					model: nextTurnSnapshot.model ?? config.model,
 					reasoning: nextTurnSnapshot.thinkingLevel === undefined ? config.reasoning : standardReasoning(nextTurnSnapshot.thinkingLevel),
 					codexMode: nextTurnSnapshot.thinkingLevel === undefined ? config.codexMode :
-						nextTurnSnapshot.thinkingLevel === "persistent" ? "persistent" : undefined,
+						codexAgentMode(nextTurnSnapshot.thinkingLevel),
 				};
 			}
 

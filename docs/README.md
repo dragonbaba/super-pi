@@ -29,7 +29,7 @@
 - [CodeMode 诊断来源](evidence/codemode-diagnostic-origin.md)记录异常传播、独立失败和非零退出的验证。
 - [CodeMode 调用与后台任务查询](evidence/codemode-task-status-guidance.md)记录从完成通知查询原任务的回归验证。
 - [CodeMode 首次 Bash 调用与宿主权限确认](evidence/codemode-bash-host-temp.md)记录 Git Bash 临时文件与确认框默认选项的验证。
-- [模型能力参考](model-capabilities.md)：模型输入模态、工具调用、推理、[GPT-6.3 Astra 思考模式](model-capabilities.md#gpt-63-astra-agent-modes)、上下文、缓存和 provider 能力。
+- [模型能力参考](model-capabilities.md)：模型输入模态、工具调用、推理、[GPT-6.3 Astra 的 Ultra 与 Persistent 模式](model-capabilities.md#gpt-63-astra-agent-modes)、上下文、缓存和 provider 能力。
 - [DeepSeek 思考模式的历史回传](evidence/deepseek-thinking-history.md)覆盖带工具的连续请求与模型切换边界。
 - [Claude Chat Completions 签名回传](evidence/completions-reasoning-details.md)覆盖流式分块、会话恢复和模型切换。
 - [Gemini 签名编码](evidence/gemini-signature-encoding.md)记录同一模型下一次请求对 URL-safe Base64 的回传。

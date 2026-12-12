@@ -21,7 +21,9 @@ Select `--model openai-codex/gpt-6.3-astra` for GPT-6.3 Astra with ChatGPT sign-
 
 ### GPT-6.3 Astra agent modes
 
-For the built-in ChatGPT route, choose `/thinking persistent` (∞) or pass `--thinking persistent`. Super Pi remembers the selection in the session. The per-model settings picker can save it for future sessions. Other models keep their normal choices. Agent modes sit above the standard provider effort levels.
+For the built-in ChatGPT route, choose `/thinking ultra` or `/thinking persistent` (∞). CLI equivalents are `--thinking ultra` and `--thinking persistent`. Super Pi remembers the selection in the session. The per-model settings picker can save it for future sessions. Other models keep their normal choices. Agent modes sit above the standard provider effort levels.
+
+Ultra uses `xhigh` and the [Codex proactive delegation policy](https://github.com/openai/codex/blob/48056df0e4609ead93c7224c0a0d15f8aa107ecb/codex-rs/core/src/session/multi_agents.rs). When the top-level `subagent` tool is available, the model can delegate useful independent work. It may do a simple task itself. If that tool is unavailable, Ultra runs at `xhigh` without the delegation prompt. Existing authorizations, task limits, cancellation and explicit child assignments apply. Children inherit ordinary `xhigh` by default. Each delegated task can consume additional quota.
 
 Persistent supplies a fresh UTC clock reading and a 24-hour deadline on each model step. The deadline renews every 12 hours of continuing work. The ordinary tool loop keeps working until completion, interruption or a blocker. The time budget is guidance. It neither forces a 24-hour run nor starts a new task after the answer. Long tasks can use more subscription quota. Existing permissions, approval checks and cancellation still apply. Summaries and child tasks use ordinary high effort unless a child assignment overrides it.
 

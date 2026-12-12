@@ -10,7 +10,7 @@ import { estimateContextTokensFromParts, getModelCapabilities, type EffectiveDis
 import {
 	buildOpenAICodexRequestBody,
 } from "@super-pi/ai/api/openai-codex-responses";
-import { clampAgentThinkingLevel, standardReasoning, type Context, type Message, type Model, type SimpleStreamOptions, streamSimple } from "@super-pi/ai/compat";
+import { clampAgentThinkingLevel, codexAgentMode, standardReasoning, type Context, type Message, type Model, type SimpleStreamOptions, streamSimple } from "@super-pi/ai/compat";
 import { CONTEXT_SAFETY_TOKENS, resolveRequestOutputFloor, requestThinkingTokens, resolveRequestOutputTokens, usesAdaptiveRequestBudget } from "@super-pi/ai/api/simple-options";
 import { buildOpenAIResponsesRequestBody } from "@super-pi/ai/api/openai-responses";
 import { getAgentDir, getConfigDir } from "../config.ts";
@@ -625,7 +625,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			return buildOpenAICodexRequestBody(
 				model,
 				{ systemPrompt, messages: convertToLlmWithBlockImages(messages, systemPrompt, tools, model), tools },
-				{ reasoningEffort: standardReasoning(thinkingLevel), codexMode: thinkingLevel === "persistent" ? "persistent" : undefined },
+				{ reasoningEffort: standardReasoning(thinkingLevel), codexMode: codexAgentMode(thinkingLevel) },
 				sessionId,
 			);
 		},

@@ -59,7 +59,7 @@ export interface Args {
 	diagnostics: Array<{ type: "warning" | "error"; message: string }>;
 }
 
-const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"] as const;
+const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
 
 export function isValidThinkingLevel(level: string): level is ThinkingLevel {
 	return VALID_THINKING_LEVELS.includes(level as ThinkingLevel);
@@ -314,7 +314,7 @@ ${chalk.bold("Options:")}
                                  Bare names select an allowlist; only +/- modifies defaults
   --exclude-tools, -xt <tools>   Name/pattern exclusions applied last to all tool sources
                                  Quote patterns in your shell; codemode cannot be excluded
-  --thinking <level>             Set thinking level: off, minimal, low, medium, high, xhigh, max, persistent (Codex GPT-6.3 Astra)
+  --thinking <level>             Set thinking level: off, minimal, low, medium, high, xhigh, max, ultra, persistent (Codex GPT-6.3 Astra)
   --extension, -e <path>         Load an extension file (can be used multiple times)
   --no-extensions, -ne           Disable extension discovery (explicit -e paths still work)
   --skill <path>                 Load a skill file or directory (can be used multiple times)

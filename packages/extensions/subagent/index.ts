@@ -24,7 +24,7 @@ import { capStderrTail, StderrTail } from "./stderr-tail.ts";
 import type { Readable } from "node:stream";
 import type { AgentToolResult } from "@super-pi/agent-core";
 import type { Message } from "@super-pi/ai";
-import { StringEnum } from "@super-pi/ai";
+import { standardReasoning, StringEnum } from "@super-pi/ai";
 import { getSupportedThinkingLevels } from "@super-pi/ai/compat";
 import {
 	VERSION,
@@ -1773,7 +1773,8 @@ export default function (pi: ExtensionAPI) {
 				return {
 					provider: model.provider,
 					model: model.id,
-					thinkingLevel: assignment?.thinkingLevel ?? (ctx.thinkingLevel === "persistent" ? "high" : ctx.thinkingLevel),
+					thinkingLevel: assignment?.thinkingLevel ?? (ctx.thinkingLevel && ctx.thinkingLevel !== "off"
+						? standardReasoning(ctx.thinkingLevel) : ctx.thinkingLevel),
 					authEnv: (auth?.env ?? {}) as Record<string, string>,
 				};
 			};

@@ -1,4 +1,4 @@
-import { standardReasoning } from "@super-pi/ai";
+import { codexAgentMode, standardReasoning } from "@super-pi/ai";
 import type {
 	AssistantMessage,
 	AssistantMessageEvent,
@@ -616,7 +616,7 @@ export class Agent {
 		return {
 			model: this._state.model,
 			reasoning: standardReasoning(this._state.thinkingLevel),
-			codexMode: this._state.thinkingLevel === "persistent" ? "persistent" : undefined,
+			codexMode: codexAgentMode(this._state.thinkingLevel),
 			sessionId: this.sessionId,
 			onPayload: this.onPayload,
 			onResponse: this.onResponse,

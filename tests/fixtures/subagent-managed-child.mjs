@@ -12,11 +12,13 @@ const message = {
 if (!process.argv.includes("--no-session") || !process.argv.includes("--no-extensions")) process.exit(90);
 const promptIndex = process.argv.indexOf("--append-system-prompt");
 const systemPrompt = promptIndex < 0 ? "" : readFileSync(process.argv[promptIndex + 1], "utf8");
+const thinkingIndex = process.argv.indexOf("--thinking");
+const thinking = thinkingIndex < 0 ? undefined : process.argv[thinkingIndex + 1];
 const toolsIndex = process.argv.indexOf("--tools");
 const tools = toolsIndex < 0 ? undefined : process.argv[toolsIndex + 1];
 const guidanceMode = task.includes("guidance-gate");
 const nativeProgress = task.includes("native-progress");
-function markReady() { writeFileSync(join(process.cwd(), `child-${process.pid}.ready.json`), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), tmpdir: tmpdir(), task, systemPrompt, tools, allowBash: process.env.SP_SUBAGENT_ALLOW_BASH })); }
+function markReady() { writeFileSync(join(process.cwd(), `child-${process.pid}.ready.json`), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), tmpdir: tmpdir(), task, systemPrompt, tools, thinking, allowBash: process.env.SP_SUBAGENT_ALLOW_BASH })); }
 if (!guidanceMode) markReady();
 let sequence = 0;
 async function control(kind, fields = {}) {

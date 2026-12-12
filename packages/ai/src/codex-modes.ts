@@ -19,18 +19,22 @@ export function supportsCodexModes(model: Model<Api>): boolean {
 
 export function getAgentThinkingLevels(model: Model<Api>): AgentLevel[] {
 	const levels: AgentLevel[] = getSupportedThinkingLevels(model);
-	if (supportsCodexModes(model)) levels.push("persistent");
+	if (supportsCodexModes(model)) levels.push("ultra", "persistent");
 	return levels;
 }
 
 export function clampAgentThinkingLevel(model: Model<Api>, level: AgentLevel): AgentLevel {
-	if (level === "persistent") return supportsCodexModes(model) ? level : clampThinkingLevel(model, "medium");
+	if (level === "persistent" || level === "ultra") return supportsCodexModes(model) ? level : clampThinkingLevel(model, "medium");
 	return clampThinkingLevel(model, level);
+}
+
+export function codexAgentMode(level: AgentLevel): StreamOptions["codexMode"] {
+	return level === "persistent" || level === "ultra" ? level : undefined;
 }
 
 /** Summaries and estimates use a standard effort and never inherit long-running instructions. */
 export function standardReasoning(level: AgentLevel): Exclude<ModelThinkingLevel, "off"> | undefined {
-	return level === "off" ? undefined : level === "persistent" ? "high" : level;
+	return level === "off" ? undefined : level === "persistent" ? "high" : level === "ultra" ? "xhigh" : level;
 }
 
 export function persistentDeadline(now: number, startedAt = now): number {
@@ -38,10 +42,18 @@ export function persistentDeadline(now: number, startedAt = now): number {
 	return now - ((now - anchor) % REFRESH_MS) + BUDGET_MS;
 }
 
-export function isPersistentStep(item: unknown): boolean {
+const ULTRA_INSTRUCTIONS = "<ultra_mode>For this step, proactively delegate independently useful work to the exposed subagent tool when it will improve results. Respect the user's constraints and all existing permissions. Prefer read-only independent tasks, keep dependent work sequential, avoid duplicates and verify results before reporting. Handle simple work yourself.</ultra_mode>";
+
+export function ultraStep() {
+	return { type: "message" as const, role: "developer" as const, content: [{ type: "input_text" as const, text: ULTRA_INSTRUCTIONS }] };
+}
+
+export function codexStepMode(item: unknown): StreamOptions["codexMode"] {
 	const step = item as { role?: string; content?: { text?: unknown }[] } | undefined;
-	return step?.role === "developer" && Array.isArray(step.content) &&
-		typeof step.content[0]?.text === "string" && step.content[0].text.startsWith("<persistent_mode>");
+	if (step?.role !== "developer" || !Array.isArray(step.content)) return undefined;
+	const text = step.content[0]?.text;
+	if (text === ULTRA_INSTRUCTIONS) return "ultra";
+	return typeof text === "string" && text.startsWith("<persistent_mode>") ? "persistent" : undefined;
 }
 
 export function persistentStep(now: number, deadline: number) {

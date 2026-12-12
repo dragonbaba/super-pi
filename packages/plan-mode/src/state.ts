@@ -149,7 +149,7 @@ function planCompletionSource(value: unknown): PlanCompletionSource | undefined 
 }
 
 function fixedThinkingLevel(value: unknown): ThinkingLevel | undefined {
-	if (value === "persistent") return value;
+	if (value === "persistent" || value === "ultra") return value;
 	return typeof value === "string" &&
 		value !== "inherit" &&
 		PLAN_MODE_THINKING_LEVELS.includes(value as (typeof PLAN_MODE_THINKING_LEVELS)[number])

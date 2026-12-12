@@ -435,6 +435,7 @@ export class Theme {
 				return (str: string) => this.fg("thinkingHigh", str);
 			case "xhigh":
 				return (str: string) => this.fg("thinkingXhigh", str);
+			case "ultra":
 			case "persistent":
 			case "max":
 				return (str: string) => this.fg("thinkingMax", str);
