@@ -581,8 +581,8 @@ export interface AssistantMessage {
 	providerThinkingLevel?: string;
 	/** Model-visible deadline for reconstructing this step, never a local run timer. */
 	codexPersistentDeadline?: number;
-	/** True only if this step actually advertised proactive delegation. */
-	codexUltraDelegation?: true;
+	/** Ultra steps record whether proactive delegation was offered. Ordinary steps omit this. */
+	codexUltraDelegation?: boolean;
 	diagnostics?: AssistantMessageDiagnostic[]; // Redacted provider/runtime diagnostics for failures and recoveries.
 	usage: Usage;
 	stopReason: StopReason;

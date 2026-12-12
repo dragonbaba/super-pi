@@ -7,6 +7,7 @@ import { Container } from "@super-pi/tui";
 import { AgentSession } from "../packages/coding-agent/src/core/agent-session.ts";
 import { collectCacheOverlapEstimates, computeCacheOverlapTotals, detectCacheOverlapEstimate } from "../packages/coding-agent/src/core/cache-stats.ts";
 import { SessionManager, type SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
+import { formatAstraModeUsage } from "../packages/coding-agent/src/core/astra-mode-usage.ts";
 import { getCacheTurnProfile, latestCodexRequestSummary } from "../packages/coding-agent/src/core/cache-turn-profile.ts";
 import { InteractiveMode } from "../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
 import { FooterComponent } from "../packages/coding-agent/src/modes/interactive/components/footer.ts";
@@ -155,6 +156,37 @@ test("an incoming question or permission request dismisses statistics and keeps 
 			assert.equal(chat.children.length, 0);
 		} finally { footer.dispose(); }
 	}
+});
+
+test("Astra mode report groups actual parent steps by branch, preserving incomplete timing and usage", async () => {
+	const base: AssistantMessage = { ...message(20, 10), api: "openai-codex-responses", provider: "openai-codex",
+		model: "gpt-6.3-astra", providerThinkingLevel: "xhigh", durationMs: 1234 };
+	const persistent = { ...base, providerThinkingLevel: "disabled", codexPersistentDeadline: 2000 };
+	const ultra = { ...base, codexUltraDelegation: true };
+	const other = { ...base, codexUltraDelegation: false, durationMs: undefined,
+		usage: { ...message(40).usage, cacheReadReported: false } };
+	assert.equal(formatAstraModeUsage(entries(base, { ...persistent, stopReason: "aborted" },
+		{ ...ultra, provider: "fixture" }, { ...ultra, stopReason: "error" })), "");
+	const { manager, mode, footer } = uiFixture([base, persistent, ultra, other]);
+	try {
+		const leaf = manager.getLeafId()!;
+		manager.appendMessage(persistent);
+		manager.branch(leaf);
+		let panel: { render(width: number): string[]; handleInput(data: string): void } | undefined;
+		mode.editor = { getText: () => "" };
+		mode.ui.terminal = { rows: 60, columns: 120 };
+		mode.ui.showOverlay = (component: typeof panel) => { panel = component; return { hide() {} }; };
+		const closed = mode.handleSessionCommand();
+		await Promise.resolve();
+		assert.ok(panel);
+		const output = panel.render(120).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+		panel.handleInput("\x1b");
+		await closed;
+		assert.match(output, /∞ Persistent · 1 step · response time 1\.2s/);
+		assert.match(output, /Ultra · 2 steps · response time 1\.2s \(1 timed\)/);
+		assert.match(output, /Input 70 · cached 10 \(1 reported\) · output 0/);
+		assert.match(output, /Delegation available on 1 of 2 steps/);
+	} finally { footer.dispose(); }
 });
 
 test("session overlay shows weighted rates and closes on Escape without adding transcript rows", async () => {
