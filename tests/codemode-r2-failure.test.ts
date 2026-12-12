@@ -4,6 +4,23 @@ import { NestedToolDispatch } from "../packages/agent/src/nested-tool-dispatch.t
 import { executionFixture } from "./codemode-recovery/execution-fixture.ts";
 import { body } from "./codemode-recovery/fixture.ts";
 
+test("a stale variable after a completed child preserves its fact and the prior committed store", async t => {
+  const f = await executionFixture(t);
+  const first = await f.run('const r=await tools.probe({kind:"ok"});store("flag","prior");');
+  assert.equal(first.result.isError, false);
+  const failed = (await f.run('const result=await tools.probe({kind:"ok"});store("flag","pending");text(r.isError);')).result;
+  assert.equal(failed.isError, true);
+  assert.deepEqual([failed.details.codemode.succeeded, failed.details.codemode.failed], [1, 0]);
+  assert.match(body(failed.content), /r is not defined.*fresh VM.*load\(/);
+  assert.match(body(failed.content), /Do not rerun completed tools/);
+  const next = (await f.run('text([typeof r,typeof result,load("flag")]);')).result;
+  assert.equal(next.isError, false);
+  assert.match(body(next.content), /"undefined","undefined","prior"/);
+  assert.deepEqual(f.calls, ["ok", "ok"]);
+  const typo = (await f.run("text(missingName);")).result;
+  assert.doesNotMatch(body(typo.content), /Do not rerun completed tools|listed Data reference/);
+});
+
 test("handled failures preserve true child errors and caught alternatives commit the store", async t => {
   const f = await executionFixture(t);
   const handled = await f.run('const r=await callTool("probe",{kind:"failure"},{allowFailure:true});text(r.isError);await tools.probe({kind:"ok"});store("saved",1);');

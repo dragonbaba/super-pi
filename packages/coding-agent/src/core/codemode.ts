@@ -733,9 +733,11 @@ export class CodemodeController {
 				} else if (primaryHelper) {
 					content.push({ type: "text", text: `[CODEMODE_HELPER] ${primaryHelper}: ${error.message}` });
 				} else {
-					const hint = error.name === "ReferenceError" && error.originCallId === undefined
-						? " If this name is meant to hold a tool result, bind the awaited call to a variable before using that name."
-						: "";
+					let hint = "";
+					if (error.name === "ReferenceError" && error.originCallId === undefined) {
+						hint = ". Each script starts in a fresh VM. Check the local name. For new work, bind the awaited call and use that same name. Use load(key) for previously committed values. This failed script did not commit store writes.";
+						if (succeeded && !hasOutputRecovery) hint += " Inspect the recorded child results. Do not rerun completed tools to recover output.";
+					}
 					content.push({ type: "text", text: `[CODEMODE_${error.kind.toUpperCase()}] ${error.message}${hint}` });
 				}
 			}

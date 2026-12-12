@@ -5,6 +5,7 @@ import { CODEMODE_DESCRIPTION } from "../packages/coding-agent/src/core/codemode
 test("the first instruction shows how to embed a command and bind its result", () => {
   const opening = CODEMODE_DESCRIPTION.split("\n", 1)[0]!;
   assert.match(opening, /Write JavaScript in code/);
+  assert.match(opening, /fresh VM.*local variables.*store.*load/);
   assert.match(opening, /const result = await tools\.bash\(\{command:"pwd"\}\); text\(result\.content/);
 });
 
