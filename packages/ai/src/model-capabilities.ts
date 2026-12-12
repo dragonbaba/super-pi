@@ -490,7 +490,7 @@ export function withModelProfile<TApi extends Api>(
 	return profiled;
 }
 
-/** Manifest for an unknown model: only text, basic serial tools, and streaming are assumed. */
+/** Unknown models support text streaming without native tools or continuation. */
 export function conservativeModelCapabilities(contextWindow = 32_768, maxOutputTokens = 4_096): Readonly<ModelCapabilitiesV1> {
 	return Object.freeze({
 		version: 1,

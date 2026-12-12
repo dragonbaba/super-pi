@@ -189,3 +189,27 @@ test("Codex selects a current default and rejects retired IDs without affecting 
 	}
 	assert.equal(resolveCliModel({ cliProvider: "openai", cliModel: "gpt-5.4", modelRuntime }).model?.id, "gpt-5.4");
 });
+
+test("Codex 6.3 Astra resolves offline with the sign-in window and native agent capabilities", async () => {
+	const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+	const id = "gpt-6.3-astra";
+	const expected = modelRuntime.getModel("openai-codex", id);
+	assert.ok(expected, "Astra must be present without a remote catalog refresh");
+	for (const selection of [{ cliProvider: "openai-codex", cliModel: id }, { cliModel: "openai-codex/" + id }]) {
+		const { model, error } = resolveCliModel({ ...selection, modelRuntime, cliThinking: "high" });
+		assert.equal(error, undefined);
+		assert.equal(model, expected);
+	}
+	assert.equal(expected.api, "openai-codex-responses");
+	assert.equal(expected.contextWindow, 272000);
+	assert.equal(expected.maxTokens, 128000);
+	assert.equal(expected.capabilities?.toolCalling, true);
+	assert.equal(expected.capabilities?.inputModalities.image, true);
+	assert.equal(expected.capabilities?.websocketContinuation, true);
+	assert.equal(expected.capabilities?.remoteCompaction, true);
+	assert.equal(expected.capabilities?.reasoning.mode, "levels");
+	assert.equal(expected.thinkingLevelMap?.max, "max");
+	assert.equal(expected.capabilities?.promptCache.mode, "implicit");
+	assert.equal(expected.cost.cacheRead, 0.4);
+	assert.equal(expected.cost.tiers?.[0]?.cacheRead, 0.8);
+});
