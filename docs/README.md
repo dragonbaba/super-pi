@@ -134,6 +134,7 @@
 - [Codemode 折叠输出与 Windows 浏览器冷启动](evidence/codemode-preview-browser-cold-start-2026-11-18.md) 记录零子调用输出预览、渲染基准与 Browser Harness 冷启动验证。
 - [项目初始化和索引排除](evidence/project-context-init-and-ignore.md)：初始化失败边界、排除范围和只读状态查询的核实。
 - [大项目索引构建](evidence/project-context-streaming-index.md)：定量内存边界、交互线程响应和发布恢复的核实。
+- [流式代码块与活动行](evidence/tui-streaming-code-rows.md)记录代码排版复用、活动行变化、图片裁剪和帧队列对照。
 - [视口空清理优化](evidence/tui-empty-viewport-cleanup.md)：稳定视口与工具卡的分配对照和释放证据。
 
 - [测试与文档清理核实](evidence/test-doc-cleanup-2026-11-14.md)：失效验证入口与链接修正；R0 冻结断言及七项未通过验收目标保持完整。

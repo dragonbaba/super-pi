@@ -9,7 +9,7 @@ import {
 import { TuiRenderInstrumentation } from "../packages/tui/src/render-instrumentation.ts";
 import type { Component } from "../packages/tui/src/tui.ts";
 import { Image } from "../packages/tui/src/components/image.ts";
-import { setCapabilities, setCellDimensions } from "../packages/tui/src/terminal-image.ts";
+import { registerKittyImageMetadata, setCapabilities, setCellDimensions } from "../packages/tui/src/terminal-image.ts";
 import { TuiAltScreen } from "../packages/tui/src/tui-alt-screen.ts";
 import { FakeTerminal } from "./helpers/runtime-instrumentation.ts";
 
@@ -44,6 +44,38 @@ interface RawRetainedContainer {
 function passthrough(value: string): string {
 	return value;
 }
+
+test("active snapshots update changed rows only, including reused component arrays and cropped images", () => {
+	registerKittyImageMetadata({ imageId: 7704, columns: 4, rows: 3, widthPx: 40, heightPx: 30 });
+	const image = "\x1b_Ga=T,i=7704,r=3;data\x1b\\";
+	const rows = ["first", "second", "", "", "last"];
+	const transcript = new RetainedContainer();
+	const item = transcript.addRetainedChild({ render: () => rows, invalidate() {} }, { id: "live", version: 0 });
+	assert.equal(transcript.renderViewportTail(40, 3).leadingKittyImage, undefined);
+	const raw = item as unknown as { activeLineSnapshot: string[] };
+	const writes: string[] = [];
+	raw.activeLineSnapshot = new Proxy(raw.activeLineSnapshot, {
+		set(target, key, value) {
+			if (key !== "length") writes.push(String(key));
+			return Reflect.set(target, key, value);
+		},
+	});
+	rows[1] = image;
+	item.advanceVersion();
+	assert.deepEqual(transcript.renderViewportTail(40, 3).leadingKittyImage, { line: image, absoluteRow: 1 });
+	assert.deepEqual(writes, ["1"]);
+	rows[1] = "replaced";
+	rows.push("more");
+	item.advanceVersion();
+	assert.equal(transcript.renderViewportTail(40, 3).leadingKittyImage, undefined);
+	assert.deepEqual(raw.activeLineSnapshot, rows);
+	rows.length = 2;
+	item.advanceVersion();
+	transcript.renderViewportTail(40, 3);
+	assert.deepEqual(raw.activeLineSnapshot, rows);
+	transcript[RELEASE_COMPONENT_RENDER_CACHE]();
+	assert.equal(item.activeSnapshotLineCount, 0);
+});
 
 test("stable viewport skips traversal of empty prepared records", t => {
 	const transcript = new RetainedContainer();

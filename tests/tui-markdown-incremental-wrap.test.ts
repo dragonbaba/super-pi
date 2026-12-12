@@ -58,6 +58,43 @@ test("a streamed fence reuses identical code and invalidates on body, language, 
 	verify(open, 5, 1);
 });
 
+test("a growing code block reuses only identical, single-row painted lines", () => {
+	const metrics = createMetrics();
+	// Highlighting can depend on the end of the file and return a mutable shared array.
+	const scratch: string[] = [];
+	function highlightCode(code: string): string[] {
+		scratch.length = 0;
+		const color = code.endsWith("!") ? "\x1b[31m" : "\x1b[32m";
+		for (const line of code.split("\n")) scratch.push(color + line + "\x1b[0m");
+		return scratch;
+	}
+	const theme = { ...PLAIN_THEME, highlightCode };
+	const candidate = new Markdown("", 1, 1, theme, undefined, { incrementalRenderCache: true }, metrics);
+	function verify(source: string, width = 32): void {
+		candidate.setText(source);
+		assert.deepEqual(candidate.render(width), new Markdown(source, 1, 1, theme).render(width));
+	}
+	let source = "```js\n";
+	for (let index = 0; index < 80; index++) {
+		source += "// 中文 " + index + "\n";
+		verify(source);
+	}
+	assert.ok(metrics.renderedPrefixLinesReused >= 79 * 80 / 2);
+	verify(source + "!");
+	verify(source + "x".repeat(100) + "\nshort");
+	verify(source + "x".repeat(100) + "\nshorter");
+	verify(source + "edited", 9);
+	verify(source.slice(0, 20));
+	verify("plain paragraph");
+	verify(source);
+	candidate.invalidate();
+	const before = metrics.renderedPrefixLinesReused;
+	verify(source + "after invalidate");
+	assert.equal(metrics.renderedPrefixLinesReused, before);
+	verify("");
+	assert.equal(metrics.cachedRenderedLines, 0);
+});
+
 test("large Markdown lists and wrapped paragraphs append every rendered line", () => {
 	const count = 150000;
 	const list = new Markdown("- a\n".repeat(count), 0, 0, PLAIN_THEME).render(12);

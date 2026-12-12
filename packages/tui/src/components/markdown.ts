@@ -376,6 +376,9 @@ export class Markdown implements Component {
 	private incrementalLinksSignature?: string;
 	private incrementalTokenSignatures?: Array<string | undefined>;
 	private incrementalTokenContentLines?: string[][];
+	// Owned renderToken output, truncated before the first wrapped row. Its text
+	// is a subset of the bounded rendered checkpoint, never a highlighter's array.
+	private incrementalCodeRows?: string[];
 	// A plain checkpoint owns only the current source, rendered lines, and the mutable final visual line.
 	// Heading ANSI enters only after its style proves to be a stable prefix/suffix wrapper.
 	private incrementalPlainContentLines?: string[];
@@ -461,6 +464,7 @@ export class Markdown implements Component {
 		this.incrementalLinksSignature = undefined;
 		this.incrementalTokenSignatures = undefined;
 		this.incrementalTokenContentLines = undefined;
+		this.incrementalCodeRows = undefined;
 		this.incrementalPlainContentLines = undefined;
 		this.incrementalPlainKind = 0;
 		this.incrementalPlainContentOffset = 0;
@@ -605,6 +609,7 @@ export class Markdown implements Component {
 		const contentLines: string[] = [];
 		let padding = "";
 		let plainWrappedLines: string[] | undefined;
+		let codeRows = soleCode && reuseCount ? this.incrementalCodeRows : undefined;
 		let renderedCharacterCount = 0;
 		for (let i = 0; i < tokens.length; i++) {
 			let lines: string[];
@@ -613,15 +618,35 @@ export class Markdown implements Component {
 			} else {
 				const tokenLines = this.renderToken(tokens[i], contentWidth, tokens[i + 1]?.type);
 				const wrappedLines: string[] = [];
-				for (const line of tokenLines) {
+				lines = [];
+				let reused = 0;
+				let simpleRows = tokenLines.length;
+				if (soleCode && signaturesValid && !bgFn) {
+					codeRows = tokenLines;
+					const previous = this.incrementalCodeRows;
+					const painted = this.incrementalTokenContentLines?.[0];
+					// Re-evaluate the full highlighter first. An edit at the end may
+					// recolor earlier lines even when the source prefix is unchanged.
+					if (previous && painted && this.incrementalWidth === width) {
+						const limit = Math.min(previous.length, tokenLines.length);
+						while (reused < limit && previous[reused] === tokenLines[reused]) {
+							lines.push(painted[reused]);
+							reused++;
+						}
+						if (this.incrementalMetrics) this.incrementalMetrics.renderedPrefixLinesReused += reused;
+					}
+				}
+				for (let row = reused; row < tokenLines.length; row++) {
+					const line = tokenLines[row];
 					if (isImageLine(line) || (!line.includes("\n") && !line.includes("\r") && visibleWidth(line) <= contentWidth)) {
 						wrappedLines.push(line);
 					} else {
+						if (row < simpleRows) simpleRows = row;
 						appendLines(wrappedLines, wrapTextWithAnsi(line, contentWidth));
 					}
 				}
+				if (codeRows && simpleRows < tokenLines.length) codeRows.length = simpleRows;
 				if (plainKind !== 0 && i === 0) plainWrappedLines = wrappedLines;
-				lines = [];
 				for (const line of wrappedLines) {
 					if (isImageLine(line)) { lines.push(line); continue; }
 					const lineWithMargins = leftMargin + line + rightMargin;
@@ -655,6 +680,7 @@ export class Markdown implements Component {
 			this.incrementalLinksSignature = linksSignature;
 			this.incrementalTokenSignatures = tokenSignatures;
 			this.incrementalTokenContentLines = tokenContentLines;
+			this.incrementalCodeRows = codeRows;
 			this.incrementalPlainContentLines = undefined;
 			this.incrementalPlainLexicalTailSourceOffset = 0;
 			this.incrementalPlainPendingEmail = false;
@@ -807,6 +833,7 @@ export class Markdown implements Component {
 		this.incrementalLinksSignature = undefined;
 		this.incrementalTokenSignatures = undefined;
 		this.incrementalTokenContentLines = undefined;
+		this.incrementalCodeRows = undefined;
 		this.lastIncrementalReuseCount = 1;
 		this.lastParserTokenCount = 1;
 
@@ -1061,6 +1088,7 @@ export class Markdown implements Component {
 		this.incrementalLinksSignature = undefined;
 		this.incrementalTokenSignatures = undefined;
 		this.incrementalTokenContentLines = undefined;
+		this.incrementalCodeRows = undefined;
 	}
 
 	private hasPotentialEmailInTrailingWord(source: string): boolean {
@@ -1186,6 +1214,7 @@ export class Markdown implements Component {
 		this.incrementalLinksSignature = undefined;
 		this.incrementalTokenSignatures = undefined;
 		this.incrementalTokenContentLines = undefined;
+		this.incrementalCodeRows = undefined;
 		this.incrementalPlainContentLines = undefined;
 		this.incrementalPlainKind = 0;
 		this.incrementalPlainContentOffset = 0;
