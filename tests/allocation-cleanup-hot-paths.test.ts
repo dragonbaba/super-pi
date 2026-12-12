@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import ts from "typescript";
 import { createJiti } from "jiti";
-import promptUrlWidgetExtension from "../.sp/extensions/prompt-url-widget.ts";
+import promptUrlWidgetExtension from "../.sp/extensions/session-ui/prompt-url-widget.ts";
 import { renderTextResult } from "../packages/chrome-devtools/src/render.ts";
 import { HStack } from "../packages/tui/src/components/h-stack.ts";
 import { VStack } from "../packages/tui/src/components/v-stack.ts";
@@ -56,7 +56,7 @@ const paths: Record<string, readonly string[]> = {
 	"packages/tui-kit/src/components/multi-select.ts": ["render"],
 	"packages/tui-kit/src/components/review.ts": ["compactReviewHint", "renderAdaptiveReviewFrame", "reviewSegments", "hardWrapLine", "sanitizeDocumentText", "formatReviewLines", "plainReviewLines", "reviewBindingText"],
 	"packages/tui-kit/src/components/syntax-highlighting.ts": ["highlightCode", "renderHighlightedHtml", "styleSyntaxText", "scopeFromTag", "decodeEntity"],
-	".sp/extensions/prompt-url-widget.ts": ["render", "setWidget", "updatePromptContext", "getUserText"],
+	".sp/extensions/session-ui/prompt-url-widget.ts": ["render", "setWidget", "updatePromptContext", "getUserText"],
 };
 
 const ARRAY_CALLBACK_METHODS = new Set(["map", "filter", "flatMap", "reduce", "reduceRight", "find", "findLast", "findIndex", "findLastIndex", "some", "every", "forEach"]);
@@ -360,7 +360,12 @@ function widgetFixture() {
 		exec(_command: string, args: string[]) { return new Promise(resolve => requests.push({ target: args[2]!, resolve })); },
 	};
 	const ctx: any = {
-		hasUI: true, cwd: process.cwd(), sessionManager: { getEntries: () => entries },
+		hasUI: true, cwd: process.cwd(), sessionManager: {
+			getEntryCount: () => entries.length,
+			getEntries: () => entries,
+			getLeafEntry: () => entries.at(-1),
+			getEntry: (id: string) => entries[Number(id)],
+		},
 		ui: { setWidget(_name: string, factory: Function | undefined) {
 			if (!factory) { clears++; return; }
 			factories.push(factory);
@@ -369,8 +374,30 @@ function widgetFixture() {
 		} },
 	};
 	promptUrlWidgetExtension(pi);
-	return { handlers, factories, rendered, requests, ctx, name: () => sessionName, setName: (value: string) => { sessionName = value; }, setEntries: (value: any[]) => { entries = value; }, clears: () => clears };
+	return { handlers, factories, rendered, requests, ctx, name: () => sessionName, setName: (value: string) => { sessionName = value; }, setEntries: (value: any[]) => {
+		entries = value.map((entry, i) => ({ parentId: i ? String(i - 1) : null, ...entry }));
+	}, clears: () => clears };
 }
+
+test("URL widget follows the selected branch and ignores metadata from the old leaf", async () => {
+	const f = widgetFixture();
+	const issue = (id: number) => ({ type: "message", message: { role: "user", content: "Analyze GitHub issue(s): https://github.com/o/r/issues/" + id } });
+	f.setEntries([issue(1), issue(2)]);
+	f.handlers.get("session_start")!({}, f.ctx);
+	assert.match(f.requests[0]!.target, /issues\/2$/);
+	f.setEntries([issue(1), issue(2), { type: "message", parentId: "0", message: { role: "user", content: "ordinary" } }]);
+	f.handlers.get("session_tree")!({}, f.ctx);
+	assert.match(f.requests[1]!.target, /issues\/1$/);
+	f.requests[0]!.resolve({ code: 0, stdout: JSON.stringify({ title: "Off-branch" }) });
+	await nextTurn();
+	assert.match(f.rendered.at(-1)!, /issues\/1/);
+	f.setEntries([]);
+	f.handlers.get("session_tree")!({}, f.ctx);
+	f.requests[1]!.resolve({ code: 0, stdout: JSON.stringify({ title: "Stale" }) });
+	await nextTurn();
+	assert.equal(f.clears(), 1);
+	assert.equal(f.rendered.length, 2);
+});
 
 test("URL widget factory has one owner, rejects stale metadata across prompt/session boundaries and preserves user session names", async () => {
 	const first = widgetFixture();

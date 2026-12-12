@@ -20,6 +20,19 @@ Windows 离线 RPC 实测 5 组，每组新建临时目录隔离 jiti 和 Node �
 
 复测时先运行 `npm run build:offline` 和 `node --test tests/bundled-extensions.test.ts`。用隔离的 TMP、TEMP、TMPDIR 和空白用户目录运行 `node scripts/superpi.mjs --offline --mode rpc --no-session`，写入一行 `{"id":"audit","type":"get_commands"}`，在收到成功响应后关闭 stdin。
 
+## 会话界面扩展
+
+默认启动通过 [session-ui.ts](../.sp/extensions/session-ui.ts) 一次注册 GitHub 链接组件和 TPS 通知。启动或切换会话树节点时，链接组件沿当前叶节点的父链查找最近的相关用户请求，忽略旧分支迟到的元数据。没有图形终端时，回合结束仍清除计时。
+
+手动指定旧路径的脚本需要把 `.sp/extensions/tps.ts` 和 `.sp/extensions/prompt-url-widget.ts` 改到 `.sp/extensions/session-ui/` 下。仅加载其中一项可在仓库根目录运行以下任一命令。默认启动已包含两项，请勿重复指定。
+
+```powershell
+node scripts/superpi.mjs --no-extensions --extension .sp/extensions/session-ui/tps.ts
+node scripts/superpi.mjs --no-extensions --extension .sp/extensions/session-ui/prompt-url-widget.ts
+```
+
+按上节方法对比 5 组，文件入口由 23 个变为 22 个，另有 1 个内联入口，36 个命令和顺序不变。多一个组合模块，jiti 文件由 155 个变为 156 个。冷启动中位数从 869 ms 到 861 ms，暖启动从 686 ms 到 687 ms。手动加载与分支回归见 `node --test tests/bundled-extensions.test.ts tests/allocation-cleanup-hot-paths.test.ts`。
+
 ## 入口与行为
 
 | 命令 | 行为 |
