@@ -46,7 +46,8 @@ const model={...codexModel,contextWindow:1000000};
 const context={messages:[{role:"user" as const,content:"synthetic 中文😀 "+"x".repeat(32768),timestamp:0}]};
 function success():Response{return new Response(sseFrames(textEvents()),{headers:{"content-type":"text/event-stream"}});}
 
-for (const id of ["gpt-6.2-astra", "gpt-6.2-sol"]) test(id + " preserves stable developer instructions across full, delta and compaction requests", async t => {
+const leadingDeveloperModels = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"];
+for (const id of leadingDeveloperModels) test(id + " preserves stable developer instructions across full, delta and compaction requests", async t => {
   const f = sockets(t), owner = createOpenAICodexTransportOwner();
   t.after(() => owner.dispose());
   const route = { ...model, id, reasoning: true, baseUrl: "https://chatgpt.com/backend-api" };
@@ -71,6 +72,12 @@ for (const id of ["gpt-6.2-astra", "gpt-6.2-sol"]) test(id + " preserves stable 
   const replay = await owner.stream(route, rewritten, options).result();
   assert.equal(replay.stopReason, "stop", replay.errorMessage);
   assert.deepEqual(replay.codexRequestTrace, { transport: "websocket-full", instructions: "leading-developer", history: "changed", firstChangedItem: 2, adapterBuild: "source" });
+  f.instances[0]!.close();
+  const reconnected = await owner.stream(route, next, options).result();
+  assert.equal(reconnected.stopReason, "stop", reconnected.errorMessage);
+  assert.equal(f.bodies.at(-1).previous_response_id, undefined);
+  assert.deepEqual(f.bodies.at(-1).input[0], developer);
+  assert.equal(f.bodies.at(-1).input.filter((item: any) => item.role === "developer").length, 1);
   assert.ok(!f.frames.some(frame => frame.includes("codexRequestTrace")), "local diagnostics never enter the provider request");
   const compactOptions = { ...options, sessionId: "placement-compaction" };
   const regular = await owner.stream(route, base, compactOptions).result();
@@ -92,6 +99,7 @@ for (const id of ["gpt-6.2-astra", "gpt-6.2-sol"]) test(id + " preserves stable 
   else assert.deepEqual(last.input[0], developer);
   const other = buildOpenAICodexRequestBody({ ...route, baseUrl: model.baseUrl }, base, options, undefined);
   assert.equal(other.instructions, base.systemPrompt);
+  assert.equal(buildOpenAICodexRequestBody({ ...route, reasoning: false }, base, options, undefined).instructions, base.systemPrompt);
   assert.equal(buildOpenAICodexRequestBody({ ...route, id: "legacy" }, base, options, undefined).instructions, base.systemPrompt);
 });
 
@@ -316,7 +324,7 @@ test("Codex HTTP routing stays within one turn and cache meter preserves absent 
 });
 
 test("Codex 12h retention is explicit and restricted to supported routes", () => {
-  for (const id of ["gpt-6.2-astra", "gpt-6.2-sol"]) {
+  for (const id of leadingDeveloperModels) {
     const route = { ...model, id, baseUrl: "https://chatgpt.com/backend-api" };
     const body = (m: typeof route, o: Parameters<typeof buildOpenAICodexRequestBody>[2]) => buildOpenAICodexRequestBody(m, context, o, "session");
     assert.equal(body(route, { cacheRetention: "long" }).prompt_cache_options, undefined);

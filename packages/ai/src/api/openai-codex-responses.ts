@@ -658,7 +658,7 @@ export function buildOpenAICodexRequestBody(
     const officialCodex = model.provider === "openai-codex" && resolveCodexUrl(model.baseUrl) === DEFAULT_CODEX_BASE_URL + "/codex/responses";
     const retention = options?.cacheRetention ?? (getProviderEnvValue("SP_CACHE_RETENTION", options?.env) === "long" ? "long" : "short");
     const cacheableInstructions = officialCodex &&
-        (model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol") &&
+        (model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol" || model.id === "gpt-6.3-astra") &&
         capabilities.reasoning.mode !== "none" && model.compat?.supportsDeveloperRole !== false;
     const selected = options?.reasoningEffort;
     const effort = capabilities.reasoning.mode === "none" || selected === undefined ? undefined :
