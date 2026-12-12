@@ -14,7 +14,7 @@ import {
   type ToolInfo,
 } from "@super-pi/coding-agent";
 import type { AgentMessage } from "@super-pi/agent-core";
-import { contentText, type Api, type Model, type ProviderHeaders } from "@super-pi/ai";
+import { contentText, standardReasoning, type Api, type Model, type ProviderHeaders } from "@super-pi/ai";
 import { completeSimple, type Context, type Tool } from "@super-pi/ai/compat";
 import { CompactionPolicyConfigurationError, loadPolicyMask, parsePolicyMask, type CompactionPresetId } from "./policy-config.ts";
 
@@ -182,7 +182,7 @@ export async function compactWithOriginalPrefix(input: OriginalPrefixInput): Pro
       env: input.env,
       signal: input.signal,
       sessionId: input.sessionId,
-      ...(input.model.reasoning && input.thinkingLevel !== "off" ? { reasoning: input.thinkingLevel } : {}),
+      ...(input.model.reasoning && input.thinkingLevel !== "off" ? { reasoning: standardReasoning(input.thinkingLevel) } : {}),
     },
   );
   if (response.stopReason === "error") {

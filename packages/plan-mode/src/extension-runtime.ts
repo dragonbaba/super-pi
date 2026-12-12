@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@super-pi/coding-agent";
-import type { PlanModeFixedThinkingLevel } from "./settings.ts";
+import type { ThinkingLevel } from "@super-pi/agent-core";
 
 type AgentSettledHandler = (event: unknown, ctx: ExtensionContext) => unknown;
 
@@ -11,8 +11,8 @@ export function onAgentSettled(pi: ExtensionAPI, handler: AgentSettledHandler) {
 	).on("agent_settled", handler);
 }
 
-export function setPlanThinkingLevel(pi: ExtensionAPI, level: PlanModeFixedThinkingLevel) {
-	(pi.setThinkingLevel as unknown as (level: PlanModeFixedThinkingLevel) => void)(level);
+export function setPlanThinkingLevel(pi: ExtensionAPI, level: ThinkingLevel) {
+	pi.setThinkingLevel(level);
 }
 
 export function isStaleExtensionContextError(error: unknown) {

@@ -133,6 +133,8 @@ export function buildBaseOptions(
 		cacheRetention: options?.cacheRetention,
 		codexRemoteCompaction: options?.codexRemoteCompaction,
 		codexTurnScope: options?.codexTurnScope,
+		codexMode: options?.codexMode,
+		codexTurnStartedAt: options?.codexTurnStartedAt,
 		sessionId: options?.sessionId,
 		headers: options?.headers,
 		onPayload: options?.onPayload,

@@ -23,6 +23,7 @@ function loadNodeOs(): typeof NodeOs | null {
 const _os: typeof NodeOs | null = loadNodeOs();
 
 import { getProviderEnvValue } from "../utils/provider-env.ts";
+import { isPersistentStep, persistentDeadline, persistentStep, supportsCodexModes } from "../codex-modes.ts";
 import { clampThinkingLevel } from "../models.ts";
 import { capabilityCacheRetention, contextForModelCapabilities, getModelCapabilities } from "../model-capabilities.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
@@ -396,6 +397,9 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             }
             if (options?.onPayload && output.providerThinkingLevel !== undefined) {
                 output.providerThinkingLevel = effectiveResponsesEffort(body.input, body.reasoning?.effort);
+                if (output.codexPersistentDeadline !== undefined && !isPersistentStep(body.input?.at(-1))) {
+                    output.codexPersistentDeadline = undefined;
+                }
             }
             options.signal?.throwIfAborted();
             const requestServiceTier = body.service_tier;
@@ -661,11 +665,14 @@ export function buildOpenAICodexRequestBody(
         (model.id === "gpt-6.2-astra" || model.id === "gpt-6.2-sol" || model.id === "gpt-6.3-astra") &&
         capabilities.reasoning.mode !== "none" && model.compat?.supportsDeveloperRole !== false;
     const selected = options?.reasoningEffort;
-    const effort = capabilities.reasoning.mode === "none" || selected === undefined ? undefined :
+    const persistent = options?.codexMode === "persistent";
+    if (persistent && !supportsCodexModes(model)) throw new Error("Persistent requires the native Codex GPT-6.3 Astra profile");
+    const effort = persistent ? "disabled" : capabilities.reasoning.mode === "none" || selected === undefined ? undefined :
         selected === "none" ? (model.thinkingLevelMap?.off ?? "none") : (model.thinkingLevelMap?.[selected] ?? selected);
     const effortHistory: ResponsesEffortHistory | undefined = effort && supportsResponsesEffortUpdates(model, officialCodex) ? { current: effort } : undefined;
     const messages = convertResponsesMessages(model, wireContext, CODEX_TOOL_CALL_PROVIDERS, {
         effort: effortHistory,
+        replayCodexModes: cacheableInstructions && model.id === "gpt-6.3-astra",
         includeSystemPrompt: cacheableInstructions,
         grammarToolInputProperties,
         deferredTools: toolPlacement.deferred,
@@ -675,6 +682,12 @@ export function buildOpenAICodexRequestBody(
             supportsOpenAIGrammarTools,
         },
     });
+    if (persistent) {
+        const now = output?.timestamp ?? Date.now();
+        const deadline = persistentDeadline(now, options?.codexTurnStartedAt);
+        messages.push(persistentStep(now, deadline));
+        if (output) output.codexPersistentDeadline = deadline;
+    }
     const body: OpenAICodexRequestBody = {
         model: model.id,
         store: false,

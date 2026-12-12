@@ -315,6 +315,9 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	codexRemoteCompaction?: boolean;
 	/** Ephemeral identity shared only by provider calls for one user turn. */
 	codexTurnScope?: object;
+	/** Agent-only Codex choices stay separate from ordinary provider efforts. */
+	codexMode?: "persistent";
+	codexTurnStartedAt?: number;
 	/**
 	 * Optional session identifier for providers that support session-based caching.
 	 * Providers can use this to enable prompt caching, request routing, or other
@@ -576,6 +579,8 @@ export interface AssistantMessage {
 	responseId?: string; // Provider-specific response/message identifier when the upstream API exposes one
 	/** Wire reasoning effort used for this reply on models with conversation-local effort updates. */
 	providerThinkingLevel?: string;
+	/** Model-visible deadline for reconstructing this step, never a local run timer. */
+	codexPersistentDeadline?: number;
 	diagnostics?: AssistantMessageDiagnostic[]; // Redacted provider/runtime diagnostics for failures and recoveries.
 	usage: Usage;
 	stopReason: StopReason;

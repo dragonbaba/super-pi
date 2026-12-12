@@ -3,6 +3,7 @@ import {
 	type AssistantMessage,
 	type Context,
 	contentText,
+	standardReasoning,
 	type Model,
 	type Models,
 	type RetryCallbacks,
@@ -568,7 +569,7 @@ export async function generateSummaryWithUsage(
 
 	const completionOptions =
 		model.reasoning && thinkingLevel && thinkingLevel !== "off"
-			? { maxTokens, signal, reasoning: thinkingLevel }
+			? { maxTokens, signal, reasoning: standardReasoning(thinkingLevel) }
 			: { maxTokens, signal };
 
 	const response = await completeSimpleWithRetries(
@@ -823,7 +824,7 @@ async function generateTurnPrefixSummary(
 
 	const completionOptions =
 		model.reasoning && thinkingLevel && thinkingLevel !== "off"
-			? { maxTokens, signal, reasoning: thinkingLevel }
+			? { maxTokens, signal, reasoning: standardReasoning(thinkingLevel) }
 			: { maxTokens, signal };
 	const response = await completeSimpleWithRetries(
 		models,

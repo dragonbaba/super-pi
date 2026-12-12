@@ -9,6 +9,7 @@ import {
 	type AssistantMessage,
 	type Context,
 	EventStream,
+	standardReasoning,
 	hasIncompleteToolArguments,
 	type ToolResultMessage,
 	readPolicyDiagnostic,
@@ -224,7 +225,7 @@ async function runLoop(
 	let currentContext = initialContext;
 	let config = initialConfig;
 	let firstTurn = true;
-	let codexTurnScope = {};
+	let codexTurnScope = { startedAt: Date.now() };
 	if (config.runControl?.requiresUserInput) {
 		await emit({ type: "agent_end", messages: newMessages, requiresUserInput: true }); return;
 	}
@@ -249,7 +250,7 @@ async function runLoop(
 			// Process pending messages (inject before next assistant response)
 			if (pendingMessages.length > 0) {
 				for (const message of pendingMessages) {
-					if (message.role === "user") codexTurnScope = {};
+					if (message.role === "user") codexTurnScope = { startedAt: Date.now() };
 					await emit({ type: "message_start", message });
 					await emit({ type: "message_end", message });
 					currentContext.messages.push(message);
@@ -310,12 +311,9 @@ async function runLoop(
 				config = {
 					...config,
 					model: nextTurnSnapshot.model ?? config.model,
-					reasoning:
-						nextTurnSnapshot.thinkingLevel === undefined
-							? config.reasoning
-							: nextTurnSnapshot.thinkingLevel === "off"
-								? undefined
-								: nextTurnSnapshot.thinkingLevel,
+					reasoning: nextTurnSnapshot.thinkingLevel === undefined ? config.reasoning : standardReasoning(nextTurnSnapshot.thinkingLevel),
+					codexMode: nextTurnSnapshot.thinkingLevel === undefined ? config.codexMode :
+						nextTurnSnapshot.thinkingLevel === "persistent" ? "persistent" : undefined,
 				};
 			}
 
@@ -359,7 +357,7 @@ async function streamAssistantResponse(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
-	codexTurnScope: object,
+	codexTurnScope: { startedAt: number },
 ): Promise<AssistantMessage> {
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
@@ -387,6 +385,7 @@ async function streamAssistantResponse(
 		...config,
 		apiKey: resolvedApiKey,
 		codexTurnScope,
+		codexTurnStartedAt: codexTurnScope.startedAt,
 		signal,
 	});
 

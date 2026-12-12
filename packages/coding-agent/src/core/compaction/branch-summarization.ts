@@ -7,7 +7,7 @@
 
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@super-pi/agent-core";
 import type { ProviderHeaders, RetryCallbacks, RetryPolicy } from "@super-pi/ai";
-import { clampThinkingLevel, contentText } from "@super-pi/ai";
+import { clampThinkingLevel, contentText, standardReasoning } from "@super-pi/ai";
 import { clampReasoning, minimumRequestOutputTokens, requestThinkingTokens, resolveRequestOutputTokens } from "@super-pi/ai/api/simple-options";
 import type { Model, SimpleStreamOptions, Usage } from "@super-pi/ai/compat";
 import {
@@ -344,12 +344,12 @@ export async function generateBranchSummary(
 	const context = { systemPrompt: SUMMARIZATION_SYSTEM_PROMPT, messages: summarizationMessages };
 	const requestOptions: SimpleStreamOptions = { apiKey, headers, env, signal, maxTokens: outputTokens };
 	if (model.reasoning && thinkingLevel && thinkingLevel !== "off") {
-		requestOptions.reasoning = thinkingLevel;
-		const thinkingTokens = requestThinkingTokens(model, thinkingLevel);
+		requestOptions.reasoning = standardReasoning(thinkingLevel);
+		const thinkingTokens = requestThinkingTokens(model, requestOptions.reasoning);
 		if (thinkingTokens > 0) {
 			const ceiling = resolveRequestOutputTokens(model, outputTokens);
 			const availableThinking = ceiling - minimumRequestOutputTokens(ceiling);
-			const effort = clampThinkingLevel(model, thinkingLevel);
+			const effort = clampThinkingLevel(model, requestOptions.reasoning ?? "off");
 			// Keep a usable answer inside the shared Google output ceiling.
 			if (availableThinking > 0 && thinkingTokens > availableThinking && effort !== "off") {
 				requestOptions.thinkingBudgets = { [clampReasoning(effort)!]: availableThinking };

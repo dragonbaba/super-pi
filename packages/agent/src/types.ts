@@ -373,7 +373,7 @@ export type AgentLlmConverter = (
  * Note: "xhigh" and "max" are only supported by selected model families. Use model
  * thinking-level metadata from @super-pi/ai to detect support for a concrete model.
  */
-export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 
 /**
  * Extensible interface for custom app messages.

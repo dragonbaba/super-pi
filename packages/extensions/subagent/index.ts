@@ -1773,7 +1773,7 @@ export default function (pi: ExtensionAPI) {
 				return {
 					provider: model.provider,
 					model: model.id,
-					thinkingLevel: assignment?.thinkingLevel ?? ctx.thinkingLevel,
+					thinkingLevel: assignment?.thinkingLevel ?? (ctx.thinkingLevel === "persistent" ? "high" : ctx.thinkingLevel),
 					authEnv: (auth?.env ?? {}) as Record<string, string>,
 				};
 			};

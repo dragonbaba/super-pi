@@ -67,9 +67,9 @@ import type {
 	Usage,
 } from "@super-pi/ai/compat";
 import {
-	clampThinkingLevel,
+	clampAgentThinkingLevel,
 	getModelCapabilities,
-	getSupportedThinkingLevels,
+	getAgentThinkingLevels,
 	isContextOverflow,
 	isRecoverableLength,
 	isRetryableAssistantError,
@@ -4024,7 +4024,7 @@ export class AgentSession {
 	 */
 	getAvailableThinkingLevels(): ThinkingLevel[] {
 		if (!this.model) return [...THINKING_LEVEL_OPTIONS];
-		return getSupportedThinkingLevels(this.model) as ThinkingLevel[];
+		return getAgentThinkingLevels(this.model);
 	}
 
 	/**
@@ -4046,7 +4046,7 @@ export class AgentSession {
 	}
 
 	private _clampThinkingLevel(level: ThinkingLevel, _availableLevels: ThinkingLevel[]): ThinkingLevel {
-		return this.model ? (clampThinkingLevel(this.model, level) as ThinkingLevel) : "off";
+		return this.model ? clampAgentThinkingLevel(this.model, level) : "off";
 	}
 
 	// =========================================================================

@@ -10,7 +10,7 @@ import { estimateContextTokensFromParts, getModelCapabilities, type EffectiveDis
 import {
 	buildOpenAICodexRequestBody,
 } from "@super-pi/ai/api/openai-codex-responses";
-import { clampThinkingLevel, type Context, type Message, type Model, type SimpleStreamOptions, streamSimple } from "@super-pi/ai/compat";
+import { clampAgentThinkingLevel, standardReasoning, type Context, type Message, type Model, type SimpleStreamOptions, streamSimple } from "@super-pi/ai/compat";
 import { CONTEXT_SAFETY_TOKENS, resolveRequestOutputFloor, requestThinkingTokens, resolveRequestOutputTokens, usesAdaptiveRequestBudget } from "@super-pi/ai/api/simple-options";
 import { buildOpenAIResponsesRequestBody } from "@super-pi/ai/api/openai-responses";
 import { getAgentDir, getConfigDir } from "../config.ts";
@@ -347,7 +347,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	if (!model) {
 		thinkingLevel = "off";
 	} else {
-		thinkingLevel = clampThinkingLevel(model, thinkingLevel) as ThinkingLevel;
+		thinkingLevel = clampAgentThinkingLevel(model, thinkingLevel);
 	}
 
 	const sandboxSelected = settingsManager.getExecutionEnvironment() === "sandbox";
@@ -398,7 +398,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		const requestPlanning = usesAdaptiveRequestBudget(conversionModel?.api);
 		const toolCalling = requestPlanning && conversionModel ? getModelCapabilities(conversionModel).toolCalling : true;
 		const output = requestPlanning && conversionModel ? resolveRequestOutputTokens(conversionModel, requestedMaxTokens ?? conversionModel.maxTokens) : conversionModel?.maxTokens;
-		const outputFloor = requestPlanning && conversionModel ? resolveRequestOutputFloor(conversionModel, output!, requestThinkingTokens(conversionModel, agent.state.thinkingLevel, agent.thinkingBudgets)) : undefined;
+		const outputFloor = requestPlanning && conversionModel ? resolveRequestOutputFloor(conversionModel, output!, requestThinkingTokens(conversionModel, standardReasoning(agent.state.thinkingLevel), agent.thinkingBudgets)) : undefined;
 		const converted = convertToLlmWithUsageEpoch(messages, session.getRequestUsageEpoch(messages));
 		// Check setting dynamically so mid-session changes take effect
 		const blockImages = settingsManager.getBlockImages();
@@ -618,14 +618,14 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			if (model.api === "openai-responses") {
 				return buildOpenAIResponsesRequestBody(model,
 					{ systemPrompt, messages: convertToLlmWithBlockImages(messages, systemPrompt, tools, model), tools },
-					{ sessionId, reasoningEffort: thinkingLevel === "off" ? undefined : thinkingLevel },
+					{ sessionId, reasoningEffort: standardReasoning(thinkingLevel) },
 				) as unknown as Record<string, unknown>;
 			}
 			if (model.api !== "openai-codex-responses") return undefined;
 			return buildOpenAICodexRequestBody(
 				model,
 				{ systemPrompt, messages: convertToLlmWithBlockImages(messages, systemPrompt, tools, model), tools },
-				{ reasoningEffort: thinkingLevel === "off" ? undefined : thinkingLevel },
+				{ reasoningEffort: standardReasoning(thinkingLevel), codexMode: thinkingLevel === "persistent" ? "persistent" : undefined },
 				sessionId,
 			);
 		},
