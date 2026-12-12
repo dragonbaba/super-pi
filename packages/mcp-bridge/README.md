@@ -46,6 +46,10 @@ Remote tools are registered as `mcp__<server>__<tool>` (bounded and collision-ch
 
 ## Startup and restoring activated tools
 
+For a visible MCP server, a combined query such as `tool_search({query:"blender 渲染"})` selects the discovery tool. Pass the same query to `tools.mcp_search_tools`. Only the bridge selects remote capabilities for this route. For a cold on-demand server, discover the MCP entry with `tool_search({query:"mcp"})` first.
+
+Capability words are space separated. The bridge matches 场景, 渲染, 视口, 截图, 对象, 缩略图 and 文档 alongside their English equivalents. Exact names still take precedence. A scoped capability miss in a ready catalog includes the first visible names page with status `no_matches` and activates nothing. Use names mode for further pages.
+
 Discovery results distinguish `activated`, `alreadyActive` and `rejected` exact
 registered names. An unambiguous search returns `matched`, `rejected` or `no_matches` for a configured
 runtime. Mixed accepted/rejected results use `matched` and retain the rejected

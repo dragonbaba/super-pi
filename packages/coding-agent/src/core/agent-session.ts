@@ -2659,6 +2659,7 @@ export class AgentSession {
 		for (const { definition, sourceInfo } of this._toolDefinitions.values()) tools.push({
 			name: definition.name,
 			available: definition.name !== "powershell" || powerShellAvailable,
+			mcpServer: definition.mcpServer,
 			directControl: DIRECT_CONTROL_NAMES.has(definition.name) || !nestedAllowed(definition),
 			description: definition.description,
 			parameters: definition.parameters,

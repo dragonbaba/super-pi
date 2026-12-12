@@ -173,6 +173,30 @@ test("directory pages use current host visibility, never activate, and cold disc
 	assert.equal(f.endpoint.initializes, 1);
 });
 
+test("Chinese server searches honor visibility and offer a name page without activating on a miss", async t => {
+	const f = await fixture(t);
+	f.configureServers(["blender", "other"]);
+	f.endpoint.tools = ["execute_code", "render_viewport", "scene_summary", "render_hidden", "渲染预览"].map(name => ({
+		name, description: name, inputSchema: { type: "object" },
+	}));
+	const h = f.host(undefined, undefined, (tools, active) => ({
+		tools: [...tools.values()].filter(tool => !tool.name.endsWith("render_hidden")), activeTools: active,
+	}));
+	await h.start();
+	const discover = (args: object) => h.tools.get("mcp_search_tools").execute("discovery", args);
+	const before = [...h.active()];
+	const miss = await discover({ query: "blender 未知功能" });
+	assert.equal(miss.details.status, "no_matches");
+	assert.deepEqual(miss.details.names, (await discover({ mode: "names", server: "blender" })).details.names);
+	assert.doesNotMatch(JSON.stringify(miss), /render_hidden/);
+	assert.deepEqual(h.active(), before);
+	assert.equal((await discover({ server: "blender", query: "渲染", exact: true })).details.status, "no_matches");
+	assert.deepEqual((await discover({ query: "blender 渲染" })).details.activated.sort(),
+		["mcp__blender__render_viewport", "mcp__blender__tool"]);
+	assert.deepEqual((await discover({ server: "blender", query: "场景" })).details.activated, ["mcp__blender__scene_summary"]);
+	assert.equal(f.endpoint.calls, 0);
+});
+
 test("a remote raw name that equals another tool's qualified name requires disambiguation", async t => {
 	const f = await fixture(t), h = f.host();
 	f.configureServers(["desktop"]);

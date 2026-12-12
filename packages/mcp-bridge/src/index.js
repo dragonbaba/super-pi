@@ -222,7 +222,7 @@ export default function mcpBridgeExtension(pi) {
       type: "object",
       properties: {
         mode: { type: "string", enum: ["servers", "names", "search"], description: "Defaults to search." },
-        query: { type: "string", description: "Capability words, a fully qualified name, or a remote name paired with its server ID." },
+        query: { type: "string", description: "Space-separated capability words (including 场景, 渲染, 视口, 截图), a fully qualified name, or a remote name paired with its server ID." },
         server: { type: "string", description: "Configured server ID from servers mode. Required for names mode." },
         nameKind: { type: "string", enum: ["raw", "qualified"], description: "Require a verbatim remote name or a fully qualified Pi name when both interpretations exist." },
         exact: { type: "boolean", description: "Require an exact tool name in search mode." },
@@ -269,6 +269,13 @@ export default function mcpBridgeExtension(pi) {
       }
       const candidates = exact.known || args.exact || args.nameKind || scope.term.startsWith("mcp__")
         ? exact.names : runtime.searchTools(scope.term.slice(0, 200), 8, eligibleNames, server);
+      if (candidates.length === 0 && server !== undefined && !args.exact && !args.nameKind && !exact.known
+        && !scope.term.startsWith("mcp__") && runtime.states.get(server).catalogReady) {
+        const page = listNames(runtime.states.get(server), eligibleNames, 0, undefined, generation);
+        return directoryResult("no_matches", `No deferred MCP tools matched. ${page.content[0].text}`,
+          { server, names: page.details.names, total: page.details.total, nextOffset: page.details.nextOffset,
+            revision: page.details.revision, matches: [], activated: [], alreadyActive: [], rejected: [] });
+      }
       if (candidates.length === 0) return {
         content: [{ type: "text", text: `No deferred MCP tools matched: ${sanitizeText(query, 200)}. Use mode servers, then mode names with a server ID to browse the available names.` }],
         details: { status: "no_matches", matches: [], activated: [], alreadyActive: [], rejected: [] },

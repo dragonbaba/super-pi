@@ -2,6 +2,30 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { searchFixture } from "./helpers/tool-search-fixture.ts";
 
+test("Chinese search intent distinguishes memory and public web lookup", async () => {
+	const f = searchFixture([
+		{ name: "web_search", description: "搜索网页" }, { name: "browser_exec", description: "搜索网页" },
+		{ name: "memory_search", description: "search memory" },
+	]);
+	assert.deepEqual((await f.search("搜索记忆")).details.added, ["memory_search"]);
+	assert.deepEqual((await f.search("联网搜索")).details.added, ["web_search"]);
+	assert.deepEqual((await f.search("搜索记忆", 6, true)).details.added, []);
+});
+
+test("a configured server and capability select MCP discovery without activating the whole namespace", async () => {
+	const tools = [
+		{ name: "mcp_search_tools", description: "directory" },
+		{ name: "mcp__blender__execute_code", mcpServer: "Blender", description: "Execute Blender code" },
+		{ name: "mcp__blender__render_viewport", mcpServer: "Blender", description: "Render viewport" },
+	];
+	const f = searchFixture(tools);
+	const first = await f.search("blender 渲染");
+	assert.deepEqual(first.details.added, ["mcp_search_tools"]);
+	assert.match(first.content[0].text, /mcp_search_tools.*query/);
+	assert.deepEqual((await f.search("Blender scene")).details.alreadyActive, ["mcp_search_tools"]);
+	assert.deepEqual((await f.search("mcp__blender__render_viewport", 6, true)).details.added, ["mcp__blender__render_viewport"]);
+});
+
 for (const [query, description] of [["café", "cafe\u0301 menu"], ["cafe\u0301", "café menu"]]) test(`canonical Unicode equivalence: ${JSON.stringify(query)}`, async () => {
 	const f = searchFixture([{ name: "z_menu", description }]);
 	assert.deepEqual((await f.search(query)).details.added, ["z_menu"]);

@@ -316,6 +316,10 @@ function createTransport(config, state) {
 }
 
 const SEARCH_WORD_SEPARATOR = /\s+/;
+const CAPABILITY_ALIASES = new Map([
+  ["渲染", "render"], ["场景", "scene"], ["视口", "viewport"], ["截图", "screenshot"],
+  ["对象", "object"], ["缩略图", "thumbnail"], ["文档", "docs"],
+]);
 
 function normalizeInputSchema(schema) {
   const cloned = validateJsonShape(schema ?? { type: "object", properties: {} });
@@ -609,6 +613,8 @@ export class McpBridgeRuntime {
     const words = [];
     for (const word of query.toLowerCase().split(SEARCH_WORD_SEPARATOR, 18)) if (word && words.length < 16) words.push(word);
     if (words.length === 0) return [];
+    const aliases = [];
+    for (const word of words) aliases.push(CAPABILITY_ALIASES.get(word));
     const prefix = server === undefined ? undefined : piToolServerPrefix(server);
     // Inside one server, start at the tool-specific suffix of its qualified name.
     const searchStart = server === undefined ? 0 : server.toLowerCase().length + 1 + prefix.length;
@@ -618,7 +624,10 @@ export class McpBridgeRuntime {
       if (prefix && !piName.startsWith(prefix)) continue;
       if (eligibleNames !== undefined && !eligibleNames.has(piName)) continue;
       let score = 0;
-      for (const word of words) if (haystack.includes(word, searchStart)) score++;
+      for (let i = 0; i < words.length; i++) {
+        const alias = aliases[i];
+        if (haystack.includes(words[i], searchStart) || (alias && haystack.includes(alias, searchStart))) score++;
+      }
       if (score > 0 && ranked[score].length < limit) {
         const config = this.toolConfig(piName);
         if (config && (server === undefined || config.id === server)) ranked[score].push(piName);

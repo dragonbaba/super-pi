@@ -124,6 +124,8 @@ test("production activation and exhausted-category discovery preserve the fixed 
     execute: async () => ({ content: [{ type: "text" as const, text: "fixture" }] }) });
   const f = await sessionFixture(t, { g2: false, extensions: [toolClassification], customTools: [
     custom("memory_search", "Find stored knowledge"), custom("browser_exec", "action add replace remove web content"),
+    custom("mcp_search_tools", "MCP directory"),
+    { ...custom("mcp__blender__execute_code", "Execute Blender code"), mcpServer: "blender" },
   ] });
   // First request establishes the extension's initial tool pack through the real host.
   await f.run('text("baseline");');
@@ -138,6 +140,11 @@ test("production activation and exhausted-category discovery preserve the fixed 
   assert.equal(next.isError, false, body(next.content));
   assert.doesNotMatch(body(next.content), /Activated conditional tools: browser_exec/);
   assert.equal(prefix(), after, "no unrelated activation or avoidable prompt-prefix change");
+  const scoped = (await f.run('await show((await tools.tool_search({query:"Blender 渲染"})).ref);')).result;
+  assert.equal(scoped.isError, false, body(scoped.content));
+  assert.match(body(scoped.content), /Activated conditional tools: mcp_search_tools/);
+  assert.ok(!f.session.getActiveToolNames().includes("mcp__blender__execute_code"));
+  assert.equal(prefix(), before);
 });
 
 test("reloaded session history cannot restore a removed tool contract or repeat its discovery", async t => {
