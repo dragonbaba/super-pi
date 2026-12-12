@@ -5,7 +5,7 @@
  * and model-key logic out of the higher-level extension wiring.
  */
 import type { ExtensionConfig, JsonRecord } from "./config.ts";
-import { isPersistentStep, setOwnProperty } from "@super-pi/ai";
+import { codexStepMode, setOwnProperty } from "@super-pi/ai";
 import type {
   RemoteCompactionServiceTier,
   ResponsesReasoningConfig,
@@ -178,7 +178,7 @@ export function applyRemoteHistoryPayloadPatch(params: {
   // still owns its leading developer instructions, including after a restart.
   const original = Array.isArray(params.payload.input) ? params.payload.input : [];
   const first = original[0];
-  let input: unknown[] | undefined = isRecord(first) && first.role === "developer" && !isPersistentStep(first) ? [first] : undefined;
+  let input: unknown[] | undefined = isRecord(first) && first.role === "developer" && !codexStepMode(first) ? [first] : undefined;
   // The regular builder owns the active setting, even when its history is replaced.
   // A request with no effort items has no transitions to replay.
   let requested: string | undefined;
@@ -202,10 +202,10 @@ export function applyRemoteHistoryPayloadPatch(params: {
   if (requested !== undefined && previous !== requested) {
     (input ??= params.explicitHistory.slice()).push({ type: "configuration_update", reasoning: { effort: requested } });
   }
-  // Each step owns its clock reading. Rebuild prior steps from the journal and
+  // Each step owns its mode guidance. Rebuild prior steps from the journal and
   // preserve the new one after the replacement history and effort transitions.
   const tail = original.at(-1);
-  if (isPersistentStep(tail)) {
+  if (codexStepMode(tail)) {
     (input ??= params.explicitHistory.slice()).push(tail);
   }
   nextPayload.input = input ?? params.explicitHistory;

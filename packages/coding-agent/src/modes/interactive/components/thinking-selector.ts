@@ -29,6 +29,7 @@ const LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning (~16k tokens)",
 	xhigh: "Extra-high reasoning (~32k tokens)",
 	max: "Maximum reasoning",
+	ultra: "Extra-high reasoning · proactive delegation when subagent is active",
 	persistent: "∞ Persistent · keep working and verifying with a renewable 24h budget",
 };
 

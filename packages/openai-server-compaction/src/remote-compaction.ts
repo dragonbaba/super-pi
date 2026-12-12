@@ -18,6 +18,7 @@ import {
 import {
   calculateCost,
   persistentStep,
+  ultraStep,
   setOwnProperty,
   type Context,
   type Message,
@@ -619,6 +620,8 @@ export function postCompactionResponseItems(message: AgentMessage, portable: boo
     targetKey === modelKey({ provider: message.provider, api: message.api, id: message.model })) {
     if (message.codexPersistentDeadline !== undefined) {
       items.unshift(persistentStep(message.timestamp, message.codexPersistentDeadline));
+    } else if (message.codexUltraDelegation) {
+      items.unshift(ultraStep());
     }
     items.unshift({ type: "configuration_update", reasoning: { effort: message.providerThinkingLevel } });
   }

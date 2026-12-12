@@ -210,6 +210,9 @@ test("Codex 6.3 Astra resolves offline with the sign-in window and native agent 
 	assert.equal(expected.capabilities?.remoteCompaction, true);
 	assert.equal(expected.capabilities?.reasoning.mode, "levels");
 	assert.equal(expected.thinkingLevelMap?.max, "max");
+	assert.equal(parseArgs(["--thinking", "ultra"]).thinking, "ultra");
+	assert.equal(clampAgentThinkingLevel(expected, "ultra"), "ultra");
+	assert.deepEqual(getAgentThinkingLevels(expected).slice(-2), ["ultra", "persistent"]);
 	assert.equal(parseArgs(["--thinking", "persistent"]).thinking, "persistent");
 	assert.ok(getAgentThinkingLevels(expected).includes("persistent"));
 	assert.equal(clampAgentThinkingLevel(expected, "persistent"), "persistent");
@@ -217,6 +220,8 @@ test("Codex 6.3 Astra resolves offline with the sign-in window and native agent 
 	for (const other of [{ ...expected, id: "gpt-6.2-sol" }, { ...expected, provider: "openai" },
 		{ ...expected, baseUrl: "https://fixture.invalid" }, { ...expected, api: "openai-responses" }]) {
 		assert.ok(!getAgentThinkingLevels(other).includes("persistent"));
+		assert.ok(!getAgentThinkingLevels(other).includes("ultra"));
+		assert.equal(clampAgentThinkingLevel(other, "ultra"), "medium");
 		assert.equal(clampAgentThinkingLevel(other, "persistent"), "medium");
 	}
 	assert.equal(expected.capabilities?.promptCache.mode, "implicit");

@@ -316,7 +316,7 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	/** Ephemeral identity shared only by provider calls for one user turn. */
 	codexTurnScope?: object;
 	/** Agent-only Codex choices stay separate from ordinary provider efforts. */
-	codexMode?: "persistent";
+	codexMode?: "ultra" | "persistent";
 	codexTurnStartedAt?: number;
 	/**
 	 * Optional session identifier for providers that support session-based caching.
@@ -581,6 +581,8 @@ export interface AssistantMessage {
 	providerThinkingLevel?: string;
 	/** Model-visible deadline for reconstructing this step, never a local run timer. */
 	codexPersistentDeadline?: number;
+	/** True only if this step actually advertised proactive delegation. */
+	codexUltraDelegation?: true;
 	diagnostics?: AssistantMessageDiagnostic[]; // Redacted provider/runtime diagnostics for failures and recoveries.
 	usage: Usage;
 	stopReason: StopReason;

@@ -13,7 +13,7 @@ import type {
 	ResponseStreamEvent,
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
-import { persistentStep } from "../codex-modes.ts";
+import { persistentStep, ultraStep } from "../codex-modes.ts";
 import { calculateCost } from "../models.ts";
 import type {
 	Api,
@@ -355,6 +355,8 @@ export function convertResponsesMessages<TApi extends Api>(
 					appendResponsesEffort(messages, options.effort, assistantMsg.providerThinkingLevel);
 					if (assistantMsg.codexPersistentDeadline !== undefined) {
 						messages.push(persistentStep(assistantMsg.timestamp, assistantMsg.codexPersistentDeadline));
+					} else if (options.replayCodexModes && assistantMsg.codexUltraDelegation) {
+						messages.push(ultraStep());
 					}
 				}
 			}

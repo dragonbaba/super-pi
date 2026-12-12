@@ -262,6 +262,22 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 	return { tools, commands, hooks, startHooks, notices, events, ctx, run, control, messages, entries, usageRecords, notified: () => notified, resetNotification: () => { notified = new Promise<void>(resolve => { completion = resolve; }); } };
 }
 
+test("agent modes reduce to standard child effort and preserve read-only delegation", async t => {
+	const h = harness(t);
+	h.ctx.model = { provider: "openai-codex", id: "gpt-6.3-astra" };
+	h.ctx.modelRegistry.getProviderAuth = async () => undefined;
+	for (const [mode, effort] of [["ultra", "xhigh"], ["persistent", "high"], ["off", "off"]]) {
+		h.ctx.thinkingLevel = mode;
+		const task = "inspect-" + mode;
+		const result = await h.run({ agent: "scout", task, readOnly: true });
+		assert.equal(result.details.results[0].exitCode, 0);
+		const pid = await startedChild(h.ctx.cwd, task);
+		const child = JSON.parse(readFileSync(join(h.ctx.cwd, "child-" + pid + ".ready.json"), "utf8"));
+		assert.equal(child.thinking, effort);
+		assert.doesNotMatch(child.tools ?? "", /write|edit|subagent/);
+	}
+});
+
 test("real child stderr tail reaches the final tool result alongside an explicit error", async t => {
 	const previous = process.env.SP_SOURCE_LAUNCHER;
 	process.env.SP_SOURCE_LAUNCHER = fileURLToPath(new URL("./fixtures/subagent-stream-child.mjs", import.meta.url));

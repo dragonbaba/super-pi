@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Type } from "typebox";
 import { zstdDecompressSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { createOpenAICodexTransportOwner, buildOpenAICodexRequestBody } from "../packages/ai/src/api/openai-codex-responses.ts";
@@ -141,6 +142,46 @@ test("native Astra retains CodeMode pairs and cache identity over 32 turns, reco
   await owner.dispose();
   for (const value of Object.values(owner.diagnostics)) assert.equal(value, 0);
   for (const socket of f.instances) for (const listeners of socket.listeners.values()) assert.equal(listeners.size, 0);
+});
+
+test("Ultra uses xhigh and delegates only with an available direct subagent tool", async t => {
+  const rt = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const model = rt.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const options = { apiKey: codexToken(), sessionId: "ultra", transport: "websocket-cached" as const,
+    codexMode: "ultra" as const, maxRetries: 0, fetch: async () => { throw new Error("unexpected HTTP"); } };
+  const context: Context = { systemPrompt: "stable", messages: [{ role: "user", content: "review", timestamp: 1 }] };
+  const solo = buildOpenAICodexRequestBody(model, context, options, options.sessionId);
+  assert.equal(solo.reasoning?.effort, "xhigh");
+  assert.doesNotMatch(JSON.stringify(solo), /ultra_mode/);
+  context.tools = [{ name: "subagent", description: "delegate", parameters: Type.Object({ task: Type.String() }) }];
+  const disabled = buildOpenAICodexRequestBody(model, context, { ...options, toolChoice: "none" }, options.sessionId);
+  assert.doesNotMatch(JSON.stringify(disabled), /ultra_mode/);
+  const reply = await owner.streamSimple(model, context, options).result();
+  assert.equal(reply.stopReason, "stop", reply.errorMessage);
+  assert.equal(reply.providerThinkingLevel, "xhigh");
+  assert.equal(reply.codexUltraDelegation, true);
+  const initial = f.bodies[0], guidance = initial.input.at(-1);
+  assert.equal(initial.reasoning.effort, "xhigh");
+  assert.equal(initial.tools[0].name, "subagent");
+  assert.equal(guidance.role, "developer");
+  assert.match(guidance.content[0].text, /proactively delegate.*permissions/);
+  context.messages.push(reply, { role: "user", content: "next", timestamp: 2 });
+  const ordinary = await owner.streamSimple(model, context, { ...options, codexMode: undefined, reasoning: "xhigh" }).result();
+  assert.equal(ordinary.stopReason, "stop", ordinary.errorMessage);
+  assert.equal(ordinary.codexUltraDelegation, undefined);
+  assert.equal(f.bodies[1].previous_response_id, "resp_1");
+  assert.deepEqual(f.bodies[1].input.map((item: any) => item.role), ["user"]);
+  const items = postCompactionResponseItems(reply, true, modelKey(model));
+  assert.deepEqual(items[1], guidance);
+  const persistent = buildOpenAICodexRequestBody(model, context, { ...options, codexMode: "persistent" }, options.sessionId);
+  const replaced = applyRemoteHistoryPayloadPatch({ payload: { ...persistent }, explicitHistory: [artifact, ...items] });
+  assert.deepEqual((replaced.input as any[]).at(-2), { type: "configuration_update", reasoning: { effort: "disabled" } });
+  assert.deepEqual((replaced.input as any[]).at(-1), persistent.input!.at(-1));
+  const ultra = buildOpenAICodexRequestBody(model, context, options, options.sessionId);
+  const patched = applyRemoteHistoryPayloadPatch({ payload: { ...ultra }, explicitHistory: [artifact] });
+  assert.deepEqual(patched.input, [initial.input[0], artifact, guidance]);
 });
 
 test("Persistent survives a full agent turn and a journal round trip without changing the global default", async t => {

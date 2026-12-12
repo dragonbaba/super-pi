@@ -98,6 +98,7 @@ type _AiAssistantMessageFieldsAccountedFor = Assert<
 		| "responseId"
 		| "providerThinkingLevel"
 		| "codexPersistentDeadline" // Local replay metadata.
+		| "codexUltraDelegation"
 		| "codexRequestTrace" // Local request diagnostics stay server-side.
 		| "diagnostics"
 		| "usage"

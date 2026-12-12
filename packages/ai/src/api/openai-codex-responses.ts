@@ -23,7 +23,7 @@ function loadNodeOs(): typeof NodeOs | null {
 const _os: typeof NodeOs | null = loadNodeOs();
 
 import { getProviderEnvValue } from "../utils/provider-env.ts";
-import { isPersistentStep, persistentDeadline, persistentStep, supportsCodexModes } from "../codex-modes.ts";
+import { codexStepMode, persistentDeadline, persistentStep, supportsCodexModes, ultraStep } from "../codex-modes.ts";
 import { clampThinkingLevel } from "../models.ts";
 import { capabilityCacheRetention, contextForModelCapabilities, getModelCapabilities } from "../model-capabilities.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
@@ -397,8 +397,10 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             }
             if (options?.onPayload && output.providerThinkingLevel !== undefined) {
                 output.providerThinkingLevel = effectiveResponsesEffort(body.input, body.reasoning?.effort);
-                if (output.codexPersistentDeadline !== undefined && !isPersistentStep(body.input?.at(-1))) {
-                    output.codexPersistentDeadline = undefined;
+                if (output.codexPersistentDeadline !== undefined || output.codexUltraDelegation) {
+                    const mode = codexStepMode(body.input?.at(-1));
+                    if (mode !== "persistent") output.codexPersistentDeadline = undefined;
+                    if (mode !== "ultra") output.codexUltraDelegation = undefined;
                 }
             }
             options.signal?.throwIfAborted();
@@ -666,8 +668,9 @@ export function buildOpenAICodexRequestBody(
         capabilities.reasoning.mode !== "none" && model.compat?.supportsDeveloperRole !== false;
     const selected = options?.reasoningEffort;
     const persistent = options?.codexMode === "persistent";
-    if (persistent && !supportsCodexModes(model)) throw new Error("Persistent requires the native Codex GPT-6.3 Astra profile");
-    const effort = persistent ? "disabled" : capabilities.reasoning.mode === "none" || selected === undefined ? undefined :
+    const ultra = options?.codexMode === "ultra";
+    if ((persistent || ultra) && !supportsCodexModes(model)) throw new Error("This mode requires the native Codex GPT-6.3 Astra profile");
+    const effort = persistent ? "disabled" : ultra ? "xhigh" : capabilities.reasoning.mode === "none" || selected === undefined ? undefined :
         selected === "none" ? (model.thinkingLevelMap?.off ?? "none") : (model.thinkingLevelMap?.[selected] ?? selected);
     const effortHistory: ResponsesEffortHistory | undefined = effort && supportsResponsesEffortUpdates(model, officialCodex) ? { current: effort } : undefined;
     const messages = convertResponsesMessages(model, wireContext, CODEX_TOOL_CALL_PROVIDERS, {
@@ -687,6 +690,14 @@ export function buildOpenAICodexRequestBody(
         const deadline = persistentDeadline(now, options?.codexTurnStartedAt);
         messages.push(persistentStep(now, deadline));
         if (output) output.codexPersistentDeadline = deadline;
+    } else if (ultra && capabilities.toolCalling && options?.toolChoice !== "none") {
+        // Only the current top-level tool projection can opt this step into delegation.
+        for (const tool of toolPlacement.immediate) {
+            if (tool.name !== "subagent") continue;
+            messages.push(ultraStep());
+            if (output) output.codexUltraDelegation = true;
+            break;
+        }
     }
     const body: OpenAICodexRequestBody = {
         model: model.id,
