@@ -255,19 +255,27 @@ export class RetainedItem implements Component {
 	}
 
 	private captureActiveLineChanges(lines: readonly string[], width: number): void {
+		if (lines.length > MAX_ACTIVE_DIFF_LINES) {
+			this.clearCache();
+			return;
+		}
 		let units = 0;
 		for (let index = 0; index < lines.length && units <= MAX_ACTIVE_DIFF_CODE_UNITS; index++) units += lines[index].length;
-		if (lines.length > MAX_ACTIVE_DIFF_LINES || units > MAX_ACTIVE_DIFF_CODE_UNITS) {
+		if (units > MAX_ACTIVE_DIFF_CODE_UNITS) {
 			this.clearCache();
 			return;
 		}
 		let snapshot = this.activeLineSnapshot;
+		let copyStart = 0;
+		let copyEnd = lines.length;
 		if (snapshot && this.activeSnapshotWidth === width) {
 			let first = 0;
 			const common = Math.min(snapshot.length, lines.length);
 			while (first < common && snapshot[first] === lines[first]) first++;
 			let last = Math.max(snapshot.length, lines.length);
 			if (snapshot.length === lines.length) while (last > first && snapshot[last - 1] === lines[last - 1]) last--;
+			copyStart = first;
+			copyEnd = Math.min(last, lines.length);
 			// Include the former last line on growth so the existing viewport
 			// protocol can locate appends at an otherwise empty old tail.
 			if (snapshot.length !== lines.length) first = Math.min(first, Math.max(0, snapshot.length - 1));
@@ -287,7 +295,7 @@ export class RetainedItem implements Component {
 		if (!snapshot) this.activeLineSnapshot = snapshot = [];
 		// Own the bounded reference array: arbitrary Components may reuse and
 		// mutate their returned array. Strings themselves are never copied.
-		for (let index = 0; index < lines.length; index++) snapshot[index] = lines[index];
+		for (let index = copyStart; index < copyEnd; index++) snapshot[index] = lines[index];
 		snapshot.length = lines.length;
 		this.activeSnapshotWidth = width;
 		this.activeSnapshotVersion = this.logicalVersion;
@@ -970,7 +978,8 @@ export class RetainedContainer extends Container implements LineViewportComponen
 		const previousHeight = record.height;
 		const lines = this.renderViewportRecord(record, width);
 		record.height = lines.length;
-		this.updateKittySpans(record, lines);
+		// Active rows may change in place. Inspect them once, at the actual crop.
+		if (record.retained?.completed) this.updateKittySpans(record, lines);
 		this.clearPreparedViewportRecord(record);
 		if (retainPreparedLines) {
 			record.preparedLines = lines;
@@ -1129,7 +1138,6 @@ export class RetainedContainer extends Container implements LineViewportComponen
 			const record = this.viewportRecords[index];
 			const childLines = this.renderViewportRecord(record, width);
 			visited++;
-			this.updateKittySpans(record, childLines);
 			if (childLines.length !== record.height) {
 				const delta = childLines.length - record.height;
 				record.height = childLines.length;
@@ -1139,7 +1147,17 @@ export class RetainedContainer extends Container implements LineViewportComponen
 			}
 			const localStart = Math.max(0, requestedStart - itemStart);
 			const localEnd = Math.min(childLines.length, requestedEnd - itemStart);
-			if (!leadingKittyImage && localStart > 0 && record.kittySpans) {
+			if (record.retained?.completed) this.updateKittySpans(record, childLines);
+			if (!leadingKittyImage && localStart > 0 && !record.retained?.completed) {
+				// Only the part above this crop can contain its leading image.
+				for (let row = 0; row < localStart && row < childLines.length; row++) {
+					const metadata = getKittyImageMetadata(childLines[row]);
+					if (metadata && row + metadata.rows > localStart) {
+						leadingKittyImage = { line: childLines[row], absoluteRow: itemStart + row };
+						break;
+					}
+				}
+			} else if (!leadingKittyImage && localStart > 0 && record.kittySpans) {
 				for (let spanIndex = 0; spanIndex < record.kittySpans.length; spanIndex += 2) {
 					const imageStart = record.kittySpans[spanIndex];
 					const imageRows = record.kittySpans[spanIndex + 1];

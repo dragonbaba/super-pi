@@ -320,6 +320,7 @@ function getRegisteredKittyImageMetadataFromControls(controls: string): Register
 }
 
 export function getKittyImageMetadata(line: string): KittyImageMetadata | undefined {
+	if (!line.includes(KITTY_PREFIX)) return undefined;
 	const controls = KITTY_IMAGE_CONTROLS_PATTERN.exec(line)?.[1];
 	if (controls === undefined) return undefined;
 	const metadata = getRegisteredKittyImageMetadataFromControls(controls);
