@@ -6,6 +6,8 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { createJiti, type TransformOptions } from "jiti";
+import { bundledExtensionSources } from "../scripts/bundled-extension-sources.ts";
 import tps from "../.sp/extensions/tps.ts";
 import { captureBundledArguments } from "./helpers/bundled-launcher.ts";
 import { VERSION } from "../packages/coding-agent/src/config.ts";
@@ -108,6 +110,54 @@ test("the real launcher assembles default resources and honors explicit isolatio
   for (const name of removed) assert.ok(paths.every(path => !path.includes(name)));
 });
 
+test("built Node loads the cold bundled graph without loading the Babel transformer", t => {
+  const fixture = mkdtempSync(join(tmpdir(), "sp-cold-bundled-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const [args] = captureBundledArguments(root, fixture, [["--help"]]);
+  const paths = args!.filter((_, index) => args![index - 1] === "--extension");
+  const probe = `
+    import { createRequire } from "node:module";
+    import { loadExtensions } from ${JSON.stringify(pathToFileURL(join(root, "packages/coding-agent/dist/core/extensions/loader.js")).href)};
+    const require = createRequire(${JSON.stringify(join(root, "package.json"))});
+    const result = await loadExtensions(${JSON.stringify(paths)}, process.cwd());
+    console.log(JSON.stringify({
+      errors: result.errors,
+      paths: result.extensions.map(extension => extension.resolvedPath),
+      babel: Object.keys(require.cache).some(path => path.endsWith("babel.cjs")),
+    }));
+  `;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", probe], {
+    cwd: fixture, encoding: "utf8", timeout: 30_000, windowsHide: true,
+    env: { ...process.env, TMP: fixture, TEMP: fixture, TMPDIR: fixture, HOME: fixture, USERPROFILE: fixture,
+      SP_CODING_AGENT_DIR: join(fixture, "agent"), SP_OFFLINE: "1", JITI_FS_CACHE: "true", JITI_REBUILD_FS_CACHE: "false" },
+  });
+  assert.equal(child.status, 0, child.stderr || child.error?.message);
+  assert.deepEqual(JSON.parse(child.stdout.trim()), { errors: [], paths, babel: false });
+});
+
+test("bundled transforms require matching source, path, options and intact output", async () => {
+  const { useBundledTransforms, transformDigest } = await import(pathToFileURL(join(root, "packages/coding-agent/dist/core/extensions/bundled-transforms.js")).href);
+  const filename = join(root, "packages/goal/src/index.ts").replaceAll("\\", "/");
+  const source = readFileSync(filename, "utf8");
+  const options: TransformOptions = { filename, source, ts: true, async: true, jsx: false, interopDefault: true, babel: {} };
+  const fallback = () => ({ code: "fallback" });
+  const jiti = createJiti(import.meta.url, { transform: fallback });
+  useBundledTransforms(jiti);
+  const transform = jiti.options.transform!;
+  const { code } = transform(options);
+  assert.notEqual(code, "fallback");
+  assert.notEqual(transformDigest(filename, source, code), transformDigest(filename, source, code + "x"));
+  for (const change of [
+    { filename: filename + ".ts" }, { source: source + "// edit" }, { interopDefault: false },
+    { async: false }, { jsx: true }, { babel: { sourceMaps: true } },
+  ]) assert.equal(transform({ ...options, ...change }).code, "fallback");
+  for (const override of [{ fsCache: false }, { rebuildFsCache: true }, { sourceMaps: true }]) {
+    const custom = createJiti(import.meta.url, { transform: fallback, ...override });
+    useBundledTransforms(custom);
+    assert.equal(custom.options.transform, fallback);
+  }
+});
+
 test("the built launcher loads only requested extensions in isolated runs", t => {
   const fixture = mkdtempSync(join(tmpdir(), "sp-minimal-launcher-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -193,40 +243,7 @@ test("TPS retains agent listeners, usage totals, elapsed time, and UI notificati
 test("source-loaded extensions name their real .ts files in relative imports", () => {
   // jiti probes about 60 candidate paths before it retries "./x.js" as "./x.ts".
   // One extension written that way cost 6,384 failed stat calls and ~75 ms at startup.
-  const sourcePackages = new Map<string, string>();
-  for (const name of readdirSync(join(root, "packages"))) {
-    const manifestPath = join(root, "packages", name, "package.json");
-    if (!existsSync(manifestPath)) continue;
-    const manifest = json(manifestPath);
-    if (typeof manifest.main === "string" && manifest.main.endsWith(".ts")) sourcePackages.set(manifest.name, resolve(root, "packages", name, manifest.main));
-  }
-  const pending: string[] = [];
-  for (const packagePath of json(join(root, ".sp/config/settings.json")).packages) {
-    const packageRoot = resolve(root, ".sp/config", packagePath);
-    for (const entry of json(join(packageRoot, "package.json")).pi?.extensions ?? []) if (entry.endsWith(".ts")) pending.push(resolve(packageRoot, entry));
-  }
-  for (const name of readdirSync(join(root, ".sp/extensions"))) if (name.endsWith(".ts")) pending.push(join(root, ".sp/extensions", name));
-  const visited = new Set<string>();
-  const mismatched: string[] = [];
-  while (pending.length > 0) {
-    const file = pending.pop()!;
-    if (visited.has(file)) continue;
-    visited.add(file);
-    for (const { fileName: specifier } of ts.preProcessFile(readFileSync(file, "utf8"), true, true).importedFiles) {
-      if (!specifier.startsWith(".")) {
-        const source = sourcePackages.get(specifier);
-        if (source) pending.push(source);
-        continue;
-      }
-      const target = resolve(file, "..", specifier);
-      if (existsSync(target)) {
-        if (target.endsWith(".ts")) pending.push(target);
-      } else if (specifier.endsWith(".js") && existsSync(`${target.slice(0, -3)}.ts`)) {
-        mismatched.push(`${file.slice(root.length)} imports "${specifier}"`);
-        pending.push(`${target.slice(0, -3)}.ts`);
-      }
-    }
-  }
+  const { visited, mismatched } = bundledExtensionSources();
   assert.ok(visited.size > 150, `walked only ${visited.size} extension source files`);
   assert.deepEqual(mismatched, [], 'write the relative import with its ".ts" extension');
 });

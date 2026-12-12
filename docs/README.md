@@ -8,7 +8,7 @@
 
 - [项目首页（English）](../README.md)：定位、快速开始、认证、模型选择、目标项目启动方式和边界。
 - [项目首页（简体中文）](../README.zh-CN.md)：中文对等版本。
-- [本地构建](building.md)：统一入口、依赖顺序、并发控制、失败处理和实测结果。
+- [本地构建](building.md)：统一入口、依赖顺序、内置扩展预编译、并发控制、失败处理和实测结果。
 - [Kimi 与 OpenCode Go 离线构建修复](evidence/offline-kimi-opencode-catalog-2026-11-19.md) 记录模型目录刷新后的编译错误、修复及验证。
 - [OpenCode 默认模型](evidence/opencode-served-defaults.md)记录 Zen 和 Go 的服务目录核验、自动选择和恢复行为。
 - [DeepSeek 与 OpenCode 模型目录](evidence/deepseek-opencode-model-catalogs-2026-12-09.md)记录官方模型核验、旧条目清理和离线验证。

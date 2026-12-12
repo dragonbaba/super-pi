@@ -20,6 +20,7 @@ import { readPiManifest } from "../pi-manifest.ts";
 import { compareCanonicalIdentifiers } from "../prefix-manifest.ts";
 import { createSyntheticSourceInfo } from "../source-info.ts";
 import { time } from "../timings.ts";
+import { useBundledTransforms } from "./bundled-transforms.ts";
 import type {
 	EntryRenderer,
 	Extension,
@@ -736,6 +737,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 				: { alias: getAliases() }),
 	});
 
+	if (!isBunBinary && !isTypeScriptSourceRuntime) useBundledTransforms(jiti);
 	const module = await jiti.import(extensionPath, { default: true });
 	const factory = module as ExtensionFactory;
 	if (typeof factory !== "function") {
