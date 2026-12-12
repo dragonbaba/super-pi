@@ -4,6 +4,7 @@ import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-stor
 import type { Api, Model } from "../packages/ai/src/types.ts";
 import { nvidiaProvider } from "../packages/ai/src/providers/nvidia.ts";
 import { findInitialModel, resolveCliModel, resolveModelScopeFromModels, restoreModelFromSession } from "../packages/coding-agent/src/core/model-resolver.ts";
+import { getAgentThinkingLevels, clampAgentThinkingLevel } from "../packages/ai/src/codex-modes.ts";
 import { parseArgs } from "../packages/coding-agent/src/cli/args.ts";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 import { createLlamaProvider } from "../packages/coding-agent/src/extensions/llama/provider.ts";
@@ -209,6 +210,15 @@ test("Codex 6.3 Astra resolves offline with the sign-in window and native agent 
 	assert.equal(expected.capabilities?.remoteCompaction, true);
 	assert.equal(expected.capabilities?.reasoning.mode, "levels");
 	assert.equal(expected.thinkingLevelMap?.max, "max");
+	assert.equal(parseArgs(["--thinking", "persistent"]).thinking, "persistent");
+	assert.ok(getAgentThinkingLevels(expected).includes("persistent"));
+	assert.equal(clampAgentThinkingLevel(expected, "persistent"), "persistent");
+	assert.equal(resolveCliModel({ cliModel: id, cliProvider: "openai-codex", cliThinking: "persistent", modelRuntime }).warning, undefined);
+	for (const other of [{ ...expected, id: "gpt-6.2-sol" }, { ...expected, provider: "openai" },
+		{ ...expected, baseUrl: "https://fixture.invalid" }, { ...expected, api: "openai-responses" }]) {
+		assert.ok(!getAgentThinkingLevels(other).includes("persistent"));
+		assert.equal(clampAgentThinkingLevel(other, "persistent"), "medium");
+	}
 	assert.equal(expected.capabilities?.promptCache.mode, "implicit");
 	assert.equal(expected.cost.cacheRead, 0.4);
 	assert.equal(expected.cost.tiers?.[0]?.cacheRead, 0.8);

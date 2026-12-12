@@ -9,7 +9,7 @@ import {
 	type KnownProvider,
 	type Model,
 	deepSeekFlashAliasTarget,
-	getSupportedThinkingLevels,
+	getAgentThinkingLevels,
 	modelsAreEqual,
 } from "@super-pi/ai";
 import chalk from "chalk";
@@ -432,7 +432,7 @@ export function resolveCliModel(options: {
 		const profileWarning = model.profileDiagnostics?.map((diagnostic) => diagnostic.message).join(" ");
 		const mergedWarning = [currentWarning, profileWarning].filter(Boolean).join(" ") || undefined;
 		const requested = cliThinking ?? thinkingLevel;
-		if (!requested || getSupportedThinkingLevels(model).includes(requested)) {
+		if (!requested || getAgentThinkingLevels(model).includes(requested)) {
 			return { model, thinkingLevel, warning: mergedWarning, error: undefined };
 		}
 		const unsupported = `Thinking level "${requested}" is unsupported by ${model.provider}/${model.id}; it will be clamped to an adapter-supported level.`;

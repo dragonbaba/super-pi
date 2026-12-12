@@ -1,3 +1,4 @@
+import { standardReasoning } from "@super-pi/ai";
 import type {
 	AssistantMessage,
 	AssistantMessageEvent,
@@ -614,7 +615,8 @@ export class Agent {
 		const shouldStopAfterTurn = this.shouldStopAfterTurn;
 		return {
 			model: this._state.model,
-			reasoning: this._state.thinkingLevel === "off" ? undefined : this._state.thinkingLevel,
+			reasoning: standardReasoning(this._state.thinkingLevel),
+			codexMode: this._state.thinkingLevel === "persistent" ? "persistent" : undefined,
 			sessionId: this.sessionId,
 			onPayload: this.onPayload,
 			onResponse: this.onResponse,

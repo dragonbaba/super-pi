@@ -6,7 +6,7 @@
  */
 
 import { DEFAULT_AUTO_COMPACTION_PERCENTAGE, DEFAULT_COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_CHARS_PER_TOKEN, getAutoCompactionThreshold, type AgentMessage, type StreamFn, type ThinkingLevel } from "@super-pi/agent-core";
-import { contentText, type ProviderHeaders, type RetryCallbacks, type RetryPolicy, retryAssistantCall, uuidv7 } from "@super-pi/ai";
+import { contentText, standardReasoning, type ProviderHeaders, type RetryCallbacks, type RetryPolicy, retryAssistantCall, uuidv7 } from "@super-pi/ai";
 import type { AssistantMessage, Context, Model, SimpleStreamOptions, Usage } from "@super-pi/ai/compat";
 import { completeSimple } from "@super-pi/ai/compat";
 import { convertToLlm } from "../messages.ts";
@@ -715,7 +715,7 @@ function createSummarizationOptions(
 ): SimpleStreamOptions {
 	const options: SimpleStreamOptions = { maxTokens, signal, apiKey, headers, env, sessionId };
 	if (model.reasoning && thinkingLevel && thinkingLevel !== "off") {
-		options.reasoning = thinkingLevel;
+		options.reasoning = standardReasoning(thinkingLevel);
 	}
 	return options;
 }

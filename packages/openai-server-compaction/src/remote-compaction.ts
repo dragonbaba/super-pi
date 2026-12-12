@@ -17,6 +17,7 @@ import {
 } from "@super-pi/coding-agent";
 import {
   calculateCost,
+  persistentStep,
   setOwnProperty,
   type Context,
   type Message,
@@ -616,6 +617,9 @@ export function postCompactionResponseItems(message: AgentMessage, portable: boo
   if (items.length && message.role === "assistant" && (message.api === "openai-codex-responses" || message.api === "openai-responses") &&
     typeof message.providerThinkingLevel === "string" && message.stopReason !== "error" && message.stopReason !== "aborted" &&
     targetKey === modelKey({ provider: message.provider, api: message.api, id: message.model })) {
+    if (message.codexPersistentDeadline !== undefined) {
+      items.unshift(persistentStep(message.timestamp, message.codexPersistentDeadline));
+    }
     items.unshift({ type: "configuration_update", reasoning: { effort: message.providerThinkingLevel } });
   }
   return items;

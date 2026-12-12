@@ -28,7 +28,7 @@ function entries() {
 }
 
 for (const [reasoning, level, expected] of [
-	[true, "high", "high"], [true, "low", "low"], [true, "off", undefined], [true, undefined, undefined], [false, "high", undefined],
+	[true, "persistent", "high"], [true, "high", "high"], [true, "low", "low"], [true, "off", undefined], [true, undefined, undefined], [false, "high", undefined],
 ] as const) test(`branch summary reasoning=${reasoning}, level=${level}`, async () => {
 	let calls = 0;
 	const result = await generateBranchSummary(entries(), { model: { ...ALPHA_MODEL, reasoning }, thinkingLevel: level,

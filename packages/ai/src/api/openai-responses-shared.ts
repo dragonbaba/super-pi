@@ -13,6 +13,7 @@ import type {
 	ResponseStreamEvent,
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
+import { persistentStep } from "../codex-modes.ts";
 import { calculateCost } from "../models.ts";
 import type {
 	Api,
@@ -125,6 +126,7 @@ export interface OpenAIResponsesStreamOptions {
 
 export interface ConvertResponsesMessagesOptions {
 	effort?: ResponsesEffortHistory;
+	replayCodexModes?: boolean;
 	includeSystemPrompt?: boolean;
 	grammarToolInputProperties?: ReadonlyMap<string, string>;
 	deferredTools?: ReadonlyMap<string, Tool>;
@@ -349,7 +351,12 @@ export function convertResponsesMessages<TApi extends Api>(
 			}
 			if (output.length === 0) continue;
 			if (options?.effort && isSameModel && typeof assistantMsg.providerThinkingLevel === "string") {
-				appendResponsesEffort(messages, options.effort, assistantMsg.providerThinkingLevel);
+				if (options.replayCodexModes || assistantMsg.codexPersistentDeadline === undefined) {
+					appendResponsesEffort(messages, options.effort, assistantMsg.providerThinkingLevel);
+					if (assistantMsg.codexPersistentDeadline !== undefined) {
+						messages.push(persistentStep(assistantMsg.timestamp, assistantMsg.codexPersistentDeadline));
+					}
+				}
 			}
 			messages.push(...output);
 		} else if (msg.role === "toolResult") {

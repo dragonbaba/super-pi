@@ -1,5 +1,5 @@
 import { DEFAULT_AUTO_COMPACTION_PERCENTAGE, type ThinkingLevel } from "@super-pi/agent-core";
-import { getSupportedThinkingLevels, type Model, type Transport } from "@super-pi/ai";
+import { getAgentThinkingLevels, type Model, type Transport } from "@super-pi/ai";
 import {
 	type Component,
 	Container,
@@ -35,6 +35,7 @@ const THINKING_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning (~16k tokens)",
 	xhigh: "Extra-high reasoning (~32k tokens)",
 	max: "Maximum reasoning",
+	persistent: "∞ Persistent · keep working and verifying with a renewable 24h budget",
 };
 
 const DEFAULT_PROJECT_TRUST_LABELS: Record<DefaultProjectTrust, string> = {
@@ -664,7 +665,7 @@ export class SettingsSelectorComponent extends Container {
 							options: (context) => {
 								const model = defaultModelByValue.get(context.model);
 								if (!model) return [];
-								const levels = (model.reasoning ? getSupportedThinkingLevels(model) : ["off"]) as ThinkingLevel[];
+								const levels = (model.reasoning ? getAgentThinkingLevels(model) : ["off"]) as ThinkingLevel[];
 								const levelItems = new Array<SelectItem>(
 									levels.length + (currentModelThinkingLevels[context.model] === undefined ? 0 : 1),
 								);

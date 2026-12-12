@@ -32,6 +32,7 @@ export type {
 } from "./compat/extension-oauth-types.ts";
 export * from "./images-models.ts";
 export * from "./models.ts";
+export * from "./codex-modes.ts";
 export * from "./model-capabilities.ts";
 export * from "./models-store.ts";
 export { isRetiredCatalogModel, isSelectableCatalogModel, replacesBundledCatalog } from "./catalog-retirements.ts";

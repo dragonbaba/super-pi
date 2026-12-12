@@ -6,10 +6,13 @@ import { createOpenAICodexTransportOwner, buildOpenAICodexRequestBody } from "..
 import { isRequestBodyTooLarge } from "../packages/ai/src/utils/request-body-size.ts";
 import { codexModel, codexToken, sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
 import type { TestContext } from "node:test";
-import { applyRemoteHistoryPayloadPatch } from "../packages/openai-server-compaction/src/openai.ts";
+import { persistentDeadline } from "../packages/ai/src/codex-modes.ts";
+import { postCompactionResponseItems } from "../packages/openai-server-compaction/src/remote-compaction.ts";
+import { modelKey, applyRemoteHistoryPayloadPatch } from "../packages/openai-server-compaction/src/openai.ts";
 import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-store.ts";
 import type { Context, Model } from "../packages/ai/src/types.ts";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
+import { alphaHeadless, alphaModelRuntime, ALPHA_MODEL } from "./helpers/alpha-session.ts";
 import { CodemodeController } from "../packages/coding-agent/src/core/codemode.ts";
 
 const artifact={type:"compaction",encrypted_content:"wire-artifact"};
@@ -138,6 +141,78 @@ test("native Astra retains CodeMode pairs and cache identity over 32 turns, reco
   await owner.dispose();
   for (const value of Object.values(owner.diagnostics)) assert.equal(value, 0);
   for (const socket of f.instances) for (const listeners of socket.listeners.values()) assert.equal(listeners.size, 0);
+});
+
+test("Persistent survives a full agent turn and a journal round trip without changing the global default", async t => {
+  const rt = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const model = rt.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const headless = await alphaHeadless(alphaModelRuntime((_model, context, options) =>
+    owner.streamSimple(model, context, { ...options, apiKey: codexToken(), transport: "websocket-cached",
+      maxRetries: 0, fetch: async () => { throw new Error("no HTTP"); } })));
+  t.after(() => headless.release());
+  const { session } = headless;
+  await session.setModel(model);
+  const original = session.settingsManager.getDefaultThinkingLevel();
+  session.setThinkingLevel("persistent");
+  await session.prompt("single answer");
+  assert.equal(f.frames.length, 1);
+  assert.equal(f.bodies[0].reasoning.effort, "disabled");
+  const journal = session.sessionManager.buildSessionContext();
+  assert.equal(journal.thinkingLevel, "persistent");
+  const message = journal.messages.at(-1);
+  assert.ok(message?.role === "assistant" && message.codexPersistentDeadline);
+  assert.equal(session.settingsManager.getDefaultThinkingLevel(), original);
+  await session.setModel(ALPHA_MODEL);
+  assert.equal(session.thinkingLevel, "off");
+  assert.ok(!session.getAvailableThinkingLevels().includes("persistent"));
+});
+
+test("Persistent preserves the deadline and clock across deltas, reconnect, compaction, and effort changes", async t => {
+  const rt = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const astra = rt.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const start = Date.now() - 1000, hour = 3_600_000;
+  assert.equal(persistentDeadline(start + 12 * hour - 1, start), start + 24 * hour);
+  assert.equal(persistentDeadline(start + 12 * hour, start), start + 36 * hour);
+  assert.equal(persistentDeadline(start + 25 * hour, start), start + 48 * hour);
+  const options = { apiKey: codexToken(), sessionId: "persistent", transport: "websocket-cached" as const,
+    codexMode: "persistent" as const, codexTurnStartedAt: start, maxRetries: 0, codexRemoteCompaction: true,
+    fetch: async () => { throw new Error("unexpected HTTP replay"); } };
+  const context: Context = { systemPrompt: "Stable prefix", messages: [] };
+  for (let i = 0; i < 3; i++) {
+    context.messages.push({ role: "user", content: "step " + i, timestamp: start + i });
+    if (i === 2) f.instances[0].close();
+    const reply = await owner.streamSimple(astra, context, options).result();
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    assert.equal(reply.providerThinkingLevel, "disabled");
+    assert.equal(reply.codexPersistentDeadline, start + 24 * hour);
+    assert.equal(f.bodies[i].reasoning.effort, "disabled");
+    const tail = f.bodies[i].input.at(-1);
+    assert.equal(tail.role, "developer");
+    assert.ok(tail.content[0].text.includes(new Date(reply.timestamp).toISOString()));
+    assert.ok(tail.content[0].text.includes(new Date(start + 24 * hour).toISOString()));
+    context.messages.push(JSON.parse(JSON.stringify(reply)));
+  }
+  assert.equal(f.bodies[1].previous_response_id, "resp_1");
+  assert.equal(f.bodies[1].input.length, 2);
+  assert.equal(f.bodies[2].previous_response_id, undefined);
+  assert.deepEqual(f.bodies[2].input.slice(0, 3), f.bodies[0].input);
+  const payload = buildOpenAICodexRequestBody(astra, context, options, options.sessionId);
+  const last = context.messages.at(-1)!;
+  const replayed = postCompactionResponseItems(last, true, modelKey(astra));
+  const patched = applyRemoteHistoryPayloadPatch({ payload: { ...payload }, explicitHistory: [artifact, ...replayed] });
+  assert.deepEqual(patched.input, [payload.input![0], artifact, f.bodies[2].input.at(-1), replayed.at(-1), payload.input!.at(-1)]);
+  const standard = buildOpenAICodexRequestBody(astra, context, { reasoningEffort: "medium" }, options.sessionId);
+  assert.deepEqual(standard.input!.at(-1), { type: "configuration_update", reasoning: { effort: "medium" } });
+  const other = { ...astra, baseUrl: "https://fixture.invalid" };
+  assert.throws(() => buildOpenAICodexRequestBody(other, context, options, undefined), /native Codex/);
+  const external = buildOpenAICodexRequestBody(other, context, { reasoningEffort: "high" }, undefined);
+  assert.doesNotMatch(JSON.stringify(external), /persistent_mode|disabled/);
+  await owner.dispose();
+  for (const value of Object.values(owner.diagnostics)) assert.equal(value, 0);
 });
 
 const leadingDeveloperModels = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"];

@@ -19,6 +19,14 @@ The shared `openai-codex` picker excludes retired ChatGPT-sign-in models and leg
 
 Select `--model openai-codex/gpt-6.3-astra` for GPT-6.3 Astra with ChatGPT sign-in. The offline profile uses the sign-in default of 272,000 context tokens. Super Pi exposes text and image input and fixed reasoning levels through max. Usage estimates use [published API rates](https://developers.openai.com/api/docs/models/gpt-6.3-astra). The default model remains GPT-6.2 Sol.
 
+### GPT-6.3 Astra agent modes
+
+For the built-in ChatGPT route, choose `/thinking persistent` (∞) or pass `--thinking persistent`. Super Pi remembers the selection in the session. The per-model settings picker can save it for future sessions. Other models keep their normal choices. Agent modes sit above the standard provider effort levels.
+
+Persistent supplies a fresh UTC clock reading and a 24-hour deadline on each model step. The deadline renews every 12 hours of continuing work. The ordinary tool loop keeps working until completion, interruption or a blocker. The time budget is guidance. It neither forces a 24-hour run nor starts a new task after the answer. Long tasks can use more subscription quota. Existing permissions, approval checks and cancellation still apply. Summaries and child tasks use ordinary high effort unless a child assignment overrides it.
+
+The [Codex effort resolver](https://github.com/openai/codex/blob/48056df0e4609ead93c7224c0a0d15f8aa107ecb/codex-rs/protocol/src/openai_models/reasoning_effort.rs) maps Persistent to `disabled`. Super Pi keeps the developer prompt stable, adds time guidance at the input tail and reconstructs previous clocks from the session. Changing the mode can change the cacheable request. Cache reads depend on the service.
+
 Online startup and the model picker check configured providers when their last successful check is at least an hour old. A failed request keeps the last usable snapshot and remains eligible for retry. `superpi update --models` forces a check, including public catalogs for providers without inference credentials. A partial failure returns an error and keeps the last usable catalog for each failing provider.
 
 The [catalog freshness workflow](../.github/workflows/model-catalog-freshness.yml) compares bundled IDs with live generator inputs every six hours on the default branch. Its job summary lists added and missing IDs and its artifact contains the candidate catalogs for review. The published Pi feed, plan and regional APIs, and offline builds can have different update times. Use the provider's account-specific directory when checking access for a particular project or plan.

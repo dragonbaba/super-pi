@@ -7,8 +7,8 @@ import {
 	IMPLEMENTATION_PLAN_RETENTIONS,
 	type ImplementationPlanRetention,
 	PLAN_MODE_THINKING_LEVELS,
-	type PlanModeFixedThinkingLevel,
 } from "./settings.ts";
+import type { ThinkingLevel } from "@super-pi/agent-core";
 
 export type PlanCompletionSource = typeof PLAN_MODE_COMPLETE_TOOL_NAME | "legacy_proposed_plan";
 
@@ -34,9 +34,9 @@ export interface PlanModeState {
 	activeImplementation?: ActiveImplementationPlan;
 	selectedToolNames?: string[];
 	selectedToolKeys?: string[];
-	previousThinkingLevel?: PlanModeFixedThinkingLevel;
-	appliedThinkingLevel?: PlanModeFixedThinkingLevel;
-	manualThinkingLevel?: PlanModeFixedThinkingLevel;
+	previousThinkingLevel?: ThinkingLevel;
+	appliedThinkingLevel?: ThinkingLevel;
+	manualThinkingLevel?: ThinkingLevel;
 }
 
 type SessionEntry = {
@@ -148,11 +148,12 @@ function planCompletionSource(value: unknown): PlanCompletionSource | undefined 
 		: undefined;
 }
 
-function fixedThinkingLevel(value: unknown): PlanModeFixedThinkingLevel | undefined {
+function fixedThinkingLevel(value: unknown): ThinkingLevel | undefined {
+	if (value === "persistent") return value;
 	return typeof value === "string" &&
 		value !== "inherit" &&
 		PLAN_MODE_THINKING_LEVELS.includes(value as (typeof PLAN_MODE_THINKING_LEVELS)[number])
-		? (value as PlanModeFixedThinkingLevel)
+		? (value as ThinkingLevel)
 		: undefined;
 }
 
