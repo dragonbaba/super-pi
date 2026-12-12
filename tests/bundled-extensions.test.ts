@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { createJiti, type TransformOptions } from "jiti";
 import { bundledExtensionSources } from "../scripts/bundled-extension-sources.ts";
-import tps from "../.sp/extensions/tps.ts";
+import sessionUi from "../.sp/extensions/session-ui.ts";
+import tps from "../.sp/extensions/session-ui/tps.ts";
 import { captureBundledArguments } from "./helpers/bundled-launcher.ts";
 import { VERSION } from "../packages/coding-agent/src/config.ts";
 
@@ -103,8 +104,7 @@ test("the real launcher assembles default resources and honors explicit isolatio
   assert.equal(paths.filter(path => path === dynamicEntry).length, 1);
   assert.equal(results[3]!.includes(dynamicEntry), false);
   assert.equal(results.at(-1)!.filter(path => path === dynamicEntry).length, 1);
-  assert.equal(paths.filter(path => path === join(root, ".sp/extensions/tps.ts")).length, 1);
-  assert.ok(paths.includes(join(root, ".sp/extensions/prompt-url-widget.ts")));
+  assert.deepEqual(paths.filter(path => path.startsWith(join(root, ".sp/extensions"))), [join(root, ".sp/extensions/session-ui.ts")]);
   assert.deepEqual(paths.filter(path => path.startsWith(extensionRoot + "/") || path.startsWith(extensionRoot + "\\")),
     retainedEntries.map(entry => resolve(extensionRoot, entry)));
   for (const name of removed) assert.ok(paths.every(path => !path.includes(name)));
@@ -179,7 +179,10 @@ test("the built launcher loads only requested extensions in isolated runs", t =>
     };
   `);
   const childGuard = join(extensionRoot, "subagent/child-guard.ts");
-  for (const explicit of [[], ["--extension", childGuard], ["--extension", join(extensionRoot, "resource-lifecycle-guard/index.ts"), "--extension", join(extensionRoot, "subagent/index.ts")], ["--extension", join(extensionRoot, "session-memory-manager/index.ts")]]) {
+  for (const explicit of [[],
+    ["--extension", join(root, ".sp/extensions/session-ui/tps.ts")],
+    ["--extension", join(root, ".sp/extensions/session-ui/prompt-url-widget.ts")],
+    ["--extension", childGuard], ["--extension", join(extensionRoot, "resource-lifecycle-guard/index.ts"), "--extension", join(extensionRoot, "subagent/index.ts")], ["--extension", join(extensionRoot, "session-memory-manager/index.ts")]]) {
     const child = spawnSync(process.execPath, [
       "--import", pathToFileURL(join(root, "tests/fixtures/native-offline-preload.mjs")).href,
       "--import", pathToFileURL(probe).href, join(root, "scripts/superpi.mjs"),
@@ -222,6 +225,22 @@ test("runtime source no longer registers either report command", () => {
   assert.ok(registrations.length > 0, "registration scan must inspect active extensions");
   assert.equal(registrations.includes("tool-errors"), false);
   assert.equal(registrations.includes("tool-repairs"), false);
+});
+
+test("the bundled session UI registers each feature once and consumes headless timers", t => {
+  const handlers = new Map<string, (...args: any[]) => void>();
+  sessionUi({ on(name: string, handler: (...args: any[]) => void) {
+    assert.equal(handlers.has(name), false, name);
+    handlers.set(name, handler);
+  } } as never);
+  assert.deepEqual([...handlers.keys()], ["before_agent_start", "session_start", "session_tree", "session_shutdown", "agent_start", "agent_end"]);
+  t.mock.method(Date, "now", () => 1000);
+  handlers.get("agent_start")!();
+  handlers.get("agent_end")!({}, { hasUI: false });
+  t.mock.method(Date, "now", () => 2000);
+  handlers.get("agent_end")!({ messages: [{ role: "assistant", usage: { output: 10 } }] }, {
+    hasUI: true, ui: { notify() { assert.fail("stale elapsed time"); } },
+  });
 });
 
 test("TPS retains agent listeners, usage totals, elapsed time, and UI notification", t => {

@@ -275,14 +275,19 @@ class PromptUrlWidgetOwner {
 	readonly rebuild = (_event: unknown, ctx: ExtensionContext): void => {
 		this.clear();
 		if (!ctx.hasUI) return;
-		const entries = ctx.sessionManager.getEntries();
-		for (let index = entries.length - 1; index >= 0; index--) {
-			const entry = entries[index]!;
-			if (entry.type !== "message" || entry.message.role !== "user") continue;
-			const match = extractPromptMatch(getUserText(entry.message.content));
-			if (!match) continue;
-			this.updatePromptContext(ctx, match);
-			return;
+		const manager = ctx.sessionManager;
+		let entry = manager.getLeafEntry();
+		// Follow only the selected ancestry. Bound even a malformed parent cycle
+		// without materializing the transcript or retaining visited entries.
+		for (let remaining = manager.getEntryCount(); entry && remaining > 0; remaining--) {
+			if (entry.type === "message" && entry.message.role === "user") {
+				const match = extractPromptMatch(getUserText(entry.message.content));
+				if (match) {
+					this.updatePromptContext(ctx, match);
+					return;
+				}
+			}
+			entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
 		}
 		ctx.ui.setWidget("prompt-url", undefined);
 	};
@@ -292,5 +297,6 @@ export default function promptUrlWidgetExtension(pi: ExtensionAPI): void {
 	const owner = new PromptUrlWidgetOwner(pi);
 	pi.on("before_agent_start", owner.beforeStart);
 	pi.on("session_start", owner.rebuild);
+	pi.on("session_tree", owner.rebuild);
 	pi.on("session_shutdown", owner.clear);
 }
