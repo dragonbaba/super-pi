@@ -60,10 +60,11 @@ const CATEGORY_PREFIX_BOUNDARY = /[\s:]/u;
 const HAN = /\p{Script=Han}/u;
 const LOOKUP_VERBS = new Set(["搜索", "搜", "检索", "查询", "查找", "查", "寻找", "翻查"]);
 const MEMORY_TERMS = new Set(["记忆", "会话", "对话", "聊天", "回忆"]);
-const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网"]);
+const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网", "联网"]);
 const SCOPE_SUFFIX = /^(?:$|[\s:：，、。！？]|里|中|上|内)/u;
 const MEMORY_SUFFIX = /^(?:记录|历史)/u;
 const WEB_SUFFIX = /^(?:资料|信息|内容)/u;
+const ONLINE_REQUEST = /^(?:帮|替|为|给)/u;
 const SERVER_QUERY = /^(\S+)\s+\S/u;
 const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = Object.fromEntries(
   CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")]),
@@ -133,13 +134,27 @@ function isAvailableWebSearch(tool: ToolCatalogSnapshot["tools"][number]): boole
   return tool.name === "web_search" && tool.available !== false;
 }
 
+// ICU can split even 互联网 into three single characters. Restore compound boundaries
+// before both scope selection and scoring so unrelated topics cannot match on 联 or 网.
+function searchWord(text: string, word: Intl.SegmentData): string {
+  if (text.startsWith("联网", word.index + 1)) {
+    const compound = text.slice(word.index, word.index + 3);
+    if (compound === "互联网" || compound === "物联网" || compound === "车联网") return compound;
+  }
+  return text.startsWith("联网", word.index) ? "联网" : word.segment;
+}
+
 function normalizedTerms(query: string): string[] {
   const terms = new Set<string>();
   for (const part of query.split(TOKEN_SPLIT)) {
     if (!part) continue;
     if (CJK_TERM.test(part)) {
+      let end = 0;
       for (const word of WORD_SEGMENTER.segment(part)) {
-        if (word.isWordLike) terms.add(word.segment);
+        if (!word.isWordLike || word.index < end) continue;
+        const term = searchWord(part, word);
+        terms.add(term);
+        end = word.index + term.length;
       }
     } else terms.add(part);
   }
@@ -167,18 +182,18 @@ function lookupScope(query: string): "memory" | "web_search" | null | undefined 
   if (!HAN.test(query)) return undefined;
   let lookup = false;
   let scope: "memory" | "web_search" | undefined;
-  // ICU can split 联网 into two single characters even on a Chinese host.
-  const online = query.indexOf("联网");
+  let end = 0;
   for (const word of WORD_SEGMENTER.segment(query)) {
-    if (!word.isWordLike) continue;
-    const term = word.segment;
-    if (!scope && online >= 0 && word.index >= online) scope = "web_search";
+    if (!word.isWordLike || word.index < end) continue;
+    const term = searchWord(query, word);
+    end = word.index + term.length;
     if (LOOKUP_VERBS.has(term)) lookup = true;
     else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
       // Segmentation alone does not make the noun a scope (e.g. 聊天 in 聊天机器人).
-      const suffix = query.slice(word.index + term.length);
+      const suffix = query.slice(end);
       const memory = MEMORY_TERMS.has(term);
-      if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)) {
+      if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)
+        || (term === "联网" && ONLINE_REQUEST.test(suffix))) {
         scope = memory ? "memory" : "web_search";
       } else {
         for (const verb of LOOKUP_VERBS) {

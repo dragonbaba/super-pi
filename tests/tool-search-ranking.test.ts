@@ -65,6 +65,41 @@ test("scope detection keeps mixed prefixes and repeated words in their original 
 	assert.deepEqual((await f.search("AI 搜索历史记忆", 6, true)).details.added, []);
 });
 
+const networkTools = [
+	...lookupTools,
+	{ name: "iot_docs", description: "IoT SDK 物联网设备与传感器开发指南" },
+	{ name: "net_spec", description: "IETF 互联网协议标准与 RFC 索引" },
+	{ name: "v2x", description: "V2X 车联网标准" },
+];
+
+test("network topics reach their dedicated tools without activating other network capabilities", async () => {
+	const f = searchFixture(networkTools);
+	for (const [query, name] of [
+		["查询物联网设备开发文档", "iot_docs"], ["查询互联网协议规范", "net_spec"],
+		["查询网络协议规范", "net_spec"], ["搜索物联网", "iot_docs"], ["Pi 查询工业互联网协议", "net_spec"],
+		["查找车联网", "v2x"],
+	]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, [name], query);
+		assert.deepEqual((await f.search(query)).details.alreadyActive, [name], query);
+	}
+});
+
+test("a network topic does not mask a later memory or online instruction", async () => {
+	const f = searchFixture(networkTools);
+	for (const query of ["搜索物联网的聊天记录", "互联网协议，请查询对话记录"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["memory_search", "session_search"], query);
+	}
+	for (const query of ["联网查询物联网设备开发文档", "物联网设备，请联网查询开发文档",
+		"请帮忙联网查询互联网协议", "搜索互联网上的协议", "搜索互联网资料", "联网 查询物联网设备",
+		"请联网帮我搜索物联网设备", "联网查询互联网协议的聊天记录"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["web_search"], query);
+	}
+	assert.deepEqual((await searchFixture(lookupTools).search("查询物联网设备开发文档")).details.added, ["web_search"]);
+});
+
 test("a configured server and capability select MCP discovery without activating the whole namespace", async () => {
 	const tools = [
 		{ name: "mcp_search_tools", description: "directory" },
