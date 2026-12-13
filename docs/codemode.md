@@ -75,6 +75,14 @@ await show(result.ref);
 
 工具返回 `{ content, details, isError, ref, outputs }`。`ref` 是宿主为本次脚本签发的展示引用；`show(ref)` 展示未被脚本改写的原生结果。`text(value)`、`console.log(value)` 和 `return` 用于报告计算结果，已有图片文件用 `tools.read` 后 `await show(result.ref)` 预览。手头已有完整 PNG Base64 字符串时用 `image("data:image/png;base64," + pngBase64)`，`exit()` 成功结束脚本。
 
+### 音频附件
+
+在交互终端里输入 `/audio "录音片段.wav"`，等编辑器显示文件名和时长，再输入问题并回车。可以使用当前工作目录下的相对路径。读取受内置 `read_media`、当前执行环境和读取规则约束。支持官方 GPT-6.3 Astra 的 ChatGPT 登录和 OpenAI API 两条用户音频路由。只选定文件时不发模型请求，单纯粘贴路径仍为文字。
+
+- 每份草稿限一个单声道或双声道 PCM16 WAV。宿主或 MXC 读取全部样本，去掉附加元数据。无需 FFmpeg。重建后的 WAV 最多 12 MiB、20 分钟，还受[请求累计音频预算](evidence/astra-audio-requests.md)约束。长文件可改用下面的分段工具。
+- 请在会话空闲时使用。音频不与图片草稿混发，不进入引导、跟进或压缩队列。`/audio-clear` 或清空输入区可取消待提交的音频。会话替换会丢弃草稿。切换模型后请重新选择，避免将旧草稿发往另一条路由。
+- 预检失败时可重试同一份快照，修改本地文件不会修改草稿。会话接受提交后即移除草稿，音频可随会话保存。提交标记只表示已进入本地会话。网络或模型拒绝后请先检查消息记录，避免重复发送。
+
 ### 音频引用
 
 扩展工具返回 `AudioContent` 时，宿主在本次脚本内保留 WAV。脚本收到文本说明和 `ref`，调用 `await show(result.ref)` 才将音频块加入父结果。引用过期后无法再次使用。宿主保留和展示的音频各限 16 MiB Base64 字符，独立于图片限额。展示空间不足时请缩短片段。恢复文本只记录音频来源说明，不保存音频字节。

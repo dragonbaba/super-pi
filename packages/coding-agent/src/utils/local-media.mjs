@@ -215,6 +215,7 @@ export async function readLocalMedia(filename, input, limits, signal, workspace,
 		const format = mediaKind(header, header.length, size);
 		requireMedia(format, "Unrecognized media header. Use read for text or images.");
 		const wav = format === "WAV" ? await wave(file, header, size, signal) : undefined;
+		if (limits.userWav) requireMedia(wav, "Audio attachments require a PCM16 WAV file.");
 		const info = { format, bytes: size, version, nativeWav: !!wav, toolAudio: limits.audio, toolImages: limits.images,
 			sampleRate: wav?.sampleRate, channels: wav?.channels, durationSeconds: wav ? wav.frames / wav.sampleRate : undefined };
 		let artifact;

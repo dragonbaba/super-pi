@@ -35,16 +35,16 @@ export const readMediaDescription = "Inspect local tracks with info, then clip [
 
 export type MediaUsage = () => { images: number; chars: number; audioChars: number; remaining?: number; block: boolean; capacity: number };
 
-export function mediaLimits(ctx: ExtensionContext | undefined, mode: unknown, usage?: MediaUsage): MediaLimits {
+export function mediaLimits(ctx: ExtensionContext | undefined, mode: unknown, usage?: MediaUsage, userWav = false): MediaLimits {
 	const used = usage?.();
 	const model = ctx?.model;
-	const audio = !!model && acceptsAudio(model, "toolResult");
+	const audio = !!model && acceptsAudio(model, userWav ? "user" : "toolResult");
 	const remaining = audio && mode === "clip" ? used?.remaining ?? remainingToolAudioBytes(ctx, model) : MAX_DECODED_AUDIO_BYTES;
 	const images = !used?.block && model?.input?.includes("image") === true;
 	const imageChars = Math.max(0, Math.min(MAX_CODEMODE_IMAGE_CHARS, used?.capacity ?? Infinity) - (used?.chars ?? 0));
 	const frames = Math.max(0, MAX_KEPT_IMAGES - (used?.images ?? 0));
 	const bytes = Math.floor((MAX_CODEMODE_AUDIO_CHARS - (used?.audioChars ?? 0)) / 4) * 3;
-	return { audio, bytes, remaining, seconds: MAX_AUDIO_SECONDS, images, imageChars, frames, artifactBytes: IMAGE_LIMIT,
+	return { userWav, audio, bytes, remaining, seconds: MAX_AUDIO_SECONDS, images, imageChars, frames, artifactBytes: IMAGE_LIMIT,
 		byteRate: RESERVED_AUDIO_BYTES_PER_SECOND };
 }
 
@@ -115,7 +115,7 @@ export function mediaResult(input: ReadMediaInput, info: MediaInfo, limits: Medi
 	return { content, details: { ...info, sandbox } };
 }
 
-export function createReadMediaToolDefinition(cwd: string, remote = false, usage?: MediaUsage): ToolDefinition<typeof readMediaParameters> {
+export function createReadMediaToolDefinition(cwd: string, remote = false, usage?: MediaUsage, userWav = false): ToolDefinition<typeof readMediaParameters> {
 	return {
 		name: "read_media", label: "Read media", description: readMediaDescription, parameters: readMediaParameters,
 		executionMode: "sequential",
@@ -126,7 +126,7 @@ export function createReadMediaToolDefinition(cwd: string, remote = false, usage
 			const filename = await resolveReadPathAsync(input.path, cwd);
 			const canonical = await realpath(filename);
 			if (grant && path.relative(grant.canonical, canonical)) throw new Error("Authorized media path changed.");
-			const limits = mediaLimits(ctx, input.mode, usage);
+			const limits = mediaLimits(ctx, input.mode, usage, userWav);
 			grant?.assertCurrent();
 			const { info, artifact } = await readLocalMedia(canonical, input, limits, signal, undefined, [cwd, ...(grant?.scope?.directories ?? [])]);
 			if (path.relative(canonical, await realpath(filename))) throw new Error("Authorized media path changed.");
