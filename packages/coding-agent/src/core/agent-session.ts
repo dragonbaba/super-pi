@@ -2,7 +2,7 @@ import { type AttachmentMessage, type ImageSubmission, snapshotImageSubmission, 
 import { createHash } from "node:crypto";
 import { CodemodeController, nestedAllowed } from "./codemode.ts";
 import { withLocalCompactionMaintenance } from "./compaction/normalize-checkpoint.ts";
-import { RequestImageBudget, supportsRequestImageBudgetApi } from "./request-image-budget.ts";
+import { IMAGE_KEEP_BYTES, IMAGE_STEP_BYTES, RequestImageBudget, supportsRequestImageBudgetApi } from "./request-image-budget.ts";
 import { isRequestBodyTooLarge } from "@super-pi/ai";
 import { COMPACTION_CHARS_PER_TOKEN, getAutoCompactionThreshold } from "@super-pi/agent-core";
 import { WorkspaceSandboxTools } from "./sandbox/workspace-tools.ts";
@@ -993,6 +993,22 @@ export class AgentSession {
 	private _evidenceLeaf: string | null = null;
 	private _toolRegistry: Map<string, AgentTool> = new Map();
 	private readonly _codemode: CodemodeController;
+	private readonly _mediaUsage = () => {
+		const usage = this._codemode.mediaUsage();
+		const messages = this.agent.state.messages;
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const message = messages[i]!;
+			if (message.role !== "toolResult") break;
+			for (const part of message.content) if (part.type === "image") {
+				usage.images++;
+				usage.chars += part.data.length;
+			}
+		}
+		const settings = this.settingsManager.getRequestImageSettings();
+		const capacity = supportsRequestImageBudgetApi(this.model?.api)
+			? (settings.keepBytes ?? IMAGE_KEEP_BYTES) + (settings.stepBytes ?? IMAGE_STEP_BYTES) : Infinity;
+		return { ...usage, block: this.settingsManager.getBlockImages(), capacity };
+	};
 	private _workspaceSandbox?: WorkspaceSandboxTools;
 	/** Sandbox network consent for this session (R5); survives reload rebuilds, never persisted. */
 	private readonly _sandboxNetwork = new SandboxNetworkSession();
@@ -1124,7 +1140,7 @@ export class AgentSession {
 			const workspaceCwd = config.cwd, workspaceParent = resolveEvidencePath(config.agentDir ?? getAgentDir(), "sandbox-workspaces");
 			this._createWorkspaceSandbox = () => new WorkspaceSandboxTools(workspaceCwd, workspaceParent, permissionMode,
 				() => this._resourceLoader.getExtensions().runtime,
-				{ settings: this.settingsManager.getSandboxToolchains(), powershellPath: this.settingsManager.getPowerShellPath(), network: this.settingsManager.getSandboxNetwork(), networkSession: this._sandboxNetwork, directories: this.settingsManager.getSessionDirectories() }, () => this.settingsManager.getImageAutoResize());
+				{ settings: this.settingsManager.getSandboxToolchains(), powershellPath: this.settingsManager.getPowerShellPath(), network: this.settingsManager.getSandboxNetwork(), networkSession: this._sandboxNetwork, directories: this.settingsManager.getSessionDirectories() }, () => this.settingsManager.getImageAutoResize(), this._mediaUsage);
 			this._workspaceSandbox = this._createWorkspaceSandbox();
 		} else if (!parentExecution && this.settingsManager.getExecutionEnvironment() === "sandbox") {
 			throw new Error("[SANDBOX_MIGRATION] The legacy inputs/writes VM backend has retired. Select permissionMode read-only or sandbox-write to use MXC.");
@@ -5416,6 +5432,7 @@ export class AgentSession {
 		} else {
 			baseToolDefinitions = createAllToolDefinitions(this._cwd, {
 					read: { autoResizeImages },
+					mediaUsage: this._mediaUsage,
 					bash: { commandPrefix: shellCommandPrefix, shellPath },
 					powershell: {
 						powershellPath,

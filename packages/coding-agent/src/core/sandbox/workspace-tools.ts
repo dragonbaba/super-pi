@@ -14,7 +14,7 @@ import { processedImage } from "../../utils/processed-image.ts";
 import { SubagentScheduler, type TaskWorkspace } from "../tasks/scheduler.ts";
 import { HARD_MAX_CONCURRENT } from "../tasks/limits.ts";
 import { astSearchDescription, astSearchParameters } from "../tools/ast-search.ts";
-import { mediaLimits, mediaResult, readMediaDescription, readMediaParameters, type ReadMediaInput } from "../tools/read-media.ts";
+import { mediaLimits, mediaResult, readMediaDescription, readMediaParameters, type ReadMediaInput, type MediaUsage } from "../tools/read-media.ts";
 import { READ_LINES, IMAGE_LIMIT } from "./mxc-file-limits.mjs";
 import { SandboxFileService, type RunSandboxFilePhase } from "../files/file-sandbox-service.ts";
 import type { SandboxFileServiceFactory } from "../files/session-files.ts";
@@ -61,6 +61,7 @@ export class WorkspaceSandboxTools {
   private readonly networkSession?: SandboxNetworkSession;
   private networkStatus = false;
   private readonly autoResizeImages?: () => boolean;
+  private readonly mediaUsage?: MediaUsage;
   private readonly fileFactory: SandboxFileServiceFactory = (event, ctx, paths) =>
     new SandboxFileService(this.backend, this.runFilePhase, event, ctx, this.runtime(), this.shutdown.signal, paths);
   private readonly fileObserver: NonNullable<ObservationPermissions["observeFileChange"]> = (ctx, record) =>
@@ -70,7 +71,8 @@ export class WorkspaceSandboxTools {
     try { return await this.operations.run(signal, run); }
     finally { reservation.release(); }
   };
-  constructor(cwd: string, parent: string, mode: "read-only" | "sandbox-write", runtime: () => ExtensionRuntime, toolchainOptions: WorkspaceSandboxOptions = {}, autoResizeImages?: () => boolean) {
+  constructor(cwd: string, parent: string, mode: "read-only" | "sandbox-write", runtime: () => ExtensionRuntime, toolchainOptions: WorkspaceSandboxOptions = {}, autoResizeImages?: () => boolean, mediaUsage?: MediaUsage) {
+    this.mediaUsage = mediaUsage;
     this.autoResizeImages = autoResizeImages;
     this.backend = new WorkspaceSandboxBackend(cwd, parent, mode, toolchainOptions); this.runtime = runtime;
     this.networkSession = toolchainOptions.networkSession;
@@ -143,7 +145,7 @@ export class WorkspaceSandboxTools {
     }
     check();
     let reply;
-    const limits = name === "read_media" ? mediaLimits(ctx, input.mode) : undefined;
+    const limits = name === "read_media" ? mediaLimits(ctx, input.mode, this.mediaUsage) : undefined;
     try { reply = await this.backend.invoke(name, limits ? { ...input, limits } : input, signal); }
     catch (error) {
       if (error instanceof WorkspaceOperationError) return { isError: true, content: [{ type: "text" as const,
@@ -156,9 +158,9 @@ export class WorkspaceSandboxTools {
       const artifact = reply.media.artifact;
       try {
         check();
-        const audio = artifact ? await this.backend.candidate(artifact) : undefined;
+        const bytes = artifact ? await this.backend.candidate(artifact) : undefined;
         check();
-        return mediaResult(input as ReadMediaInput, reply.media.info, limits, audio, true);
+        return mediaResult(input as ReadMediaInput, reply.media.info, limits, bytes, true);
       } finally {
         if (artifact) await this.backend.releaseArtifact(artifact);
         check();

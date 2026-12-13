@@ -41,6 +41,7 @@ import { streamSimple as streamBedrock } from "../packages/ai/src/api/bedrock-co
 import { streamSimple as streamPi } from "../packages/ai/src/api/pi-messages.ts";
 import { conservativeModelCapabilities } from "../packages/ai/src/model-capabilities.ts";
 import { fixtureWav } from "./helpers/media-wav.ts";
+import { timedVideo } from "./helpers/media-video.ts";
 import { getModel } from "@super-pi/ai/compat";
 import { buildOpenAICodexRequestBody } from "../packages/ai/src/api/openai-codex-responses.ts";
 import { assertResponsesAudio } from "../packages/ai/src/responses-audio.ts";
@@ -371,6 +372,45 @@ test("excluded reads cannot be activated through the media contract", async t =>
 		const f = await fixture(t, options, [toolClassification]);
 		assert.ok(!f.session.getAllTools().some(tool => tool.name === "read_media"));
 	}
+});
+
+test("shown frames and timeline survive parent text clipping, blockImages and group limits", {
+	skip: process.env.SUPERPI_MEDIA_LIVE !== "1", timeout: 60000,
+}, async t => {
+	const model = getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+	const f = await fixture(t, { model, tools: ["read_media"] });
+	timedVideo(f.cwd);
+	const read = 'await tools.read_media({path:"timed.mkv",mode:"clip",start:0.1,end:0.6,fps:30,audio:true})';
+	const { results, wires } = await f.run([
+		'const r=' + read + '; text(r.content)',
+		'// @options: {"max_output_tokens":256}\nconst r=' + read + ';text("lead ".repeat(2000));await show(r.ref)',
+		'const r=' + read + ';await show(r.ref);await show(r.ref)',
+		'const r=' + read + ';await show(r.ref);' + read,
+	], undefined, false, true);
+	assert.equal(results.length, 4);
+	assert.doesNotMatch(JSON.stringify(results[0].content), /iVBOR|UklG/);
+	assert.match(JSON.stringify(results[0].content), /held by the host/);
+	for (const r of results.slice(1)) {
+		assert.equal(r.content.filter(block => block.type === "image").length, 15, JSON.stringify(r.content[0]).slice(0, 480));
+		assert.equal(r.content.filter(block => block.type === "audio").length, 1);
+		const timeline = r === results[1] ? r.content.at(-1) : r.content[0];
+		assert.match(JSON.stringify(timeline), /1=0\.1 2=0\.133 .*15=0\.567/);
+	}
+	const files = (results[1].details as any).codemode.imageFiles;
+	assert.equal(JSON.parse(readFileSync(files.manifestPath, "utf8")).timeline, files.timeline);
+	assert.match(JSON.stringify(results[1].content.at(-1)), /truncated/i);
+	assert.match(JSON.stringify(results[2].content), /fewer frames/);
+	assert.match(JSON.stringify(results[3].content), /Too many sampling points/);
+	const body = buildOpenAICodexRequestBody(model, wires[2], {}, "stable");
+	assertResponsesAudio(model, wires[2], body);
+	const input = JSON.stringify(body.input);
+	assert.equal(input.match(/"type":"input_image"/g)?.length, 15);
+	assert.match(input, /1=0\.1 2=0\.133 .*15=0\.567/);
+	const blocked = await fixture(t, { model, tools: ["read_media"], settingsManager: SettingsManager.inMemory({ images: { blockImages: true } }) });
+	timedVideo(blocked.cwd);
+	const last = (await blocked.run(['await show((' + read + ').ref)'], undefined, false, true)).results[0];
+	assert.equal(last.content.some(b => b.type === "image"), false);
+	assert.equal(last.content.some(b => b.type === "audio"), true);
 });
 
 test("read_media counts all shown clips against the same decoded history before the next request", async t => {

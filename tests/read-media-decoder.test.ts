@@ -8,7 +8,8 @@ import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { getModel } from "@super-pi/ai/compat";
 import type { MediaInfo } from "../packages/coding-agent/src/utils/local-media.mjs";
-import { createReadMediaToolDefinition } from "../packages/coding-agent/src/core/tools/read-media.ts";
+import { createReadMediaToolDefinition, type ReadMediaInput } from "../packages/coding-agent/src/core/tools/read-media.ts";
+import { generateMedia, timedVideo } from "./helpers/media-video.ts";
 import { fixtureWav } from "./helpers/media-wav.ts";
 
 const model = getModel("openai-codex", "gpt-6.3-astra");
@@ -48,7 +49,7 @@ function fake(t: TestContext) {
 	process.env.PATH = [".", cwd, process.platform === "win32" ? join(root, "BIN") : bin].join(delimiter);
 	const filename = join(cwd, info.path);
 	writeFileSync(filename, input);
-	const state = { kills: 0, calls: 0, output: Buffer.alloc(8000, 11), probe: JSON.stringify(tracks),
+	const state = { kills: 0, calls: 0, output: Buffer.alloc(8000, 11), probe: JSON.stringify(tracks), manifest: "",
 		onProbe: undefined as (() => void) | undefined, cancel: undefined as AbortController | undefined };
 	t.mock.method(childProcess, "spawn", (program: string, args: string[], options: any) => {
 		state.calls++;
@@ -64,17 +65,21 @@ function fake(t: TestContext) {
 		const header = Buffer.alloc(4);
 		readSync(options.stdio[0], header, 0, 4, null);
 		assert.equal(header.toString(), "fLaC", "each descriptor starts at zero");
-		if (!probe) {
+		if (!probe && state.manifest) {
+			assert.equal(args[args.indexOf("-map") + 1], "0:1");
+			assert.ok(args.includes("[f=image2pipe]pipe:1|[f=framecrc]pipe:2"));
+		} else if (!probe) {
 			assert.equal(args[args.indexOf("-map") + 1], "0:3");
 			assert.ok(args.some(a => a.includes("start_sample=4000:end_sample=8000")));
 		}
-		const stdout = new EventEmitter(), child = Object.assign(new EventEmitter(), {
-			stdout, exitCode: null, killed: false,
+		const stdout = new EventEmitter(), stderr = new EventEmitter(), child = Object.assign(new EventEmitter(), {
+			stdout, stderr, exitCode: null, killed: false,
 			kill() { child.killed = true; state.kills++; queueMicrotask(() => child.emit("close", null)); },
 		});
 		queueMicrotask(() => {
 			if (probe) state.onProbe?.();
 			else if (state.cancel) { state.cancel.abort(); return; }
+			if (!probe && state.manifest) stderr.emit("data", Buffer.from(state.manifest));
 			stdout.emit("data", probe ? Buffer.from(state.probe) : state.output);
 			if (!child.killed) child.emit("close", 0);
 		});
@@ -87,6 +92,35 @@ function fake(t: TestContext) {
 		return { ...result, details: result.details as MediaInfo };
 	} };
 }
+
+test("video counts half-open sampling points, keeps actual timestamps and rejects bad manifests", async t => {
+	const { state, execute } = fake(t);
+	const frame = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+	state.probe = JSON.stringify({ format: { duration: "2" }, streams: [{ index: 1, codec_type: "video",
+		width: 100, height: 50, time_base: "1/1000", side_data_list: [{ rotation: -90 }] }] });
+	const packet = (pts: number) => "0, " + pts + ", " + pts + ", 33333, " + frame.length + ", 0x00000000\n";
+	const header = "#tb 0: 1/1000000\n";
+	const base = { path: info.path, mode: "clip", start: 0.1, end: 0.6, fps: 30, audio: true };
+	state.output = Buffer.concat([frame, frame]);
+	state.manifest = header + packet(100000) + packet(133000);
+	const first = await execute(base);
+	assert.equal(first.details.video?.points, 15);
+	assert.deepEqual(first.details.video?.frames.map(f => [f.seconds, f.slot]), [[0.1, 0], [0.133, 1]]);
+	assert.equal(first.content.filter(b => b.type === "image").length, 2);
+	assert.equal((await execute({ ...base, fps: 32 })).details.video?.points, 16);
+	for (const fps of [34, 36]) await assert.rejects(execute({ ...base, fps }), /sampling points/);
+	for (const fps of [0, NaN, Infinity, 0.5]) await assert.rejects(execute({ ...base, fps }), /positive integer/);
+	await assert.rejects(execute({ ...base, crop: { x: 45, y: 0, width: 10, height: 10 } }), /crop/);
+	for (const last of [100000, 105000, 600000]) {
+		state.manifest = header + packet(100000) + packet(last);
+		await assert.rejects(execute(base), /decoder/);
+	}
+	state.manifest = header + packet(100000);
+	await assert.rejects(execute(base), /decoder/);
+	const text = await execute(base, undefined, { ...model, input: ["text"] });
+	assert.equal(text.content.some(b => b.type === "image"), false);
+	assert.match(JSON.stringify(text.content), /Image input unavailable/);
+});
 
 test("only the authorized fd enters an installed decoder and only numeric media facts leave it", async t => {
 	const { state, execute } = fake(t);
@@ -145,6 +179,67 @@ test("abort and oversize stop the child, changed files abort before decoding, ne
 	state.onProbe = undefined;
 	assert.equal((await execute(clip)).content[1]?.type, "audio");
 	assert.equal(state.calls, 7);
+});
+
+test("installed FFmpeg handles variable rate, real source times, rotation, crop, offsets and optional audio", {
+	skip: process.env.SUPERPI_MEDIA_LIVE !== "1", timeout: 60000,
+}, async t => {
+	const cwd = mkdtempSync(join(tmpdir(), "media-frames-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true }));
+	timedVideo(cwd);
+	const tool = createReadMediaToolDefinition(cwd);
+	async function sample(path: string, args: Omit<ReadMediaInput, "path" | "mode">) {
+		const result = await tool.execute("video", { path, mode: "clip", ...args }, undefined, undefined, { model } as any);
+		return { details: result.details as MediaInfo, frames: result.content.filter(x => x.type === "image"),
+			audio: result.content.find(x => x.type === "audio") };
+	}
+	const timed = await sample("timed.mkv", { start: 0.1, end: 0.6, fps: 30, audio: true });
+	assert.equal(timed.details.startTime, 3);
+	assert.equal(timed.details.video?.frames.length, 15);
+	assert.equal(timed.frames.length, 15);
+	assert.equal(timed.audio?.startSeconds, 0.2);
+	assert.equal(timed.audio?.durationSeconds, 0.4);
+	assert.equal(timed.details.video?.frames.at(-1)?.seconds, 0.567);
+	const alternate = await sample("timed.mkv", { start: 0.1, end: 0.6, fps: 32, audio: true, audioTrack: 2 });
+	assert.equal(alternate.details.video?.points, 16);
+	assert.equal(alternate.frames.length, 15);
+	assert.equal(alternate.audio?.startSeconds, 0.1);
+	assert.equal(alternate.audio?.durationSeconds, 0.5);
+	assert.equal(alternate.details.audioTrack, 2);
+	const sixteen = await sample("timed.mkv", { start: 0, end: 0.533333, fps: 30 });
+	assert.equal(sixteen.frames.length, 16);
+	assert.equal(sixteen.details.video?.frames.at(-1)?.seconds, 0.5);
+	assert.equal(sixteen.audio, undefined);
+	await assert.rejects(sample("timed.mkv", { start: 0, end: 0.533334, fps: 30 }), /sampling points/);
+	for (const fps of [34, 36]) await assert.rejects(sample("timed.mkv", { start: 0.1, end: 0.6, fps }), /sampling points/);
+	const early = await sample("timed.mkv", { start: 0, end: 0.1, fps: 10, audio: true });
+	assert.equal(early.frames.length, 1);
+	assert.equal(early.audio, undefined);
+	assert.match(early.details.video!.audioNotice!, /No audio samples/);
+
+	generateMedia(cwd, ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=10:duration=1",
+		"-vf", "select='eq(n,0)+eq(n,1)+eq(n,4)+eq(n,8)'", "-fps_mode", "passthrough", "-c:v", "ffv1", "vfr.mkv"]);
+	const variable = await sample("vfr.mkv", { start: 0, end: 0.9, fps: 10, audio: true });
+	assert.deepEqual(variable.details.video?.frames.map(x => [x.slot, x.seconds, x.width, x.height]),
+		[[0, 0, 640, 360], [1, 0.1, 640, 360], [4, 0.4, 640, 360], [8, 0.8, 640, 360]]);
+	assert.match(variable.details.video!.audioNotice!, /No audio track/);
+	assert.equal(variable.audio, undefined);
+	const empty = await sample("vfr.mkv", { start: 0.2, end: 0.4, fps: 10 });
+	assert.equal(empty.frames.length, 0);
+	assert.equal(empty.details.video?.points, 2);
+
+	generateMedia(cwd, ["-f", "lavfi", "-i", "color=red:size=160x80:rate=2:duration=1",
+		"-vf", "drawbox=x=80:y=0:w=80:h=80:c=blue:t=fill", "-c:v", "mpeg4", "original.mp4"]);
+	generateMedia(cwd, ["-display_rotation", "90", "-i", "original.mp4", "-c", "copy", "rotated.mp4"]);
+	const crop = { x: 10, y: 100, width: 47, height: 37 };
+	const rotated = await sample("rotated.mp4", { end: 0.5, crop });
+	assert.equal(rotated.details.video?.rotation, 90);
+	assert.equal(rotated.details.video?.frames[0]?.width, 47);
+	assert.equal(rotated.details.video?.frames[0]?.height, 37);
+	const pixels = childProcess.execFileSync("ffmpeg", ["-v", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+		{ input: Buffer.from(rotated.frames[0]!.data, "base64"), windowsHide: true });
+	assert.ok(pixels[0]! > 220 && pixels[2]! < 20, "bottom of the rotated frame is the red left half");
+	await assert.rejects(sample("rotated.mp4", { end: 0.5, crop: { ...crop, x: 40 } }), /crop/);
 });
 
 test("installed FFmpeg decodes six audio fixtures and separates two tracks", {

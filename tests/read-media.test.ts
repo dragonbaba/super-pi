@@ -14,6 +14,7 @@ import { MAX_CODEMODE_AUDIO_CHARS } from "../packages/coding-agent/src/core/code
 import { WorkspaceSandboxTools } from "../packages/coding-agent/src/core/sandbox/workspace-tools.ts";
 import { nativeFileSession, sandboxFileSession } from "./helpers/sandbox-file-session.ts";
 import { fixtureWav } from "./helpers/media-wav.ts";
+import { timedVideo } from "./helpers/media-video.ts";
 
 const model = getModel("openai-codex", "gpt-6.3-astra");
 const file = "语音 fixture.bin";
@@ -146,6 +147,7 @@ for (const mode of ["read-only", "sandbox-write"] as const) test("live MXC media
 	await mkdir(runtimeDir);
 	await writeFile(join(root, "outside.wav"), bytes);
 	const decode = process.env.SUPERPI_MEDIA_LIVE === "1";
+	if (decode) timedVideo(cwd);
 	if (decode) execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=600:r=16000:d=1",
 		"-c:a", "flac", join(cwd, "tone.flac")], { windowsHide: true });
 	const f = sandboxFileSession(cwd, mode);
@@ -173,6 +175,13 @@ for (const mode of ["read-only", "sandbox-write"] as const) test("live MXC media
 			let count = 0;
 			for (let i = 46; i < pcm.length; i += 2) if (pcm.readInt16LE(i) > 0 && pcm.readInt16LE(i - 2) <= 0) count++;
 			assert.ok(Math.abs(count - 60) <= 1, String(count));
+			const video = await f.invoke(defs, "read_media", { ...clip, path: "timed.mkv", start: 0.1, end: 0.6, fps: 30, audio: true });
+			assert.equal(video.details?.sandbox, true, video.content[0].text);
+			assert.equal(video.content.filter((p: any) => p.type === "image").length, 15);
+			assert.equal(video.content.at(-1)?.type, "audio");
+			assert.equal(video.details.startSeconds, 0.2);
+			assert.equal(video.details.video.frames[0].seconds, 0.1);
+			assert.equal(owner.diagnostics.ownedArtifacts, 0);
 		}
 		assert.equal(owner.diagnostics.ownedArtifacts, 0);
 	} finally {
