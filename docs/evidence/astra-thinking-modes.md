@@ -2,7 +2,23 @@
 
 The native ChatGPT profile stopped at max. The session picker, CLI and settings now resolve Persistent separately from standard provider levels. Each persistent step uses disabled effort, a clock and a renewable deadline. A serialized assistant retains only the numeric deadline in addition to its existing timestamp and effort.
 
-Three synthetic single-word responses on the signed-in subscription reported 0, 4,224 and 4,352 cache-read tokens. The third followed a WebSocket delta compaction. No long-running subscription test was performed. Offline tests exercise a forced reconnect, artifact replay, session selection and the 12-hour renewal boundary with a simulated clock.
+## Persistent continuation
+
+Correction to #445. The original probe took the last input item as the new user message. Persistent had already appended a developer instruction. The history patch appended it again. The third delta contained two mode instructions and no user. The fixed reply READY could still pass. Discard the third 4,352-token observation as evidence of correct continuation. The earlier 0 and 4,224 values are historical reports without retained response logs.
+
+The replacement probe converts the actual user through the production journal helper. It checks serialized WebSocket frames, requires a native delta compaction and verifies an unpredictable user-only code in each reply. The offline fixture also returns READY in the third turn and requires rejection. Run `node --test tests/astra-continuation.test.ts` after the offline build. The optional `node scripts/bench/astra-continuation.ts --live` uses the built-in ChatGPT login and consumes subscription quota. It prints only a summary. Missing cache data is reported as null.
+
+Signed-in synthetic rerun on 2026-12-13 with GPT-6.3 Astra and a 320-line fixed glossary. All three sends had exactly one current user and one Persistent instruction. The fourth send counted in the transaction was the compaction between turns two and three.
+
+| Turn | WebSocket request | Exact code returned | Uncached input | Cache read | Output |
+| --- | --- | --- | ---: | ---: | ---: |
+| 1 | Full | Yes | 4,286 | 0 | 22 |
+| 2 | Delta | Yes | 185 | 4,224 | 20 |
+| 3 | Delta after native compaction | Yes | 409 | 4,352 | 9 |
+
+This measures a short transport exchange. It does not establish long-term retention or a guaranteed hit count. Offline tests also exercise a forced reconnect, artifact replay, session selection and the 12-hour renewal boundary with a simulated clock.
+
+## Ultra and session behavior
 
 Ultra uses xhigh plus proactive delegation guidance when subagent is exposed. Two synthetic single-word replies without tools reported xhigh with 0 and 4,096 cache-read tokens. Offline tests verify the exposed and disabled tool cases, a switch back to xhigh, remote history reconstruction, and actual read-only child processes receiving ordinary xhigh, high and off.
 
