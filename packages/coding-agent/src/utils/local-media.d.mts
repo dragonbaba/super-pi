@@ -40,4 +40,5 @@ export interface MediaInfo {
 }
 export function readLocalMedia(filename: string, input: { mode: "info" | "clip"; start?: number; end?: number; version?: string; audioTrack?: number;
 	fps?: number; audio?: boolean; crop?: { x: number; y: number; width: number; height: number } },
-	limits: MediaLimits, signal?: AbortSignal, workspace?: string, directories?: readonly string[]): Promise<{ info: MediaInfo; artifact?: Buffer }>;
+	limits: MediaLimits, signal?: AbortSignal, workspace?: string, directories?: readonly string[],
+	client?: { size?: { width: number; height: number } }): Promise<{ info: MediaInfo; artifact?: Buffer }>;

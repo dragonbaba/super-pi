@@ -111,7 +111,7 @@ if (info.details.nativeWav && info.details.toolAudio && info.details.durationSec
 
 启用结果恢复预算后，MCP 服务可以通过标准 `audio` 块返回 `audio/wav` 或 `audio/x-wav`。在 ChatGPT 登录的官方 Astra 上，CodeMode 宿主校验来源和 WAV 结构，保留单声道或双声道 PCM16 样本，去掉文件附加信息。脚本只看到说明。对成功结果使用 `await show(result.ref)` 才会附加声音。该引用只在当前脚本有效，重复展示会重复占用预算。已有音频历史、MCP 响应大小、宿主附件和展示上限都生效。
 
-公开 API 路由的工具结果、失败调用和不支持的格式不会附加声音。MCP 原始音频、二进制资源和服务端 `_meta` 不写入 CodeMode 的文本或临时文本文件。本地来源恢复另有容量和生命周期。已展示的声音可保存在会话中，旧版 RPC 返回文本说明。服务主动写入普通文本或结构化字段的内容仍可见，请只连接可信服务。详见 [MCP 限制](../packages/mcp-bridge/README.md)。
+公开 API 路由的 CodeMode 工具结果、失败调用和不支持的格式不会附加声音。可信宿主应用可单独启用 [OpenAI API 视频会话](astra-video-api.md)。MCP 原始音频、二进制资源和服务端 `_meta` 不写入 CodeMode 的文本或临时文本文件。本地来源恢复另有容量和生命周期。已展示的声音可保存在会话中，旧版 RPC 返回文本说明。服务主动写入普通文本或结构化字段的内容仍可见，请只连接可信服务。详见 [MCP 限制](../packages/mcp-bridge/README.md)。
 
 ### 视频片段
 

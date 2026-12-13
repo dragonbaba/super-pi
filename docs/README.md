@@ -127,7 +127,7 @@
 - [RPC protocol](../packages/protocol/README.md)：运行时协议、帧边界和验证。
 - [RPC client](../packages/client/README.md)：远程 session client、lease 和 transport。
 - [RPC server](../packages/server/README.md)：实验性 server core；不提供独立 coding-agent 服务。
-- [SDK 源码入口](../packages/coding-agent/src/core/sdk.ts)：嵌入式 session 创建和扩展绑定的类型入口。
+- [SDK 源码入口](../packages/coding-agent/src/core/sdk.ts)提供嵌入式会话和扩展绑定。[OpenAI API 视频会话](astra-video-api.md)介绍单独启用的客户端读取、托管文件引用、请求预算和压缩。
 
 ## 开发和性能契约
 

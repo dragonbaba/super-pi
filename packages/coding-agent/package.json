@@ -65,6 +65,10 @@
 			"types": "./dist/client/index.d.ts",
 			"import": "./dist/client/index.js"
 		},
+		"./openai-video": {
+			"types": "./dist/openai-video.d.ts",
+			"import": "./dist/openai-video.js"
+		},
 		"./internal/files/native-file-worker": "./dist/core/files/native-file-worker.mjs",
 		"./internal/files/native-file-regex": "./dist/core/files/native-file-regex.mjs"
 	},

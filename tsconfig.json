@@ -19,6 +19,7 @@
 			"@super-pi/agent-core/*": ["./packages/agent/src/*"],
 			"@super-pi/session-backend-sqlite-node": ["./packages/session-backends/sqlite-node/src/index.ts"],
 			"@super-pi/coding-agent": ["./packages/coding-agent/src/index.ts"],
+			"@super-pi/coding-agent/openai-video": ["./packages/coding-agent/src/openai-video.ts"],
 			"@super-pi/coding-agent/internal/ui/bounded-selector": ["./packages/coding-agent/src/modes/interactive/components/bounded-selector.ts"],
 			"@super-pi/coding-agent/internal/ui/selector-text": ["./packages/coding-agent/src/modes/interactive/components/selector-text.ts"],
 			"@super-pi/coding-agent/internal/ui/selector-loader": ["./packages/coding-agent/src/modes/interactive/components/selector-loader.ts"],
