@@ -17,6 +17,7 @@ const ctx = {} as never;
 
 test("bounded signatures distinguish supported images, image containers and audio/video formats", () => {
 	for (const [header, label] of [
+		["52463634ffffffff57415645", "WAV"],
 		["fff150401d5ffcde", "AAC"], ["fffb9064", "MP3"], ["49443304000000000023", "ID3"],
 		["4f6767530002", "Ogg"], ["664c614300000022", "FLAC"], ["1a45dfa39f428681", "WebM"],
 		["524946464217000041564920", "AVI"], ["00000014667479707174202000000200", "QuickTime"],
@@ -31,6 +32,12 @@ test("bounded signatures distinguish supported images, image containers and audi
 		"ffd8ffe0", "000000086674797069736f6d", "5249464600000000", "664c614300000012"]) {
 		assert.equal(mediaFileNotice(Buffer.from(header, "hex"), 8192), null, header);
 	}
+});
+
+test("RIFF size bytes can look like whitespace in a file of the declared size", () => {
+	const bytes = Buffer.from("RIFF  \r\nWAVE is the WAV form type.\n");
+	assert.equal(mediaFileNotice(bytes, bytes.length), null);
+	assert.match(mediaFileNotice(bytes, bytes.readUInt32LE(4) + 8) ?? "", /WAV/);
 });
 
 test("positional host and guest header reads fill short reads and close on media rejection", async t => {
@@ -105,6 +112,7 @@ test("file extensions and printable header lookalikes do not suppress text", asy
 	const f = mxcFileFixture(t);
 	const path = join(f.input, "text.wav");
 	for (const text of ["ordinary text", "RIFF and WAVE examples", "RIFF....WAVE", "fLaC specification", "OggS is a marker",
+		"RIFF   \nWAVE is the WAV form type.", "RIFF   \tAVI notes",
 		"ID3 tags", "noteftypisom is text", "ID3", "RIFF", "plain PCM instructions"]) {
 		await writeFile(path, text);
 		assert.ok((await processFileArguments([path])).text.includes(text));

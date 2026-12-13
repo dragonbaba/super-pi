@@ -7,6 +7,14 @@ function tag(bytes, offset, value) {
 	return true;
 }
 
+function looksLikeRiffText(bytes) {
+	for (let i = 4; i < 8; i++) {
+		const byte = bytes[i];
+		if ((byte < 9 || byte > 13) && (byte < 32 || byte > 126)) return false;
+	}
+	return true;
+}
+
 function mediaKind(bytes, length, fileSize) {
 	if (length < 4) return null;
 	switch (bytes[0]) {
@@ -14,7 +22,7 @@ function mediaKind(bytes, length, fileSize) {
 			if (length >= 12 && (tag(bytes, 0, "RIFF") || tag(bytes, 0, "RF64"))) {
 				// Don't mistake prose like "RIFF....WAVE" for a size field.
 				const size = (bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24)) >>> 0;
-				if (size + 8 > fileSize && bytes[7] >= 32 && bytes[7] < 127) return null;
+				if (size + 8 > fileSize && looksLikeRiffText(bytes)) return null;
 				if (tag(bytes, 8, "WAVE")) return "WAV";
 				if (tag(bytes, 8, "AVI ")) return "AVI";
 			}
