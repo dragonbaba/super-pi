@@ -3918,6 +3918,57 @@ export class InteractiveMode {
 		}
 	}
 
+	private async submitImageDraft(text: string, mode?: "steer" | "followUp"): Promise<void> {
+		if (this.blockPendingClipboardSubmit(text)) return;
+		if (this.imageSubmissionRecovery) { this.editor.setText(text); this.showWarning("上次提交尚未接受，请等待预检或使用 /image-recover、/image-discard 处理失败提交"); return; }
+		if (this.session.isCompacting) {
+			let count = 0, bytes = 0;
+			for (const queued of this.compactionQueuedMessages) for (const image of queued.submission?.attachments ?? []) { count++; bytes += image.bytes; }
+			for (const item of this.imageDraft.items) { count++; bytes += item.metadata?.bytes ?? 0; }
+			if (count > 32 || bytes > 128 * 1024 * 1024) { this.editor.setText(text); this.showWarning("图片队列已满（32 张 / 128 MiB）"); return; }
+		}
+		let submitted: ReturnType<ImageAttachmentDraft["submit"]>;
+		try { submitted = this.imageDraft.submit(); }
+		catch (error) { this.editor.setText(text); this.reportImageError(error); return; }
+		const sessionId = this.sessionManager.getSessionId();
+		this.editor.setText("");
+		if (this.session.isCompacting) {
+			this.compactionQueuedMessages.push({ text, mode: mode ?? "steer", images: submitted.images, submission: submitted.submission });
+			this.updatePendingMessagesDisplay(); return;
+		}
+		const recovery = { state: "pending" as "pending" | "failed", text, ...submitted, error: undefined as string | undefined };
+		this.imageSubmissionRecovery = recovery; this.refreshImageDraft();
+		try {
+			// Ordinary Enter on an idle image draft owns its recovery if it loses admission.
+			const streamingBehavior = mode ?? (this.session.isStreaming ? "steer" : undefined);
+			await this.session.prompt(text, { images: submitted.images, submission: submitted.submission, streamingBehavior,
+				preflightResult: accepted => {
+					if (accepted && this.imageSubmissionRecovery === recovery) { this.imageSubmissionRecovery = undefined; this.refreshImageDraft(); }
+				},
+			});
+		} catch (error) {
+			if (sessionId !== this.sessionManager.getSessionId()) return;
+			if (this.imageSubmissionRecovery === recovery) {
+				recovery.state = "failed"; recovery.error = error instanceof Error ? error.message : String(error); this.refreshImageDraft();
+			}
+			this.reportImageError(error);
+		}
+	}
+
+	private readClipboardImageForPaste(): ReturnType<typeof readClipboardImage> {
+		return readClipboardImage({ signal: this.clipboardAbort?.signal, onUnavailable: this.reportImageError });
+	}
+
+	private readClipboardTextForPaste(): Promise<string | null> {
+		return readClipboardText(this.clipboardAbort?.signal);
+	}
+	private blockPendingClipboardSubmit(text: string): boolean {
+		if (!this.clipboardPending) return false;
+		this.editor.setText(text);
+		this.showWarning("剪贴板尚未就绪，完成后请再次发送");
+		return true;
+	}
+
 	private cancelAudioDraft(): void {
 		const draft = this.audioDraft;
 		if (!draft) return;
@@ -3969,57 +4020,6 @@ export class InteractiveMode {
 			}
 			this.reportImageError(error);
 		}
-	}
-
-	private async submitImageDraft(text: string, mode?: "steer" | "followUp"): Promise<void> {
-		if (this.blockPendingClipboardSubmit(text)) return;
-		if (this.imageSubmissionRecovery) { this.editor.setText(text); this.showWarning("上次提交尚未接受，请等待预检或使用 /image-recover、/image-discard 处理失败提交"); return; }
-		if (this.session.isCompacting) {
-			let count = 0, bytes = 0;
-			for (const queued of this.compactionQueuedMessages) for (const image of queued.submission?.attachments ?? []) { count++; bytes += image.bytes; }
-			for (const item of this.imageDraft.items) { count++; bytes += item.metadata?.bytes ?? 0; }
-			if (count > 32 || bytes > 128 * 1024 * 1024) { this.editor.setText(text); this.showWarning("图片队列已满（32 张 / 128 MiB）"); return; }
-		}
-		let submitted: ReturnType<ImageAttachmentDraft["submit"]>;
-		try { submitted = this.imageDraft.submit(); }
-		catch (error) { this.editor.setText(text); this.reportImageError(error); return; }
-		const sessionId = this.sessionManager.getSessionId();
-		this.editor.setText("");
-		if (this.session.isCompacting) {
-			this.compactionQueuedMessages.push({ text, mode: mode ?? "steer", images: submitted.images, submission: submitted.submission });
-			this.updatePendingMessagesDisplay(); return;
-		}
-		const recovery = { state: "pending" as "pending" | "failed", text, ...submitted, error: undefined as string | undefined };
-		this.imageSubmissionRecovery = recovery; this.refreshImageDraft();
-		try {
-			// Ordinary Enter on an idle image draft owns its recovery if it loses admission.
-			const streamingBehavior = mode ?? (this.session.isStreaming ? "steer" : undefined);
-			await this.session.prompt(text, { images: submitted.images, submission: submitted.submission, streamingBehavior,
-				preflightResult: accepted => {
-					if (accepted && this.imageSubmissionRecovery === recovery) { this.imageSubmissionRecovery = undefined; this.refreshImageDraft(); }
-				},
-			});
-		} catch (error) {
-			if (sessionId !== this.sessionManager.getSessionId()) return;
-			if (this.imageSubmissionRecovery === recovery) {
-				recovery.state = "failed"; recovery.error = error instanceof Error ? error.message : String(error); this.refreshImageDraft();
-			}
-			this.reportImageError(error);
-		}
-	}
-
-	private readClipboardImageForPaste(): ReturnType<typeof readClipboardImage> {
-		return readClipboardImage({ signal: this.clipboardAbort?.signal, onUnavailable: this.reportImageError });
-	}
-
-	private readClipboardTextForPaste(): Promise<string | null> {
-		return readClipboardText(this.clipboardAbort?.signal);
-	}
-	private blockPendingClipboardSubmit(text: string): boolean {
-		if (!this.clipboardPending) return false;
-		this.editor.setText(text);
-		this.showWarning("剪贴板尚未就绪，完成后请再次发送");
-		return true;
 	}
 
 	private setupEditorSubmitHandler(): void {
