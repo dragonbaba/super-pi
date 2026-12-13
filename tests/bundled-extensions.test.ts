@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -147,6 +148,13 @@ test("bundled transforms require matching source, path, options and intact outpu
   const transform = jiti.options.transform!;
   const { code } = transform(options);
   assert.notEqual(code, "fallback");
+  if (process.platform === "win32" && /^[A-Za-z]:/.test(filename)) {
+    for (const drive of [filename[0].toUpperCase(), filename[0].toLowerCase()]) {
+      assert.equal(transform({ ...options, filename: drive + filename.slice(1) }).code, code, drive);
+    }
+    const foreign = filename[0].toLowerCase() === "d" ? "E" : "D";
+    assert.equal(transform({ ...options, filename: foreign + filename.slice(1) }).code, "fallback");
+  }
   assert.notEqual(transformDigest(filename, source, code), transformDigest(filename, source, code + "x"));
   const other = filename + ".probe.ts";
   assert.equal(portableTransform(filename, JSON.stringify(filename), other, JSON.stringify(other)), undefined,
@@ -155,6 +163,8 @@ test("bundled transforms require matching source, path, options and intact outpu
   assert.equal(portableTransform(filename, literal, other, literal), literal, "a source literal is not an injected URL");
   for (const change of [
     { filename: filename + ".ts" }, { source: source + "// edit" }, { interopDefault: false },
+    { filename: filename.replace("/packages/", "/packages/../packages/") },
+    { filename: filename.replace("/goal/", "/Goal/") },
     { async: false }, { jsx: true }, { babel: { sourceMaps: true } },
   ]) assert.equal(transform({ ...options, ...change }).code, "fallback");
   for (const override of [{ fsCache: false }, { rebuildFsCache: true }, { sourceMaps: true }]) {
@@ -162,6 +172,63 @@ test("bundled transforms require matching source, path, options and intact outpu
     useBundledTransforms(custom);
     assert.equal(custom.options.transform, fallback);
   }
+});
+
+test("incremental extension builds retire only stale generated transforms after a successful traversal", t => {
+  const moved = mkdtempSync(join(tmpdir(), "sp transform cleanup-"));
+  t.after(() => rmSync(moved, { recursive: true, force: true }));
+  const dist = "packages/coding-agent/dist/core/extensions";
+  const script = "scripts/build-extension-transforms.mjs";
+  for (const path of [script, "scripts/bundled-extension-sources.ts", dist + "/bundled-transforms.js"]) {
+    cpSync(join(root, path), join(moved, path));
+  }
+  const require = createRequire(import.meta.url);
+  cpSync(dirname(require.resolve("jiti/package.json")), join(moved, "node_modules/jiti"), { recursive: true });
+  cpSync(require.resolve("typescript"), join(moved, "node_modules/typescript/index.js"));
+  writeFileSync(join(moved, "node_modules/typescript/package.json"), '{"main":"index.js"}');
+  writeFileSync(join(moved, "package.json"), '{"type":"module"}');
+  mkdirSync(join(moved, ".sp/config"), { recursive: true });
+  writeFileSync(join(moved, ".sp/config/settings.json"), '{"packages":[]}');
+  const extensions = join(moved, ".sp/extensions");
+  mkdirSync(extensions);
+  const source = join(extensions, "fixture.ts");
+  writeFileSync(source, "export const version = 1;");
+  const run = () => spawnSync(process.execPath, [script], { cwd: moved, encoding: "utf8", timeout: 30000 });
+  const first = run();
+  assert.equal(first.status, 0, first.stderr);
+  const dir = join(moved, dist, "bundled-transforms");
+  const key = (name: string) => createHash("sha256").update(name).digest("hex") + ".json";
+  const old = key(".sp/extensions/fixture.ts");
+  assert.deepEqual(readdirSync(dir), [old]);
+  const absolute = key(source.replaceAll("\\", "/"));
+  cpSync(join(dir, old), join(dir, absolute));
+  writeFileSync(join(dir, "notes.json"), "[]");
+  const unrelated = key("unrelated");
+  writeFileSync(join(dir, unrelated), '{"retain":true}');
+  const marker = key("unsupported");
+  writeFileSync(join(dir, marker), "[]");
+  rmSync(source);
+  const next = join(extensions, "next.ts");
+  writeFileSync(next, "export const broken = ;");
+  const failed = run();
+  assert.notEqual(failed.status, 0);
+  assert.ok(existsSync(join(dir, old)) && existsSync(join(dir, absolute)));
+  writeFileSync(next, "export const version = 2;");
+  for (let i = 0; i < 2; i++) {
+    const built = run();
+    assert.equal(built.status, 0, built.stderr);
+    assert.deepEqual(readdirSync(dir).sort(), ["notes.json", unrelated, key(".sp/extensions/next.ts")].sort());
+    assert.deepEqual(json(join(dir, unrelated)), { retain: true });
+  }
+  const linked = join(moved, "linked-output");
+  mkdirSync(linked);
+  writeFileSync(join(linked, marker), "[]");
+  rmSync(dir, { recursive: true });
+  symlinkSync(linked, dir, process.platform === "win32" ? "junction" : "dir");
+  const guarded = run();
+  assert.notEqual(guarded.status, 0);
+  assert.match(guarded.stderr, /Expected the bundled transform directory/);
+  assert.deepEqual(readdirSync(linked), [marker]);
 });
 
 test("moved precompiled graph matches fresh jiti including embedded module URLs", async t => {
@@ -188,7 +255,14 @@ test("moved precompiled graph matches fresh jiti including embedded module URLs"
     assert.notEqual(actual, "fallback", filename);
     const expected = fresh(options).code;
     assert.ok(actual === expected, filename);
-    if (expected.includes(pathToFileURL(filename).href)) relocated++;
+    if (expected.includes(pathToFileURL(filename).href)) {
+      relocated++;
+      if (process.platform === "win32" && /^[A-Za-z]:/.test(filename)) {
+        const flipped = (filename[0] === filename[0].toUpperCase() ? filename[0].toLowerCase() : filename[0].toUpperCase()) + filename.slice(1);
+        const alternate = { ...options, filename: flipped };
+        assert.ok(jiti.options.transform!(alternate).code === fresh(alternate).code, flipped);
+      }
+    }
     checked++;
   }
   assert.ok(checked > 0 && relocated > 0);
