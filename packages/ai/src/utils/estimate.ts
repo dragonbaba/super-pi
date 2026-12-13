@@ -1,4 +1,5 @@
-import type { AssistantMessage, Context, ImageContent, Message, TextContent, Tool, Usage } from "../types.ts";
+import type { AssistantMessage, Context, InputContent, Message, Tool, Usage } from "../types.ts";
+import { estimateAudioTokens } from "../audio.ts";
 
 const HISTORICAL_CONTEXT_USAGE = Symbol.for("pi.historical-context-usage.v1");
 const CURRENT_CONTEXT_USAGE = Symbol.for("pi.current-context-usage.v1");
@@ -47,11 +48,12 @@ function safeJsonStringify(value: unknown): string {
 	}
 }
 
-function estimateTextAndImageContentChars(content: string | Array<TextContent | ImageContent>): number {
+function estimateTextAndImageContentChars(content: string | Array<InputContent>): number {
 	if (typeof content === "string") return content.length;
 
 	let chars = 0;
-	for (const block of content) chars += block.type === "text" ? block.text.length : ESTIMATED_IMAGE_CHARS;
+	for (const block of content) chars += block.type === "text" ? block.text.length :
+		block.type === "audio" ? estimateAudioTokens(block) * CHARS_PER_TOKEN : ESTIMATED_IMAGE_CHARS;
 	return chars;
 }
 
@@ -59,7 +61,7 @@ export function estimateTextTokens(text: string): number {
 	return Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 
-export function estimateTextAndImageContentTokens(content: string | Array<TextContent | ImageContent>): number {
+export function estimateTextAndImageContentTokens(content: string | Array<InputContent>): number {
 	return Math.ceil(estimateTextAndImageContentChars(content) / CHARS_PER_TOKEN);
 }
 

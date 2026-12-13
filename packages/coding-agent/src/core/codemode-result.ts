@@ -1,7 +1,7 @@
 import type { ToolResultMessage } from "@super-pi/ai";
 import { OutputAccumulator } from "./tools/output-accumulator.ts";
 import { estimateToolOutputTokens } from "./tool-output-budget.ts";
-import type { TextContent, ImageContent } from "@super-pi/ai";
+import { audioNotice, type TextContent, type InputContent } from "@super-pi/ai";
 import { serializeMcpStructured, verifiedMcpSource, type McpTypedSource } from "./tool-result-source.ts";
 import { BoundedJson } from "@super-pi/codemode/bounded-json";
 import type { ToolResultPresentationContent } from "./tool-result-presentation.ts";
@@ -12,7 +12,9 @@ const CHUNK_CHARS = 16 * 1024;
 const OUTPUT_OPTIONS = Object.freeze({ maxBytes: 32 * 1024, maxLines: 400 });
 const FORCE_SPILL_OPTIONS = Object.freeze({ maxBytes: 1, maxLines: 1 });
 /** Images stay attachable blocks; base64 in a text spill file is useless to the model. */
-const MAX_KEPT_IMAGES = 16;
+export const MAX_KEPT_IMAGES = 16;
+/** Separate host quotas for retained and shown audio, measured in Base64 characters. */
+export const MAX_CODEMODE_AUDIO_CHARS = 16 * 1024 * 1024;
 
 function appendText(output: OutputAccumulator, text: string): void {
 	for (let offset = 0; offset < text.length;) {
@@ -29,7 +31,7 @@ function appendText(output: OutputAccumulator, text: string): void {
  * Only text counts toward the inline bound: up to MAX_KEPT_IMAGES image blocks are kept as images.
  */
 export async function boundCodemodeResult(result: ToolResultMessage, serializer: BoundedJson, structured?: ReadonlyMap<McpTypedSource, string>): Promise<ToolResultMessage> {
-	let chars = 0, images = 0, needsRecovery = false;
+	let chars = 0, images = 0, audioChars = 0, needsRecovery = false;
 	let detailsNeedRecovery = false;
 	let details: unknown;
 	if (result.details !== undefined) {
@@ -38,12 +40,23 @@ export async function boundCodemodeResult(result: ToolResultMessage, serializer:
 	}
 	for (const block of result.content) {
 		if (block.type === "text") chars += block.text.length;
-		else images++;
+		else if (block.type === "image") images++;
+		else {
+			if (typeof block.data !== "string" || !block.data.length || block.mimeType !== "audio/wav" ||
+				!Number.isFinite(block.durationSeconds) || block.durationSeconds <= 0) {
+				throw new Error("Invalid audio attachment. Supply a PCM WAV with its duration.");
+			}
+			audioChars += block.data.length;
+		}
 		if ((block as { mcpSource?: unknown }).mcpSource) needsRecovery = true;
 	}
+	if (audioChars && (audioChars > MAX_CODEMODE_AUDIO_CHARS || result.content.length > 128 || images > MAX_KEPT_IMAGES)) {
+		throw new Error("Audio result exceeds the attachment budget. Request a shorter interval or fewer frames.");
+	}
 	if (!needsRecovery && chars <= MAX_INLINE_CHARS && images <= MAX_KEPT_IMAGES && result.content.length <= 128) return details === undefined ? result : { ...result, details };
+	images = 0;
 	const output = new OutputAccumulator(OUTPUT_OPTIONS);
-	const content: (TextContent | ImageContent)[] = [{ type: "text", text: "" }];
+	const content: InputContent[] = [{ type: "text", text: "" }];
 	try {
 		for (const block of result.content) {
 			if (block.type === "text") {
@@ -51,7 +64,10 @@ export async function boundCodemodeResult(result: ToolResultMessage, serializer:
 				const source = (block as { mcpSource?: McpTypedSource }).mcpSource;
 				if (source?.kind !== "structured") appendText(output, block.text);
 				if (source) appendText(output, structured?.get(source) ?? serializeMcpStructured(verifiedMcpSource(source).value));
-			} else if (content.length <= MAX_KEPT_IMAGES) {
+			} else if (block.type === "audio") {
+				content.push(block);
+				appendText(output, "[Audio kept separately by the host. Text recovery omits the audio bytes.]");
+			} else if (images++ < MAX_KEPT_IMAGES) {
 				content.push(block);
 				appendText(output, `[image ${block.mimeType} kept as attachment ${content.length - 1}]`);
 			} else {
@@ -74,16 +90,14 @@ export async function boundCodemodeResult(result: ToolResultMessage, serializer:
 	finally { await output.closeTempFile(); }
 }
 
-export function codemodeContentChars(result: Pick<ToolResultMessage, "content">): number {
-	let chars = 0;
-	for (const block of result.content) if (block.type === "text") chars += block.text.length;
-	return chars;
-}
-
-export function codemodeImageChars(content: readonly (TextContent | ImageContent)[]): number {
-	let chars = 0;
-	for (const block of content) if (block.type === "image") chars += block.data.length;
-	return chars;
+function appendRecoveryBlock(output: OutputAccumulator, block: InputContent): void {
+	if (block.type === "audio") appendText(output, audioNotice(block));
+	else if (block.type === "text") appendText(output, block.text);
+	else {
+		appendText(output, `data:${block.mimeType};base64,`);
+		appendText(output, block.data);
+	}
+	appendText(output, "\n");
 }
 
 /** A recovery artifact owns bytes on disk, never the source objects. Native spill cap is 5 MiB. */
@@ -91,11 +105,7 @@ export async function persistCodemodeResult(result: ToolResultMessage, serialize
 	const output = new OutputAccumulator(FORCE_SPILL_OPTIONS);
 	try {
 		appendText(output, `Tool: ${result.toolName}; call: ${result.toolCallId}; isError: ${result.isError}\n`);
-		for (const block of result.content) {
-			appendText(output, block.type === "text" ? block.text : `data:${block.mimeType};base64,`);
-			if (block.type === "image") appendText(output, block.data);
-			appendText(output, "\n");
-		}
+		for (const block of result.content) appendRecoveryBlock(output, block);
 		if (result.details !== undefined) appendText(output, "\nResult details: " + (serializer.stringify(result.details, 128 * 1024) ?? ""));
 		output.finish();
 		const snapshot = output.snapshot({ persistIfTruncated: true });
@@ -107,7 +117,7 @@ export async function persistCodemodeResult(result: ToolResultMessage, serialize
 }
 
 /** One bounded scratch block/array per result, reused by synchronous estimation. */
-export async function capCodemodeOutput(content: (TextContent | ImageContent)[], tokens: number, imageNotice?: string, imageFiles?: CodemodeImageFiles): Promise<(TextContent | ImageContent)[]> {
+export async function capCodemodeOutput(content: InputContent[], tokens: number, imageNotice?: string, imageFiles?: CodemodeImageFiles): Promise<InputContent[]> {
 	if (estimateToolOutputTokens(content).estimatedTokens <= tokens) return content;
 	const output = new OutputAccumulator(FORCE_SPILL_OPTIONS);
 	let path: string | undefined;
@@ -115,11 +125,7 @@ export async function capCodemodeOutput(content: (TextContent | ImageContent)[],
 	let recoveryFailed = false;
 	let cleanupFailed = false;
 	try {
-		for (const block of content) {
-			appendText(output, block.type === "text" ? block.text : `data:${block.mimeType};base64,`);
-			if (block.type === "image") appendText(output, block.data);
-			appendText(output, "\n");
-		}
+		for (const block of content) appendRecoveryBlock(output, block);
 		output.finish();
 		const snapshot = output.snapshot({ persistIfTruncated: true });
 		path = snapshot.fullOutputPath;
@@ -146,7 +152,7 @@ export async function capCodemodeOutput(content: (TextContent | ImageContent)[],
 		? `[Codemode output truncated; text recovery file unavailable.${cleanupFailed ? " Incomplete spill cleanup failed." : ""} Do not repeat completed side effects.]${imageNotice ? "\n" + imageNotice : ""}`
 		: `[Codemode output truncated. ${capped ? "Only the first 5 MiB was saved; later data is unavailable. " : ""}Recover the saved output with read: ${path ?? "unavailable"}. Do not repeat completed side effects.]${imageNotice ? "\n" + imageNotice : ""}` };
 	const scratch: TextContent = { type: "text", text: "" };
-	const sample: (TextContent | ImageContent)[] = [notice];
+	const sample: InputContent[] = [notice];
 	let remaining = tokens - estimateToolOutputTokens(sample).estimatedTokens - 2;
 	if (remaining < 0 && imageNotice) {
 		// Temporary roots can be longer than the entire text budget. Omit paths
@@ -161,14 +167,13 @@ export async function capCodemodeOutput(content: (TextContent | ImageContent)[],
 	if (remaining < 0) throw new Error("Codemode output budget cannot fit the recovery notice");
 	// Keep the recovery notice atomic when the model applies a tighter budget.
 	notice.projectionPrefix = notice.text.length;
-	const projected: (TextContent | ImageContent)[] = [];
+	const projected: InputContent[] = [];
 	let truncated = false;
 	let partialText = "";
 	for (let index = 0; index < content.length; index++) {
 		const block = content[index]! as ToolResultPresentationContent;
-		// Images are budgeted when retained and shown; beside the text notice they add no estimated
-		// tokens, so keep every image, including those after the text was cut.
-		if (block.type === "image") { projected.push(block); continue; }
+		// Media has its own budgets. A text cut must not discard later attachments.
+		if (block.type !== "text") { projected.push(block); continue; }
 		if (truncated) continue;
 		if (block.readBoundary === "lines") {
 			let end = index;

@@ -4,11 +4,10 @@ import type {
 	AssistantMessageEvent,
 	AssistantMessageEventStream,
 	Context,
-	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	SimpleStreamOptions,
-	TextContent,
 	Tool,
 	ToolResultMessage,
 	Usage,
@@ -112,7 +111,7 @@ export interface ToolInvocationAuthorization {
 export interface AfterToolCallResult {
 	/** Trusted host observation provenance; separate from the tool's execution receipt. */
 	observationFailure?: NestedObservationFailure;
-	content?: (TextContent | ImageContent)[];
+	content?: InputContent[];
 	details?: unknown;
 	isError?: boolean;
 	/** Usage from the final tool execution itself, if available. Not used for main LLM context accounting. */
@@ -439,8 +438,8 @@ export interface AgentState {
 export interface AgentToolResult<T> {
   /** Preserve structured outcomes when an operation failed or partially committed. */
   isError?: boolean;
-	/** Text or image content returned to the model. */
-	content: (TextContent | ImageContent)[];
+	/** Content returned to the model. */
+	content: InputContent[];
 	/** Arbitrary structured details for logs or UI rendering. */
 	details: T;
 	/** Usage from the final tool execution itself, if available. Not used for main LLM context accounting. */

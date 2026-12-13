@@ -14,12 +14,13 @@ import type {
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
 import { persistentStep, ultraStep } from "../codex-modes.ts";
+import { audioNotice } from "../audio.ts";
 import { calculateCost } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
 	Context,
-	ImageContent,
+	InputContent,
 	Model,
 	StopReason,
 	TextContent,
@@ -81,7 +82,7 @@ type ToolResultOutputContent = Array<ResponseInputText | ResponseInputImage>;
 
 function convertToolResultOutput<TApi extends Api>(
 	model: Model<TApi>,
-	content: readonly (TextContent | ImageContent)[],
+	content: readonly InputContent[],
 ): string | ToolResultOutputContent {
 	let textResult = "";
 	let textBlocks = 0;
@@ -89,8 +90,8 @@ function convertToolResultOutput<TApi extends Api>(
 	const supportsImages = model.input.includes("image");
 	let output: ToolResultOutputContent | undefined;
 	for (const item of content) {
-		if (item.type === "text") {
-			textResult += (textBlocks++ > 0 ? "\n" : "") + item.text;
+		if (item.type === "text" || item.type === "audio") {
+			textResult += (textBlocks++ > 0 ? "\n" : "") + (item.type === "audio" ? audioNotice(item) : item.text);
 		} else if (item.type === "image") {
 			imageCount++;
 			if (supportsImages) {
@@ -249,10 +250,10 @@ export function convertResponsesMessages<TApi extends Api>(
 			} else {
 				const content: ResponseInputContent[] = [];
 				for (const item of msg.content) {
-					if (item.type === "text") {
+					if (item.type === "text" || item.type === "audio") {
 						content.push({
 							type: "input_text",
-							text: sanitizeSurrogates(item.text),
+							text: sanitizeSurrogates(item.type === "audio" ? audioNotice(item) : item.text),
 						} satisfies ResponseInputText);
 						continue;
 					}

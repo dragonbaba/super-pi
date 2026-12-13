@@ -1,7 +1,7 @@
 import type {
 	Api,
 	AssistantMessage,
-	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	TextContent,
@@ -9,16 +9,22 @@ import type {
 	ToolResultMessage,
 } from "../types.ts";
 import { getModelCapabilities } from "../model-capabilities.ts";
+import { omittedAudio } from "../audio.ts";
 import { deepSeekFlashAliasTarget } from "../deepseek-flash-aliases.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
 
-function replaceImagesWithPlaceholder(content: (TextContent | ImageContent)[], placeholder: string): TextContent[] {
+function replaceImagesWithPlaceholder(content: InputContent[], placeholder: string): TextContent[] {
 	const result: TextContent[] = [];
 	let previousWasPlaceholder = false;
 
 	for (const block of content) {
+		if (block.type === "audio") {
+			result.push(omittedAudio(block));
+			previousWasPlaceholder = false;
+			continue;
+		}
 		if (block.type === "image") {
 			if (!previousWasPlaceholder) {
 				result.push({ type: "text", text: placeholder });

@@ -1,8 +1,8 @@
-import type { ImageContent, TextContent } from "@super-pi/ai";
+import type { InputContent } from "@super-pi/ai";
 import { processImage } from "./image-process.ts";
 import { processedImage, rememberProcessedImage, wasImageProcessed } from "./processed-image.ts";
 
-export type ToolResultContent = TextContent | ImageContent;
+export type ToolResultContent = InputContent;
 
 export interface NormalizeToolResultImagesOptions {
 	/** Whether oversized images are resized to inline provider limits. Default: true */

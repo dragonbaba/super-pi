@@ -17,6 +17,8 @@ import {
 } from "@super-pi/coding-agent";
 import {
   calculateCost,
+  audioNotice,
+  type AudioContent,
   persistentStep,
   ultraStep,
   setOwnProperty,
@@ -382,6 +384,10 @@ function contentToResponseContentItems(content: unknown): ResponseContentItem[] 
       items.push({ type: "input_text", text: part.text });
       continue;
     }
+    if (part.type === "audio") {
+      items.push({ type: "input_text", text: audioNotice(part as Partial<AudioContent>, "audio omitted during compaction") });
+      continue;
+    }
     if (part.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string") {
       items.push({ type: "input_image", image_url: `data:${part.mimeType};base64,${part.data}` });
       continue;
@@ -409,6 +415,8 @@ function toolResultContentToOutput(content: unknown): string | ToolResultOutputI
     const part = item as ContentPartLike;
     if (part.type === "text" && typeof part.text === "string") {
       output.push({ type: "input_text", text: part.text });
+    } else if (part.type === "audio") {
+      output.push({ type: "input_text", text: audioNotice(part as Partial<AudioContent>, "audio omitted during compaction") });
     } else if (part.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string") {
       output.push({ type: "input_image", image_url: `data:${part.mimeType};base64,${part.data}` });
     }

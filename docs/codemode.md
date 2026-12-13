@@ -75,6 +75,12 @@ await show(result.ref);
 
 工具返回 `{ content, details, isError, ref, outputs }`。`ref` 是宿主为本次脚本签发的展示引用；`show(ref)` 展示未被脚本改写的原生结果。`text(value)`、`console.log(value)` 和 `return` 用于报告计算结果，已有图片文件用 `tools.read` 后 `await show(result.ref)` 预览。手头已有完整 PNG Base64 字符串时用 `image("data:image/png;base64," + pngBase64)`，`exit()` 成功结束脚本。
 
+### 音频引用
+
+扩展工具返回 `AudioContent` 时，宿主在本次脚本内保留 WAV。脚本收到文本说明和 `ref`，调用 `await show(result.ref)` 才将音频块加入父结果。引用过期后无法再次使用。宿主保留和展示的音频各限 16 MiB Base64 字符，独立于图片限额。展示空间不足时请缩短片段。恢复文本只记录音频来源说明，不保存音频字节。
+
+模型请求、压缩摘要与旧版 RPC 当前使用省略说明。原始会话中可以保留音频数据，恢复时不会自动打开来源文件。此阶段尚未开放模型音频发送或本地音视频读取工具。
+
 ### 原始输出与结构化数据
 
 `content` 是展示块数组。处理小段已读文本时，先检查块的 `type === "text"`，再取 `.text`；已知旧文本的替换可直接交给 `edit`。展示内容可能包含尾部截断、诊断和分页提示，不能当作数据文档。原生前台 Bash/PowerShell 的原始组合输出和 MCP `structuredContent` 单独返回 `outputs: [{ ref, format, complete }]`。读取数据用 `readOutput`，无需重新执行生产命令：

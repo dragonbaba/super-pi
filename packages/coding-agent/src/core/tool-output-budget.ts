@@ -23,7 +23,7 @@ export interface ToolOutputImageContent {
 	mimeType: string;
 }
 
-export type ToolOutputContent = ToolOutputTextContent | ToolOutputImageContent;
+export type ToolOutputContent = ToolOutputTextContent | ToolOutputImageContent | import("@super-pi/ai").AudioContent;
 
 export interface ToolOutputTokenEstimate {
 	estimatorVersion: typeof TOOL_OUTPUT_ESTIMATOR_VERSION;
@@ -531,6 +531,7 @@ export function estimateToolOutputTokens(
 	const exactImageMimeTypes: string[] | undefined = exactEstimator ? [] : undefined;
 	for (let blockIndex = 0; blockIndex < content.length; blockIndex++) {
 		const block = content[blockIndex]!;
+		if (block.type === "audio") continue; // Media is budgeted separately from the text projection.
 		if (block.type === "image") {
 			imageCount++;
 			exactImageMimeTypes?.push(boundedImageMimeType(block.mimeType));

@@ -1,4 +1,5 @@
 import { createProvider, type Provider } from "../models.ts";
+import { audioNotice } from "../audio.ts";
 import type {
 	AssistantMessage,
 	AssistantMessageEventStream,
@@ -6,7 +7,7 @@ import type {
 	DeferredCancelOptions,
 	DeferredFetchOptions,
 	DeferredHandle,
-	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	SimpleStreamOptions,
@@ -161,7 +162,7 @@ function randomId(prefix: string): string {
 	return `${prefix}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
 }
 
-function contentToText(content: string | Array<TextContent | ImageContent>): string {
+function contentToText(content: string | Array<InputContent>): string {
 	if (typeof content === "string") {
 		return content;
 	}
@@ -170,6 +171,7 @@ function contentToText(content: string | Array<TextContent | ImageContent>): str
 			if (block.type === "text") {
 				return block.text;
 			}
+			if (block.type === "audio") return audioNotice(block);
 			return `[image:${block.mimeType}:${block.data.length}]`;
 		})
 		.join("\n");

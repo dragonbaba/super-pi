@@ -6,7 +6,7 @@
  */
 
 import { DEFAULT_AUTO_COMPACTION_PERCENTAGE, DEFAULT_COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_CHARS_PER_TOKEN, getAutoCompactionThreshold, type AgentMessage, type StreamFn, type ThinkingLevel } from "@super-pi/agent-core";
-import { contentText, standardReasoning, type ProviderHeaders, type RetryCallbacks, type RetryPolicy, retryAssistantCall, uuidv7 } from "@super-pi/ai";
+import { contentText, estimateAudioTokens, standardReasoning, type ProviderHeaders, type RetryCallbacks, type RetryPolicy, retryAssistantCall, uuidv7 } from "@super-pi/ai";
 import type { AssistantMessage, Context, Model, SimpleStreamOptions, Usage } from "@super-pi/ai/compat";
 import { completeSimple } from "@super-pi/ai/compat";
 import { convertToLlm } from "../messages.ts";
@@ -261,7 +261,7 @@ export function shouldCompact(contextTokens: number, contextWindow: number, sett
 
 const ESTIMATED_IMAGE_CHARS = 4800;
 
-function estimateTextAndImageContentChars(content: string | Array<{ type: string; text?: string }>): number {
+function estimateTextAndImageContentChars(content: string | Array<{ type: string; text?: string; durationSeconds?: number }>): number {
 	if (typeof content === "string") {
 		return content.length;
 	}
@@ -272,6 +272,8 @@ function estimateTextAndImageContentChars(content: string | Array<{ type: string
 			chars += block.text.length;
 		} else if (block.type === "image") {
 			chars += ESTIMATED_IMAGE_CHARS;
+		} else if (block.type === "audio") {
+			chars += estimateAudioTokens(block) * COMPACTION_CHARS_PER_TOKEN;
 		}
 	}
 	return chars;
