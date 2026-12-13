@@ -15,7 +15,7 @@ function looksLikeRiffText(bytes) {
 	return true;
 }
 
-function mediaKind(bytes, length, fileSize) {
+export function mediaKind(bytes, length, fileSize) {
 	if (length < 4) return null;
 	switch (bytes[0]) {
 		case 0x52:

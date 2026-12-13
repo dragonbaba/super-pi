@@ -66,6 +66,9 @@ const MAX_AUTO_DENIALS = 10;
 const MUTATIONS = new Set(["edit", "write", "copy", "delete", "move", "file_batch"]);
 const RECURSIVE_SEARCHES = ["grep", "find", "ls"];
 const SEARCHES = new Set([...RECURSIVE_SEARCHES, "ast_search"]);
+function isFileRead(name: string): boolean {
+    return name === "read" || name === "read_media";
+}
 const RECURSIVE_SCOPES = new Set([...RECURSIVE_SEARCHES, "subagent", "copy", "move", "delete", "file_batch"]);
 const SAFE = new Set(["codemode", "tool_search", "tasks", "file_result"]);
 const SANDBOX_TOOLS = new Set<string>([...SAFE, ...WORKSPACE_TOOL_NAMES]);
@@ -410,7 +413,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             // An explicit ask is not overridden by a broader allow.
             if (selected !== "ask") selected = rule.decision;
         }
-        return selected ?? fallback ?? (this.mode !== undefined || SAFE.has(tool) || tool === "read" || tool === "powershell" && this.environment === "sandbox" ? "allow" : "ask");
+        return selected ?? fallback ?? (this.mode !== undefined || SAFE.has(tool) || isFileRead(tool) || tool === "powershell" && this.environment === "sandbox" ? "allow" : "ask");
     }
     /**
      * The project allow rules that "不再询问" saves for this request, or undefined when saving
@@ -643,15 +646,15 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             targetRoles.push("write-file");
             targets.push(resolve(ctx.cwd, typeof input.root === "string" && input.root.trim() ? input.root : ".", input.path));
         } else if (SEARCHES.has(event.toolName)) targets.push(input.path ?? ".");
-        else if (mutation || event.toolName === "read") {
+        else if (mutation || isFileRead(event.toolName)) {
             targets.push(this.environment === "trusted-host" && (event.toolName === "write" || event.toolName === "edit") && typeof input.path === "string"
                 ? resolveToolPath(ctx.cwd, input.path) : input.path);
             if (input.destination !== undefined) targets.push(input.destination);
         }
         // Match the host tool's interpretation before checking rules. Sandbox paths
         // retain their workspace-relative grammar; native mutations own their resolver.
-        if (this.environment === "trusted-host" && targets.length && (event.toolName === "read" || SEARCHES.has(event.toolName))) {
-            targets[0] = event.toolName === "read" ? await resolveReadPathAsync(targets[0]!, ctx.cwd) : resolveToCwd(targets[0] || ".", ctx.cwd);
+        if (this.environment === "trusted-host" && targets.length && (isFileRead(event.toolName) || SEARCHES.has(event.toolName))) {
+            targets[0] = isFileRead(event.toolName) ? await resolveReadPathAsync(targets[0]!, ctx.cwd) : resolveToCwd(targets[0] || ".", ctx.cwd);
             check();
         }
         const delegation = event.toolName === "subagent"
@@ -667,7 +670,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         const projectToolAllow = project?.toolDecision(event.toolName) === RULE_ALLOW;
         const session = ctx.sessionManager.getSessionId();
         const invocationKey = this.autoReview && !mutation ? fingerprint([session, event.toolName, invocationFingerprint(event.toolName, input)]) : undefined;
-        const externalRead = resolved?.outside === true && (event.toolName === "read" || SEARCHES.has(event.toolName));
+        const externalRead = resolved?.outside === true && (isFileRead(event.toolName) || SEARCHES.has(event.toolName));
         let reviewRisk = externalRead || reviewGit || mutation || shell !== undefined || definition?.mcpDestructive === true || event.review === true;
         // Remember selected risk through the existing bounded denial/retry owners. Dropping only
         // review metadata must not make the same rejected call ordinary or bypass a reviewed retry.
@@ -695,6 +698,12 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             for (let index = 0; index < paths.length; index++) if (targetRoles[index] !== "read") decisionPaths.push(paths[index]);
         }
         let decision = await this.decision(event.toolName, input.command, decisionPaths, ctx.cwd, fallback, definition); check();
+        if (event.toolName === "read_media") {
+            const readDecision = await this.decision("read", undefined, paths, ctx.cwd, decision, undefined, true); check();
+            if (readDecision === "deny" || decision !== "deny" && readDecision === "ask") decision = readDecision;
+            const readVerdict = project ? project.toolDecision("read") : RULE_NONE;
+            if (readVerdict > projectVerdict) projectVerdict = readVerdict;
+        }
         if (event.toolName === "file_batch") {
             let index = 0;
             for (const item of input.operations) {
@@ -838,7 +847,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         }
         if (event.toolName === "browser_exec") attachBrowserExecAuthorization(input, { schemaVersion: 1, sequence: this.runtime.executionBoundary.generation,
             toolCallId: event.toolCallId, requestHash: browserExecRequestHash(input), assertCurrent: check, revocationSignal: ctx.signal ?? this.runtime.executionBoundary.signal });
-        if (this.environment === "trusted-host" && (event.toolName === "read" || SEARCHES.has(event.toolName)))
+        if (this.environment === "trusted-host" && (isFileRead(event.toolName) || SEARCHES.has(event.toolName)))
             attachToolPath(input, event.toolName, event.toolCallId, paths[0]!, check,
                 event.toolName === "grep" || event.toolName === "find" ? { workspace: ctx.cwd, directories: this.directories } : undefined);
         if (mutation) attachPermissionPathApproval(input, { schemaVersion: 1, sequence: this.runtime.executionBoundary.generation,

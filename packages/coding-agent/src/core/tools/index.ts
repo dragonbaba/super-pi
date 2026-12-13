@@ -93,14 +93,17 @@ import { createGrepTool, createGrepToolDefinition, type GrepToolOptions } from "
 import { createLsTool, createLsToolDefinition, type LsToolOptions } from "./ls.ts";
 import { createPowerShellTool, createPowerShellToolDefinition, type PowerShellToolOptions } from "./powershell.ts";
 import { createReadTool, createReadToolDefinition, type ReadToolOptions } from "./read.ts";
+import { createReadMediaTool, createReadMediaToolDefinition } from "./read-media.ts";
+export { createReadMediaTool, createReadMediaToolDefinition, type ReadMediaInput } from "./read-media.ts";
 import { createWriteTool, createWriteToolDefinition, type WriteToolOptions } from "./write.ts";
 
 export type Tool = AgentTool<any>;
 export type ToolDef = ToolDefinition<any, any>;
-export type ToolName = "read" | "bash" | "powershell" | "edit" | "write" | "grep" | "find" | "ls" | "ask_user" | "ast_search";
+export type ToolName = "read" | "read_media" | "bash" | "powershell" | "edit" | "write" | "grep" | "find" | "ls" | "ask_user" | "ast_search";
 export const allToolNames: Set<ToolName> = new Set([
 	"ask_user",
 	"ast_search",
+	"read_media",
 	"read",
 	"bash",
 	"powershell",
@@ -129,6 +132,7 @@ export interface ToolsOptions {
 export function createToolDefinition(toolName: ToolName, cwd: string, options?: ToolsOptions): ToolDef {
 	switch (toolName) {
 		case "ast_search": return createAstSearchToolDefinition(cwd);
+		case "read_media": return createReadMediaToolDefinition(cwd, !!options?.read?.operations);
 		case "ask_user": return createAskUserToolDefinition();
 		case "read":
 			return createReadToolDefinition(cwd, options?.read);
@@ -154,6 +158,7 @@ export function createToolDefinition(toolName: ToolName, cwd: string, options?: 
 export function createTool(toolName: ToolName, cwd: string, options?: ToolsOptions): Tool {
 	switch (toolName) {
 		case "ast_search": return createAstSearchTool(cwd);
+		case "read_media": return createReadMediaTool(cwd, !!options?.read?.operations);
 		case "ask_user": return createAskUserTool();
 		case "read":
 			return createReadTool(cwd, options?.read);
@@ -189,6 +194,7 @@ export function createReadOnlyToolDefinitions(cwd: string, options?: ToolsOption
 	return [
 		createReadToolDefinition(cwd, options?.read),
 		createAstSearchToolDefinition(cwd),
+		createReadMediaToolDefinition(cwd, !!options?.read?.operations),
 		createGrepToolDefinition(cwd, options?.grep),
 		createFindToolDefinition(cwd, options?.find),
 		createLsToolDefinition(cwd, options?.ls),
@@ -198,6 +204,7 @@ export function createReadOnlyToolDefinitions(cwd: string, options?: ToolsOption
 export function createAllToolDefinitions(cwd: string, options?: ToolsOptions): Record<ToolName, ToolDef> {
 	return {
 		ast_search: createAstSearchToolDefinition(cwd),
+		read_media: createReadMediaToolDefinition(cwd, !!options?.read?.operations),
 		ask_user: createAskUserToolDefinition(),
 		read: createReadToolDefinition(cwd, options?.read),
 		bash: createBashToolDefinition(cwd, options?.bash),
@@ -223,6 +230,7 @@ export function createReadOnlyTools(cwd: string, options?: ToolsOptions): Tool[]
 	return [
 		createReadTool(cwd, options?.read),
 		createAstSearchTool(cwd),
+		createReadMediaTool(cwd, !!options?.read?.operations),
 		createGrepTool(cwd, options?.grep),
 		createFindTool(cwd, options?.find),
 		createLsTool(cwd, options?.ls),
@@ -232,6 +240,7 @@ export function createReadOnlyTools(cwd: string, options?: ToolsOptions): Tool[]
 export function createAllTools(cwd: string, options?: ToolsOptions): Record<ToolName, Tool> {
 	return {
 		ast_search: createAstSearchTool(cwd),
+		read_media: createReadMediaTool(cwd, !!options?.read?.operations),
 		ask_user: createAskUserTool(),
 		read: createReadTool(cwd, options?.read),
 		bash: createBashTool(cwd, options?.bash),

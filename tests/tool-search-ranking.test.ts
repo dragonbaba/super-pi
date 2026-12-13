@@ -2,6 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { searchFixture } from "./helpers/tool-search-fixture.ts";
 
+test("local media discovery supports Chinese and exact lookup without moving public searches", async () => {
+	const f = searchFixture([{ name: "web_search", description: "search the web" },
+		{ name: "read_media", description: "inspect local audio and video headers" }]);
+	for (const query of ["录音", "音频", "read_media", "视频"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["read_media"], query);
+	}
+	f.setActive(["tool_search"]);
+	assert.deepEqual((await f.search("联网搜索视频")).details.added, ["web_search"]);
+	const other = searchFixture([{ name: "video_edit", description: "edit video" }]);
+	assert.deepEqual((await other.search("video edit")).details.added, ["video_edit"]);
+});
+
 test("Chinese search intent distinguishes memory and public web lookup", async () => {
 	const f = searchFixture([
 		{ name: "web_search", description: "搜索网页" }, { name: "browser_exec", description: "搜索网页" },
