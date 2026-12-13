@@ -3,16 +3,26 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { zstdDecompressSync } from "node:zlib";
 import { BoundedJson } from "@super-pi/codemode/bounded-json";
 import { getModel } from "@super-pi/ai/compat";
+import { buildOpenAICodexRequestBody, createOpenAICodexTransportOwner } from "../packages/ai/src/api/openai-codex-responses.ts";
+import { buildOpenAIResponsesRequestBody, stream as streamAPI } from "../packages/ai/src/api/openai-responses.ts";
+import { applyRemoteHistoryPayloadPatch, modelKey } from "../packages/openai-server-compaction/src/openai.ts";
+import { prepareHttpFallbackPayload, selectInputItemsForContinuation } from "../packages/openai-server-compaction/src/openai-ws-stream.ts";
+import { getContextMessages } from "../packages/openai-server-compaction/src/index.ts";
+import type { SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
+import { codexToken, responsesOutput, sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
 import {
+	acceptsAudio, assertResponsesAudio, deriveModelCapabilities, reserveAudioBytes, MAX_INLINE_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES,
+	type AssistantMessage, type Model,
 	audioNotice, conservativeModelCapabilities, contextForModelCapabilities, estimateMessageTokens,
 	type AudioContent, type Context, type ToolResultMessage, type UserMessage,
 } from "../packages/ai/src/index.ts";
 import { convertResponsesMessages } from "../packages/ai/src/api/openai-responses-shared.ts";
 import { messageToResponseItems, messageToPortableResponseItems } from "../packages/openai-server-compaction/src/remote-compaction.ts";
-import { toProtocolUserMessage, toProtocolToolResultMessage } from "../packages/server/src/protocol.ts";
-import { estimateTokens } from "../packages/coding-agent/src/core/compaction/compaction.ts";
+import { toProtocolModelMetadata, toProtocolUserMessage, toProtocolToolResultMessage } from "../packages/server/src/protocol.ts";
+import { estimateTokens, prepareCompaction } from "../packages/coding-agent/src/core/compaction/compaction.ts";
 import { serializeConversation } from "../packages/coding-agent/src/core/compaction/utils.ts";
 import { CodemodeController } from "../packages/coding-agent/src/core/codemode.ts";
 import { NestedToolDispatch } from "../packages/agent/src/nested-tool-dispatch.ts";
@@ -52,6 +62,199 @@ function checkNotice(value: unknown): void {
 	assert.doesNotMatch(text, /UklGR|input_image|input_audio|no tool output/);
 }
 
+const api = getModel("openai", "gpt-6.3-astra") as Model<"openai-responses">;
+const subscription = codex as Model<"openai-codex-responses">;
+const assistant: AssistantMessage = { ...responsesOutput(codex.api), provider: codex.provider, model: codex.id,
+	content: [call], timestamp: 2, stopReason: "toolUse" };
+const expected = { type: "input_audio", audio_url: "data:audio/wav;base64," + clip.data };
+const follow: UserMessage = { role: "user", content: "continue", timestamp: 4 };
+const context: Context = { messages: [user, assistant, result, follow] };
+
+test("only the two Astra endpoints accept user audio and only sign-in accepts both tool protocols", () => {
+	for (const target of [api, subscription]) {
+		assert.equal(acceptsAudio(target, "user"), true);
+		assert.equal(acceptsAudio(target, "toolResult"), target === subscription);
+		assert.deepEqual(toProtocolModelMetadata(target, true).input, ["text", "image"]);
+		const alternate = { ...target, baseUrl: target.baseUrl + ".example.invalid" };
+		assert.equal(deriveModelCapabilities(alternate).inputModalities.audio, false);
+		checkNotice(contextForModelCapabilities(alternate, context));
+		checkNotice(contextForModelCapabilities({ ...target, id: "gpt-6.2-sol" }, context));
+		checkNotice(contextForModelCapabilities({ ...target, input: ["text", "image"] }, context));
+		for (const grammar of [true, false]) {
+			const input = convertResponsesMessages(target, context, new Set([target.provider]),
+				grammar ? { grammarToolInputProperties: new Map([[call.name, "code"]]) } : undefined);
+			assert.deepEqual(input[0], { role: "user", content: [expected] });
+			const output = input.find(item => item.type === (grammar ? "custom_tool_call_output" : "function_call_output"));
+			assert.ok(output && "output" in output && "call_id" in output && output.call_id === call.id);
+			if (target === subscription) assert.deepEqual(output.output, [expected]);
+			else checkNotice(output);
+			assertResponsesAudio(target, contextForModelCapabilities(target, context), { input, model: target.id });
+		}
+	}
+});
+
+test("post-checkpoint audio uses fresh user content and the original call protocol without rewriting the artifact", () => {
+	const artifact = { type: "compaction", encrypted_content: "checkpoint" };
+	const tail = context.messages.flatMap(message => messageToResponseItems(message));
+	const journal = [messageToResponseItems(user)[0], artifact, ...tail];
+	const saved = JSON.stringify(journal);
+	for (const grammar of [true, false]) {
+		const body = buildOpenAICodexRequestBody(subscription, context, {}, "audio",
+			grammar ? new Map([[call.name, "code"]]) : undefined);
+		const patched = applyRemoteHistoryPayloadPatch({ payload: { ...body, previous_response_id: "stale" }, explicitHistory: journal });
+		assert.equal(patched.previous_response_id, undefined);
+		assertResponsesAudio(subscription, context, patched);
+		const input = patched.input as Record<string, unknown>[];
+		checkNotice(input[0]);
+		assert.equal(input[1], artifact);
+		assert.deepEqual(input[2], { role: "user", content: [expected] });
+		assert.equal(input[3].type, grammar ? "custom_tool_call" : "function_call");
+		assert.equal(input[4].type, grammar ? "custom_tool_call_output" : "function_call_output");
+		assert.equal(input[3].call_id, call.id);
+		assert.equal(input[4].call_id, call.id);
+		assert.deepEqual(input[4].output, [expected]);
+		assert.match(JSON.stringify(input.at(-1)), /continue/);
+		const stale = applyRemoteHistoryPayloadPatch({ payload: { ...body }, explicitHistory: [...tail, artifact] });
+		assert.throws(() => assertResponsesAudio(subscription, context, stale), /removed required audio/);
+	}
+	assert.equal(JSON.stringify(journal), saved);
+	checkNotice(journal);
+});
+
+test("local retained tails and remote previews release audio without changing the original journal", () => {
+	const entries: SessionEntry[] = [];
+	for (let index = 0; index < 12; index++) {
+		entries.push({ type: "message", id: String(index), parentId: entries.at(-1)?.id ?? null,
+			timestamp: new Date(index).toISOString(), message: index === 11 ? user :
+				{ role: "user", content: "history".repeat(160), timestamp: index } });
+	}
+	const local = prepareCompaction(entries, { enabled: true, reserveTokens: 100, keepRecentTokens: 100 });
+	assert.ok(local);
+	checkNotice(local.retainedTail);
+	checkNotice(getContextMessages(entries));
+	assert.ok(JSON.stringify(entries.at(-1)).includes(clip.data));
+});
+
+test("API WebSocket and HTTP fallback discard a count-only previous id and project tool audio as text", async () => {
+	const projected = contextForModelCapabilities(api, context);
+	const key = modelKey(api);
+	const items = selectInputItemsForContinuation({ context, model: api, session: { lastContextLength: 3 },
+		currentModelKey: key, remoteCompactionState: undefined, previousResponseId: "old" });
+	assert.deepEqual(items[0], { type: "message", role: "user", content: [expected] });
+	checkNotice(items[2]);
+	assertResponsesAudio(api, projected, { model: api.id, input: items });
+	const payload = buildOpenAIResponsesRequestBody(api, context, {});
+	const fallback = await prepareHttpFallbackPayload({ payload, payloadModel: api, context, model: api,
+		originalOnPayload: () => ({ ...payload, previous_response_id: "old" }),
+		remoteCompactionState: undefined, continuationState: { responseId: "old", contextLength: 3, modelKey: key, updatedAt: 0 } });
+	assert.deepEqual(fallback, payload);
+	assertResponsesAudio(api, projected, fallback);
+	const alternate = selectInputItemsForContinuation({ context, model: { ...api, baseUrl: "https://example.invalid" },
+		session: { lastContextLength: 3 }, currentModelKey: key, remoteCompactionState: undefined });
+	checkNotice(alternate[0]);
+	checkNotice(alternate[2]);
+});
+
+test("decoded reservations use PCM rather than duration claims and include every history item", () => {
+	assert.equal(reserveAudioBytes(clip), 48000);
+	assert.throws(() => reserveAudioBytes({ ...clip, durationSeconds: 0.1 }), /duration/);
+	assert.throws(() => reserveAudioBytes({ ...clip, data: clip.data.slice(0, -4) + "00!0" }), /PCM WAV/);
+	const corrupt = Buffer.from(clip.data, "base64");
+	corrupt.writeUInt32LE(2 ** 31, 40);
+	assert.throws(() => reserveAudioBytes({ ...clip, data: corrupt.toString("base64") }), /PCM WAV/);
+	// Slow the sample clock to exercise the time limit independently of the URL limit.
+	corrupt.writeUInt32LE(corrupt.length - 44, 40);
+	corrupt.writeUInt32LE(10, 24);
+	corrupt.writeUInt32LE(20, 28);
+	assert.throws(() => reserveAudioBytes({ ...clip, data: corrupt.toString("base64"), durationSeconds: 1600 }), /20 minutes/);
+	assert.throws(() => reserveAudioBytes({ ...clip, data: "A".repeat(MAX_INLINE_AUDIO_BYTES) }), /50 MiB/);
+	const n = Math.floor(MAX_DECODED_AUDIO_BYTES / reserveAudioBytes(clip));
+	const history: Context = { messages: Array(n).fill(user) };
+	const body = { model: api.id, input: Array(n).fill({ role: "user", content: [expected] }) };
+	assertResponsesAudio(api, history, body);
+	history.messages.push(user);
+	body.input.push(body.input[0]);
+	assert.throws(() => assertResponsesAudio(api, history, body), /64 MiB/);
+});
+
+test("an audio refusal permits text recovery and fresh audio on the same route, transient failures do not retire audio", () => {
+	for (const errorMessage of ["400 invalid_audio", "input_audio is not supported", "Audio request rejected. Invalid clip."]) {
+		const failed: AssistantMessage = { ...assistant, content: [], stopReason: "error", errorMessage };
+		const next = { messages: [user, failed, follow] };
+		const projected = contextForModelCapabilities(subscription, next);
+		checkNotice(projected.messages[0]);
+		assert.equal(projected.messages[1], failed);
+		checkNotice(buildOpenAICodexRequestBody(subscription, next, {}, "audio").input);
+		const replay = buildOpenAICodexRequestBody(subscription, { messages: [...next.messages, user] }, {}, "audio");
+		checkNotice(replay.input?.[0]);
+		assert.deepEqual(replay.input?.at(-1), { role: "user", content: [expected] });
+		assert.equal(contextForModelCapabilities(api, next), next);
+	}
+	for (const errorMessage of ["401 invalid token", "fetch failed", "429 requests exceeded", "input_audio connection timed out"]) {
+		const next: Context = { messages: [user, { ...assistant, content: [], stopReason: "error", errorMessage }, follow] };
+		assert.equal(contextForModelCapabilities(subscription, next), next);
+	}
+});
+
+test("the public API serializes only user WAV and keeps the tool receipt at the HTTP boundary", async () => {
+	const bodies: string[] = [];
+	const answer = await streamAPI(api, context, { apiKey: "offline-fixture", maxRetries: 0,
+		fetch: async (_url, init) => {
+			bodies.push(String(init?.body));
+			return new Response(sseFrames(textEvents()), { headers: { "content-type": "text/event-stream" } });
+		} }).result();
+	assert.equal(answer.stopReason, "stop", answer.errorMessage);
+	assert.equal(bodies.length, 1);
+	const input = JSON.parse(bodies[0]).input;
+	assert.deepEqual(input[0].content, [expected]);
+	assert.equal(input[2].call_id, call.id);
+	checkNotice(input[2]);
+});
+
+test("a code-only subscription rejection is recoverable on the next text turn", async t => {
+	const owner = createOpenAICodexTransportOwner();
+	t.after(() => owner.dispose());
+	const bodies: string[] = [];
+	const settings = { apiKey: codexToken(), transport: "sse" as const, maxRetries: 0,
+		fetch: async (_url: unknown, init?: RequestInit) => {
+			bodies.push(typeof init?.body === "string" ? init.body : zstdDecompressSync(init!.body as Uint8Array).toString());
+			if (bodies.length === 1) return new Response(JSON.stringify({ error: { code: "invalid_audio", message: "Bad format" } }), { status: 400 });
+			return new Response(sseFrames(textEvents()), { headers: { "content-type": "text/event-stream" } });
+		} };
+	const failed = await owner.stream(subscription, { messages: [user] }, settings).result();
+	assert.equal(failed.stopReason, "error");
+	assert.match(failed.errorMessage!, /Audio request rejected/);
+	assert.deepEqual(JSON.parse(bodies[0]).input[0].content, [expected]);
+	const resumed = await owner.stream(subscription, { messages: [user, failed, follow] }, settings).result();
+	assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
+	assert.equal(bodies.length, 2);
+	checkNotice(JSON.parse(bodies[1]).input);
+});
+
+test("the final send gate rejects changed media and incompatible models before network dispatch", async t => {
+	const owner = createOpenAICodexTransportOwner();
+	t.after(() => owner.dispose());
+	let sent = 0;
+	const settings = { apiKey: codexToken(), transport: "sse" as const, maxRetries: 0,
+		fetch: async () => { sent++; return new Response(sseFrames(textEvents()), { headers: { "content-type": "text/event-stream" } }); } };
+	for (const change of [{ input: [] }, { model: "gpt-6.2-sol" }, { previous_response_id: "unverified" },
+		{ input: [{ role: "user", content: [{ ...expected, audio_url: expected.audio_url.slice(0, -4) + "abcd" }] }] }]) {
+		const failed = await owner.stream(subscription, { messages: [user] }, { ...settings,
+			onPayload: payload => ({ ...payload as object, ...change }) }).result();
+		assert.equal(failed.stopReason, "error");
+		assert.match(failed.errorMessage!, /Audio request rejected/);
+	}
+	assert.equal(sent, 0);
+	const bad: UserMessage = { ...user, content: [{ ...clip, durationSeconds: 9 }] };
+	const failed = await owner.stream(subscription, { messages: [bad] }, settings).result();
+	assert.equal(failed.stopReason, "error");
+	assert.equal(sent, 0);
+	const resumed = await owner.stream(subscription, { messages: [bad, failed, follow] }, { ...settings,
+		onPayload(payload) { assert.doesNotMatch(JSON.stringify(payload), /UklGR|input_audio/); } }).result();
+	assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
+	assert.equal(sent, 1);
+});
+
 test("audio projection after restart leaves the canonical user, call pairing and next turn intact", () => {
 	const tail: UserMessage = { role: "user", content: "continue", timestamp: 4 };
 	const context: Context = JSON.parse(JSON.stringify({ messages: [user, {
@@ -59,7 +262,7 @@ test("audio projection after restart leaves the canonical user, call pairing and
 		timestamp: 2, stopReason: "toolUse",
 	}, result, tail] }));
 	const original = structuredClone(context);
-	for (const model of [getModel("openai", "gpt-6.2-sol"), getModel("openai-codex", "gpt-6.2-sol"), codex]) {
+	for (const model of [getModel("openai", "gpt-6.2-sol"), getModel("openai-codex", "gpt-6.2-sol"), { ...codex, baseUrl: "https://example.invalid" }]) {
 		const projected = contextForModelCapabilities(model, context);
 		assert.notEqual(projected, context);
 		assert.equal(projected.messages[1], context.messages[1]);

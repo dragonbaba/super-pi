@@ -35,6 +35,7 @@ export * from "./models.ts";
 export * from "./codex-modes.ts";
 export * from "./model-capabilities.ts";
 export * from "./audio.ts";
+export * from "./responses-audio.ts";
 export * from "./models-store.ts";
 export { isRetiredCatalogModel, isSelectableCatalogModel, replacesBundledCatalog } from "./catalog-retirements.ts";
 export { deepSeekFlashAliasTarget } from "./deepseek-flash-aliases.ts";

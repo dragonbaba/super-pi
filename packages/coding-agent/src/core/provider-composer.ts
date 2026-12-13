@@ -8,6 +8,7 @@ import {
 	type AuthResult,
 	type Context,
 	type Credential,
+	astraAudioRoute,
 	lazyStream,
 	type Model,
 	type ModelProfileDiagnostic,
@@ -36,12 +37,13 @@ import {
 } from "./resolve-config-value.ts";
 
 interface CapabilityInputSnapshot {
+	audioRoute: ReturnType<typeof astraAudioRoute>;
 	id: string;
 	name: string;
 	api: Api;
 	provider: string;
 	reasoning: boolean;
-	input: readonly ("text" | "image")[];
+	input: Readonly<Model<Api>["input"]>;
 	thinkingLevelMap: Model<Api>["thinkingLevelMap"];
 	thinkingBudgetMap: Model<Api>["thinkingBudgetMap"];
 	compat: Model<Api>["compat"];
@@ -51,6 +53,7 @@ interface CapabilityInputSnapshot {
 
 function snapshotCapabilityInputs(model: Model<Api>): CapabilityInputSnapshot {
 	return structuredClone({
+		audioRoute: astraAudioRoute(model),
 		id: model.id,
 		name: model.name,
 		api: model.api,
@@ -63,6 +66,12 @@ function snapshotCapabilityInputs(model: Model<Api>): CapabilityInputSnapshot {
 		contextWindow: model.contextWindow,
 		maxTokens: model.maxTokens,
 	});
+}
+
+/** An endpoint overlay cannot inherit the built-in Astra audio grant. */
+function projectInheritedAudio(model: Model<Api>): Model<Api> {
+	if (!model.input.includes("audio") || astraAudioRoute(model)) return model;
+	return { ...model, input: model.input.filter(part => part !== "audio"), capabilities: undefined };
 }
 
 function cloneModelForExtension(model: Model<Api>): Model<Api> {
@@ -177,7 +186,7 @@ function applyModelOverride(model: Model<Api>, override: ModelsJsonModelOverride
 		thinkingLevelMap: override.thinkingLevelMap
 			? { ...model.thinkingLevelMap, ...override.thinkingLevelMap }
 			: model.thinkingLevelMap,
-		input: (override.input as ("text" | "image")[] | undefined) ?? model.input,
+		input: override.input ?? model.input,
 		cost: override.cost
 			? {
 					input: override.cost.input ?? model.cost.input,
@@ -275,7 +284,7 @@ function modelFromJson(
 		baseUrl,
 		reasoning: definition.reasoning ?? false,
 		thinkingLevelMap: definition.thinkingLevelMap,
-		input: (definition.input ?? ["text"]) as ("text" | "image")[],
+		input: definition.input ?? ["text"],
 		cost: definition.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: definition.contextWindow ?? 128000,
 		maxTokens: definition.maxTokens ?? 16384,
@@ -319,12 +328,12 @@ function applyModelsJson(
 	}
 
 	const models: Model<Api>[] = baseModels.map((model) => {
-		const overlaid: Model<Api> = {
+		const overlaid = projectInheritedAudio({
 			...model,
 			baseUrl: config.oauth === "radius" ? model.baseUrl : (config.baseUrl ?? model.baseUrl),
 			compat: mergeCompat(model.compat, config.compat),
 			capabilities: config.compat ? undefined : model.capabilities,
-		};
+		});
 		return withModelProfile(overlaid, "explicit-custom", {
 			costKnown: model.costKnown ?? true,
 			diagnostics: model.profileDiagnostics,
@@ -349,12 +358,11 @@ function applyExtension(
 	if (!config) return [...models];
 	if (!config.models) {
 		return models.map((model) => withModelProfile(
-			{ ...model, baseUrl: config.baseUrl ?? model.baseUrl },
+			projectInheritedAudio({ ...model, baseUrl: config.baseUrl ?? model.baseUrl }),
 			"explicit-custom",
 			{
 				costKnown: model.costKnown ?? true,
 				diagnostics: model.profileDiagnostics,
-				capabilities: model.capabilities,
 			},
 		));
 	}
@@ -621,7 +629,7 @@ export function composeModelProvider(
 					original !== undefined &&
 					!isDeepStrictEqual(original.capabilityInputs, snapshotCapabilityInputs(model));
 				if (!inheritedCapabilities && model.capabilities !== undefined) oauthCapabilityOverrides.add(model.id);
-				return inheritedCapabilities && capabilityInputsChanged ? { ...model, capabilities: undefined } : model;
+				return inheritedCapabilities && capabilityInputsChanged ? projectInheritedAudio({ ...model, capabilities: undefined }) : model;
 			});
 		}
 		const overlaid = models.map((model) => {

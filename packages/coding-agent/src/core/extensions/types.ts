@@ -1793,7 +1793,7 @@ export interface ProviderModelConfig {
 	samplingParams?: Model<Api>["samplingParams"];
 	samplingParamsByThinkingLevel?: Model<Api>["samplingParamsByThinkingLevel"];
 	/** Supported input types. */
-	input: ("text" | "image")[];
+	input: Model<Api>["input"];
 	/** Per-million-token cost rates and optional request-wide input pricing tiers. */
 	cost: Model<Api>["cost"];
 	/** Maximum context window size in tokens. */

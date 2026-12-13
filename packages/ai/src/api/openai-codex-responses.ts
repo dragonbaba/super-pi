@@ -26,6 +26,8 @@ import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { codexStepMode, currentCodexStepIndex, isPersistentClockOnly, persistentDeadline, persistentStep, supportsCodexModes, ultraStep } from "../codex-modes.ts";
 import { clampThinkingLevel } from "../models.ts";
 import { capabilityCacheRetention, contextForModelCapabilities, getModelCapabilities } from "../model-capabilities.ts";
+import { assertResponsesAudio } from "../responses-audio.ts";
+import { audioErrorMessage } from "../audio.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type {
 	Api,
@@ -417,6 +419,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             if (nextBody !== undefined) {
                 body = nextBody as OpenAICodexRequestBody;
             }
+            assertResponsesAudio(model, capabilityContext, body);
             if (options?.onPayload && output.providerThinkingLevel !== undefined) {
                 output.providerThinkingLevel = effectiveResponsesEffort(body.input, body.reasoning?.effort);
                 if (output.codexPersistentDeadline !== undefined || output.codexUltraDelegation) {
@@ -654,7 +657,8 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
         }
         catch (error) {
             output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-            output.errorMessage = formatProviderError(normalizeProviderError(error));
+            output.errorMessage = audioErrorMessage(formatProviderError(normalizeProviderError(error)),
+                error instanceof CodexApiError ? error.code : undefined);
             annotateRequestBodyFailure(error, output);
             stream.push({ type: "error", reason: output.stopReason, error: output });
             stream.end();

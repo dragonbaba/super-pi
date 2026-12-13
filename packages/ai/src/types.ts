@@ -1015,7 +1015,7 @@ export interface Model<TApi extends Api> {
 		maxContextWindow: number;
 		inputModalities: readonly ("text" | "image" | "audio")[];
 	};
-	input: ("text" | "image")[];
+	input: ("text" | "image" | "audio")[];
 	cost: ModelCost;
 	contextWindow: number;
 	maxTokens: number;

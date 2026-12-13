@@ -4,6 +4,7 @@ import { annotateRequestBodyFailure } from "../utils/request-body-size.ts";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { clampThinkingLevel } from "../models.ts";
 import { capabilityCacheRetention, contextForModelCapabilities, getModelCapabilities, mergeSamplingParams, sanitizeCapabilityRequest } from "../model-capabilities.ts";
+import { assertResponsesAudio } from "../responses-audio.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -154,6 +155,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			if (nextParams !== undefined) {
 				params = nextParams as ResponseCreateParamsStreaming;
 			}
+			assertResponsesAudio(model, capabilityContext, params);
 			if (options?.onPayload && output.providerThinkingLevel !== undefined) {
 				// A delta inherits earlier configuration items from the prior response.
 				const inherited = params.previous_response_id ? output.providerThinkingLevel : params.reasoning?.effort;
