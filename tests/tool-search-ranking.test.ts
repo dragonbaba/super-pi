@@ -27,8 +27,42 @@ test("Chinese lookups compose the verb, scope and subject without treating arbit
 		assert.deepEqual((await f.search(query)).details.added, ["web_search"], query);
 	}
 	f.setActive(["tool_search"]);
-	assert.ok((await f.search("搜索历史天气")).details.added.includes("web_search"));
+	assert.deepEqual((await f.search("搜索历史天气")).details.added, ["web_search"]);
 	assert.deepEqual((await f.search("搜索历史记忆", 6, true)).details.added, []);
+});
+
+const lookupTools = [
+	{ name: "web_search", description: "Search public web sources through SearXNG." },
+	{ name: "browser_exec", description: "Interact with the user's browser." },
+	{ name: "memory_search", description: "Search durable user, project, global, or failure memories by query and optional scope filters." },
+	{ name: "session_search", description: "Search past Pi conversations directly in session JSONL files using a Markdown request." },
+];
+
+test("history alone never activates conversation search in an English catalog", async () => {
+	const f = searchFixture(lookupTools);
+	for (const query of ["搜索历史天气", "Pi 查询历史版本更新日志", "查询历史版本更新日志", "查询聊天机器人 API 文档",
+		"搜索记忆方法", "检索会话管理文档", "搜索对话系统", "查询网络协议规范"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["web_search"], query);
+	}
+	f.setActive(["tool_search"]);
+	assert.deepEqual((await f.search("查找浏览器历史记录")).details.added, ["browser_exec"]);
+	assert.deepEqual((await f.search("查找浏览器历史记录")).details.alreadyActive, ["browser_exec"]);
+	assert.deepEqual((await f.search("历史")).details.added, []);
+	f.setCatalog([{ name: "web_search", description: "Public search", available: false }, ...lookupTools.slice(1)]);
+	assert.deepEqual((await f.search("搜索历史天气")).details.added, []);
+});
+
+test("scope detection keeps mixed prefixes and repeated words in their original order", async () => {
+	const f = searchFixture(lookupTools);
+	for (const query of ["Pi 查询对话记录", "Super Pi 搜索记忆", "AI 搜索历史记忆", "2026年查询会话记录",
+		"查询聊天机器人聊天记录", "搜索关于聊天机器人的聊天记录"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["memory_search", "session_search"], query);
+	}
+	f.setActive(["tool_search"]);
+	assert.deepEqual((await f.search("Pi 查询网络协议相关的网络资料和聊天记录")).details.added, ["web_search"]);
+	assert.deepEqual((await f.search("AI 搜索历史记忆", 6, true)).details.added, []);
 });
 
 test("a configured server and capability select MCP discovery without activating the whole namespace", async () => {
@@ -42,17 +76,17 @@ test("a configured server and capability select MCP discovery without activating
 	assert.deepEqual(first.details.added, ["mcp_search_tools"]);
 	assert.match(first.content[0].text, /mcp_search_tools.*query/);
 	assert.deepEqual((await f.search("Blender scene")).details.alreadyActive, ["mcp_search_tools"]);
+	assert.deepEqual((await f.search("Blender 查询会话记录")).details.alreadyActive, ["mcp_search_tools"]);
 	assert.deepEqual((await f.search("mcp__blender__render_viewport", 6, true)).details.added, ["mcp__blender__render_viewport"]);
 });
 
 test("a Chinese topic containing a scope noun still reaches matching capability descriptions", async () => {
 	for (const query of ["查询聊天机器人 API 文档", "搜索记忆方法", "检索会话管理文档", "搜索对话系统", "查询网络协议规范"]) {
 		const f = searchFixture([
-			{ name: "memory_search", description: "search memory" },
-			{ name: "web_search", description: "public web" },
-			{ name: "docs_lookup", description: query },
+			...lookupTools,
+			{ name: "docs_lookup", description: "Reference docs for chatbots and AI. 聊天机器人、记忆方法、会话管理、对话系统与网络协议参考文档" },
 		]);
-		assert.deepEqual((await f.search(query, 1)).details.added, ["docs_lookup"], query);
+		assert.deepEqual((await f.search(query)).details.added, ["docs_lookup"], query);
 	}
 });
 
