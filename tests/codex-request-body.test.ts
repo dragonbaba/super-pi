@@ -184,6 +184,36 @@ test("Ultra uses xhigh and delegates only with an available direct subagent tool
   assert.deepEqual(patched.input, [initial.input[0], artifact, guidance]);
 });
 
+test("Ultra respects final payload tool visibility and restores delegation on the next eligible step", async t => {
+  const rt = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const model = rt.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const context: Context = { tools: [{ name: "subagent", description: "delegate", parameters: Type.Object({}) }], messages: [] };
+  for (const change of ["remove", "disable", "defer", "other", "note", "keep"]) {
+    context.messages.push({ role: "user", content: change, timestamp: Date.now() });
+    const reply = await owner.streamSimple(model, context, { apiKey: codexToken(), sessionId: "ultra-hook",
+      transport: "websocket-cached", codexMode: "ultra", maxRetries: 0, onPayload: (payload: any) => {
+        if (change === "remove") return { ...payload, tools: [] };
+        if (change === "disable") payload.tool_choice = "none";
+        if (change === "defer") payload.tools[0].defer_loading = true;
+        if (change === "other") payload.tool_choice = { type: "function", name: "read" };
+        if (change === "note") {
+          payload.tools = [];
+          payload.input.push({ role: "developer", content: "custom note" });
+        }
+      } }).result();
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    assert.equal(reply.codexUltraDelegation, change === "keep", change);
+    const input = f.bodies.at(-1).input;
+    if (change === "note") {
+      assert.equal(input.at(-1).content, "custom note");
+      assert.equal(input.at(-2).role, "user");
+    } else assert.equal(input.at(-1).role, change === "keep" ? "developer" : "user");
+    context.messages.push(reply);
+  }
+});
+
 test("Persistent survives a full agent turn and a journal round trip without changing the global default", async t => {
   const rt = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
   const model = rt.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;

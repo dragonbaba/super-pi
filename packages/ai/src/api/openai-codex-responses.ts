@@ -351,6 +351,28 @@ function compressRequestBodyZstd(bodyJson: string) {
     }
 }
 // ============================================================================
+// A payload hook can remove or defer the tool after the normal placement pass.
+function canDelegate(body: RequestBody): boolean {
+    const choice = body.tool_choice as string | { type?: string; name?: string } | undefined;
+    if (choice === "none" || !Array.isArray(body.tools)) return false;
+    if (choice && typeof choice === "object" && (choice.type !== "function" || choice.name !== "subagent")) return false;
+    for (const tool of body.tools) {
+        if (tool?.type === "function" && tool.name === "subagent" && !tool.defer_loading) return true;
+    }
+    return false;
+}
+
+// A hook can append its own developer notes. Never search back through a previous step.
+function currentUltraIndex(input: RequestBody["input"]): number {
+    if (!Array.isArray(input)) return -1;
+    for (let i = input.length - 1; i >= 0; i--) {
+        const item = input[i];
+        if (!item || !("role" in item) || item.role !== "developer") break;
+        if (codexStepMode(item) === "ultra") return i;
+    }
+    return -1;
+}
+
 // Main Stream Function
 // ============================================================================
 function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-responses">, context: Context, callerOptions?: OpenAICodexResponsesOptions): AssistantMessageEventStream {
@@ -403,7 +425,16 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                         output.codexPersistentDeadline = undefined;
                         output.codexPersistentClockOnly = undefined;
                     }
-                    if (output.codexUltraDelegation && mode !== "ultra") output.codexUltraDelegation = false;
+                    if (output.codexUltraDelegation) {
+                        const index = currentUltraIndex(body.input);
+                        if (index < 0) output.codexUltraDelegation = false;
+                        else if (!canDelegate(body) || output.providerThinkingLevel !== "xhigh") {
+                            const input = body.input!.slice();
+                            input.splice(index, 1);
+                            body = { ...body, input };
+                            output.codexUltraDelegation = false;
+                        }
+                    }
                 }
             }
             options.signal?.throwIfAborted();

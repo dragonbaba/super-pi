@@ -22,7 +22,17 @@ This measures a short transport exchange. It does not establish long-term retent
 
 ## Ultra and session behavior
 
-Ultra uses xhigh plus proactive delegation guidance when subagent is exposed. Two synthetic single-word replies without tools reported xhigh with 0 and 4,096 cache-read tokens. Offline tests verify the exposed and disabled tool cases, a switch back to xhigh, remote history reconstruction, and actual read-only child processes receiving ordinary xhigh, high and off.
+The #446 no-tool probe measured xhigh only. Its reported 0 and 4,096 cache reads did not exercise the Ultra prompt. A payload hook could also remove the tool while leaving the prompt enabled. The final tool check now drops the current guidance if delegation is unavailable. Offline tests cover removal, deferred loading, forced tool choice, preserved hook notes, subsequent reactivation, tool result pairing and rejection of writable probe work.
+
+The signed-in synthetic probe on 2026-12-13 exposed the Super Pi schema and explicitly requested one read-only scout call. An isolated tool-free xhigh inference received a random code after the call. The parent returned that code after consuming the matching tool result. This tests directed delegation and result recovery. It does not measure spontaneous delegation quality, the local child launcher or Codex CLI teams.
+
+| Request | Effort | Ultra guidance | Uncached input | Cache read | Output |
+| --- | --- | --- | ---: | ---: | ---: |
+| Parent call | xhigh | Yes | 1,318 | 0 | 81 |
+| Isolated child | xhigh | No | 90 | 0 | 40 |
+| Parent answer | xhigh | Yes | 328 | 1,152 | 20 |
+
+Run `node --test tests/astra-ultra.test.ts tests/codex-request-body.test.ts tests/cache-overlap.test.ts tests/subagent-management.test.ts` offline after building. Local process fixtures check read-only child assignments and effort inheritance separately. The optional `node scripts/bench/astra-ultra.ts --live` uses subscription quota for three synthetic inferences and prints a redacted summary.
 
 A steer used to restart the deadline. A deterministic clock now verifies identical anchors through steering and an in-run background notice, then a fresh anchor on a new task. Goal tests cover pending work, a single continuation, abort, resume and budget exhaustion. The statusline identifies both modes. The on-demand branch report separates parent response duration and consumption from child work.
 
