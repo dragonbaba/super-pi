@@ -12,6 +12,25 @@ test("Chinese search intent distinguishes memory and public web lookup", async (
 	assert.deepEqual((await f.search("搜索记忆", 6, true)).details.added, []);
 });
 
+test("Chinese lookups compose the verb, scope and subject without treating arbitrary history as memory", async () => {
+	const f = searchFixture([
+		{ name: "web_search", description: "搜索网页 查询 搜索历史" },
+		{ name: "browser_exec", description: "检索 查询 搜索" },
+		{ name: "memory_search", description: "memory" },
+	]);
+	for (const query of ["搜索历史记忆", "请帮我检索之前的对话记录", "查找最近的会话", "搜索 记忆：网页搜索", "聊天记录查询"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["memory_search"], query);
+	}
+	for (const query of ["联网搜索历史记忆", "请帮忙联网查询记忆方法", "查询网页上的记忆方法", "搜索网络资料"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["web_search"], query);
+	}
+	f.setActive(["tool_search"]);
+	assert.ok((await f.search("搜索历史天气")).details.added.includes("web_search"));
+	assert.deepEqual((await f.search("搜索历史记忆", 6, true)).details.added, []);
+});
+
 test("a configured server and capability select MCP discovery without activating the whole namespace", async () => {
 	const tools = [
 		{ name: "mcp_search_tools", description: "directory" },
@@ -24,6 +43,17 @@ test("a configured server and capability select MCP discovery without activating
 	assert.match(first.content[0].text, /mcp_search_tools.*query/);
 	assert.deepEqual((await f.search("Blender scene")).details.alreadyActive, ["mcp_search_tools"]);
 	assert.deepEqual((await f.search("mcp__blender__render_viewport", 6, true)).details.added, ["mcp__blender__render_viewport"]);
+});
+
+test("a Chinese topic containing a scope noun still reaches matching capability descriptions", async () => {
+	for (const query of ["查询聊天机器人 API 文档", "搜索记忆方法", "检索会话管理文档", "搜索对话系统", "查询网络协议规范"]) {
+		const f = searchFixture([
+			{ name: "memory_search", description: "search memory" },
+			{ name: "web_search", description: "public web" },
+			{ name: "docs_lookup", description: query },
+		]);
+		assert.deepEqual((await f.search(query, 1)).details.added, ["docs_lookup"], query);
+	}
 });
 
 for (const [query, description] of [["café", "cafe\u0301 menu"], ["cafe\u0301", "café menu"]]) test(`canonical Unicode equivalence: ${JSON.stringify(query)}`, async () => {

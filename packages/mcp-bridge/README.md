@@ -48,7 +48,7 @@ Remote tools are registered as `mcp__<server>__<tool>` (bounded and collision-ch
 
 For a visible MCP server, a combined query such as `tool_search({query:"blender 渲染"})` selects the discovery tool. Pass the same query to `tools.mcp_search_tools`. Only the bridge selects remote capabilities for this route. For a cold on-demand server, discover the MCP entry with `tool_search({query:"mcp"})` first.
 
-Capability words are space separated. The bridge matches 场景, 渲染, 视口, 截图, 对象, 缩略图 and 文档 alongside their English equivalents. Exact names still take precedence. A scoped capability miss in a ready catalog includes the first visible names page with status `no_matches` and activates nothing. Use names mode for further pages.
+Capability search recognizes joined Chinese phrases, punctuation and space-separated terms. It keeps literal matches, segments unfamiliar Chinese text and expands a limited bilingual vocabulary for English catalogs. For instance, `场景渲染` ranks tools covering both concepts first. `拉取请求` matches common spellings of pull request. Repeated terms count once. This is lexical search with a finite vocabulary. Try English terms or names mode for other concepts. Exact names take precedence and bypass expansion. A scoped capability miss in a ready catalog includes the first visible names page with status `no_matches` and activates nothing. Use names mode for further pages.
 
 Discovery results distinguish `activated`, `alreadyActive` and `rejected` exact
 registered names. An unambiguous search returns `matched`, `rejected` or `no_matches` for a configured

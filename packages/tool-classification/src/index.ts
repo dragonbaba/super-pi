@@ -57,8 +57,13 @@ const CATEGORY_ALIASES: Readonly<Record<string, readonly string[]>> = {
 
 const CATEGORY_ENTRIES = Object.entries(CATEGORY_ALIASES);
 const CATEGORY_PREFIX_BOUNDARY = /[\s:]/u;
-const MEMORY_LOOKUP = /^(?:搜索\s*记忆|记忆搜索|检索记忆)(?:$|[\s:])/u;
-const WEB_LOOKUP = /^联网搜索(?:$|[\s:])/u;
+const HAN_START = /^\p{Script=Han}/u;
+const LOOKUP_VERBS = new Set(["搜索", "搜", "检索", "查询", "查找", "查", "寻找", "翻查"]);
+const MEMORY_TERMS = new Set(["记忆", "会话", "对话", "聊天", "回忆"]);
+const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网"]);
+const SCOPE_SUFFIX = /^(?:$|[\s:：，、。！？]|里|中|上|内)/u;
+const MEMORY_SUFFIX = /^(?:记录|历史)/u;
+const WEB_SUFFIX = /^(?:资料|信息|内容)/u;
 const SERVER_QUERY = /^(\S+)\s+\S/u;
 const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = Object.fromEntries(
   CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")]),
@@ -141,10 +146,7 @@ function normalizedTerms(query: string): string[] {
   return Array.from(terms);
 }
 
-function requestedCategory(query: string): string | undefined {
-  // Route complete intents without adding the generic word 搜索 to the memory category.
-  if (MEMORY_LOOKUP.test(query)) return "memory";
-  if (WEB_LOOKUP.test(query)) return "web_search";
+function requestedCategory(query: string, terms: readonly string[]): string | undefined {
   let longest = 0;
   let requested: string | undefined;
   for (const [category, aliases] of CATEGORY_ENTRIES) {
@@ -156,7 +158,26 @@ function requestedCategory(query: string): string | undefined {
       }
     }
   }
-  return requested;
+  if (requested || !HAN_START.test(query)) return requested;
+  // Use the first explicit scope. History alone can refer to weather, browser history, etc.
+  let lookup = false;
+  let scope: string | undefined;
+  // ICU can split 联网 into two single characters even on a Chinese host.
+  const online = query.indexOf("联网");
+  for (let index = 0; index < terms.length; index++) {
+    const term = terms[index]!;
+    if (!scope && online >= 0 && query.indexOf(term) >= online) scope = "web_search";
+    if (LOOKUP_VERBS.has(term)) lookup = true;
+    else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
+      // Segmentation alone does not make the noun a scope (e.g. 聊天 in 聊天机器人).
+      const suffix = query.slice(query.indexOf(term) + term.length);
+      const memory = MEMORY_TERMS.has(term);
+      if (SCOPE_SUFFIX.test(suffix) || LOOKUP_VERBS.has(terms[index + 1] ?? "") ||
+        (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)) scope = memory ? "memory" : "web_search";
+    }
+    if (scope && lookup) return scope;
+  }
+  return undefined;
 }
 
 function hasServerScope(query: string, catalog: ToolCatalogSnapshot, plan: boolean, active: ReadonlySet<string>): boolean {
@@ -205,7 +226,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
     description: "Search registered inactive Pi tools by capability and activate the best matches for this session. In Plan mode, search only reports tools in the selected plan. Use exact:true when checking a registered name, especially one from earlier history; this never activates category or description matches. Use when the stable core tools cannot perform the task. Use web search for keyword lookup through SearXNG when configured, and browser/browser_exec for reading or interacting with pages in the user's browser. Use browser_debug or a chrome_devtools_* name for local HTML/localhost preview, DOM/JavaScript inspection, UI validation, or an explicitly requested CDP endpoint; these tools can be activated here and may launch an isolated browser. Choose by task and required login/profile, not by which connection failed. Incomplete Browser Harness approval pauses automatic browser switching until user direction; a new CDP profile does not inherit the original login or establish its approval.",
     promptSnippet: "Search and activate conditional tools when the stable core tool pack is insufficient",
     parameters: Type.Object({
-      query: Type.String({ minLength: 1, maxLength: 200, description: "Capability, exact tool name, or category: web search for keyword lookup; browser for page interaction; browser_debug for local preview/DOM/JavaScript/CDP; memory, delegation, skills, or mcp. For a server and capability, use mcp_search_tools with the original query after activation." }),
+      query: Type.String({ minLength: 1, maxLength: 200, description: "Capability, exact tool name, or category. Use memory for prior conversations or saved facts, web search for public lookup, browser for page interaction, browser_debug for local preview/DOM/JavaScript/CDP, delegation, skills, or mcp. Chinese lookups can name the search scope explicitly. For a server and capability, use mcp_search_tools with the original query after activation." }),
       exact: Type.Optional(Type.Boolean({ description: "Match only the exact registered name, without category or description matches. Use true to check a name remembered from session history; a missing name cannot be activated." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 12, description: "Maximum tools to activate; defaults to 6." })),
     }, { additionalProperties: false }),
@@ -213,10 +234,10 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
       const trimmedQuery = params.query.trim();
       const exactName = params.exact === true ? trimmedQuery : undefined;
       const query = trimmedQuery.toLowerCase().normalize("NFC");
-      const requested = exactName === undefined ? requestedCategory(query) : undefined;
+      const terms = exactName === undefined ? normalizedTerms(query) : EMPTY_TERMS;
+      const requested = exactName === undefined ? requestedCategory(query, terms) : undefined;
       const browserDebug = requested === "browser_debug"
         || (requested === undefined || requested === "browser") && BROWSER_DEBUG_QUERY.test(query);
-      const terms = exactName === undefined ? normalizedTerms(query) : EMPTY_TERMS;
       const wordScoreLimit = (terms.length + 1) ** 2;
       const limit = params.limit ?? 6;
       const candidates: ToolCandidate[] = [];

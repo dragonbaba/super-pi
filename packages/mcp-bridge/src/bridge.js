@@ -316,10 +316,41 @@ function createTransport(config, state) {
 }
 
 const SEARCH_WORD_SEPARATOR = /\s+/;
+const CAPABILITY_SEPARATOR = /[\s，、；：。]+/u;
+const HAS_HAN = /\p{Script=Han}/u;
+const CAMEL_BOUNDARY = /([a-z0-9])([A-Z])/g;
+const HAN_WORDS = new Intl.Segmenter("zh", { granularity: "word" });
+// English alternatives stay in a single scoring group. Match word starts so light cannot match highlight.
 const CAPABILITY_ALIASES = new Map([
-  ["渲染", "render"], ["场景", "scene"], ["视口", "viewport"], ["截图", "screenshot"],
-  ["对象", "object"], ["缩略图", "thumbnail"], ["文档", "docs"],
+  ["渲染", /(?:\b|_)render/u], ["场景", /(?:\b|_)scene/u], ["视口", /(?:\b|_)viewport/u],
+  ["截图", /(?:\b|_)screenshot/u], ["对象", /(?:\b|_)object/u], ["缩略图", /(?:\b|_)thumbnail/u],
+  ["文档", /(?:\b|_)doc(?:s\b|s_|ument)/u], ["灯光", /(?:\b|_)light/u], ["材质", /(?:\b|_)material/u],
+  ["模型", /(?:\b|_)model/u], ["问题", /(?:\b|_)issue/u], ["拉取请求", /(?:\b|_)pull[ _-]?request/u],
+  ["仓库", /(?:\b|_)repo(?:sitor|s?\b|s?_)/u], ["分支", /(?:\b|_)branch/u], ["提交", /(?:\b|_)commit/u],
+  ["评论", /(?:\b|_)comment/u], ["文件", /(?:\b|_)file/u], ["目录", /(?:\b|_)(?:director(?:y|ies)|folder)/u],
+  ["表格", /(?:\b|_)(?:sheet|table)/u], ["项目", /(?:\b|_)project/u], ["任务", /(?:\b|_)task/u],
 ]);
+const CAPABILITY_PHRASES = new RegExp("(" + Array.from(CAPABILITY_ALIASES.keys()).join("|") + ")", "u");
+const MAX_CAPABILITY_TERMS = 16;
+
+function capabilityTerms(query) {
+  const words = new Set();
+  for (const word of query.toLowerCase().split(CAPABILITY_SEPARATOR, MAX_CAPABILITY_TERMS + 2)) {
+    if (!word || words.size >= MAX_CAPABILITY_TERMS) continue;
+    if (!HAS_HAN.test(word)) { words.add(word); continue; }
+    // Preserve known compounds even where ICU separates individual characters.
+    for (const part of word.split(CAPABILITY_PHRASES, 2 * MAX_CAPABILITY_TERMS + 1)) {
+      if (!part || words.size >= MAX_CAPABILITY_TERMS) continue;
+      if (CAPABILITY_ALIASES.has(part)) { words.add(part); continue; }
+      for (const token of HAN_WORDS.segment(part)) {
+        if (words.size >= MAX_CAPABILITY_TERMS) break;
+        if (token.isWordLike && token.segment.length > 1) words.add(token.segment);
+      }
+    }
+    if (words.size < MAX_CAPABILITY_TERMS) words.add(word);
+  }
+  return Array.from(words);
+}
 
 function normalizeInputSchema(schema) {
   const cloned = validateJsonShape(schema ?? { type: "object", properties: {} });
@@ -503,9 +534,10 @@ export class McpBridgeRuntime {
     this.registeredNames.set(name, `${state.config.id}\0${remoteTool.name}`);
     this.registeredSchemaBytes.set(name, Buffer.byteLength(inputJson, "utf8")
       + Buffer.byteLength(remoteTool.description ?? "", "utf8"));
+    const splitName = remoteTool.name.replace(CAMEL_BOUNDARY, "$1 $2");
     this.searchIndex.set(
       name,
-      `${state.config.id} ${name} ${remoteTool.name} ${remoteTool.description ?? ""}`.toLowerCase(),
+      `${state.config.id} ${name} ${remoteTool.name} ${remoteTool.description ?? ""}${splitName === remoteTool.name ? "" : " " + splitName}`.toLowerCase(),
     );
     const runtime = this;
     const fullDescription = sanitizeText(remoteTool.description ?? `MCP tool ${remoteTool.name}`, MAX_TOOL_CATALOG_BYTES);
@@ -610,8 +642,7 @@ export class McpBridgeRuntime {
   searchTools(query, limit = 8, eligibleNames, server) {
     // Each word counts on its own: "blender scene execute python" must still find a
     // tool that mentions three of the four. Tools matching more words come first.
-    const words = [];
-    for (const word of query.toLowerCase().split(SEARCH_WORD_SEPARATOR, 18)) if (word && words.length < 16) words.push(word);
+    const words = capabilityTerms(query);
     if (words.length === 0) return [];
     const aliases = [];
     for (const word of words) aliases.push(CAPABILITY_ALIASES.get(word));
@@ -624,9 +655,10 @@ export class McpBridgeRuntime {
       if (prefix && !piName.startsWith(prefix)) continue;
       if (eligibleNames !== undefined && !eligibleNames.has(piName)) continue;
       let score = 0;
+      const searchable = searchStart ? haystack.slice(searchStart) : haystack;
       for (let i = 0; i < words.length; i++) {
         const alias = aliases[i];
-        if (haystack.includes(words[i], searchStart) || (alias && haystack.includes(alias, searchStart))) score++;
+        if (searchable.includes(words[i]) || alias?.test(searchable)) score++;
       }
       if (score > 0 && ranked[score].length < limit) {
         const config = this.toolConfig(piName);
