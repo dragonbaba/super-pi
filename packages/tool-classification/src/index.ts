@@ -60,11 +60,10 @@ const CATEGORY_PREFIX_BOUNDARY = /[\s:]/u;
 const HAN = /\p{Script=Han}/u;
 const LOOKUP_VERBS = new Set(["搜索", "搜", "检索", "查询", "查找", "查", "寻找", "翻查"]);
 const MEMORY_TERMS = new Set(["记忆", "会话", "对话", "聊天", "回忆"]);
-const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网", "联网"]);
+const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网"]);
 const SCOPE_SUFFIX = /^(?:$|[\s:：，、。！？]|里|中|上|内)/u;
 const MEMORY_SUFFIX = /^(?:记录|历史)/u;
 const WEB_SUFFIX = /^(?:资料|信息|内容)/u;
-const ONLINE_REQUEST = /^(?:帮|替|为|给)/u;
 const SERVER_QUERY = /^(\S+)\s+\S/u;
 const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = Object.fromEntries(
   CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")]),
@@ -188,12 +187,13 @@ function lookupScope(query: string): "memory" | "web_search" | null | undefined 
     const term = searchWord(query, word);
     end = word.index + term.length;
     if (LOOKUP_VERBS.has(term)) lookup = true;
+    // 联网 can modify a later verb across other words (联网后再查询).
+    else if (!scope && term === "联网") scope = "web_search";
     else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
       // Segmentation alone does not make the noun a scope (e.g. 聊天 in 聊天机器人).
       const suffix = query.slice(end);
       const memory = MEMORY_TERMS.has(term);
-      if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)
-        || (term === "联网" && ONLINE_REQUEST.test(suffix))) {
+      if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)) {
         scope = memory ? "memory" : "web_search";
       } else {
         for (const verb of LOOKUP_VERBS) {

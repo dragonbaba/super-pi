@@ -87,13 +87,14 @@ test("network topics reach their dedicated tools without activating other networ
 
 test("a network topic does not mask a later memory or online instruction", async () => {
 	const f = searchFixture(networkTools);
-	for (const query of ["搜索物联网的聊天记录", "互联网协议，请查询对话记录"]) {
+	for (const query of ["搜索物联网的聊天记录", "互联网协议，请查询对话记录", "搜索聊天记录，联网确认物联网设备"]) {
 		f.setActive(["tool_search"]);
 		assert.deepEqual((await f.search(query)).details.added, ["memory_search", "session_search"], query);
 	}
 	for (const query of ["联网查询物联网设备开发文档", "物联网设备，请联网查询开发文档",
 		"请帮忙联网查询互联网协议", "搜索互联网上的协议", "搜索互联网资料", "联网 查询物联网设备",
-		"请联网帮我搜索物联网设备", "联网查询互联网协议的聊天记录"]) {
+		"请联网帮我搜索物联网设备", "联网查询互联网协议的聊天记录",
+		"请联网后查询物联网设备开发文档", "请联网实时查询互联网协议规范", "联网快速搜索物联网设备"]) {
 		f.setActive(["tool_search"]);
 		assert.deepEqual((await f.search(query)).details.added, ["web_search"], query);
 	}
