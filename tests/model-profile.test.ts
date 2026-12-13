@@ -263,11 +263,12 @@ test("Astra sign-in accepts an explicit larger window without changing the API p
 	const modelsPath = join(directory, "models.json");
 	const id = "gpt-6.3-astra";
 	await writeFile(modelsPath, JSON.stringify({
-		providers: { "openai-codex": { modelOverrides: { [id]: { contextWindow: 872000 } } } },
+		providers: { "openai-codex": { modelOverrides: { [id]: { contextWindow: 872000, input: ["text", "image", "audio"] } } } },
 	}));
 	const runtime = await ModelRuntime.create({ modelsPath, refreshOnCreate: false });
 	const model = runtime.getModel("openai-codex", id);
 	assert.equal(model?.capabilities?.contextWindow, 872_000);
+	assert.equal(model?.capabilities?.inputModalities.audio, true);
 	assert.equal(model?.publishedLimits?.maxContextWindow, 872_000);
 	assert.equal(runtime.getModel("openai", id)?.capabilities?.contextWindow, 1_050_000);
 });
@@ -284,6 +285,10 @@ test("provider-level config overlays mark inherited models explicit-custom", asy
 	const model = runtime.getModel("openai", "gpt-4o");
 	assert.equal(model?.baseUrl, "https://custom-openai.invalid/v1");
 	assert.equal(model?.profileSource, "explicit-custom");
+	const astra = runtime.getModel("openai", "gpt-6.3-astra");
+	assert.equal(astra?.baseUrl, "https://custom-openai.invalid/v1");
+	assert.deepEqual(astra?.input, ["text", "image"]);
+	assert.equal(astra?.capabilities?.inputModalities.audio, false);
 });
 
 test("extension provider overlays mark inherited models explicit-custom", async () => {
@@ -292,6 +297,10 @@ test("extension provider overlays mark inherited models explicit-custom", async 
 	const model = runtime.getModel("openai", "gpt-4o");
 	assert.equal(model?.baseUrl, "https://extension-openai.invalid/v1");
 	assert.equal(model?.profileSource, "explicit-custom");
+	const astra = runtime.getModel("openai", "gpt-6.3-astra");
+	assert.equal(astra?.baseUrl, "https://extension-openai.invalid/v1");
+	assert.deepEqual(astra?.input, ["text", "image"]);
+	assert.equal(astra?.capabilities?.inputModalities.audio, false);
 });
 
 test("extension registration preserves default and thinking-level sampling parameters", async () => {

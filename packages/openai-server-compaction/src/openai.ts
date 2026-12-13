@@ -5,7 +5,7 @@
  * and model-key logic out of the higher-level extension wiring.
  */
 import type { ExtensionConfig, JsonRecord } from "./config.ts";
-import { codexStepMode, currentCodexStepIndex, ensurePersistentPolicy, setOwnProperty } from "@super-pi/ai";
+import { codexStepMode, COMPACTED_AUDIO_REASON, currentCodexStepIndex, ensurePersistentPolicy, setOwnProperty } from "@super-pi/ai";
 import type {
   RemoteCompactionServiceTier,
   ResponsesReasoningConfig,
@@ -158,6 +158,73 @@ export function thinkingLevelToResponsesReasoning(
   return undefined;
 }
 
+function containsAudio(parts: unknown): boolean {
+  if (Array.isArray(parts)) for (const part of parts) if (part?.type === "input_audio") return true;
+  return false;
+}
+
+function matchesAudioUser(saved: unknown, projected: unknown): boolean {
+  if (!Array.isArray(saved) || !Array.isArray(projected) || saved.length !== projected.length) return false;
+  for (let i = 0; i < saved.length; i++) {
+    const part = projected[i];
+    const prior = saved[i];
+    if (part?.type === "input_audio") {
+      if (prior?.type !== "input_text" || typeof prior.text !== "string" || !prior.text.includes(COMPACTED_AUDIO_REASON)) return false;
+    } else if (part?.type !== prior?.type || part?.text !== prior?.text) return false;
+  }
+  return true;
+}
+
+// The journal owns the artifact and durable omission notices. Reuse media
+// only from this request's projected tail. Never search before the artifact,
+// restore from a file path or store base64 in the compaction checkpoint.
+function restoreAudioTail(history: unknown[], original: unknown[]): unknown[] {
+  let patched: unknown[] | undefined;
+  let user = history.length;
+  let skipped = 0;
+  for (let i = original.length - 1; i >= 0; i--) {
+    const item = original[i];
+    if (!isRecord(item)) continue;
+    if (item.role === "user") {
+      skipped++;
+      if (!containsAudio(item.content)) continue;
+      while (--user >= 0) {
+        const saved = history[user];
+        if (!isRecord(saved)) continue;
+        if (saved.type === "compaction") break;
+        if (saved.role !== "user" || --skipped > 0) continue;
+        if (matchesAudioUser(saved.content, item.content)) (patched ??= history.slice())[user] = item;
+        break;
+      }
+      continue;
+    }
+    if ((item.type !== "function_call_output" && item.type !== "custom_tool_call_output") ||
+        typeof item.call_id !== "string" || !containsAudio(item.output)) continue;
+    const callType = item.type === "custom_tool_call_output" ? "custom_tool_call" : "function_call";
+    let result = -1;
+    for (let j = history.length - 1; j >= 0; j--) {
+      const saved = history[j];
+      if (!isRecord(saved)) continue;
+      if (saved.type === "compaction") break;
+      if (saved.call_id !== item.call_id) continue;
+      if (saved.type === "function_call_output" || saved.type === "custom_tool_call_output") {
+        result = j;
+      } else if (result >= 0 && (saved.type === "function_call" || saved.type === "custom_tool_call")) {
+        for (let k = i - 1; k >= 0; k--) {
+          const call = original[k];
+          if (!isRecord(call) || call.type !== callType || call.call_id !== item.call_id || call.name !== saved.name) continue;
+          patched ??= history.slice();
+          patched[j] = call;
+          patched[result] = item;
+          break;
+        }
+        break;
+      }
+    }
+  }
+  return patched ?? history;
+}
+
 export function applyRemoteHistoryPayloadPatch(params: {
   payload: JsonRecord;
   explicitHistory: unknown[];
@@ -219,7 +286,7 @@ export function applyRemoteHistoryPayloadPatch(params: {
     input.push(!hasPolicy && codexStepMode(step) === "persistent" ? ensurePersistentPolicy(step) : step);
     for (let i = stepIndex + 1; i < original.length; i++) input.push(original[i]);
   }
-  nextPayload.input = input ?? params.explicitHistory;
+  nextPayload.input = restoreAudioTail(input ?? params.explicitHistory, original);
   return nextPayload;
 }
 

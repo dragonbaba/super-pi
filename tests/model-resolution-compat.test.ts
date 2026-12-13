@@ -250,8 +250,8 @@ test("Astra routes distinguish published limits, usable modalities and sign-in o
 		assert.deepEqual(route.publishedLimits, {
 			maxContextWindow: route === api ? 1_050_000 : 872_000, inputModalities: ["text", "image", "audio"],
 		});
-		assert.deepEqual(route.input, ["text", "image"]);
-		assert.equal(route.capabilities?.inputModalities.audio, false);
+		assert.deepEqual(route.input, ["text", "image", "audio"]);
+		assert.equal(route.capabilities?.inputModalities.audio, true);
 		const single = runtime([api, codex], [route.provider]);
 		assert.equal(resolveCliModel({ cliModel: id, modelRuntime: single }).model, route);
 	}

@@ -6,7 +6,7 @@
  */
 
 import { DEFAULT_AUTO_COMPACTION_PERCENTAGE, DEFAULT_COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_CHARS_PER_TOKEN, getAutoCompactionThreshold, type AgentMessage, type StreamFn, type ThinkingLevel } from "@super-pi/agent-core";
-import { contentText, estimateAudioTokens, standardReasoning, type ProviderHeaders, type RetryCallbacks, type RetryPolicy, retryAssistantCall, uuidv7 } from "@super-pi/ai";
+import { compactAudioMessage, contentText, estimateAudioTokens, standardReasoning, type ProviderHeaders, type RetryCallbacks, type RetryPolicy, retryAssistantCall, uuidv7 } from "@super-pi/ai";
 import type { AssistantMessage, Context, Model, SimpleStreamOptions, Usage } from "@super-pi/ai/compat";
 import { completeSimple } from "@super-pi/ai/compat";
 import { convertToLlm } from "../messages.ts";
@@ -958,7 +958,7 @@ export function prepareCompaction(
 	const retainedTail: AgentMessage[] = [];
 	for (let index = cutPoint.firstKeptEntryIndex; index < boundaryEnd; index++) {
 		const message = getMessageFromEntryForCompaction(pathEntries[index]);
-		if (message) retainedTail.push(message);
+		if (message) retainedTail.push(compactAudioMessage(message));
 	}
 
 	// Extract file operations from messages and previous compaction

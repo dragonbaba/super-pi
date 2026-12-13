@@ -8,7 +8,7 @@ import type {
 	ModelProfileSource,
 	ModelThinkingLevel,
 } from "./types.ts";
-import { projectAudioHistory } from "./audio.ts";
+import { astraAudioRoute, projectAudioHistory } from "./audio.ts";
 
 const TOOL_APIS = new Set<Api>([
 	"anthropic-messages",
@@ -215,7 +215,7 @@ function normalizedCapabilitiesMatchModel(model: Model<Api>, capabilities: Reado
 		capabilities.maxOutputTokens === model.maxTokens &&
 		capabilities.inputModalities.text === model.input.includes("text") &&
 		capabilities.inputModalities.image === model.input.includes("image") &&
-		capabilities.inputModalities.audio === false &&
+		capabilities.inputModalities.audio === (astraAudioRoute(model) !== undefined) &&
 		(capabilities.reasoning.mode !== "none") === model.reasoning
 	);
 }
@@ -239,7 +239,7 @@ export function normalizeModelCapabilitiesV1<TApi extends Api>(
 	if (inputModalities.text !== model.input.includes("text") || inputModalities.image !== model.input.includes("image")) {
 		throw capabilityError(apiModel, "inputModalities contradict model.input");
 	}
-	if (inputModalities.audio) throw capabilityError(apiModel, "audio input is unsupported by the legacy model input shape");
+	if (inputModalities.audio !== (astraAudioRoute(model) !== undefined)) throw capabilityError(apiModel, "audio input contradicts this route");
 
 	const reasoning = normalizeReasoningCapability(apiModel, record.reasoning);
 	const promptCache = normalizePromptCacheCapability(apiModel, record.promptCache);
@@ -386,7 +386,7 @@ export function deriveModelCapabilities(model: Model<Api>): Readonly<ModelCapabi
 		inputModalities: Object.freeze({
 			text: model.input.includes("text"),
 			image: model.input.includes("image"),
-			audio: false,
+			audio: astraAudioRoute(model) !== undefined,
 		}),
 		toolCalling: TOOL_APIS.has(api),
 		parallelTools: PARALLEL_TOOL_APIS.has(api),
@@ -427,6 +427,9 @@ export function withModelProfile<TApi extends Api>(
 	source: ModelProfileSource,
 	options: WithModelProfileOptions = {},
 ): Model<TApi> {
+	if (model.input.includes("audio") && !astraAudioRoute(model)) {
+		model = { ...model, input: model.input.filter(item => item !== "audio") };
+	}
 	const requestedCostKnown = options.costKnown ?? source !== "conservative-fallback";
 	let diagnostics = options.diagnostics ?? model.profileDiagnostics ?? [];
 	const suppliedCapabilities = options.capabilities ?? model.capabilities;
@@ -536,7 +539,7 @@ function plainToolHistoryText(label: string, value: unknown): string {
 
 /** Remove provider-native tool protocol while retaining a plain-text account of prior activity. */
 export function contextForModelCapabilities<TApi extends Api>(model: Model<TApi>, context: Context): Context {
-	context = projectAudioHistory(context);
+	context = projectAudioHistory(context, model);
 	if (getModelCapabilities(model).toolCalling) return context;
 	const messages: Context["messages"] = [];
 	for (const message of context.messages) {

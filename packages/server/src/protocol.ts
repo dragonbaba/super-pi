@@ -30,7 +30,7 @@ type _AiThinkingLevelsFitProtocol = Assert<ModelThinkingLevel extends ThinkingLe
 type _ProtocolThinkingLevelsFitAi = Assert<ThinkingLevel extends ModelThinkingLevel ? true : false>;
 type AiModelInput = Model<Api>["input"][number];
 type ProtocolModelInput = ModelMetadata["input"][number];
-type _AiModelInputsFitProtocol = Assert<AiModelInput extends ProtocolModelInput ? true : false>;
+type _AiModelInputsFitProtocol = Assert<Exclude<AiModelInput, "audio"> extends ProtocolModelInput ? true : false>;
 type _ProtocolModelInputsFitAi = Assert<ProtocolModelInput extends AiModelInput ? true : false>;
 /**
  * Enumerate mapped and intentionally omitted pi-ai fields so additions fail compilation here.
@@ -251,7 +251,7 @@ export function toProtocolModelMetadata(model: Model<Api>, authenticated: boolea
 		name: identifier(model.name, "Model name"),
 		api: identifier(model.api, "Model API"),
 		reasoning: model.reasoning,
-		input: [...model.input],
+		input: model.input.filter(input => input !== "audio"),
 		contextWindow: Math.max(1, Math.floor(model.contextWindow)),
 		maxTokens: Math.max(1, Math.floor(model.maxTokens)),
 		cost: {

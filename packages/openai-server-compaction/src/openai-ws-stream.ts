@@ -9,6 +9,12 @@ import { randomUUID } from "node:crypto";
 import { addAbortListener, setMaxListeners } from "node:events";
 import {
   calculateCost,
+  assertResponsesAudio,
+  audioErrorMessage,
+  hasAudioHistory,
+  projectAudioHistory,
+  responsesAudioPart,
+  type AudioContent,
   createAssistantMessageEventStream,
   type AssistantMessage,
   type AssistantMessageEvent,
@@ -85,7 +91,7 @@ type AnyMessage = Message & {
 };
 
 type AssistantMessageWithPhase = AssistantMessage & { phase?: OpenAIResponsesAssistantPhase };
-type ReplayModelInfo = { input?: ReadonlyArray<string> };
+type ReplayModelInfo = ResponsesModel | { input?: ReadonlyArray<string> };
 type WsTransport = "sse" | "websocket" | "auto";
 type ResponsesModel = Model<"openai-responses">;
 type ModelDescriptor = { api: string; provider: string; id: string };
@@ -299,6 +305,10 @@ function contentToOpenAIParts(content: unknown, modelOverride?: ReplayModelInfo)
       typeof part.text === "string"
     ) {
       parts.push({ type: "input_text", text: part.text });
+      continue;
+    }
+    if (part.type === "audio") {
+      parts.push(responsesAudioPart(part as AudioContent));
       continue;
     }
     if (!includeImages) continue;
@@ -614,22 +624,25 @@ export function selectInputItemsForContinuation(params: {
   previousResponseId?: string | null;
 }): Array<InputItem | Record<string, unknown>> {
   const { context, model, session, currentModelKey, remoteCompactionState, previousResponseId } = params;
+  const audio = hasAudioHistory(context);
+  const projected = audio ? projectAudioHistory(context, "api" in model ? model : undefined) : context;
 
   if (remoteCompactionState && remoteCompactionState.modelKey === currentModelKey) {
     // This transport selects effort in response.create; a stored HTTP effort marker must not override it.
     return applyRemoteHistoryPayloadPatch({
-      payload: {}, explicitHistory: normalizeResponseItemsForPrompt(remoteCompactionState.explicitHistory, model),
+      payload: audio ? { input: buildFullInput(projected, model) } : {},
+      explicitHistory: normalizeResponseItemsForPrompt(remoteCompactionState.explicitHistory, model),
     }).input as Array<InputItem | Record<string, unknown>>;
   }
 
-  if (previousResponseId && session.lastContextLength > 0) {
+  if (!audio && previousResponseId && session.lastContextLength > 0) {
     const newMessages = context.messages.slice(session.lastContextLength);
     if (newMessages.length > 0) {
       return convertMessagesToInputItems(newMessages, model);
     }
   }
 
-  return buildFullInput(context, model);
+  return buildFullInput(projected, model);
 }
 
 function buildResponseCreatePayload(params: {
@@ -729,6 +742,11 @@ function buildFullInput(context: Context, model: ReplayModelInfo): InputItem[] {
   return convertMessagesToInputItems(context.messages, model);
 }
 
+function fullAudioRequest(payload: Record<string, unknown>): Record<string, unknown> {
+  const { previous_response_id: _previous, ...full } = payload;
+  return full;
+}
+
 export async function prepareHttpFallbackPayload(params: {
   payload: unknown;
   payloadModel: Model<any>;
@@ -746,7 +764,8 @@ export async function prepareHttpFallbackPayload(params: {
   const patched = (await params.originalOnPayload?.(params.payload, params.payloadModel, params.requestAuth)) ?? params.payload;
   if (!patched || typeof patched !== "object") return patched;
 
-  let payloadObj = { ...(patched as Record<string, unknown>) };
+  let payloadObj = hasAudioHistory(params.context)
+    ? fullAudioRequest(patched as Record<string, unknown>) : { ...(patched as Record<string, unknown>) };
   const currentModelKey = modelKey(params.model);
   if (params.remoteCompactionState?.modelKey === currentModelKey) {
     payloadObj = applyRemoteHistoryPayloadPatch({
@@ -1017,8 +1036,11 @@ export function createOpenAIWebSocketStreamOwner(
           options: typedOptions,
         });
         const incrementalAllowed = session.lastRequestKey === undefined || session.lastRequestKey === requestKey;
+        // This transport only remembers a message count. It cannot prove which
+        // audio bytes or projections are covered by a previous response id.
+        const audioHistory = hasAudioHistory(context);
         const prevResponseId =
-          remoteCompactionState && remoteCompactionState.modelKey === currentModelKey
+          audioHistory || (remoteCompactionState && remoteCompactionState.modelKey === currentModelKey)
             ? undefined
             : incrementalAllowed
               ? session.lastSuccessfulResponseId
@@ -1046,7 +1068,11 @@ export function createOpenAIWebSocketStreamOwner(
           options: typedOptions,
         });
 
-        const nextPayload = (await options?.onPayload?.(payload, model, options)) ?? payload;
+        let nextPayload = (await options?.onPayload?.(payload, model, options)) ?? payload;
+        if (audioHistory && nextPayload && typeof nextPayload === "object" && "previous_response_id" in nextPayload) {
+          nextPayload = fullAudioRequest(nextPayload as Record<string, unknown>);
+        }
+        assertResponsesAudio(model, audioHistory ? projectAudioHistory(context, model) : context, nextPayload);
         const requestServiceTier = (nextPayload as { service_tier?: WsOptions["serviceTier"] }).service_tier;
         signal?.throwIfAborted();
         assertWsContinuationTier(session, (nextPayload as { previous_response_id?: unknown }).previous_response_id, requestServiceTier);
@@ -1145,11 +1171,8 @@ export function createOpenAIWebSocketStreamOwner(
               resolve();
             } else if (event.type === "response.failed") {
               cleanup();
-              reject(
-                new Error(
-                  `OpenAI WebSocket response failed: ${responseFromEvent(event)?.error?.message ?? "Response failed"}`,
-                ),
-              );
+              const failure = responseFromEvent(event)?.error;
+              reject(new Error(audioErrorMessage(`OpenAI WebSocket response failed: ${failure?.message ?? "Response failed"}`, failure?.code)));
             } else if (event.type === "error") {
               cleanup();
               reject(

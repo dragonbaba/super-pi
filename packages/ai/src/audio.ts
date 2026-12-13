@@ -1,4 +1,37 @@
-import type { AudioContent, Context, InputContent, TextContent } from "./types.ts";
+import type { Api, AudioContent, Context, InputContent, Model, TextContent } from "./types.ts";
+
+export function astraAudioRoute(model: Model<Api>): "subscription" | "api" | undefined {
+	if (model.id !== "gpt-6.3-astra" || !model.input.includes("audio") || !model.input.includes("image")) return;
+	if (model.provider === "openai-codex" && model.api === "openai-codex-responses" &&
+		model.baseUrl === "https://chatgpt.com/backend-api") return "subscription";
+	if (model.provider === "openai" && model.api === "openai-responses" &&
+		model.baseUrl === "https://api.openai.com/v1") return "api";
+}
+
+export function acceptsAudio(model: Model<Api>, position: "user" | "toolResult"): boolean {
+	if (model.capabilities?.inputModalities.audio === false) return false;
+	const route = astraAudioRoute(model);
+	return position === "user" ? route !== undefined : route === "subscription" && model.capabilities?.toolCalling !== false;
+}
+
+// Only a positive rejection on this model retires earlier audio. Transport and
+// authentication errors can mention the field without rejecting its contents.
+const AUDIO_REJECTION = /\b(?:invalid_audio(?:_format)?|unsupported_audio|audio_too_large)\b|\binput_audio\b.{0,100}\b(?:not supported|unsupported|invalid|too large)\b|\b(?:unsupported|invalid value|does not support)\b.{0,80}\binput_audio\b/i;
+
+export function audioErrorMessage(message: string, code: unknown): string {
+	return typeof code === "string" && AUDIO_REJECTION.test(code) ? "Audio request rejected. " + message : message;
+}
+
+export const COMPACTED_AUDIO_REASON = "audio omitted during compaction";
+
+export function hasAudioHistory(context: Context): boolean {
+	for (const message of context.messages) {
+		if ((message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)) {
+			for (const part of message.content) if (part?.type === "audio") return true;
+		}
+	}
+	return false;
+}
 
 /** Approximate context size. Billing uses a separate multiplier. */
 export function estimateAudioTokens(audio: { durationSeconds?: number }): number {
@@ -22,24 +55,41 @@ export function omittedAudio(audio: Partial<AudioContent>, reason?: string): Tex
 }
 
 /** Copy only arrays containing audio. Other blocks retain their original identities. */
-export function omitAudioBlocks(blocks: InputContent[]): InputContent[] {
+export function omitAudioBlocks(blocks: InputContent[], reason?: string): InputContent[] {
 	let content: InputContent[] | undefined;
 	for (let j = 0; j < blocks.length; j++) {
 		const block = blocks[j]!;
 		if (block?.type !== "audio") continue;
 		content ??= blocks.slice();
-		content[j] = omittedAudio(block);
+		content[j] = omittedAudio(block, reason);
 	}
 	return content ?? blocks;
 }
 
+/** Checkpoints and their remote previews share the same lightweight references. */
+export function compactAudioMessage<T extends { role: string; content?: unknown }>(message: T): T {
+	if ((message.role !== "user" && message.role !== "toolResult" && message.role !== "custom") ||
+		!Array.isArray(message.content)) return message;
+	const content = omitAudioBlocks(message.content, COMPACTED_AUDIO_REASON);
+	return content === message.content ? message : { ...message, content };
+}
+
 /** Build a request view without changing a saved message, a tool pair or its source blocks. */
-export function projectAudioHistory(context: Context): Context {
+export function projectAudioHistory(context: Context, model?: Model<Api>): Context {
 	let messages: Context["messages"] | undefined;
-	for (let i = 0; i < context.messages.length; i++) {
+	const user = model && acceptsAudio(model, "user");
+	const tools = model && acceptsAudio(model, "toolResult");
+	let rejected = false;
+	for (let i = context.messages.length - 1; i >= 0; i--) {
 		const message = context.messages[i]!;
+		if (user && message.role === "assistant" && message.stopReason === "error" && message.provider === model.provider &&
+			message.model === model.id && message.api === model.api && message.errorMessage &&
+			(message.errorMessage.startsWith("Audio request rejected.") || AUDIO_REJECTION.test(message.errorMessage))) {
+			rejected = true;
+		}
 		if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) continue;
-		const content = omitAudioBlocks(message.content);
+		if (!rejected && (message.role === "user" ? user : tools)) continue;
+		const content = omitAudioBlocks(message.content, rejected ? "earlier audio request rejected" : undefined);
 		if (content !== message.content) {
 			messages ??= context.messages.slice();
 			messages[i] = { ...message, content };

@@ -103,6 +103,7 @@ export type OpenAIWebSocketEvent =
 
 export type ContentPart =
   | { type: "input_text"; text: string }
+  | { type: "input_audio"; audio_url: string }
   | { type: "output_text"; text: string }
   | {
       type: "input_image";

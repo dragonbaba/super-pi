@@ -17,7 +17,7 @@ import {
   type SessionBeforeCompactResult,
 } from "@super-pi/coding-agent";
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@super-pi/agent-core";
-import type { Model, ProviderHeaders } from "@super-pi/ai";
+import { compactAudioMessage, type Model, type ProviderHeaders } from "@super-pi/ai";
 import { requestScope } from "./request-scope.ts";
 import { isRecord, loadConfig, type ExtensionConfig } from "./config.ts";
 import {
@@ -277,12 +277,12 @@ export function getContextMessages(contextEntries: readonly SessionEntry[]): Age
       });
       const retainedTail = (entry as SessionEntry & { retainedTail?: AgentMessage[] }).retainedTail;
       if (retainedTail) {
-        for (const message of retainedTail) messages.push(message);
+        for (const message of retainedTail) messages.push(compactAudioMessage(message));
       }
       continue;
     }
     const entryMessages = sessionEntryToContextMessages(entry);
-    for (const message of entryMessages) messages.push(message);
+    for (const message of entryMessages) messages.push(compactAudioMessage(message));
   }
   return messages;
 }

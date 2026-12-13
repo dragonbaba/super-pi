@@ -14,7 +14,8 @@ import type {
 	ResponseToolSearchOutputItemParam,
 } from "openai/resources/responses/responses.js";
 import { persistentStep, ultraStep } from "../codex-modes.ts";
-import { audioNotice } from "../audio.ts";
+import { projectAudioHistory } from "../audio.ts";
+import { responsesAudioPart } from "../responses-audio.ts";
 import { calculateCost } from "../models.ts";
 import type {
 	Api,
@@ -80,6 +81,11 @@ function parseTextSignature(
 
 type ToolResultOutputContent = Array<ResponseInputText | ResponseInputImage>;
 
+// The pinned SDK's Responses union predates the audio_url input variant.
+function sdkAudioPart(item: Extract<InputContent, { type: "audio" }>): ToolResultOutputContent[number] {
+	return responsesAudioPart(item) as unknown as ToolResultOutputContent[number];
+}
+
 function convertToolResultOutput<TApi extends Api>(
 	model: Model<TApi>,
 	content: readonly InputContent[],
@@ -90,8 +96,10 @@ function convertToolResultOutput<TApi extends Api>(
 	const supportsImages = model.input.includes("image");
 	let output: ToolResultOutputContent | undefined;
 	for (const item of content) {
-		if (item.type === "text" || item.type === "audio") {
-			textResult += (textBlocks++ > 0 ? "\n" : "") + (item.type === "audio" ? audioNotice(item) : item.text);
+		if (item.type === "text") {
+			textResult += (textBlocks++ > 0 ? "\n" : "") + item.text;
+		} else if (item.type === "audio") {
+			(output ??= []).push(sdkAudioPart(item));
 		} else if (item.type === "image") {
 			imageCount++;
 			if (supportsImages) {
@@ -102,14 +110,14 @@ function convertToolResultOutput<TApi extends Api>(
 	}
 	const hasText = textResult.length > 0;
 
-	if (imageCount === 0 || !supportsImages) {
+	if (!output) {
 		return sanitizeSurrogates(hasText ? textResult : imageCount > 0 ? "(see attached image)" : "(no tool output)");
 	}
 
 	if (hasText) {
-		output!.unshift({ type: "input_text", text: sanitizeSurrogates(textResult) });
+		output.unshift({ type: "input_text", text: sanitizeSurrogates(textResult) });
 	}
-	return output!;
+	return output;
 }
 
 export interface OpenAIResponsesStreamOptions {
@@ -225,7 +233,7 @@ export function convertResponsesMessages<TApi extends Api>(
 		return `${normalizedCallId}|${normalizedItemId}`;
 	};
 
-	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
+	const transformedMessages = transformMessages(projectAudioHistory(context, model).messages, model, normalizeToolCallId);
 
 	const includeSystemPrompt = options?.includeSystemPrompt ?? true;
 	if (includeSystemPrompt && context.systemPrompt) {
@@ -250,10 +258,14 @@ export function convertResponsesMessages<TApi extends Api>(
 			} else {
 				const content: ResponseInputContent[] = [];
 				for (const item of msg.content) {
-					if (item.type === "text" || item.type === "audio") {
+					if (item.type === "audio") {
+						content.push(sdkAudioPart(item));
+						continue;
+					}
+					if (item.type === "text") {
 						content.push({
 							type: "input_text",
-							text: sanitizeSurrogates(item.type === "audio" ? audioNotice(item) : item.text),
+							text: sanitizeSurrogates(item.text),
 						} satisfies ResponseInputText);
 						continue;
 					}
