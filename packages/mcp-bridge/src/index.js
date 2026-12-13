@@ -222,7 +222,7 @@ export default function mcpBridgeExtension(pi) {
       type: "object",
       properties: {
         mode: { type: "string", enum: ["servers", "names", "search"], description: "Defaults to search." },
-        query: { type: "string", description: "Space-separated capability words (including 场景, 渲染, 视口, 截图), a fully qualified name, or a remote name paired with its server ID." },
+        query: { type: "string", description: "Capability terms, including joined Chinese phrases, a fully qualified name, or a remote name paired with its server ID. Try the server's English terms or names mode when no capability matches." },
         server: { type: "string", description: "Configured server ID from servers mode. Required for names mode." },
         nameKind: { type: "string", enum: ["raw", "qualified"], description: "Require a verbatim remote name or a fully qualified Pi name when both interpretations exist." },
         exact: { type: "boolean", description: "Require an exact tool name in search mode." },

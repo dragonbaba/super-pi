@@ -197,6 +197,31 @@ test("Chinese server searches honor visibility and offer a name page without act
 	assert.equal(f.endpoint.calls, 0);
 });
 
+test("joined Chinese capabilities rank coverage, preserve literal terms and stay within one server", async t => {
+	const f = await fixture(t);
+	f.configureServers(["studio", "tracker"]);
+	f.endpoint.tools = ["scene_summary", "render_frame", "render_scene", "set_material", "add_light", "highlight",
+		"load_model", "list_issues", "list_pull_requests", "search_documents", "read_file", "history", "listBranches"].map(name => ({
+		name, description: name === "history" ? "星轨回放" : name, inputSchema: { type: "object" },
+	}));
+	const h = f.host();
+	await h.start();
+	const discover = async (server: string, query: string, exact = false) =>
+		(await h.tools.get("mcp_search_tools").execute("fixture", { server, query, exact })).details;
+	const joined = await discover("studio", "场景渲染渲染");
+	assert.equal(joined.activated[0], "mcp__studio__render_scene");
+	assert.equal(joined.activated.length, 3);
+	assert.deepEqual((await discover("studio", "灯光、材质模型")).activated.sort(),
+		["mcp__studio__add_light", "mcp__studio__load_model", "mcp__studio__set_material"]);
+	assert.equal((await discover("tracker", "拉取请求", true)).status, "no_matches");
+	assert.equal((await discover("tracker", "分支")).activated.length, 1);
+	for (const [query, expected] of [["拉取请求", "list_pull_requests"], ["问题", "list_issues"], ["文档", "search_documents"],
+		["文件", "read_file"], ["星轨回放", "history"]]) {
+		assert.deepEqual((await discover("tracker", query!)).activated, ["mcp__tracker__" + expected]);
+	}
+	assert.equal(f.endpoint.calls, 0);
+});
+
 test("a remote raw name that equals another tool's qualified name requires disambiguation", async t => {
 	const f = await fixture(t), h = f.host();
 	f.configureServers(["desktop"]);
