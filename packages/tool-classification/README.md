@@ -29,8 +29,12 @@ Chinese lookups recognize a conversation or public web scope even after a produc
 For example, `Pi 查询对话记录` selects memory tools. `历史` alone has no memory scope.
 Search keeps `物联网`, `车联网` and `互联网` intact when the segmenter splits them.
 `查询互联网协议` can match an installed protocol tool, while `联网查询互联网协议` asks for a web lookup.
-For an unscoped lookup, matching capabilities (including active ones) take precedence over a
-configured `web_search` fallback. No query is submitted during discovery.
+In `查询多端联网同步架构文档`, connectivity is the topic. Matching capabilities
+(including active ones) take precedence over a configured `web_search` fallback.
+In `查询不联网时的本地缓存策略` or `请勿联网，查询缓存策略`, discovery still ranks
+matching capabilities and skips that fallback even when none match. These heuristics
+apply to the current lookup only. Discovery submits no query, leaves existing tools
+active and does not change network permissions.
 
 Search activates inactive tools and reports an exact active-name match without
 activating unrelated description matches. Exhausted categories report active

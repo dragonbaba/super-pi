@@ -101,6 +101,65 @@ test("a network topic does not mask a later memory or online instruction", async
 	assert.deepEqual((await searchFixture(lookupTools).search("查询物联网设备开发文档")).details.added, ["web_search"]);
 });
 
+const localDocs = [
+	...networkTools,
+	{ name: "sync_docs", description: "Distributed systems reference 同步架构与冲突解决" },
+	{ name: "cache_docs", description: "Storage reference 本地缓存与淘汰策略" },
+];
+
+test("connectivity topics and negated lookups retain dedicated matches on repeat discovery", async () => {
+	const f = searchFixture(localDocs);
+	for (const [query, name] of [
+		["查询多端联网同步架构文档", "sync_docs"], ["多端联网同步架构查询", "sync_docs"],
+		["查询不联网时的本地缓存策略", "cache_docs"], ["请不要联网，查询缓存策略", "cache_docs"],
+		["Pi 禁止 联网 搜索同步架构", "sync_docs"], ["查询本地缓存策略，请勿联网", "cache_docs"],
+		["搜索 联网同步架构", "sync_docs"], ["查询需要联网的缓存策略", "cache_docs"],
+		["不联网查找浏览器历史记录", "browser_exec"],
+	]) {
+		f.setActive(["tool_search"]);
+		const first = await f.search(query);
+		assert.deepEqual(first.details.added, [name], query);
+		const again = await f.search(query);
+		assert.deepEqual(again.details.added, [], query);
+		assert.deepEqual(again.details.alreadyActive, [name], query);
+	}
+	// 设备 is also a real term in the IoT catalog entry. Keep that partial match.
+	for (const query of ["设备同步架构查询", "设备联网同步架构查询"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["sync_docs", "iot_docs"], query);
+	}
+});
+
+test("negating online lookup suppresses both forced and fallback web discovery for that query", async () => {
+	for (const active of [["tool_search"], ["tool_search", "web_search"]]) {
+		const f = searchFixture(networkTools);
+		f.setActive(active);
+		for (const query of ["查询不联网时的本地缓存策略", "不要联网查询版本", "查询网页资料，请勿联网",
+			"无需联网，搜索网络资料", "请别联网查天气", "不允许联网搜索天气"]) {
+			const result = await f.search(query);
+			assert.deepEqual(result.details.added, [], query);
+			assert.deepEqual(result.details.alreadyActive, [], query);
+		}
+		assert.equal(f.counters.activationCalls, 0);
+		const next = await f.search("查询多端联网同步架构文档");
+		assert.deepEqual([...next.details.added, ...next.details.alreadyActive], ["web_search"]);
+	}
+});
+
+test("connectivity terms preserve memory scope and explicit requests for an online lookup", async () => {
+	const f = searchFixture(localDocs);
+	for (const query of ["查询多端联网同步的聊天记录", "不联网查询会话记录"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["memory_search", "session_search"], query);
+	}
+	for (const query of ["联网查询多端联网同步架构文档", "联网同步架构，请联网后再查询", "查询本地缓存策略，请联网",
+		"请联网搜索不联网时的缓存策略", "请联网详细查询同步架构", "联网仔细检索同步架构",
+		"联网并搜索缓存策略", "请先联网帮我详细查询同步架构"]) {
+		f.setActive(["tool_search"]);
+		assert.deepEqual((await f.search(query)).details.added, ["web_search"], query);
+	}
+});
+
 test("a configured server and capability select MCP discovery without activating the whole namespace", async () => {
 	const tools = [
 		{ name: "mcp_search_tools", description: "directory" },

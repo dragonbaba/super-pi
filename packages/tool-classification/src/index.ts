@@ -64,6 +64,8 @@ const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网"]);
 const SCOPE_SUFFIX = /^(?:$|[\s:：，、。！？]|里|中|上|内)/u;
 const MEMORY_SUFFIX = /^(?:记录|历史)/u;
 const WEB_SUFFIX = /^(?:资料|信息|内容)/u;
+const NEGATED_ONLINE = /(?:不(?:要|用|必|能|得|可|需要|允许)?|别|勿|禁止|严禁|无需|无须|避免|无法|未)\s*$/u;
+const ONLINE_DIRECTIVE = /(?:^|[\s，、,:：]|请|先|再|帮忙|帮我|需要|允许|可以)\s*$/u;
 const SERVER_QUERY = /^(\S+)\s+\S/u;
 const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = Object.fromEntries(
   CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")]),
@@ -136,6 +138,8 @@ function isAvailableWebSearch(tool: ToolCatalogSnapshot["tools"][number]): boole
 // ICU can split even 互联网 into three single characters. Restore compound boundaries
 // before both scope selection and scoring so unrelated topics cannot match on 联 or 网.
 function searchWord(text: string, word: Intl.SegmentData): string {
+  // Preserve 浏览器 in offline lookups too. An isolated 器 also matches 传感器.
+  if (text.startsWith("浏览器", word.index)) return "浏览器";
   if (text.startsWith("联网", word.index + 1)) {
     const compound = text.slice(word.index, word.index + 3);
     if (compound === "互联网" || compound === "物联网" || compound === "车联网") return compound;
@@ -175,11 +179,17 @@ function requestedCategory(query: string): string | undefined {
   return requested;
 }
 
+function startsWithLookup(text: string): boolean {
+  for (const verb of LOOKUP_VERBS) if (text.startsWith(verb)) return true;
+  return false;
+}
+
 // Keep every occurrence for intent. Only scoring uses a deduplicated set of terms.
-// null denotes a lookup without an explicit scope, undefined an ordinary capability query.
-function lookupScope(query: string): "memory" | "web_search" | null | undefined {
+// An offline lookup still ranks capabilities but cannot fall back to web search.
+function lookupScope(query: string): "memory" | "web_search" | "offline" | null | undefined {
   if (!HAN.test(query)) return undefined;
   let lookup = false;
+  let offline = false;
   let scope: "memory" | "web_search" | undefined;
   let end = 0;
   for (const word of WORD_SEGMENTER.segment(query)) {
@@ -187,23 +197,30 @@ function lookupScope(query: string): "memory" | "web_search" | null | undefined 
     const term = searchWord(query, word);
     end = word.index + term.length;
     if (LOOKUP_VERBS.has(term)) lookup = true;
-    // 联网 can modify a later verb across other words (联网后再查询).
-    else if (!scope && term === "联网") scope = "web_search";
-    else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
+    else if (term === "联网") {
+      const before = query.slice(0, word.index);
+      const after = query.slice(end);
+      // Leading directives can span modifiers. Inside a subject (多端联网同步),
+      // require a verb after 联网 or a standalone request (查询…，请联网).
+      if (NEGATED_ONLINE.test(before)) {
+        // A condition inside an explicit request (联网搜索不联网时…) describes its subject.
+        if (scope !== "web_search" || !after.startsWith("时")) offline = true;
+      } else if (!scope && (startsWithLookup(after.trimStart())
+        || (ONLINE_DIRECTIVE.test(before) && (!lookup || SCOPE_SUFFIX.test(after))))) {
+        scope = "web_search";
+      }
+    } else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
       // Segmentation alone does not make the noun a scope (e.g. 聊天 in 聊天机器人).
       const suffix = query.slice(end);
       const memory = MEMORY_TERMS.has(term);
-      if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)) {
+      if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix) || startsWithLookup(suffix)) {
         scope = memory ? "memory" : "web_search";
-      } else {
-        for (const verb of LOOKUP_VERBS) {
-          if (suffix.startsWith(verb)) { scope = memory ? "memory" : "web_search"; break; }
-        }
       }
     }
-    if (scope && lookup) return scope;
+    if (scope === "memory" && lookup) return scope;
   }
-  return lookup ? null : undefined;
+  if (offline) return "offline";
+  return lookup ? scope ?? null : undefined;
 }
 
 function hasServerScope(query: string, catalog: ToolCatalogSnapshot, plan: boolean, active: ReadonlySet<string>): boolean {
@@ -262,7 +279,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
       const query = trimmedQuery.toLowerCase().normalize("NFC");
       const prefix = exactName === undefined ? requestedCategory(query) : undefined;
       const scope = exactName === undefined && !prefix ? lookupScope(query) : undefined;
-      const requested = prefix ?? scope ?? undefined;
+      const requested = prefix ?? (scope === "offline" ? undefined : scope) ?? undefined;
       const terms = exactName === undefined ? normalizedTerms(query) : EMPTY_TERMS;
       const browserDebug = requested === "browser_debug"
         || (requested === undefined || requested === "browser") && BROWSER_DEBUG_QUERY.test(query);
@@ -287,7 +304,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
         : DISCOVERED_TOOL_GUIDANCE;
       const category = scopedMcp ? "mcp" : browserDebug ? "browser_debug"
         : requested === "web_search" && ((planSelection && !activeSet.has("web_search")) || !catalog.tools.some(isAvailableWebSearch)) ? "browser" : requested;
-      const unscoped = category === undefined && scope === null;
+      const unscoped = category === undefined && (scope === null || scope === "offline");
       let fallbackWeb = false;
       for (const tool of catalog.tools) {
         if (
@@ -311,7 +328,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
         }
         // In a generic lookup, prefer relevant capabilities to a generic search verb.
         if (unscoped && toolCategory === "web_search") {
-          fallbackWeb = true;
+          fallbackWeb = scope !== "offline";
           continue;
         }
         // Each covered term outweighs all possible name bonuses. Exact names and
@@ -325,7 +342,9 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
           const description = tool.description.toLowerCase().normalize("NFC");
           const categoryText = CATEGORY_SEARCH_TEXT[toolCategory] ?? toolCategory;
           for (const term of terms) {
-            if (unscoped && LOOKUP_VERBS.has(term)) continue;
+            // Standalone 联网 must not score every 物联网/互联网 description.
+            if (unscoped && (LOOKUP_VERBS.has(term) || term === "联网")) continue;
+            if (scope === "offline" && toolCategory === "browser" && WEB_TERMS.has(term)) continue;
             if (name.includes(term)) score += terms.length + 2;
             else if (description.includes(term) || categoryText.includes(term)) score += terms.length + 1;
           }
