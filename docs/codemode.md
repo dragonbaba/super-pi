@@ -79,7 +79,21 @@ await show(result.ref);
 
 扩展工具返回 `AudioContent` 时，宿主在本次脚本内保留 WAV。脚本收到文本说明和 `ref`，调用 `await show(result.ref)` 才将音频块加入父结果。引用过期后无法再次使用。宿主保留和展示的音频各限 16 MiB Base64 字符，独立于图片限额。展示空间不足时请缩短片段。恢复文本只记录音频来源说明，不保存音频字节。
 
-模型请求、压缩摘要与旧版 RPC 当前使用省略说明。原始会话中可以保留音频数据，恢复时不会自动打开来源文件。此阶段尚未开放模型音频发送或本地音视频读取工具。
+粘贴路径只会输入文字。要让模型听一小段本地录音，可说明文件路径和时间范围。若目录尚未激活该工具，先用 `tools.tool_search({query:"read_media",exact:true})` 发现，再在新脚本执行。以下示例取第 2 秒到第 5 秒之前的样本。
+
+```js
+const path = "capture.wav"
+const info = await tools.read_media({path, mode:"info"})
+text(info.details)
+if (info.details.nativeWav && info.details.toolAudio && info.details.durationSeconds >= 5) {
+  const clip = await tools.read_media({path, mode:"clip", start:2, end:5, version:info.details.version})
+  await show(clip.ref)
+}
+```
+
+`info` 识别媒体文件头。单声道和双声道 PCM16 WAV 可直接获取时长、采样率和声道数，其他格式仅有容器信息。区间以秒计，默认从 0 到文件末尾。工具按采样时刻选择左闭右开区间，重建 WAV 时去掉其他数据块，无需 FFmpeg。传回 `version` 可检查文件身份、长度和时间戳的变化。它无法证明文件内容完全相同，也不能用于编辑。
+
+当前仅 ChatGPT 登录的官方 Astra 支持工具音频。其他目标仅返回说明。执行受读取权限、CodeMode 容量和[请求音频预算](evidence/astra-audio-requests.md)约束。使用 MXC 时在沙箱内读取。音频可随原始会话保留。摘要和旧版 RPC 显示省略说明，恢复时不会重新打开文件。
 
 ### 原始输出与结构化数据
 

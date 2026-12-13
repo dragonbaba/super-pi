@@ -14,6 +14,7 @@ import { processedImage } from "../../utils/processed-image.ts";
 import { SubagentScheduler, type TaskWorkspace } from "../tasks/scheduler.ts";
 import { HARD_MAX_CONCURRENT } from "../tasks/limits.ts";
 import { astSearchDescription, astSearchParameters } from "../tools/ast-search.ts";
+import { mediaLimits, mediaResult, readMediaDescription, readMediaParameters, type ReadMediaInput } from "../tools/read-media.ts";
 import { READ_LINES, IMAGE_LIMIT } from "./mxc-file-limits.mjs";
 import { SandboxFileService, type RunSandboxFilePhase } from "../files/file-sandbox-service.ts";
 import type { SandboxFileServiceFactory } from "../files/session-files.ts";
@@ -86,6 +87,7 @@ export class WorkspaceSandboxTools {
       const parameters = name === "powershell" ? Type.Object({ command: Type.String(), cwd: Type.Optional(Type.String({ description: "Literal working directory inside the primary or added workspace; defaults to the primary workspace." })), timeout: Type.Optional(Type.Number({ minimum: 0.001, maximum: 120 })) })
         : name === "read" ? Type.Object({ path: Type.String(), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: READ_LINES })) })
         : name === "ast_search" ? astSearchParameters
+        : name === "read_media" ? readMediaParameters
         : name === "grep" ? Type.Object({ path: Type.Optional(Type.String()), pattern: Type.Optional(Type.String()),
           outputMode: Type.Optional(Type.Union([Type.Literal("content"), Type.Literal("files"), Type.Literal("count")])) })
         : Type.Object({ path: Type.Optional(Type.String()), pattern: Type.Optional(Type.String()) });
@@ -93,9 +95,10 @@ export class WorkspaceSandboxTools {
       const definition: ToolDefinition = { name, label: name + " (Sandbox)", parameters, executionMode: "sequential", modelExposure: "nested",
         description: name === "powershell" ? "Run PowerShell 7 inside the session MXC sandbox. Tool installations are discovered from host PATH. Writes affect the authorized workspace immediately and are not rolled back on failure. No shell or host fallback; descendants stop when the command ends. Timeout at most 120 seconds." + workspace + commandEnvironment
           : name === "ast_search" ? astSearchDescription + workspace
+          : name === "read_media" ? readMediaDescription + workspace
           : name === "grep" ? "Search sandbox UTF-8 files using a literal substring. outputMode: content (default, matching line prefixes), files (one path per matching file), count (path:matching-line-count, one record per file). Repeated occurrences on one line count once. At most 200 records and 32,768 UTF-16 code units of body. Status prefixes and details.search report scan stops, skipped files and clipped excerpts." + workspace
           : name === "find" || name === "ls" ? "List sandbox paths; find filters file paths by a literal substring. At most 200 records and 32,768 UTF-16 code units of body. Check details.search and status prefixes for scan/output limits." + workspace
-          : name === "read" ? "Read UTF-8 text (files up to 2 MiB; at most 2000 lines and 32,768 UTF-16 code units of body per call) or JPEG, PNG, GIF, WebP, BMP images (up to 16 MiB) by file signature. Recognized audio and video report format and size without a snapshot. details.read distinguishes windowComplete, hasMore and lineTruncated; nextOffset is safe only at a complete line boundary. A clipped line suffix cannot be recovered with line offsets. Images return native image attachments, resized to inline limits; offset/limit apply only to text. In CodeMode use await show(result.ref) to display the image; do not print shell base64. For text writes/edits pass snapshot: result.details.snapshot (the SHA-256 hash); result.ref is only a display reference, never a file snapshot." + workspace
+          : name === "read" ? "Read UTF-8 text (files up to 2 MiB; at most 2000 lines and 32,768 UTF-16 code units of body per call) or JPEG, PNG, GIF, WebP, BMP images (up to 16 MiB) by file signature. Recognized audio and video report format and size without a snapshot. Discover read_media via tool_search if available. details.read distinguishes windowComplete, hasMore and lineTruncated; nextOffset is safe only at a complete line boundary. A clipped line suffix cannot be recovered with line offsets. Images return native image attachments, resized to inline limits; offset/limit apply only to text. In CodeMode use await show(result.ref) to display the image; do not print shell base64. For text writes/edits pass snapshot: result.details.snapshot (the SHA-256 hash); result.ref is only a display reference, never a file snapshot." + workspace
           : "Operate directly inside the authorized sandbox workspace. Existing-file write/edit requires snapshot: result.details.snapshot from a read or clean own write/edit; each successful mutation returns the next SHA-256 for continuation without a reread. New-file write omits snapshot and returns one. Never pass result.ref. A stale hash requires read and reconciliation. file_batch details.items preserves individual verified snapshots and partial effects; failed/unknown items have no successor. Protected .git and .sp metadata remain read-only." + workspace,
         async execute(_id, args, signal, _update, ctx) { return owner.execute(name, args as Record<string, unknown>, ctx, signal); },
       };
@@ -140,13 +143,26 @@ export class WorkspaceSandboxTools {
     }
     check();
     let reply;
-    try { reply = await this.backend.invoke(name, input, signal); }
+    const limits = name === "read_media" ? mediaLimits(ctx, input.mode) : undefined;
+    try { reply = await this.backend.invoke(name, limits ? { ...input, limits } : input, signal); }
     catch (error) {
       if (error instanceof WorkspaceOperationError) return { isError: true, content: [{ type: "text" as const,
         text: command !== undefined && error.reply.phase === "execution" ? error.message + await this.failureNote(error.reply, ctx) : error.message }],
         details: { sandbox: true, phase: error.reply.phase, items: error.reply.items, requiresVerification: error.reply.requiresVerification, execution: error.reply.execution,
           shellExecution: shellFacts(error.reply, cwd, error.reply.phase === "execution" && error.reply.execution?.closed ? undefined : error.reply.error), noEffects: error.reply.noEffects } };
       throw error;
+    }
+    if (limits && reply.media) {
+      const artifact = reply.media.artifact;
+      try {
+        check();
+        const audio = artifact ? await this.backend.candidate(artifact) : undefined;
+        check();
+        return mediaResult(input as ReadMediaInput, reply.media.info, limits, audio, true);
+      } finally {
+        if (artifact) await this.backend.releaseArtifact(artifact);
+        check();
+      }
     }
     if (reply.image !== undefined) return this.readImage(name, reply, ctx, check);
     check();

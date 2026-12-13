@@ -229,7 +229,7 @@ export function createReadToolDefinition(
 	const definition: ToolDefinition<typeof readSchema, ReadToolDetails | undefined> & { [READ_EVIDENCE_CAPTURE]?: () => boolean } = {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. Recognized audio and video files report the format and size without returning their contents. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. Large local files return bounded windows; use the returned cursor with the same path to continue, including partial lines.`,
+		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. Recognized audio and video files report the format and size without returning their contents. For local recordings discover read_media via tool_search if available. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. Large local files return bounded windows; use the returned cursor with the same path to continue, including partial lines.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,

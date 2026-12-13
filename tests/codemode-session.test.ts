@@ -40,6 +40,10 @@ import { streamSimple as streamMistral } from "../packages/ai/src/api/mistral-co
 import { streamSimple as streamBedrock } from "../packages/ai/src/api/bedrock-converse-stream.ts";
 import { streamSimple as streamPi } from "../packages/ai/src/api/pi-messages.ts";
 import { conservativeModelCapabilities } from "../packages/ai/src/model-capabilities.ts";
+import { fixtureWav } from "./helpers/media-wav.ts";
+import { getModel } from "@super-pi/ai/compat";
+import { buildOpenAICodexRequestBody } from "../packages/ai/src/api/openai-codex-responses.ts";
+import { assertResponsesAudio } from "../packages/ai/src/responses-audio.ts";
 import type { Api, Model, SimpleStreamOptions, StreamFunction } from "../packages/ai/src/types.ts";
 import { CODEMODE_PARAMETERS, CODEMODE_SAMPLING } from "../packages/coding-agent/src/core/codemode-constants.ts";
 // @ts-expect-error JavaScript bridge
@@ -66,7 +70,7 @@ const MODEL = { id: "fixture", name: "fixture", api: "openai-responses", provide
 	input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 } as const;
 const USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
-async function fixture(t: TestContext, options: Pick<CreateAgentSessionOptions, "tools" | "noTools" | "excludeTools" | "toolSelection" | "settingsManager" | "toolResultPresentation" | "extensionRunnerOptions"> = {}, factories: InlineExtension[] = [], bundle = false, persist = false) {
+async function fixture(t: TestContext, options: Pick<CreateAgentSessionOptions, "model" | "tools" | "noTools" | "excludeTools" | "toolSelection" | "settingsManager" | "toolResultPresentation" | "extensionRunnerOptions"> = {}, factories: InlineExtension[] = [], bundle = false, persist = false) {
 	const root = mkdtempSync(join(tmpdir(), "sp-codemode-session-"));
 	const imageDirectories = new Set<string>();
 	let shutdown: (() => Promise<void>) | undefined;
@@ -360,6 +364,71 @@ test("native file_batch uses the prior script's reads for exact edits of multipl
 	for (const result of results) assert.equal(result.isError, false, JSON.stringify(result.content));
 	assert.equal(readFileSync(join(f.cwd, "file.txt"), "utf8"), "bye\nworld\n");
 	assert.equal(readFileSync(join(f.cwd, "second.txt"), "utf8"), "bye again\n");
+});
+
+test("excluded reads cannot be activated through the media contract", async t => {
+	for (const options of [{ excludeTools: ["read"] }, { tools: ["read"] }, { toolSelection: { tools: ["*", "-read"] } }]) {
+		const f = await fixture(t, options, [toolClassification]);
+		assert.ok(!f.session.getAllTools().some(tool => tool.name === "read_media"));
+	}
+});
+
+test("read_media counts all shown clips against the same decoded history before the next request", async t => {
+	const model = getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+	const f = await fixture(t, { model, tools: ["read_media"] });
+	const bytes = Buffer.alloc(60 + 400 * 16000);
+	fixtureWav().copy(bytes, 0, 0, 60);
+	bytes.writeUInt32LE(bytes.length - 8, 4);
+	bytes.writeUInt16LE(1, 22);
+	bytes.writeUInt32LE(16000, 28);
+	bytes.writeUInt16LE(2, 32);
+	bytes.writeUInt32LE(bytes.length - 60, 56);
+	writeFileSync(join(f.cwd, "long.wav"), bytes);
+	const read = 'await tools.read_media({path:"long.wav",mode:"clip",end:310})';
+	const full = 'await show((await tools.read_media({path:"long.wav",mode:"clip"})).ref)';
+	const { results, wires } = await f.run([full, full,
+		'const a=' + read + ', b=' + read + '; await show(a.ref); await show(b.ref)',
+		'const r=await tools.read_media({path:"long.wav",mode:"clip",end:150}); await show(r.ref); await show(r.ref)',
+		'await show((await tools.read_media({path:"long.wav",mode:"clip",end:1})).ref)',
+	], undefined, false, true);
+	assert.equal(results.length, 5);
+	assert.equal(wires.length, 6);
+	for (const wire of wires) assertResponsesAudio(model, wire, buildOpenAICodexRequestBody(model, wire, {}, "stable"));
+	assert.deepEqual(results.map(result => result.content.filter(part => part.type === "audio").length), [1, 1, 1, 1, 1]);
+	for (const result of [results[2], results[3]]) {
+		assert.equal(result.content.filter(p => p.type === "text" && p.text.startsWith("WAV,")).length, 1);
+		assert.ok(result.content.some(p => p.type === "text" && p.text.includes("shorter interval")));
+	}
+	assert.equal(results[4].isError, false);
+});
+
+test("read_media discovery, info and repeated clips preserve the Astra CodeMode prefix and attach only shown audio", async t => {
+	const model = getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+	const f = await fixture(t, { model }, [toolClassification], true);
+	writeFileSync(join(f.cwd, "sample.wav"), fixtureWav());
+	assert.ok(!f.session.getActiveToolNames().includes("read_media"));
+	const scripts = [
+		'text((await tools.tool_search({query:"read_media",exact:true})).details.added)',
+		'const r=await tools.read_media({path:"sample.wav",mode:"info"}); text(r.details)',
+		'const r=await tools.read_media({path:"sample.wav",mode:"clip",start:0.1,end:0.2}); text(r.content)',
+		'const r=await tools.read_media({path:"sample.wav",mode:"clip",start:0.1,end:0.2}); await show(r.ref)',
+	];
+	const { wires, results } = await f.run(scripts, undefined, false, true);
+	assert.equal(results.length, 4);
+	for (const r of results) assert.equal(r.isError, false, JSON.stringify(r.content[0]).slice(0, 500));
+	assert.match(JSON.stringify(results[0].content), /read_media/);
+	assert.match(JSON.stringify(results[1].content), /sampleRate/);
+	assert.doesNotMatch(JSON.stringify(results.slice(0, 3)), /UklG/);
+	assert.match(JSON.stringify(results[2].content), /Prepared/);
+	assert.equal(results[2].content.some(part => part.type === "audio"), false);
+	assert.equal(results[3].content.filter(part => part.type === "audio").length, 1);
+	const payloads = wires.map(wire => buildOpenAICodexRequestBody(model, wire, {}, "stable"));
+	assert.equal(payloads.length, 5);
+	assert.ok(payloads[0].tools?.some(tool => "name" in tool && tool.name === "codemode"));
+	assert.equal(new Set(payloads.map(body => JSON.stringify(body.tools))).size, 1);
+	const encoded = JSON.stringify(payloads.at(-1)?.input);
+	assert.equal(encoded.match(/"type":"input_audio"/g)?.length, 1);
+	assert.match(encoded, /"type":"custom_tool_call_output"/);
 });
 
 test("bundled discovery exposes native searches and retires the duplicate command frontend", async t => {

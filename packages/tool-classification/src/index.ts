@@ -70,9 +70,10 @@ const REQUEST_BOUNDARY = /(?:[，、,。；;]|请)\s*$/u;
 const ONLINE_DIRECTIVE = /(?:^|[，、,。；;]|请|先|再|帮忙|帮我|并)\s*$/u;
 const ONLINE_PREFIX = /(?:\s|需要|允许|可以)\s*$/u;
 const SERVER_QUERY = /^(\S+)\s+\S/u;
-const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = Object.fromEntries(
-  CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")]),
-);
+const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")])),
+  media: "media audio recording video wav 音频 录音 录屏 视频 音轨",
+};
 const TOKEN_SPLIT = /[^\p{L}\p{N}\p{M}]+/u;
 const EMPTY_TERMS: readonly string[] = Object.freeze([]);
 const CJK_TERM = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
@@ -129,6 +130,7 @@ function categoryFor(name: string): string {
   if (name === "subagent" || name === "subagent_tasks") return "delegation";
   if (name === "memory" || name === "memory_search" || name === "session_search") return "memory";
   if (name === "skill_manage") return "skills";
+  if (name === "read_media") return "media";
   if (name === "mcp_search_tools") return "mcp";
   if (name.startsWith("lsp_")) return "navigation";
   return "other";

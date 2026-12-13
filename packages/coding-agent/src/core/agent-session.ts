@@ -199,6 +199,7 @@ function compareActiveToolNames(left: AgentTool, right: AgentTool): number {
 function getBuiltinExecutionPath(name: string, cwd: string) {
 	switch (name) {
 		case "ast_search":
+		case "read_media":
 		case "read": return { access: "read" as const, cwd, argument: "path" };
 		case "grep":
 		case "find":
@@ -5236,6 +5237,7 @@ export class AgentSession {
 		const excludedToolNames = this._excludedToolNames;
 		const selection = this._toolSelection;
 		const isAllowedTool = (name: string): boolean =>
+			(name !== "read_media" || !excludedToolNames?.has("read") && !selection?.excludes("read")) &&
 			(name === CODEMODE_NAME ? !allowedToolNames || allowedToolNames.size > 0 : !allowedToolNames || allowedToolNames.has(name)) && !excludedToolNames?.has(name) && (!selection || selection.allows(name));
 
 		const registeredTools = this._extensionRunner.getAllRegisteredTools();

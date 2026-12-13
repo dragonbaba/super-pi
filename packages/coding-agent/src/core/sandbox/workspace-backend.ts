@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { MediaInfo } from "../../utils/local-media.mjs";
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -43,6 +44,7 @@ export interface WorkspaceReply {
   id: string; ok: boolean; text?: string; snapshot?: string; error?: string; noEffects?: boolean; phase?: string;
   requiresVerification?: true;
   image?: { mimeType: string; artifact: WorkspaceArtifact };
+  media?: { info: MediaInfo; artifact?: WorkspaceArtifact };
   items?: WorkspaceMutationItem[];
   read?: WorkspaceRead; search?: WorkspaceSearch;
   execution?: { exitCode: number; timedOut: boolean; closed: boolean; stdout: string; stderr: string; truncated?: boolean };
@@ -160,7 +162,7 @@ export class WorkspaceSandboxBackend {
   invoke(operation: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<WorkspaceReply> {
     if (this.closed) return Promise.reject(new Error("[SANDBOX_CLOSED] MXC workspace owner is closed"));
     if (operation === "bash") return Promise.reject(new Error("[SANDBOX_UNSUPPORTED] Windows sandbox provides PowerShell 7 only"));
-    if (operation !== "read" && operation !== "grep" && operation !== "ast_search" && operation !== "find" && operation !== "ls" && operation !== "powershell")
+    if (operation !== "read" && operation !== "read_media" && operation !== "grep" && operation !== "ast_search" && operation !== "find" && operation !== "ls" && operation !== "powershell")
       return Promise.reject(new Error("[SANDBOX_UNSUPPORTED] File mutations require the prepared v3 session invocation."));
     if (this.pending) return Promise.reject(new Error("[SANDBOX_BUSY] Wait for the current operation"));
     const combined = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
@@ -339,6 +341,12 @@ export class WorkspaceSandboxBackend {
       need(result.code === 0 && typeof reply.text === "string", "Invalid file result");
       need(operation === "read" ? typeof reply.snapshot === "string" && SNAPSHOT_HASH.test(reply.snapshot) : reply.snapshot === undefined, "Invalid read snapshot");
       validateFileFacts(reply, operation, input);
+      need(operation === "read_media" ? reply.media?.info : reply.media === undefined, "Unexpected media result");
+      if (reply.media?.artifact) {
+        const artifact = reply.media.artifact;
+        need(input.mode === "clip" && artifact.name === id + "-0.bin" && SNAPSHOT_HASH.test(artifact.sha256), "Unexpected media artifact");
+        this.artifacts.add(artifact.name);
+      }
       if (reply.image) { need(operation === "read" && reply.image.artifact.name === id + "-0.bin", "Unexpected image artifact"); this.artifacts.add(reply.image.artifact.name); }
       return reply;
     } catch (error) {

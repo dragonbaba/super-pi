@@ -265,6 +265,22 @@ test("risk-selective Auto retains an exact call's selected risk when its review 
   assert.equal(f.requests.length, 3);
 });
 
+test("Auto never replaces an inherited read ask for media with a model decision", async t => {
+  const f = await fixture(t, "host-auto", ["APPROVE: inspect audio"], { rules: [
+    { tool: "read_media", decision: "allow" }, { tool: "read", decision: "ask" },
+  ] });
+  const outside = path.join(f.outside, "recording.wav");
+  await fs.writeFile(outside, "permission fixture");
+  await fs.writeFile(path.join(f.root, "recording.wav"), "permission fixture");
+  assert.equal(await f.decide("read_media", { path: outside, mode: "info" }), "asked");
+  assert.equal(await f.decide("read_media", { path: "recording.wav", mode: "clip" }, true), "asked");
+  assert.equal(f.dialogs.length, 2);
+  assert.equal(f.requests.length, 0);
+  f.ctx.hasUI = false;
+  assert.match(await f.decide("read_media", { path: outside, mode: "clip" }), /APPROVAL_REQUIRED/);
+  assert.equal(f.requests.length, 0);
+});
+
 test("risk-selective Auto preserves external read authorization and explicit denials", async t => {
   const f = await fixture(t, "host-auto", ["APPROVE: inspect the requested external file"], { rules: [{ tool: "forbidden", decision: "deny" }] });
   const outside = path.join(f.outside, "read.txt"); await fs.writeFile(outside, "outside");

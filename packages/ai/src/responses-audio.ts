@@ -5,6 +5,7 @@ const WAV_URL = "data:audio/wav;base64,";
 export const MAX_INLINE_AUDIO_BYTES = 50 * 1024 * 1024;
 export const MAX_DECODED_AUDIO_BYTES = 64 * 1024 * 1024;
 export const MAX_AUDIO_SECONDS = 20 * 60;
+export const RESERVED_AUDIO_BYTES_PER_SECOND = 24_000 * 2;
 const INVALID_BASE64 = /[^A-Za-z0-9+/=]/;
 
 function reject(reason: string): never {
@@ -65,7 +66,7 @@ export function reserveAudioBytes(audio: AudioContent): number {
 	if (!seconds || offset !== size || !Number.isFinite(audio.durationSeconds) ||
 		Math.abs(seconds - audio.durationSeconds) > 1e-6) invalidWav();
 	if (seconds > MAX_AUDIO_SECONDS) reject("Audio exceeds 20 minutes. Choose a shorter clip.");
-	return Math.max(size, Math.ceil(seconds * 24_000 * 2));
+	return Math.max(size, Math.ceil(seconds * RESERVED_AUDIO_BYTES_PER_SECOND));
 }
 
 export function responsesAudioPart(audio: AudioContent): { type: "input_audio"; audio_url: string } {
