@@ -14,9 +14,22 @@ npm run superpi -- --offline --help
 
 ## 内置扩展预编译
 
-构建 coding-agent 时，`scripts/build-extension-transforms.mjs` 沿内置 TypeScript 扩展的源码依赖图生成 `dist/core/extensions/bundled-transforms/`，不执行扩展。Node 加载时仍由 jiti 负责解析和执行。其磁盘缓存未命中时，仅当绝对路径、源码、转译参数、jiti 版本和产物校验一致才复用预编译结果。移动仓库、修改源码或产物损坏后会正常按源码转译。重新构建即可更新。禁用缓存、要求重建、启用 source maps、源码宿主及 Bun 保留原路径。
+构建 coding-agent 时，`scripts/build-extension-transforms.mjs` 沿内置 TypeScript 扩展的源码依赖图生成 `dist/core/extensions/bundled-transforms/`，不执行扩展。每个模块用真实路径和虚拟路径各转译一次。结果相同时直接复用。若仅嵌入的模块 URL 不同，构建时验证模板能逐字重建两份输出，加载时填入新目录的 URL。其他差异回退到 jiti。代价是额外一次构建期转译。
 
-Windows 离线 RPC 实测 5 组，每组新建临时目录隔离 jiti 和 Node 缓存，在同一目录启动第二次测暖启动。从启动到 `get_commands` 成功的中位数冷启动从 2,166 ms 降至 862 ms，暖启动从 743 ms 到 695 ms。各次 36 个命令及顺序一致，抽查同组的 155 个 jiti 文件全部逐字节相同。构建多生成 203 个文件，共 1,706,510 字节。结果仅覆盖本机启动，不测终端渲染或模型请求。
+Node 仍由 jiti 解析和执行。其磁盘缓存未命中时，按仓库相对路径、源码、转译参数、jiti 版本和产物校验复用。禁用缓存、要求重建、启用 source maps、源码宿主及 Bun 保留原路径。增量构建目录可能保留旧的绝对路径哈希文件，新版不读取这些文件。分发使用干净构建。
+
+历史 #438 在原目录的首轮冷启动为 16,311 → 4,905 ms，五轮冷启动中位数为 2,166 → 862 ms，暖启动为 743 → 695 ms。旧构建有 203 个产物，跨目录全部回退。
+
+本次在 Windows 上另设含空格的安装目录，复制源码与预构建输出，用 `npm ci --offline --ignore-scripts` 独立安装依赖，不在该目录重新构建。每组五对离线 RPC，隔离 jiti、Node 缓存和用户目录，同一对第二次启动复用缓存。40 次均返回相同的 36 个命令及顺序，每对生成 156 个 jiti 缓存文件。另在带中文、空格、# 和 $& 的测试路径验证全部 204 个产物与现场转译完全一致，包括两个嵌入 URL 的模块。有效产物共 1,711,424 字节。
+
+| 从启动到 get_commands，ms | 首轮冷启动 | 冷启动中位数 | 暖启动中位数 |
+| --- | ---: | ---: | ---: |
+| 旧版换目录 | 2,105 | 2,062 | 739 |
+| 新版换目录 | 9,729 | 891 | 719 |
+| 新版换目录重新测量 | 941 | 896 | 728 |
+| 新版原目录 | 880 | 852 | 686 |
+
+新版迁移后的首次启动出现明显延迟，复测未复现，原因未确定。这些数据只支持本机冷启动中位数改善，不能保证首次启动提速。
 
 复测时先运行 `npm run build:offline` 和 `node --test tests/bundled-extensions.test.ts`。用隔离的 TMP、TEMP、TMPDIR 和空白用户目录运行 `node scripts/superpi.mjs --offline --mode rpc --no-session`，写入一行 `{"id":"audit","type":"get_commands"}`，在收到成功响应后关闭 stdin。
 

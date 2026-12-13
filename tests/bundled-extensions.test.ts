@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -136,7 +137,7 @@ test("built Node loads the cold bundled graph without loading the Babel transfor
 });
 
 test("bundled transforms require matching source, path, options and intact output", async () => {
-  const { useBundledTransforms, transformDigest } = await import(pathToFileURL(join(root, "packages/coding-agent/dist/core/extensions/bundled-transforms.js")).href);
+  const { useBundledTransforms, transformDigest, portableTransform } = await import(pathToFileURL(join(root, "packages/coding-agent/dist/core/extensions/bundled-transforms.js")).href);
   const filename = join(root, "packages/goal/src/index.ts").replaceAll("\\", "/");
   const source = readFileSync(filename, "utf8");
   const options: TransformOptions = { filename, source, ts: true, async: true, jsx: false, interopDefault: true, babel: {} };
@@ -147,6 +148,11 @@ test("bundled transforms require matching source, path, options and intact outpu
   const { code } = transform(options);
   assert.notEqual(code, "fallback");
   assert.notEqual(transformDigest(filename, source, code), transformDigest(filename, source, code + "x"));
+  const other = filename + ".probe.ts";
+  assert.equal(portableTransform(filename, JSON.stringify(filename), other, JSON.stringify(other)), undefined,
+    "unrecognized absolute paths cannot become a shared transform");
+  const literal = JSON.stringify(pathToFileURL(filename).href);
+  assert.equal(portableTransform(filename, literal, other, literal), literal, "a source literal is not an injected URL");
   for (const change of [
     { filename: filename + ".ts" }, { source: source + "// edit" }, { interopDefault: false },
     { async: false }, { jsx: true }, { babel: { sourceMaps: true } },
@@ -156,6 +162,36 @@ test("bundled transforms require matching source, path, options and intact outpu
     useBundledTransforms(custom);
     assert.equal(custom.options.transform, fallback);
   }
+});
+
+test("moved precompiled graph matches fresh jiti including embedded module URLs", async t => {
+  const moved = mkdtempSync(join(tmpdir(), "sp moved # $& 中文-"));
+  t.after(() => rmSync(moved, { recursive: true, force: true }));
+  const path = "packages/coding-agent/dist/core/extensions";
+  mkdirSync(join(moved, path), { recursive: true });
+  writeFileSync(join(moved, "package.json"), '{"type":"module"}');
+  const jitiPackage = createRequire(import.meta.url).resolve("jiti/package.json");
+  cpSync(jitiPackage, join(moved, "node_modules/jiti/package.json"));
+  for (const file of ["bundled-transforms.js", "bundled-transforms"]) {
+    cpSync(join(root, path, file), join(moved, path, file), { recursive: true });
+  }
+  const { useBundledTransforms } = await import(pathToFileURL(join(moved, path, "bundled-transforms.js")).href);
+  const fresh = createJiti(import.meta.url, { fsCache: false }).options.transform!;
+  const jiti = createJiti(import.meta.url, { fsCache: true, transform: () => ({ code: "fallback" }) });
+  useBundledTransforms(jiti);
+  let checked = 0, relocated = 0;
+  for (const file of bundledExtensionSources().visited) {
+    if (file.endsWith(".d.ts")) continue;
+    const filename = join(moved, file.slice(root.length)).replaceAll("\\", "/");
+    const options = { filename, source: readFileSync(file, "utf8"), ts: true, async: true, jsx: false, interopDefault: true, babel: {} };
+    const actual = jiti.options.transform!(options).code;
+    assert.notEqual(actual, "fallback", filename);
+    const expected = fresh(options).code;
+    assert.ok(actual === expected, filename);
+    if (expected.includes(pathToFileURL(filename).href)) relocated++;
+    checked++;
+  }
+  assert.ok(checked > 0 && relocated > 0);
 });
 
 test("the built launcher loads only requested extensions in isolated runs", t => {
