@@ -63,8 +63,11 @@ test('management command preserves selection after cancellation and refreshes pa
   const root = mkdtempSync(join(tmpdir(), 'sp-batch-ui-'));
   const previousAgentDir = process.env.SP_CODING_AGENT_DIR;
   process.env.SP_CODING_AGENT_DIR = root;
-  const sessions = ['current', 'busy', 'first', 'retry'].map(id => ({
-    id, path: join(root, `${id}.jsonl`), firstMessage: id, modified: new Date(), created: new Date(), messageCount: 1, cwd: root,
+  // The selector sorts newest first. A clock tick between fixture rows must not reverse the checked pair.
+  const newest = Date.now();
+  const sessions = ['current', 'busy', 'first', 'retry'].map((id, index) => ({
+    id, path: join(root, `${id}.jsonl`), firstMessage: id, modified: new Date(newest - index),
+    created: new Date(newest - index), messageCount: 1, cwd: root,
   }));
   for (const session of sessions) writeFileSync(session.path, session.id);
   const lease = createSessionLease(root, sessions[1]!.path, sessions[1]!.id);
@@ -78,7 +81,10 @@ test('management command preserves selection after cancellation and refreshes pa
     const ctx = {
       waitForIdle: async () => {}, hasUI: true, mode: 'tui', sessionManager: { getSessionFile: () => sessions[0]!.path },
       ui: {
-        notify(text: string, level: string) { notifications.push({ text, level }); },
+        notify(text: string, level: string) {
+          assert.notEqual(level, "error", text);
+          notifications.push({ text, level });
+        },
         confirm: async () => {
           confirmations++;
           if (confirmations === 1) return false;
