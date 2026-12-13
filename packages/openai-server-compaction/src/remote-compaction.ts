@@ -619,7 +619,7 @@ export function postCompactionResponseItems(message: AgentMessage, portable: boo
     typeof message.providerThinkingLevel === "string" && message.stopReason !== "error" && message.stopReason !== "aborted" &&
     targetKey === modelKey({ provider: message.provider, api: message.api, id: message.model })) {
     if (message.codexPersistentDeadline !== undefined) {
-      items.unshift(persistentStep(message.timestamp, message.codexPersistentDeadline));
+      items.unshift(persistentStep(message.timestamp, message.codexPersistentDeadline, message.codexPersistentClockOnly));
     } else if (message.codexUltraDelegation) {
       items.unshift(ultraStep());
     }

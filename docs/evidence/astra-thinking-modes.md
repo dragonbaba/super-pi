@@ -1,6 +1,8 @@
 # GPT-6.3 Astra agent modes
 
-The native ChatGPT profile stopped at max. The session picker, CLI and settings now resolve Persistent separately from standard provider levels. Each persistent step uses disabled effort, a clock and a renewable deadline. A serialized assistant retains only the numeric deadline in addition to its existing timestamp and effort.
+The session picker, CLI and settings resolve Persistent separately from standard provider levels. Each Persistent step uses disabled effort, a clock and a renewable deadline. The journal records the deadline and whether the step inherited an existing policy. Replaying a suffix restores the policy if its original step was compacted away.
+
+The previous fixed 12-hour grid gave a worker returning at hour 23 only 13 hours of guidance. A simulated clock now verifies deadlines at hours 24, 47, 47 and 59 for requests at hours 0, 23, 24 and 35. A tool result at hour 24 gets a clock reminder alone. A three-step reconnect fixture replays one task policy and two clock updates. Run `node --test tests/astra-mode-lifecycle.test.ts tests/codex-request-body.test.ts`.
 
 ## Persistent continuation
 
@@ -8,7 +10,7 @@ Correction to #445. The original probe took the last input item as the new user 
 
 The replacement probe converts the actual user through the production journal helper. It checks serialized WebSocket frames, requires a native delta compaction and verifies an unpredictable user-only code in each reply. The offline fixture also returns READY in the third turn and requires rejection. Run `node --test tests/astra-continuation.test.ts` after the offline build. The optional `node scripts/bench/astra-continuation.ts --live` uses the built-in ChatGPT login and consumes subscription quota. It prints only a summary. Missing cache data is reported as null.
 
-Signed-in synthetic rerun on 2026-12-13 with GPT-6.3 Astra and a 320-line fixed glossary. All three sends had exactly one current user and one Persistent instruction. The fourth send counted in the transaction was the compaction between turns two and three.
+Signed-in synthetic rerun at #448 on 2026-12-13 with GPT-6.3 Astra and a 320-line fixed glossary, before the policy and clock split. All three regular sends had exactly one current user and one Persistent instruction. Native compaction ran between turns two and three.
 
 | Turn | WebSocket request | Exact code returned | Uncached input | Cache read | Output |
 | --- | --- | --- | ---: | ---: | ---: |

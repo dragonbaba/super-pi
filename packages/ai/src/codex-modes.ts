@@ -37,10 +37,19 @@ export function standardReasoning(level: AgentLevel): Exclude<ModelThinkingLevel
 	return level === "off" ? undefined : level === "persistent" ? "high" : level === "ultra" ? "xhigh" : level;
 }
 
-export function persistentDeadline(now: number, startedAt = now): number {
-	const anchor = Number.isFinite(startedAt) && startedAt > 0 && startedAt <= now ? startedAt : now;
-	return now - ((now - anchor) % REFRESH_MS) + BUDGET_MS;
+export function persistentBudgetStart(now: number, startedAt: number, previous?: number): number {
+	let anchor = Number.isFinite(startedAt) && startedAt > 0 && startedAt <= now ? startedAt : now;
+	// Only a renewal within this task may advance its anchor. Missed intervals do not consume a fresh budget.
+	if (previous !== undefined && previous - BUDGET_MS >= anchor && previous - BUDGET_MS <= now) anchor = previous - BUDGET_MS;
+	return now - anchor >= REFRESH_MS ? now : anchor;
 }
+
+export function persistentDeadline(now: number, startedAt = now, previous?: number): number {
+	return persistentBudgetStart(now, startedAt, previous) + BUDGET_MS;
+}
+
+const PERSISTENT_POLICY = "<persistent_mode>Continue this task across tool steps until complete, blocked or stopped by the user. Verify the result, pursue useful alternatives after setbacks and report any gaps. Respect the user's scope and all permissions. This budget is renewable guidance. Finish when done. These instructions expire on task completion or a change of reasoning effort.</persistent_mode>\n";
+const CLOCK = "<current_time_reminder>Current UTC time ";
 
 const ULTRA_INSTRUCTIONS = "<ultra_mode>For this step, proactively delegate independently useful work to the exposed subagent tool when it will improve results. Respect the user's constraints and all existing permissions. Prefer read-only independent tasks, keep dependent work sequential, avoid duplicates and verify results before reporting. Handle simple work yourself.</ultra_mode>";
 
@@ -53,16 +62,24 @@ export function codexStepMode(item: unknown): StreamOptions["codexMode"] {
 	if (step?.role !== "developer" || !Array.isArray(step.content)) return undefined;
 	const text = step.content[0]?.text;
 	if (text === ULTRA_INSTRUCTIONS) return "ultra";
-	return typeof text === "string" && text.startsWith("<persistent_mode>") ? "persistent" : undefined;
+	return typeof text === "string" && (text.startsWith("<persistent_mode>") || text.startsWith(CLOCK)) ? "persistent" : undefined;
 }
 
-export function persistentStep(now: number, deadline: number) {
+export function persistentStep(now: number, deadline: number, clockOnly = false) {
 	if (!Number.isFinite(now) || !Number.isFinite(deadline) || Math.abs(now) > 8.64e15 || Math.abs(deadline) > 8.64e15) {
 		throw new RangeError("Invalid persistent step time");
 	}
 	return {
 		type: "message" as const,
 		role: "developer" as const,
-		content: [{ type: "input_text" as const, text: `<persistent_mode>For this step, keep working within the user's scope and permissions. Complete and verify any useful remaining work before finishing. Stop when done, blocked, or asked to stop. Current UTC time ${new Date(now).toISOString()}. Task deadline ${new Date(deadline).toISOString()}.</persistent_mode>` }],
+		content: [{ type: "input_text" as const, text: `${clockOnly ? "" : PERSISTENT_POLICY}${CLOCK}${new Date(now).toISOString()}. Task deadline ${new Date(deadline).toISOString()}.</current_time_reminder>` }],
 	};
+}
+
+/** A journal suffix can start mid-budget after compaction. Restore its first policy without mutating the journal. */
+export function ensurePersistentPolicy(item: unknown): unknown {
+	const step = item as ReturnType<typeof persistentStep>;
+	const text = step?.content?.[0]?.text;
+	if (typeof text !== "string" || !text.startsWith(CLOCK)) return item;
+	return { ...step, content: [{ type: "input_text", text: PERSISTENT_POLICY + text }] };
 }

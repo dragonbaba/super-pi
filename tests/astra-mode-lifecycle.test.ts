@@ -46,6 +46,25 @@ test("steering rotates Codex routing without renewing the Persistent budget, new
 	assert.deepEqual(anchors, [1000, 1000, 1000, 4000]);
 });
 
+test("a late Persistent renewal survives steering even if context projection drops old replies", async t => {
+	let now = 1000;
+	const resumed = now + 23 * 3600000;
+	t.mock.method(Date, "now", () => now);
+	const anchors: number[] = [];
+	const model = { api: "openai-codex-responses", id: "gpt-6.3-astra", provider: "openai-codex" } as Model<"openai-codex-responses">;
+	await runAgentLoop([user("start")], { systemPrompt: "", messages: [], tools: [] }, {
+		model, codexMode: "persistent", convertToLlm: () => [user("current")],
+		getSteeringMessages: async () => anchors.length < 3 ? [user("continue")] : [],
+	}, () => {}, undefined, (_model, _context, options) => {
+		anchors.push(options!.codexTurnStartedAt!);
+		const stream = createAssistantMessageEventStream();
+		stream.push({ type: "done", reason: "stop", message: reply() });
+		now = resumed + (anchors.length - 1) * 1000;
+		return stream;
+	});
+	assert.deepEqual(anchors, [1000, 1000, resumed]);
+});
+
 test("Persistent leaves continuation ownership, pending background work, pause and explicit resume to /goal", async () => {
 	const hooks = new Map<string, Function>(), sent: string[] = [];
 	const sessionManager = SessionManager.inMemory();

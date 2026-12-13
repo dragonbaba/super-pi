@@ -9,7 +9,7 @@ import {
 	type AssistantMessage,
 	type Context,
 	EventStream,
-	codexAgentMode, standardReasoning,
+	codexAgentMode, persistentBudgetStart, standardReasoning,
 	hasIncompleteToolArguments,
 	type ToolResultMessage,
 	readPolicyDiagnostic,
@@ -273,6 +273,11 @@ async function runLoop(
 				await emit({ type: "turn_end", message, toolResults: [] });
 				await emit({ type: "agent_end", messages: newMessages, requiresUserInput: config.runControl?.requiresUserInput });
 				return;
+			}
+
+			// A later compaction may remove the assistant that carried the renewal.
+			if (message.codexPersistentDeadline !== undefined) {
+				codexTurnScope.startedAt = persistentBudgetStart(message.timestamp, codexTurnScope.startedAt);
 			}
 
 			// Check for tool calls

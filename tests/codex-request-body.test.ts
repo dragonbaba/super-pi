@@ -226,7 +226,7 @@ test("Persistent preserves the deadline and clock across deltas, reconnect, comp
   const start = Date.now() - 1000, hour = 3_600_000;
   assert.equal(persistentDeadline(start + 12 * hour - 1, start), start + 24 * hour);
   assert.equal(persistentDeadline(start + 12 * hour, start), start + 36 * hour);
-  assert.equal(persistentDeadline(start + 25 * hour, start), start + 48 * hour);
+  assert.equal(persistentDeadline(start + 25 * hour, start), start + 49 * hour);
   const options = { apiKey: codexToken(), sessionId: "persistent", transport: "websocket-cached" as const,
     codexMode: "persistent" as const, codexTurnStartedAt: start, maxRetries: 0, codexRemoteCompaction: true,
     fetch: async () => { throw new Error("unexpected HTTP replay"); } };
@@ -247,13 +247,21 @@ test("Persistent preserves the deadline and clock across deltas, reconnect, comp
   }
   assert.equal(f.bodies[1].previous_response_id, "resp_1");
   assert.equal(f.bodies[1].input.length, 2);
+  assert.match(f.bodies[1].input.at(-1).content[0].text, /^<current_time_reminder>/);
+  assert.equal(f.bodies[2].input.filter((item: any) => item.content?.[0]?.text?.startsWith("<persistent_mode>")).length, 1);
   assert.equal(f.bodies[2].previous_response_id, undefined);
   assert.deepEqual(f.bodies[2].input.slice(0, 3), f.bodies[0].input);
   const payload = buildOpenAICodexRequestBody(astra, context, options, options.sessionId);
   const last = context.messages.at(-1)!;
   const replayed = postCompactionResponseItems(last, true, modelKey(astra));
   const patched = applyRemoteHistoryPayloadPatch({ payload: { ...payload }, explicitHistory: [artifact, ...replayed] });
-  assert.deepEqual(patched.input, [payload.input![0], artifact, f.bodies[2].input.at(-1), replayed.at(-1), payload.input!.at(-1)]);
+  const restored = patched.input as any[];
+  assert.match(restored[2].content[0].text, /^<persistent_mode>/, "an artifact by itself does not supply a policy");
+  assert.ok(restored[2].content[0].text.endsWith(f.bodies[2].input.at(-1).content[0].text));
+  assert.match((replayed[1] as any).content[0].text, /^<current_time_reminder>/, "journal retained the clock only");
+  assert.deepEqual(restored.slice(0, 2), [payload.input![0], artifact]);
+  assert.deepEqual(restored.slice(3), [replayed.at(-1), payload.input!.at(-1)]);
+  assert.match(restored.at(-1).content[0].text, /^<current_time_reminder>/);
   const standard = buildOpenAICodexRequestBody(astra, context, { reasoningEffort: "medium" }, options.sessionId);
   assert.deepEqual(standard.input!.at(-1), { type: "configuration_update", reasoning: { effort: "medium" } });
   const other = { ...astra, baseUrl: "https://fixture.invalid" };
@@ -262,6 +270,36 @@ test("Persistent preserves the deadline and clock across deltas, reconnect, comp
   assert.doesNotMatch(JSON.stringify(external), /persistent_mode|disabled/);
   await owner.dispose();
   for (const value of Object.values(owner.diagnostics)) assert.equal(value, 0);
+});
+
+test("Persistent renews once after sleep and reuses that budget through tool results and steering", async t => {
+  const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const model = runtime.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+  const hour = 3600000, start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const history: Context = { messages: [] };
+  const options = { apiKey: codexToken(), sessionId: "late-renewal", transport: "websocket-cached" as const,
+    codexMode: "persistent" as const, codexTurnStartedAt: start, maxRetries: 0 };
+  for (const [offset, deadline, policy] of [[0, 24, true], [23, 47, true], [24, 47, false], [35, 59, true]] as const) {
+    now = start + offset * hour;
+    if (offset === 24) {
+      history.messages.push({role: "toolResult", toolCallId: "call_1|fc_1", toolName: "note",
+        content: [{type: "text", text: "done"}], isError: false, timestamp: now});
+    } else history.messages.push({role: "user", content: "steer", timestamp: now});
+    const result = await owner.streamSimple(model, history, options).result();
+    assert.equal(result.stopReason, "stop", result.errorMessage);
+    assert.equal(result.codexPersistentDeadline, start + deadline * hour);
+    assert.equal(f.bodies.at(-1).input.at(-1).content[0].text.startsWith("<persistent_mode>"), policy);
+    if (offset === 23) {
+      result.content = [{type: "toolCall", id: "call_1|fc_1", name: "note", arguments: {}}];
+      result.stopReason = "toolUse";
+    }
+    if (offset === 24) assert.ok(f.bodies.at(-1).input.some((item: any) => item.type === "function_call_output" && item.call_id === "call_1"));
+    history.messages.push(result);
+  }
 });
 
 const leadingDeveloperModels = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"];
