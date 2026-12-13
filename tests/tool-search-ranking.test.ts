@@ -45,6 +45,17 @@ test("a configured server and capability select MCP discovery without activating
 	assert.deepEqual((await f.search("mcp__blender__render_viewport", 6, true)).details.added, ["mcp__blender__render_viewport"]);
 });
 
+test("a Chinese topic containing a scope noun still reaches matching capability descriptions", async () => {
+	for (const query of ["查询聊天机器人 API 文档", "搜索记忆方法", "检索会话管理文档", "搜索对话系统", "查询网络协议规范"]) {
+		const f = searchFixture([
+			{ name: "memory_search", description: "search memory" },
+			{ name: "web_search", description: "public web" },
+			{ name: "docs_lookup", description: query },
+		]);
+		assert.deepEqual((await f.search(query, 1)).details.added, ["docs_lookup"], query);
+	}
+});
+
 for (const [query, description] of [["café", "cafe\u0301 menu"], ["cafe\u0301", "café menu"]]) test(`canonical Unicode equivalence: ${JSON.stringify(query)}`, async () => {
 	const f = searchFixture([{ name: "z_menu", description }]);
 	assert.deepEqual((await f.search(query)).details.added, ["z_menu"]);
