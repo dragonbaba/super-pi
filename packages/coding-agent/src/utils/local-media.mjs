@@ -157,7 +157,7 @@ async function decodeSource(source, track, window, operation, limits) {
 	}
 }
 
-async function decodedAudio(source, input, info, limits, timed) {
+async function decodedAudio(source, input, info, limits, timed, align) {
 	const track = chooseAudio(info, input.audioTrack);
 	const duration = timed ? info.durationSeconds : track.duration ?? info.durationSeconds;
 	requireMedia(duration || input.end !== undefined, "Duration unknown. Supply a bounded end in seconds.");
@@ -171,6 +171,14 @@ async function decodedAudio(source, input, info, limits, timed) {
 		if (!decoded.bytes.length) return;
 		first = decoded.first;
 		samples = decoded.bytes;
+		// A client video result is anchored at the requested start. Preserve
+		// leading/trailing silence without shifting the recorded sound.
+		if (align && (first !== window.first || samples.length !== window.length)) {
+			const padded = Buffer.alloc(window.length);
+			samples.copy(padded, (first - window.first) * wav.align);
+			samples = padded;
+			first = window.first;
+		}
 	} else samples = await decodeSource(source, track, window, decodeTrack);
 	info.audioTrack = track.index;
 	info.outputHz = wav.sampleRate;
@@ -188,7 +196,7 @@ function audioOnly(input) {
 		"Frame rate, crop and the audio switch apply only to videos.");
 }
 
-async function decodedClip(file, canonical, before, input, info, limits, signal, directories) {
+async function decodedClip(file, canonical, before, input, info, limits, signal, directories, client) {
 	const programs = mediaPrograms(directories);
 	const timeout = AbortSignal.timeout(30_000);
 	const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -205,7 +213,7 @@ async function decodedClip(file, canonical, before, input, info, limits, signal,
 		if (!limits.audio) return;
 		return decodedAudio(source, input, info, limits, false);
 	}
-	const window = videoWindow(track, info, input, limits);
+	const window = videoWindow(track, info, input, limits, client?.size);
 	const video = info.video = { ...window, track: track.index, frames: [], bytes: 0 };
 	requireMedia(input.audioTrack === undefined || input.audio === true, "Set audio to true to select a video soundtrack.");
 	let wav;
@@ -213,7 +221,7 @@ async function decodedClip(file, canonical, before, input, info, limits, signal,
 	else if (!input.audio) video.audioNotice = "Audio not requested.";
 	else if (!limits.audio) video.audioNotice = "Tool audio unavailable on this route.";
 	else {
-		wav = await decodedAudio(source, input, info, limits, true);
+		wav = await decodedAudio(source, input, info, limits, true, !!client);
 		if (!wav) video.audioNotice = "No audio samples in the selected interval.";
 	}
 	if (!limits.images) return wav;
@@ -228,7 +236,7 @@ async function decodedClip(file, canonical, before, input, info, limits, signal,
 
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
-export async function readLocalMedia(filename, input, limits, signal, workspace, directories = []) {
+export async function readLocalMedia(filename, input, limits, signal, workspace, directories = [], client) {
 	signal?.throwIfAborted();
 	requireMedia(input.mode === "info" || input.mode === "clip", "Choose info or clip.");
 	if (input.mode === "info") audioOnly(input);
@@ -263,7 +271,7 @@ export async function readLocalMedia(filename, input, limits, signal, workspace,
 			sampleRate: wav?.sampleRate, channels: wav?.channels, durationSeconds: wav ? wav.frames / wav.sampleRate : undefined };
 		let artifact;
 		if (!wav && format !== "AVIF image" && format !== "HEIF image container") {
-			artifact = await decodedClip(file, canonical, before, input, info, limits, signal, directories);
+			artifact = await decodedClip(file, canonical, before, input, info, limits, signal, directories, client);
 		} else if (input.mode === "clip") {
 			audioOnly(input);
 			requireMedia(wav, "Use an image reader for HEIF and AVIF.");

@@ -137,14 +137,18 @@ function micros(time) {
 	return value;
 }
 
-export function videoWindow(track, info, input, limits) {
+export function videoWindow(track, info, input, limits, clientSize) {
 	requireVideo(input.end !== undefined || info.durationSeconds !== undefined, "Video duration unknown. Supply an end time.");
 	const first = micros(input.start ?? 0);
 	const last = micros(input.end ?? info.durationSeconds);
 	const fps = input.fps ?? 1;
 	requireVideo(last > first && (info.durationSeconds === undefined || last <= micros(info.durationSeconds)),
 		"Choose a nonempty video interval inside the recording.");
-	requireVideo(Number.isSafeInteger(fps) && fps >= 1, "Use a positive integer fps.");
+	if (clientSize) {
+		// Only the explicit Responses client can request exact output dimensions.
+		requireVideo(Number.isFinite(fps) && fps > 0 && Number.isSafeInteger(clientSize.width) && clientSize.width > 0 &&
+			Number.isSafeInteger(clientSize.height) && clientSize.height > 0 && clientSize.width * clientSize.height * 3 <= limits.artifactBytes);
+	} else requireVideo(Number.isSafeInteger(fps) && fps >= 1, "Use a positive integer fps.");
 	const points = Math.ceil((last - first) * fps / MICROS);
 	requireVideo(Number.isSafeInteger(points) && (!limits.images || points <= limits.frames), TOO_MANY);
 	const rotation = ((track.rotation ?? 0) % 360 + 360) % 360;
@@ -159,7 +163,7 @@ export function videoWindow(track, info, input, limits) {
 	// Timestamp quantization can put a 30 fps frame at 33 ms just before
 	// the next slot. Round within half a source tick, only after the trim.
 	const tolerance = Math.min(Math.floor(MICROS / (2 * fps)), Math.ceil((track.tickSeconds ?? 0) * MICROS / 2));
-	return { first, last, fps, points, crop, rotation, tolerance };
+	return { first, last, fps, points, crop, rotation, tolerance, clientSize };
 }
 
 async function timedStream(file, programs, track, filters, output, limit, signal) {
@@ -192,14 +196,15 @@ function* packets(text, clock, size) {
 }
 
 export async function decodeFrames(file, programs, track, window, signal, limits) {
-	const { first, last, fps, points, crop, tolerance } = window;
+	const { first, last, fps, points, crop, tolerance, clientSize } = window;
 	// Choose the first real frame in each occupied bin. Do not synthesize
 	// duplicates for a source with a lower or variable frame rate.
 	const bin = key => "min(" + (points - 1) + ",floor((" + key + "-" + first + "+" + tolerance + ")*" + fps + "/" + MICROS + "))";
 	const filter = "settb=expr=1/" + MICROS + ",trim=start_pts=" + first + ":end_pts=" + last +
 		",select='isnan(prev_selected_pts)+gt(" + bin("pts") + "," + bin("prev_selected_pts") + ")'" +
 		",crop=" + crop.width + ":" + crop.height + ":" + crop.x + ":" + crop.y + ":exact=1" +
-		",scale=w='min(" + PREVIEW_EDGE + ",iw)':h='min(" + PREVIEW_EDGE + ",ih)':force_original_aspect_ratio=decrease,format=rgb24";
+		(clientSize ? ",scale=" + clientSize.width + ":" + clientSize.height :
+			",scale=w='min(" + PREVIEW_EDGE + ",iw)':h='min(" + PREVIEW_EDGE + ",ih)':force_original_aspect_ratio=decrease") + ",format=rgb24";
 	const { bytes, text } = await timedStream(file, programs, track, ["-vf", filter, "-fps_mode", "passthrough",
 		"-enc_time_base", "1:" + MICROS, "-c:v", "png"], "image2pipe", Math.floor(limits.imageChars / 4) * 3, signal);
 	const frames = [];
@@ -211,7 +216,8 @@ export async function decodeFrames(file, programs, track, window, signal, limits
 		encoded += Math.ceil(length / 3) * 4;
 		requireVideo(encoded <= limits.imageChars, "Frame bytes exceed the display budget. Choose a smaller crop or fewer frames.");
 		const width = bytes.readUInt32BE(offset + 16), height = bytes.readUInt32BE(offset + 20);
-		requireVideo(bytes.readUInt32BE(offset) === 0x89504e47 && width > 0 && height > 0 && width <= PREVIEW_EDGE && height <= PREVIEW_EDGE);
+		requireVideo(bytes.readUInt32BE(offset) === 0x89504e47 && width > 0 && height > 0 &&
+			(clientSize ? width === clientSize.width && height === clientSize.height : width <= PREVIEW_EDGE && height <= PREVIEW_EDGE));
 		frames.push({ slot, seconds: pts / MICROS, bytes: length, width, height });
 	}
 	return { frames, bytes };
