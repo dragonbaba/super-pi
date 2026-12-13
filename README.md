@@ -1,5 +1,7 @@
 # Super Pi
 
+
+Pasting a media path leaves it as text. To inspect a local recording, ask the agent to discover `read_media` and specify a time range. The tool can prepare mono or stereo PCM16 WAV samples without FFmpeg. Only a supported route can receive the [shown clip](docs/codemode.md#音频引用). The session can retain those bytes.
 An extensible terminal AI coding assistant for real engineering work, focused on controlled execution, continuing project context, and long-session terminal workflows.
 
 [简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Documentation](docs/README.md) · [Upstream follow-up](docs/upstream-pi-history-followup-plan.md) · [GPL-3.0-only](LICENSE)
