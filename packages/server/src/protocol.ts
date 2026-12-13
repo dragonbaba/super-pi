@@ -68,6 +68,7 @@ type _AiModelFieldsAccountedFor = Assert<
 		| "reasoning"
 		| "thinkingLevelMap"
 		| "thinkingBudgetMap"
+		| "publishedLimits" // RPC exposes the usable input and window, without the catalog's reference limits.
 		| "input"
 		| "cost"
 		| "contextWindow"

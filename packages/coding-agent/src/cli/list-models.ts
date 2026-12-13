@@ -13,8 +13,7 @@ import type { ModelRuntime } from "../core/model-runtime.ts";
  */
 function formatTokenCount(count: number): string {
 	if (count >= 1_000_000) {
-		const millions = count / 1_000_000;
-		return millions % 1 === 0 ? `${millions}M` : `${millions.toFixed(1)}M`;
+		return `${Number((count / 1_000_000).toFixed(2))}M`;
 	}
 	if (count >= 1_000) {
 		const thousands = count / 1_000;
@@ -65,7 +64,9 @@ export async function listModels(
 	const rows = filteredModels.map((m) => ({
 		provider: m.provider,
 		model: m.id,
-		context: formatTokenCount(m.contextWindow),
+		context: m.publishedLimits && m.contextWindow < m.publishedLimits.maxContextWindow
+			? `${formatTokenCount(m.contextWindow)} (max ${formatTokenCount(m.publishedLimits.maxContextWindow)})`
+			: formatTokenCount(m.contextWindow),
 		maxOut: formatTokenCount(m.maxTokens),
 		thinking: m.reasoning ? "yes" : "no",
 		images: m.input.includes("image") ? "yes" : "no",

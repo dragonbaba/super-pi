@@ -17,7 +17,16 @@ DeepSeek, OpenCode Go and OpenCode Zen use the bundled provider snapshot offline
 
 The shared `openai-codex` picker excludes retired ChatGPT-sign-in models and legacy models marked hidden by the current Codex catalog. Account-level access can vary by plan and workspace. The `openai` provider uses the separate API model lifecycle. [Codex models](https://learn.chatgpt.com/docs/models?surface=cli) · [OpenAI API deprecations](https://developers.openai.com/api/docs/deprecations)
 
-Select `--model openai-codex/gpt-6.3-astra` for GPT-6.3 Astra with ChatGPT sign-in. The offline profile uses the sign-in default of 272,000 context tokens. Super Pi exposes text and image input and fixed reasoning levels through max. Usage estimates use [published API rates](https://developers.openai.com/api/docs/models/gpt-6.3-astra). The default model remains GPT-6.2 Sol.
+For GPT-6.3 Astra, use a provider-qualified ID when both providers are authenticated.
+
+| Selection | Context tokens | Reasoning in Super Pi |
+| --- | --- | --- |
+| `--model openai-codex/gpt-6.3-astra` with [ChatGPT sign-in](https://learn.chatgpt.com/docs/models?surface=cli) | 272,000 by default, configurable up to 872,000 | Fixed levels through max, Ultra and Persistent |
+| `--model openai/gpt-6.3-astra` with an [OpenAI API key](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 1,050,000 | Low, medium, high, xhigh and max |
+
+The default sign-in model remains GPT-6.2 Sol. To opt in to a larger Astra window in Super Pi, set `providers.openai-codex.modelOverrides["gpt-6.3-astra"].contextWindow` in `models.json`. The model list shows the active window and a larger published maximum when available. Check your account's limits before increasing the window. Both profiles use published API rates for cost estimates, including the long-context tier above 272,000 input tokens.
+
+The catalog's `publishedLimits` records provider specifications, including [audio input](https://developers.openai.com/api/docs/guides/audio-understanding). Super Pi accepts text and images on these routes. Clients should use `input` and `capabilities.inputModalities` for usable formats.
 
 ### GPT-6.3 Astra agent modes
 

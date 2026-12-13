@@ -6,6 +6,7 @@ import { nvidiaProvider } from "../packages/ai/src/providers/nvidia.ts";
 import { findInitialModel, resolveCliModel, resolveModelScopeFromModels, restoreModelFromSession } from "../packages/coding-agent/src/core/model-resolver.ts";
 import { getAgentThinkingLevels, clampAgentThinkingLevel } from "../packages/ai/src/codex-modes.ts";
 import { parseArgs } from "../packages/coding-agent/src/cli/args.ts";
+import { listModels } from "../packages/coding-agent/src/cli/list-models.ts";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 import { createLlamaProvider } from "../packages/coding-agent/src/extensions/llama/provider.ts";
 import type { LlamaModelInfo } from "../packages/coding-agent/src/extensions/llama/client.ts";
@@ -227,4 +228,39 @@ test("Codex 6.3 Astra resolves offline with the sign-in window and native agent 
 	assert.equal(expected.capabilities?.promptCache.mode, "implicit");
 	assert.equal(expected.cost.cacheRead, 0.4);
 	assert.equal(expected.cost.tiers?.[0]?.cacheRead, 0.8);
+});
+
+test("Astra routes distinguish published limits, usable modalities and sign-in only modes", async (t) => {
+	const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+	const id = "gpt-6.3-astra";
+	const codex = modelRuntime.getModel("openai-codex", id);
+	const api = modelRuntime.getModel("openai", id);
+	assert.ok(codex && api, "both routes must resolve from the bundled catalog");
+	assert.equal(resolveCliModel({ cliModel: "openai/" + id, modelRuntime }).model, api);
+	assert.equal(api.api, "openai-responses");
+	assert.equal(api.contextWindow, 1_050_000);
+	assert.equal(api.maxTokens, 128_000);
+	assert.equal(api.capabilities?.toolCalling, true);
+	assert.ok(api.compat && "supportsExplicitPromptCacheMode" in api.compat && api.compat.supportsExplicitPromptCacheMode);
+	assert.deepEqual(api.capabilities?.reasoning, { mode: "levels", levels: ["low", "medium", "high", "xhigh", "max"] });
+	assert.deepEqual(api.cost, codex.cost);
+	assert.deepEqual(api.cost.tiers, [{ inputTokensAbove: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }]);
+	assert.ok(!getAgentThinkingLevels(api).some(level => level === "ultra" || level === "persistent"));
+	for (const route of [api, codex]) {
+		assert.deepEqual(route.publishedLimits, {
+			maxContextWindow: route === api ? 1_050_000 : 872_000, inputModalities: ["text", "image", "audio"],
+		});
+		assert.deepEqual(route.input, ["text", "image"]);
+		assert.equal(route.capabilities?.inputModalities.audio, false);
+		const single = runtime([api, codex], [route.provider]);
+		assert.equal(resolveCliModel({ cliModel: id, modelRuntime: single }).model, route);
+	}
+	const both = runtime([api, codex], ["openai", "openai-codex"]);
+	assert.match(resolveCliModel({ cliModel: id, modelRuntime: both }).error ?? "", /ambiguous/);
+	const lines: string[] = [];
+	t.mock.method(modelRuntime, "getAvailable", async () => [api, codex]);
+	t.mock.method(console, "log", (line: string) => lines.push(line));
+	await listModels(modelRuntime, id);
+	assert.match(lines[1], /openai\s+gpt-6\.3-astra\s+1\.05M\s+128K/);
+	assert.match(lines[2], /openai-codex\s+gpt-6\.3-astra\s+272K \(max 872K\)\s+128K/);
 });

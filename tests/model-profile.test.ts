@@ -257,6 +257,21 @@ test("modelOverrides rederive capabilities after limits and legacy capability in
 	assert.equal(model.profileSource, "explicit-custom");
 });
 
+test("Astra sign-in accepts an explicit larger window without changing the API profile", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "super-pi-astra-window-"));
+	t.after(async () => rm(directory, { recursive: true, force: true }));
+	const modelsPath = join(directory, "models.json");
+	const id = "gpt-6.3-astra";
+	await writeFile(modelsPath, JSON.stringify({
+		providers: { "openai-codex": { modelOverrides: { [id]: { contextWindow: 872000 } } } },
+	}));
+	const runtime = await ModelRuntime.create({ modelsPath, refreshOnCreate: false });
+	const model = runtime.getModel("openai-codex", id);
+	assert.equal(model?.capabilities?.contextWindow, 872_000);
+	assert.equal(model?.publishedLimits?.maxContextWindow, 872_000);
+	assert.equal(runtime.getModel("openai", id)?.capabilities?.contextWindow, 1_050_000);
+});
+
 test("provider-level config overlays mark inherited models explicit-custom", async (t) => {
 	const directory = await mkdtemp(join(tmpdir(), "super-pi-provider-overlay-"));
 	t.after(async () => rm(directory, { recursive: true, force: true }));

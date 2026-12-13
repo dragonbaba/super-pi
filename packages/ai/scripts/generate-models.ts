@@ -2394,6 +2394,26 @@ async function generateModels() {
 		}
 	}
 
+	// The published Responses profile can precede complete tiered pricing in the feed.
+	// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+	const astraModalities = ["text", "image", "audio"] as const;
+	const astraApiWindow = 1_050_000;
+	const astra: Model<"openai-responses"> = {
+		id: "gpt-6.3-astra",
+		name: "GPT-6.3 Astra",
+		api: "openai-responses",
+		provider: "openai",
+		baseUrl: "https://api.openai.com/v1",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: withOpenAiLongContextPricing({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }),
+		contextWindow: astraApiWindow,
+		maxTokens: 128000,
+		publishedLimits: { maxContextWindow: astraApiWindow, inputModalities: astraModalities },
+		thinkingLevelMap: {
+			off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
+		},
+	};
 	// Visible ChatGPT-sign-in models and default context windows from the
 	// official Codex catalog. API model metadata supplies names and prices.
 	const codexContextWindows = {
@@ -2409,13 +2429,7 @@ async function generateModels() {
 	};
 	const codexModels: Model<"openai-codex-responses">[] = [];
 	for (const [id, contextWindow] of Object.entries(codexContextWindows)) {
-		// The sign-in launch can precede complete tiered pricing in the API feed.
-		// https://developers.openai.com/api/docs/models/gpt-6.3-astra
-		const source = id === "gpt-6.3-astra" ? {
-			name: "GPT-6.3 Astra",
-			maxTokens: 128000,
-			cost: withOpenAiLongContextPricing({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }),
-		} : allModels.find((model) => model.provider === "openai" && model.id === id);
+		const source = id === astra.id ? astra : allModels.find((model) => model.provider === "openai" && model.id === id);
 		if (!source) continue;
 		codexModels.push({
 			id,
@@ -2428,6 +2442,7 @@ async function generateModels() {
 			cost: source.cost,
 			contextWindow,
 			maxTokens: source.maxTokens,
+			...(id === astra.id ? { publishedLimits: { maxContextWindow: 872000, inputModalities: astraModalities } } : {}),
 			thinkingLevelMap: {
 				off: id === "gpt-6-luna" || id === "gpt-6-sol" || id === "gpt-6.1-terra" ? "none" : null,
 				minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max",
@@ -2546,6 +2561,11 @@ async function generateModels() {
 			contextWindow: AZURE_CONTEXT_WINDOW_OVERRIDES[model.id] ?? model.contextWindow,
 		}));
 	allModels.push(...azureOpenAiModels);
+
+	// Add the direct API profile after Azure derivation so a fallback cannot invent an Azure deployment.
+	const astraIndex = allModels.findIndex(model => model.provider === astra.provider && model.id === astra.id);
+	if (astraIndex === -1) allModels.push(astra);
+	else allModels[astraIndex] = { ...allModels[astraIndex], ...astra };
 
 	for (const model of allModels) {
 		applyOpenAICompletionsCompatMetadata(model);
