@@ -3954,7 +3954,11 @@ export class InteractiveMode {
 		this.refreshImageDraft();
 		try {
 			await this.session.prompt(text, { audioDraft: draft.ready, preflightResult: accepted => {
-				if (accepted && this.audioDraft === draft) { this.audioDraft = undefined; this.refreshImageDraft(); }
+				if (accepted && this.audioDraft === draft) {
+					this.audioDraft = undefined;
+					this.refreshImageDraft();
+					this.editor.addToHistory?.(text);
+				}
 			} });
 		} catch (error) {
 			if (draft.cancel.signal.aborted) return;

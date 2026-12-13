@@ -45,6 +45,9 @@ test("TUI reads only on explicit selection, keeps a failed preflight and submits
 		let submitted: Promise<void> | undefined;
 		const submit = ui.defaultEditor.onSubmit;
 		ui.defaultEditor.onSubmit = (text: string) => submitted = submit(text);
+		const history: string[] = [];
+		const add = ui.editor.addToHistory.bind(ui.editor);
+		ui.editor.addToHistory = (text: string) => { history.push(text); add(text); };
 		f.input.write('/audio "clip one.wav"\r');
 		await submitted;
 		const draft = ui.audioDraft?.ready;
@@ -62,6 +65,7 @@ test("TUI reads only on explicit selection, keeps a failed preflight and submits
 		assert.equal(ui.audioDraft.ready, draft);
 		assert.equal(ui.editor.getText(), "listen");
 		assert.equal(wires.length, 0);
+		assert.deepEqual(history, []);
 		f.session.agent.state.model = codex;
 		f.input.write("\r");
 		await submitted;
@@ -70,8 +74,13 @@ test("TUI reads only on explicit selection, keeps a failed preflight and submits
 		assert.equal(wires.length, 1);
 		const user = wires[0].messages.find(m => m.role === "user");
 		assert.deepEqual(user?.content, [{ type: "text", text: "listen" }, draft.audio]);
-		const history: string[] = [];
-		ui.editor.addToHistory = (text: string) => history.push(text);
+		f.input.write("\x1b[A");
+		await turn();
+		assert.equal(ui.editor.getText(), "listen");
+		assert.equal(ui.audioDraft, undefined);
+		assert.deepEqual(history, ["listen"]);
+		f.mode.clearEditor();
+		history.length = 0;
 		ui.addMessageToChat(user, { populateHistory: true });
 		assert.deepEqual(history, ["listen"]);
 		const visible = ui.chatContainer.children.at(-1).render(110).join("\n");
