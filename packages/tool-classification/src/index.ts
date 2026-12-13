@@ -133,13 +133,27 @@ function isAvailableWebSearch(tool: ToolCatalogSnapshot["tools"][number]): boole
   return tool.name === "web_search" && tool.available !== false;
 }
 
+// ICU can split even 互联网 into three single characters. Restore compound boundaries
+// before both scope selection and scoring so unrelated topics cannot match on 联 or 网.
+function searchWord(text: string, word: Intl.SegmentData): string {
+  if (text.startsWith("联网", word.index + 1)) {
+    const compound = text.slice(word.index, word.index + 3);
+    if (compound === "互联网" || compound === "物联网" || compound === "车联网") return compound;
+  }
+  return text.startsWith("联网", word.index) ? "联网" : word.segment;
+}
+
 function normalizedTerms(query: string): string[] {
   const terms = new Set<string>();
   for (const part of query.split(TOKEN_SPLIT)) {
     if (!part) continue;
     if (CJK_TERM.test(part)) {
+      let end = 0;
       for (const word of WORD_SEGMENTER.segment(part)) {
-        if (word.isWordLike) terms.add(word.segment);
+        if (!word.isWordLike || word.index < end) continue;
+        const term = searchWord(part, word);
+        terms.add(term);
+        end = word.index + term.length;
       }
     } else terms.add(part);
   }
@@ -167,16 +181,17 @@ function lookupScope(query: string): "memory" | "web_search" | null | undefined 
   if (!HAN.test(query)) return undefined;
   let lookup = false;
   let scope: "memory" | "web_search" | undefined;
-  // ICU can split 联网 into two single characters even on a Chinese host.
-  const online = query.indexOf("联网");
+  let end = 0;
   for (const word of WORD_SEGMENTER.segment(query)) {
-    if (!word.isWordLike) continue;
-    const term = word.segment;
-    if (!scope && online >= 0 && word.index >= online) scope = "web_search";
+    if (!word.isWordLike || word.index < end) continue;
+    const term = searchWord(query, word);
+    end = word.index + term.length;
     if (LOOKUP_VERBS.has(term)) lookup = true;
+    // 联网 can modify a later verb across other words (联网后再查询).
+    else if (!scope && term === "联网") scope = "web_search";
     else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
       // Segmentation alone does not make the noun a scope (e.g. 聊天 in 聊天机器人).
-      const suffix = query.slice(word.index + term.length);
+      const suffix = query.slice(end);
       const memory = MEMORY_TERMS.has(term);
       if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)) {
         scope = memory ? "memory" : "web_search";
