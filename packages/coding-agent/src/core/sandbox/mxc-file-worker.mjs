@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { detectSupportedImageMimeType, IMAGE_TYPE_SNIFF_BYTES } from '../../utils/image-signature.mjs';
+import { mediaFileNotice, MEDIA_HEADER_BYTES } from '../../utils/media-signature.mjs';
 import { MxcFilePublication } from '../files/mxc-file-publication.mjs';
 import { FILE_RPC_REQUEST_BYTES } from '../files/file-operation-limits.mjs';
 import { pathIdentityFromStat, sameIdentity, boundedReason, assertFilePathAfterFailureSync } from '../files/file-tree-core.mjs';
@@ -244,19 +245,33 @@ function runFileWorker(preparsedRequest) {
   const root = roots[input.workspaceIndex ?? 0]; need(typeof root === 'string', 'Unknown workspace');
   const reply = { id: request.id, ok: true, text: undefined, snapshot: undefined, image: undefined, read: undefined, search: undefined };
   if (operation === 'read') {
-    phase = 'read'; const file = local(root, input.path), stat = fs.statSync(file);
-    need(stat.isFile(), 'Read requires an ordinary file');
-    const header = Buffer.allocUnsafe(Math.min(stat.size, IMAGE_TYPE_SNIFF_BYTES)), fd = fs.openSync(file, 'r');
-    let count; try { count = fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
-    const mimeType = detectSupportedImageMimeType(header.subarray(0, count));
+    phase = 'read'; const file = local(root, input.path);
+    need(fs.statSync(file).isFile(), 'Read requires an ordinary file');
+    const fd = fs.openSync(file, 'r');
+    let mimeType, bytes;
+    try {
+      const stat = fs.fstatSync(fd);
+      need(stat.isFile(), 'Read requires an ordinary file');
+      const header = Buffer.allocUnsafe(Math.min(stat.size, Math.max(IMAGE_TYPE_SNIFF_BYTES, MEDIA_HEADER_BYTES)));
+      let count = 0;
+      while (count < header.length) {
+        const n = fs.readSync(fd, header, count, header.length - count, count);
+        need(n > 0, 'File changed during header read');
+        count += n;
+      }
+      const notice = mediaFileNotice(header, stat.size);
+      if (notice) throw new Error(notice);
+      mimeType = detectSupportedImageMimeType(header);
+      if (mimeType) need(stat.size <= IMAGE_LIMIT, 'Image exceeds 16 MiB; resize it before read');
+      bytes = readHandle(fd, mimeType ? IMAGE_LIMIT : FILE_LIMIT);
+      need(bytes.length === stat.size && header.compare(bytes, 0, header.length) === 0, 'File changed during read');
+    } finally { fs.closeSync(fd); }
+    reply.snapshot = hash(bytes);
     if (mimeType) {
-      need(stat.size <= IMAGE_LIMIT, 'Image exceeds 16 MiB; resize it before read');
-      const bytes = read(file, IMAGE_LIMIT); reply.snapshot = hash(bytes);
       const artifact = { name: request.id + '-0.bin', bytes: bytes.length, sha256: reply.snapshot };
       fs.writeFileSync(path.join(request.exchange, artifact.name), bytes, { flag: 'wx' });
       reply.image = { mimeType, artifact }; reply.text = 'Read image file [' + mimeType + ']';
     } else {
-      const bytes = read(file); reply.snapshot = hash(bytes);
       need(isUtf8(bytes) && !bytes.includes(0), 'Unsupported binary file; read supports UTF-8 text and common image formats');
       readWindow(bytes.toString('utf8'), input, reply);
     }

@@ -9,6 +9,7 @@ import { WorkspaceOperationError } from "../../packages/coding-agent/src/core/sa
 import type { WorkspaceSandboxTools } from "../../packages/coding-agent/src/core/sandbox/workspace-tools.ts";
 import { workspaceInput } from "../../packages/coding-agent/src/core/sandbox/workspace-paths.ts";
 import { detectSupportedImageMimeType, IMAGE_TYPE_SNIFF_BYTES } from "../../packages/coding-agent/src/utils/image-signature.mjs";
+import { mediaFileNotice, MEDIA_HEADER_BYTES } from "../../packages/coding-agent/src/utils/media-signature.mjs";
 import { removeOwnedFixture } from "./owned-fixture-cleanup.ts";
 import * as limits from "../../packages/coding-agent/src/core/sandbox/mxc-file-limits.mjs";
 import { MxcFilePublication, publishedDigest } from "../../packages/coding-agent/src/core/files/mxc-file-publication.mjs";
@@ -20,7 +21,7 @@ const source = ts.createSourceFile("worker.mjs", fs.readFileSync(file, "utf8"), 
 const body = "const { FILE_LIMIT, IMAGE_LIMIT, READ_LINES, SEARCH_ROWS, SEARCH_ENTRIES, TEXT_LIMIT, SEARCH_EXCERPT, SEARCH_CLIPPED_MARK, DIRECTORY_READ_BUFFER, normalizeReadOffset, normalizeReadLimit } = limits;\n"
   + `const FILE_RPC_REQUEST_BYTES = ${FILE_RPC_REQUEST_BYTES};\n`
   + source.statements.filter(node => !ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)).map(node => node.getText(source)).join("\n") + "\nrunFileWorker();";
-return new Function("fs", "path", "createHash", "randomUUID", "isUtf8", "process", "console", "detectSupportedImageMimeType", "IMAGE_TYPE_SNIFF_BYTES", "limits", "MxcFilePublication", "publishedDigest", body);
+return new Function("fs", "path", "createHash", "randomUUID", "isUtf8", "process", "console", "detectSupportedImageMimeType", "IMAGE_TYPE_SNIFF_BYTES", "mediaFileNotice", "MEDIA_HEADER_BYTES", "limits", "MxcFilePublication", "publishedDigest", body);
 }
 const execute = compileWorker("packages/coding-agent/src/core/sandbox/mxc-file-worker.mjs");
 
@@ -40,7 +41,7 @@ export function mxcFileFixture(t: TestContext, temporary = os.tmpdir()) {
       constructor(target: string, fd: number, before: any, sha: string) { super(target, fd, before, sha, undefined, io); }
     }
     execute(io, path, createHash, randomUUID, isUtf8, { argv: ["node", "worker", requestFile], exitCode: 0 },
-      { log(text: string) { reply = JSON.parse(text); } }, detectSupportedImageMimeType, IMAGE_TYPE_SNIFF_BYTES, limits,
+      { log(text: string) { reply = JSON.parse(text); } }, detectSupportedImageMimeType, IMAGE_TYPE_SNIFF_BYTES, mediaFileNotice, MEDIA_HEADER_BYTES, limits,
       ControlledPublication, (target: any, identity: any, digest: any, size: any) => publishedDigest(target, identity, digest, size, io));
     return reply;
   }

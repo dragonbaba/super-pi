@@ -7,6 +7,7 @@ import ts from "typescript";
 test("image sniffing and guest artifact transport add no per-byte callbacks, regexes or arrays", () => {
   for (const [file, names] of [
     ["packages/coding-agent/src/utils/image-signature.mjs", undefined],
+    ["packages/coding-agent/src/utils/media-signature.mjs", undefined],
     ["packages/coding-agent/src/core/sandbox/mxc-file-worker.mjs", ["read", "readHandle"]],
   ] as const) {
     const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);

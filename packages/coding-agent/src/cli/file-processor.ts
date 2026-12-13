@@ -2,13 +2,14 @@
  * Process @file CLI arguments into text content and image attachments
  */
 
-import { access, readFile, stat } from "node:fs/promises";
+import { access, open } from "node:fs/promises";
 import type { ImageContent } from "@super-pi/ai";
 import chalk from "chalk";
 import { resolve } from "path";
 import { resolveReadPath } from "../core/tools/path-utils.ts";
 import { processImage } from "../utils/image-process.ts";
-import { detectSupportedImageMimeTypeFromFile } from "../utils/mime.ts";
+import { detectSupportedImageMimeType, readFileHeader } from "../utils/mime.ts";
+import { mediaFileNotice } from "../utils/media-signature.mjs";
 import { stripBom } from "../utils/text.ts";
 
 export interface ProcessedFiles {
@@ -39,50 +40,38 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 			process.exit(1);
 		}
 
-		// Check if file is empty
-		const stats = await stat(absolutePath);
-		if (stats.size === 0) {
-			// Skip empty files
-			continue;
-		}
-
-		const mimeType = await detectSupportedImageMimeTypeFromFile(absolutePath);
-
-		if (mimeType) {
-			// Handle image file
-			const content = await readFile(absolutePath);
-			const processed = await processImage(content, mimeType, { autoResizeImages });
-
-			if (!processed.ok) {
-				text += `<file name="${absolutePath}">${processed.message}</file>\n`;
-				continue;
-			}
-
-			const attachment: ImageContent = {
-				type: "image",
-				mimeType: processed.mimeType,
-				data: processed.data,
-			};
-			images.push(attachment);
-
-			// Add text reference to image with optional processing hints
-			if (processed.hints.length > 0) {
-				text += `<file name="${absolutePath}">${processed.hints.join("\n")}</file>\n`;
-			} else {
-				text += `<file name="${absolutePath}"></file>\n`;
-			}
-		} else {
-			// Handle text file
-			try {
-				const content = stripBom(await readFile(absolutePath, "utf-8"));
-				text += `<file name="${absolutePath}">\n${content}\n</file>\n`;
-			} catch (error: unknown) {
-				const message = error instanceof Error ? error.message : String(error);
-				console.error(chalk.red(`Error: Could not read file ${absolutePath}: ${message}`));
-				process.exit(1);
-			}
+		try {
+			const body = await fileBody(absolutePath, images, autoResizeImages);
+			if (body !== undefined) text += `<file name="${absolutePath}">${body}</file>\n`;
+		} catch (error: unknown) {
+			const message = error instanceof Error ? error.message : String(error);
+			console.error(chalk.red(`Error: Could not read file ${absolutePath}: ${message}`));
+			process.exit(1);
 		}
 	}
 
 	return { text, images };
+}
+
+async function fileBody(path: string, images: ImageContent[], autoResizeImages: boolean): Promise<string | undefined> {
+	const handle = await open(path, "r");
+	try {
+		const { size } = await handle.stat();
+		if (!size) return undefined;
+		const header = await readFileHeader(handle, size);
+		const notice = mediaFileNotice(header, size);
+		if (notice) return notice;
+		const bytes = await handle.readFile();
+		// Check the actual bytes too in case the file was rewritten after probing.
+		const changed = mediaFileNotice(bytes, bytes.length);
+		if (changed) return changed;
+		const mimeType = detectSupportedImageMimeType(bytes.subarray(0, header.length));
+		if (!mimeType) return `\n${stripBom(bytes.toString("utf8"))}\n`;
+		const processed = await processImage(bytes, mimeType, { autoResizeImages });
+		if (!processed.ok) return processed.message;
+		images.push({ type: "image", mimeType: processed.mimeType, data: processed.data });
+		return processed.hints.join("\n");
+	} finally {
+		await handle.close();
+	}
 }

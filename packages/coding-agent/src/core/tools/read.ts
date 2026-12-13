@@ -16,7 +16,7 @@ import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
 import { resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
 import { consumeToolPath } from "../files/tool-path-authorization.ts";
-import { ReadCursorError, readSmallFileIfStable, rejectSqliteTextRead, readWindow, formatReadWindowText, type ReadWindowResult } from "./read-window.ts";
+import { ReadCursorError, readSmallFileIfStable, rejectBinaryTextRead, readWindow, formatReadWindowText, type ReadWindowResult } from "./read-window.ts";
 import { READ_EVIDENCE_CAPTURE, MUTATION_READ_SOURCE, attachReadIdentity, createValidatedReadIdentity, type ValidatedReadIdentity } from "./read-window.ts";
 import { getTextOutput, renderToolPath, replaceTabs, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -229,7 +229,7 @@ export function createReadToolDefinition(
 	const definition: ToolDefinition<typeof readSchema, ReadToolDetails | undefined> & { [READ_EVIDENCE_CAPTURE]?: () => boolean } = {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. Large local files return bounded windows; use the returned cursor with the same path to continue, including partial lines.`,
+		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. Recognized audio and video files report the format and size without returning their contents. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. Large local files return bounded windows; use the returned cursor with the same path to continue, including partial lines.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,
@@ -308,7 +308,7 @@ export function createReadToolDefinition(
 							} else {
 								// Read text content.
 								const buffer = localTextBuffer ?? await ops.readFile(absolutePath);
-								rejectSqliteTextRead(buffer);
+								if (!localTextBuffer) rejectBinaryTextRead(buffer);
 								const textContent = buffer.toString("utf-8");
 								if (evidenceIdentity && textContent.includes("\0")) evidenceIdentity.precise = false;
 								const allLines = textContent.split("\n");
