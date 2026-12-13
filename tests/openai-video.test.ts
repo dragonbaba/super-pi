@@ -241,6 +241,26 @@ test("packaged host uses exact dimensions, source timestamps, padded sound and o
 	assert.deepEqual(result.frames.map((frame: Json) => frame.timestamp_seconds), [0, 0.4, 0.8]);
 });
 
+test("offset track and container end times round trip through metadata and the last requested frame", {
+	skip: process.env.SUPERPI_MEDIA_LIVE !== "1", timeout: 60000,
+}, async t => {
+	const workspace = mkdtempSync(join(tmpdir(), "video-offset-"));
+	t.after(() => rmSync(workspace, { force: true, recursive: true }));
+	for (const [path, codec] of [["clip.mkv", "ffv1"], ["clip.mp4", "mpeg4"]] as const) {
+		generateMedia(workspace, ["-f", "lavfi", "-i", "color=red:size=64x48:rate=10:duration=0.7",
+			"-c:v", codec, "-output_ts_offset", "3", path]);
+		const f = transport((_body, _url, n, id) => n > 1 ? response(answer) : response([meta(id), read(id, "end", {
+			modalities: ["frames"], frames: { fps: 10 }, end_seconds: 1,
+		})]));
+		const session = await openOpenAIVideo({ ...f.api, source: { execution: "client", workspace, path } });
+		t.after(() => session.close());
+		await session.ask("include the last frame", options);
+		assert.equal(f.sent[1].input.at(-2).output.duration_seconds, 0.7);
+		assert.deepEqual(f.sent[1].input.at(-1).output.frames.map((frame: Json) => frame.timestamp_seconds),
+			[0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+	}
+});
+
 test("WAV reservations include prior reads and compaction releases only dropped results", async t => {
 	// Slow the fixture clock to exercise the ceiling without a huge HTTP payload.
 	const bytes = fixtureWav();

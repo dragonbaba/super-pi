@@ -137,6 +137,18 @@ function micros(time) {
 	return value;
 }
 
+// Add and subtract timestamps on the decoder clock. Matroska format duration
+// can be the final timestamp including the mux offset.
+export function clientVideoDuration(track, info) {
+	const origin = Math.round((info.startTime ?? 0) * MICROS);
+	const end = Math.round((info.durationSeconds ?? 0) * MICROS);
+	const start = track.start === undefined ? origin : Math.round(track.start * MICROS);
+	const duration = track.duration ? Math.round(track.duration * MICROS) + start - origin :
+		info.format.startsWith("EBML") && origin > 0 && end > origin ? end - origin : end;
+	requireVideo(Number.isSafeInteger(duration) && duration > 0);
+	return duration / MICROS;
+}
+
 export function videoWindow(track, info, input, limits, clientSize) {
 	requireVideo(input.end !== undefined || info.durationSeconds !== undefined, "Video duration unknown. Supply an end time.");
 	const first = micros(input.start ?? 0);

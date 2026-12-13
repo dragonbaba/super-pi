@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { MEDIA_HEADER_BYTES, mediaKind } from "./media-signature.mjs";
-import { mediaPrograms, probeTracks, chooseAudio, decodeTrack, OUTPUT_HZ, videoWindow, decodeFrames, decodeTimedAudio } from "./media-decoder.mjs";
+import { mediaPrograms, probeTracks, chooseAudio, decodeTrack, OUTPUT_HZ, clientVideoDuration, videoWindow, decodeFrames, decodeTimedAudio } from "./media-decoder.mjs";
 
 const HEADER = 44;
 const CHANGED = "Media source changed. Request fresh info before reading a clip.";
@@ -201,13 +201,14 @@ async function decodedClip(file, canonical, before, input, info, limits, signal,
 	const timeout = AbortSignal.timeout(30_000);
 	const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
 	await probeTracks(file, programs, info, stop);
-	if (input.mode === "info") return;
-	const source = { canonical, before, stop, programs };
 	let track, hasAudio = false;
 	for (const item of info.tracks ?? []) {
 		if (item.type === "video" && !track) track = item;
 		if (item.type === "audio") hasAudio = true;
 	}
+	if (client && track) info.durationSeconds = clientVideoDuration(track, info);
+	if (input.mode === "info") return;
+	const source = { canonical, before, stop, programs };
 	if (!track) {
 		if (info.tracks) audioOnly(input);
 		if (!limits.audio) return;

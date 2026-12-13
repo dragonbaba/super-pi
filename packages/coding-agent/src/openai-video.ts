@@ -21,18 +21,13 @@ async function openLocalVideo(workspace: string, path: string, signal?: AbortSig
 	const root = await realpath(workspace);
 	const filename = resolve(root, path);
 	const { info } = await readLocalMedia(filename, { mode: "info" }, limits(false, false, MAX_DECODED_AUDIO_BYTES, VIDEO_INLINE_LIMIT),
-		signal, root, [root]);
+		signal, root, [root], {});
 	const track = info.tracks?.find(t => t.type === "video");
 	if (info.decoder !== "installed" || !track?.width || !track.height || !track.frameRate || (track.rotation ?? 0) % 90 !== 0) {
 		throw new Error("An installed FFmpeg and a video with known dimensions and frame rate are required.");
 	}
 	const swap = (track.rotation ?? 0) % 180 !== 0;
-	// Matroska format duration can be the final timestamp including the mux offset.
-	const origin = info.startTime ?? 0;
-	const end = info.durationSeconds ?? 0;
-	const duration = track.duration ? track.duration + (track.start ?? origin) - origin :
-		info.format.startsWith("EBML") && origin > 0 && end > origin ? end - origin : end;
-	const metadata = { duration_seconds: duration, width: swap ? track.height : track.width, height: swap ? track.width : track.height,
+	const metadata = { duration_seconds: info.durationSeconds!, width: swap ? track.height : track.width, height: swap ? track.width : track.height,
 		source_fps: track.frameRate, has_audio: info.tracks!.some(t => t.type === "audio") };
 	const version = info.version;
 	return {
