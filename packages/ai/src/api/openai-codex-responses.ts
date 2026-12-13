@@ -23,7 +23,7 @@ function loadNodeOs(): typeof NodeOs | null {
 const _os: typeof NodeOs | null = loadNodeOs();
 
 import { getProviderEnvValue } from "../utils/provider-env.ts";
-import { codexStepMode, persistentDeadline, persistentStep, supportsCodexModes, ultraStep } from "../codex-modes.ts";
+import { codexStepMode, currentCodexStepIndex, isPersistentClockOnly, persistentDeadline, persistentStep, supportsCodexModes, ultraStep } from "../codex-modes.ts";
 import { clampThinkingLevel } from "../models.ts";
 import { capabilityCacheRetention, contextForModelCapabilities, getModelCapabilities } from "../model-capabilities.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
@@ -353,24 +353,24 @@ function compressRequestBodyZstd(bodyJson: string) {
 // ============================================================================
 // A payload hook can remove or defer the tool after the normal placement pass.
 function canDelegate(body: RequestBody): boolean {
-    const choice = body.tool_choice as string | { type?: string; name?: string } | undefined;
+    const choice = body.tool_choice as string | {
+        type?: string; name?: string; mode?: string; tools?: { type?: string; name?: string }[];
+    } | undefined;
     if (choice === "none" || !Array.isArray(body.tools)) return false;
-    if (choice && typeof choice === "object" && (choice.type !== "function" || choice.name !== "subagent")) return false;
+    if (choice && typeof choice === "object") {
+        if (choice.type === "allowed_tools") {
+            if ((choice.mode !== "auto" && choice.mode !== "required") || !Array.isArray(choice.tools)) return false;
+            let allowed = false;
+            for (const tool of choice.tools) {
+                if (tool?.type === "function" && tool.name === "subagent") { allowed = true; break; }
+            }
+            if (!allowed) return false;
+        } else if (choice.type !== "function" || choice.name !== "subagent") return false;
+    }
     for (const tool of body.tools) {
         if (tool?.type === "function" && tool.name === "subagent" && !tool.defer_loading) return true;
     }
     return false;
-}
-
-// A hook can append its own developer notes. Never search back through a previous step.
-function currentUltraIndex(input: RequestBody["input"]): number {
-    if (!Array.isArray(input)) return -1;
-    for (let i = input.length - 1; i >= 0; i--) {
-        const item = input[i];
-        if (!item || !("role" in item) || item.role !== "developer") break;
-        if (codexStepMode(item) === "ultra") return i;
-    }
-    return -1;
 }
 
 // Main Stream Function
@@ -420,14 +420,18 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             if (options?.onPayload && output.providerThinkingLevel !== undefined) {
                 output.providerThinkingLevel = effectiveResponsesEffort(body.input, body.reasoning?.effort);
                 if (output.codexPersistentDeadline !== undefined || output.codexUltraDelegation) {
-                    const mode = codexStepMode(body.input?.at(-1));
+                    const index = currentCodexStepIndex(body.input);
+                    const step = index < 0 ? undefined : body.input?.[index];
+                    const mode = codexStepMode(step);
                     if (mode !== "persistent") {
                         output.codexPersistentDeadline = undefined;
                         output.codexPersistentClockOnly = undefined;
+                    } else if (output.codexPersistentDeadline !== undefined) {
+                        // Remote history can restore a full policy in place of a clock-only step.
+                        output.codexPersistentClockOnly = isPersistentClockOnly(step) || undefined;
                     }
                     if (output.codexUltraDelegation) {
-                        const index = currentUltraIndex(body.input);
-                        if (index < 0) output.codexUltraDelegation = false;
+                        if (mode !== "ultra") output.codexUltraDelegation = false;
                         else if (!canDelegate(body) || output.providerThinkingLevel !== "xhigh") {
                             const input = body.input!.slice();
                             input.splice(index, 1);

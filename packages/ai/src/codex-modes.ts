@@ -39,6 +39,7 @@ export function standardReasoning(level: AgentLevel): Exclude<ModelThinkingLevel
 
 export function persistentBudgetStart(now: number, startedAt: number, previous?: number): number {
 	let anchor = Number.isFinite(startedAt) && startedAt > 0 && startedAt <= now ? startedAt : now;
+	if (now - anchor < REFRESH_MS) return anchor;
 	// Only a renewal within this task may advance its anchor. Missed intervals do not consume a fresh budget.
 	if (previous !== undefined && previous - BUDGET_MS >= anchor && previous - BUDGET_MS <= now) anchor = previous - BUDGET_MS;
 	return now - anchor >= REFRESH_MS ? now : anchor;
@@ -65,6 +66,21 @@ export function codexStepMode(item: unknown): StreamOptions["codexMode"] {
 	return typeof text === "string" && (text.startsWith("<persistent_mode>") || text.startsWith(CLOCK)) ? "persistent" : undefined;
 }
 
+/** Hooks can append developer notes. Never borrow guidance across a user, tool or history boundary. */
+export function currentCodexStepIndex(input: unknown): number {
+	if (!Array.isArray(input)) return -1;
+	for (let i = input.length - 1; i >= 0; i--) {
+		if (input[i]?.role !== "developer") break;
+		if (codexStepMode(input[i])) return i;
+	}
+	return -1;
+}
+
+export function isPersistentClockOnly(item: unknown): boolean {
+	const text = (item as ReturnType<typeof persistentStep>)?.content?.[0]?.text;
+	return typeof text === "string" && text.startsWith(CLOCK);
+}
+
 export function persistentStep(now: number, deadline: number, clockOnly = false) {
 	if (!Number.isFinite(now) || !Number.isFinite(deadline) || Math.abs(now) > 8.64e15 || Math.abs(deadline) > 8.64e15) {
 		throw new RangeError("Invalid persistent step time");
@@ -80,6 +96,6 @@ export function persistentStep(now: number, deadline: number, clockOnly = false)
 export function ensurePersistentPolicy(item: unknown): unknown {
 	const step = item as ReturnType<typeof persistentStep>;
 	const text = step?.content?.[0]?.text;
-	if (typeof text !== "string" || !text.startsWith(CLOCK)) return item;
+	if (!isPersistentClockOnly(step)) return item;
 	return { ...step, content: [{ type: "input_text", text: PERSISTENT_POLICY + text }] };
 }

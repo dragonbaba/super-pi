@@ -277,7 +277,7 @@ async function runLoop(
 
 			// A later compaction may remove the assistant that carried the renewal.
 			if (message.codexPersistentDeadline !== undefined) {
-				codexTurnScope.startedAt = persistentBudgetStart(message.timestamp, codexTurnScope.startedAt);
+				codexTurnScope.startedAt = persistentBudgetStart(message.timestamp, codexTurnScope.startedAt, message.codexPersistentDeadline);
 			}
 
 			// Check for tool calls

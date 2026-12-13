@@ -34,12 +34,15 @@ test("Ultra probe forwards one isolated result and rejects writable work before 
 	assert.deepEqual(JSON.parse(encodeAstraEvidence(result).line), result);
 	assert.equal(sent.length, 3);
 	assert.equal(sent[0]!.tools[0].name, "subagent");
+	assert.deepEqual(sent[0]!.tool_choice, { type: "allowed_tools", mode: "auto", tools: [{ type: "function", name: "subagent" }] });
 	assert.match(sent[0]!.input.at(-1).content[0].text, /^<ultra_mode>/);
 	assert.equal(sent[1]!.tools, undefined);
 	assert.notEqual(sent[1]!.prompt_cache_key, sent[0]!.prompt_cache_key);
 	assert.equal(sent[2]!.previous_response_id, "resp_1");
 	assert.equal(sent[2]!.input[0].call_id, "call_1");
 	assert.equal(sent[2]!.input[0].type, "function_call_output");
+	assert.match(sent[2]!.input.at(-2).content[0].text, /^<ultra_mode>/);
+	assert.equal(sent[2]!.input.at(-1).content, "Return only the scout code.");
 	assert.ok(!JSON.stringify(result).includes(sent[2]!.input[0].output));
 	sent.length = 0;
 	readOnly = false;

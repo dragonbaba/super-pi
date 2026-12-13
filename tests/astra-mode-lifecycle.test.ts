@@ -65,6 +65,25 @@ test("a late Persistent renewal survives steering even if context projection dro
 	assert.deepEqual(anchors, [1000, 1000, resumed]);
 });
 
+test("projected history keeps the provider renewal time when the recorded timestamp is later", async t => {
+	let now = 1000;
+	const renewed = now + 13 * 3_600_000;
+	t.mock.method(Date, "now", () => now);
+	const anchors: number[] = [];
+	const model = { api: "openai-codex-responses", id: "gpt-6.3-astra", provider: "openai-codex" } as Model<"openai-codex-responses">;
+	await runAgentLoop([user("start")], { systemPrompt: "", messages: [], tools: [] }, {
+		model, codexMode: "persistent", convertToLlm: () => [user("projected")],
+		getSteeringMessages: async () => anchors.length < 2 ? [user("continue")] : [],
+	}, () => {}, undefined, (_model, _context, options) => {
+		anchors.push(options!.codexTurnStartedAt!);
+		const stream = createAssistantMessageEventStream();
+		now = renewed + 5000;
+		stream.push({ type: "done", reason: "stop", message: { ...reply(), codexPersistentDeadline: renewed + 86_400_000 } });
+		return stream;
+	});
+	assert.deepEqual(anchors, [1000, renewed]);
+});
+
 test("Persistent leaves continuation ownership, pending background work, pause and explicit resume to /goal", async () => {
 	const hooks = new Map<string, Function>(), sent: string[] = [];
 	const sessionManager = SessionManager.inMemory();

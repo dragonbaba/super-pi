@@ -29,8 +29,12 @@ export async function probeUltra(model: Model<"openai-codex-responses">, auth: {
 		fetch: async () => { throw Error("Unexpected HTTP fallback"); } };
 	const parent = { ...options, sessionId: randomUUID(), codexMode: "ultra" as const,
 		onPayload(payload: unknown) {
-			const body = payload as { input?: unknown[] };
-			if (codexStepMode(body.input?.at(-1)) !== "ultra") throw Error("Missing guidance");
+			const body = payload as { input: unknown[]; tool_choice?: unknown };
+			if (codexStepMode(body.input.at(-1)) !== "ultra") throw Error("Missing guidance");
+			body.tool_choice = { type: "allowed_tools", mode: "auto", tools: [{ type: "function", name: "subagent" }] };
+			if (context.messages.at(-1)?.role === "toolResult") {
+				body.input.push({ role: "developer", content: "Return only the scout code." });
+			}
 		} };
 	try {
 		const request = await owner.streamSimple(model, context, parent).result();

@@ -5,7 +5,7 @@
  * and model-key logic out of the higher-level extension wiring.
  */
 import type { ExtensionConfig, JsonRecord } from "./config.ts";
-import { codexStepMode, ensurePersistentPolicy, setOwnProperty } from "@super-pi/ai";
+import { codexStepMode, currentCodexStepIndex, ensurePersistentPolicy, setOwnProperty } from "@super-pi/ai";
 import type {
   RemoteCompactionServiceTier,
   ResponsesReasoningConfig,
@@ -212,10 +212,12 @@ export function applyRemoteHistoryPayloadPatch(params: {
   }
   // Each step owns its mode guidance. Rebuild prior steps from the journal and
   // preserve the new one after the replacement history and effort transitions.
-  const tail = original.at(-1);
-  const mode = codexStepMode(tail);
-  if (mode) {
-    (input ??= params.explicitHistory.slice()).push(mode === "persistent" && !hasPolicy ? ensurePersistentPolicy(tail) : tail);
+  const stepIndex = currentCodexStepIndex(original);
+  if (stepIndex >= 0) {
+    const step = original[stepIndex];
+    input ??= params.explicitHistory.slice();
+    input.push(!hasPolicy && codexStepMode(step) === "persistent" ? ensurePersistentPolicy(step) : step);
+    for (let i = stepIndex + 1; i < original.length; i++) input.push(original[i]);
   }
   nextPayload.input = input ?? params.explicitHistory;
   return nextPayload;
