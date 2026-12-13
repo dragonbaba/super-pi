@@ -44,8 +44,10 @@ test("Astra probe preserves the third user across native compaction and rejects 
 	assert.throws(() => encodeAstraEvidence(missingUser), /continuation step/);
 	const last = FakeCodexWebSocket.sentBodies[3]!;
 	assert.equal(last.previous_response_id, "resp_3");
-	assert.deepEqual(last.input.map((item: any) => item.role), ["user", "developer"]);
+	assert.match(FakeCodexWebSocket.sentBodies[1]!.input.at(-1).content[0].text, /^<current_time_reminder>/);
+	assert.deepEqual(last.input.map((item: any) => item.role), ["user", "developer", "developer"]);
 	assert.match(last.input[1].content[0].text, /^<persistent_mode>/);
+	assert.equal(last.input[2].content, "Return only the latest user code.");
 	assert.equal(FakeCodexWebSocket.prototype.send, send);
 	FakeCodexWebSocket.sentBodies.length = 0;
 	stale = true;

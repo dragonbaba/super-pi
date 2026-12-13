@@ -7,7 +7,7 @@ import { createOpenAICodexTransportOwner, buildOpenAICodexRequestBody } from "..
 import { isRequestBodyTooLarge } from "../packages/ai/src/utils/request-body-size.ts";
 import { codexModel, codexToken, sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
 import type { TestContext } from "node:test";
-import { persistentDeadline } from "../packages/ai/src/codex-modes.ts";
+import { persistentDeadline, ultraStep } from "../packages/ai/src/codex-modes.ts";
 import { postCompactionResponseItems } from "../packages/openai-server-compaction/src/remote-compaction.ts";
 import { modelKey, applyRemoteHistoryPayloadPatch } from "../packages/openai-server-compaction/src/openai.ts";
 import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-store.ts";
@@ -190,7 +190,7 @@ test("Ultra respects final payload tool visibility and restores delegation on th
   const f = sockets(t), owner = createOpenAICodexTransportOwner();
   t.after(() => owner.dispose());
   const context: Context = { tools: [{ name: "subagent", description: "delegate", parameters: Type.Object({}) }], messages: [] };
-  for (const change of ["remove", "disable", "defer", "other", "note", "keep"]) {
+  for (const change of ["remove", "disable", "defer", "other", "note", "allow", "required", "exclude", "deferred-list", "keep"]) {
     context.messages.push({ role: "user", content: change, timestamp: Date.now() });
     const reply = await owner.streamSimple(model, context, { apiKey: codexToken(), sessionId: "ultra-hook",
       transport: "websocket-cached", codexMode: "ultra", maxRetries: 0, onPayload: (payload: any) => {
@@ -198,20 +198,78 @@ test("Ultra respects final payload tool visibility and restores delegation on th
         if (change === "disable") payload.tool_choice = "none";
         if (change === "defer") payload.tools[0].defer_loading = true;
         if (change === "other") payload.tool_choice = { type: "function", name: "read" };
+        if (["allow", "required", "exclude", "deferred-list"].includes(change)) {
+          payload.tool_choice = { type: "allowed_tools", mode: change === "required" ? "required" : "auto",
+            tools: [{ type: "function", name: "read" }] };
+          if (change !== "exclude") payload.tool_choice.tools.push({ type: "function", name: "subagent" });
+          if (change === "deferred-list") payload.tools[0].defer_loading = true;
+        }
         if (change === "note") {
           payload.tools = [];
           payload.input.push({ role: "developer", content: "custom note" });
         }
       } }).result();
     assert.equal(reply.stopReason, "stop", reply.errorMessage);
-    assert.equal(reply.codexUltraDelegation, change === "keep", change);
+    const eligible = ["keep", "allow", "required"].includes(change);
+    assert.equal(reply.codexUltraDelegation, eligible, change);
     const input = f.bodies.at(-1).input;
     if (change === "note") {
       assert.equal(input.at(-1).content, "custom note");
       assert.equal(input.at(-2).role, "user");
-    } else assert.equal(input.at(-1).role, change === "keep" ? "developer" : "user");
+    } else assert.equal(input.at(-1).role, eligible ? "developer" : "user");
     context.messages.push(reply);
   }
+});
+
+test("Persistent survives trailing developer notes, clock restoration and deliberate removal", async t => {
+  const rt = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const model = rt.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const context: Context = { systemPrompt: "stable", messages: [] };
+  const started = Date.now() - 1000;
+  const notes = [{ role: "developer", content: "first" }, { role: "developer", content: "second" }];
+  for (const step of ["full", "clock", "patch", "remove", "recover"]) {
+    const user = { role: "user" as const, content: step, timestamp: Date.now() };
+    context.messages.push(user);
+    const reply = await owner.streamSimple(model, context, { apiKey: codexToken(), sessionId: "persistent-hook",
+      transport: "websocket-cached", codexMode: "persistent", codexTurnStartedAt: started, maxRetries: 0,
+      onPayload: (body: any) => {
+        if (step === "remove") body.input.pop();
+        body.input.push(...notes);
+        if (step === "patch") return applyRemoteHistoryPayloadPatch({
+          payload: body, explicitHistory: [artifact, ...postCompactionResponseItems(user, false)],
+        });
+      } }).result();
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    const input = f.bodies.at(-1).input;
+    assert.deepEqual(input.slice(-2), notes, step);
+    const current = input.at(-3);
+    if (step === "remove") {
+      assert.equal(current.role, "user");
+      assert.equal(reply.codexPersistentDeadline, undefined);
+      assert.equal(reply.codexPersistentClockOnly, undefined);
+    } else {
+      assert.equal(reply.codexPersistentDeadline, started + 86_400_000, step);
+      assert.equal(!!reply.codexPersistentClockOnly, step === "clock", step);
+      assert.match(current.content[0].text, step === "clock" ? /^<current_time_reminder>/ : /^<persistent_mode>/);
+      const replay = postCompactionResponseItems(reply, true, modelKey(model));
+      assert.deepEqual(replay[1], current);
+      if (step === "patch") assert.deepEqual(input.slice(0, -3), [{ role: "developer", content: "stable" },
+        artifact, ...postCompactionResponseItems(user, false)]);
+    }
+    context.messages.push(reply);
+  }
+});
+
+test("remote history keeps Ultra and trailing developer notes without copying a prior step", () => {
+  const mode = ultraStep(), note = { role: "developer", content: "extension" };
+  const user = { role: "user", content: "next" };
+  const explicitHistory = [artifact, user];
+  const patched = (input: unknown[]) => applyRemoteHistoryPayloadPatch({ payload: { input }, explicitHistory }).input;
+  assert.deepEqual(patched([user, mode, note]), [artifact, user, mode, note]);
+  assert.deepEqual(patched([mode, user, note]), explicitHistory);
+  assert.deepEqual(patched([mode, { type: "function_call_output" }, note]), explicitHistory);
 });
 
 test("Persistent survives a full agent turn and a journal round trip without changing the global default", async t => {
