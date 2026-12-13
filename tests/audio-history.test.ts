@@ -23,8 +23,8 @@ import { jsonMessages, toJsonEvent } from "../packages/coding-agent/src/modes/js
 import type { AgentSessionEvent } from "../packages/coding-agent/src/core/agent-session.ts";
 import { sessionFixture } from "./codemode-recovery/fixture.ts";
 
-function wav(): AudioContent {
-	const bytes = Buffer.alloc(44 + 32000);
+function wav(seconds = 1): AudioContent {
+	const bytes = Buffer.alloc(44 + 32000 * seconds);
 	bytes.write("RIFF");
 	bytes.writeUInt32LE(bytes.length - 8, 4);
 	bytes.write("WAVEfmt ", 8);
@@ -36,8 +36,8 @@ function wav(): AudioContent {
 	bytes.writeUInt16LE(2, 32);
 	bytes.writeUInt16LE(16, 34);
 	bytes.write("data", 36);
-	bytes.writeUInt32LE(32000, 40);
-	return { type: "audio", mimeType: "audio/wav", data: bytes.toString("base64"), durationSeconds: 1, source: "clip.wav", startSeconds: 13.8 };
+	bytes.writeUInt32LE(bytes.length - 44, 40);
+	return { type: "audio", mimeType: "audio/wav", data: bytes.toString("base64"), durationSeconds: seconds, source: "clip.wav", startSeconds: 13.8 };
 }
 
 const clip = Object.freeze(wav());
@@ -183,6 +183,24 @@ test("CodeMode only attaches audio with show(ref), never in the script or later 
 		assert.equal(calls, 2);
 		assert.equal((controller as any).current, undefined);
 	} finally { await controller.close(); }
+});
+
+test("an over-budget show refuses the whole group and the next invocation starts empty", async t => {
+	const long = wav(200);
+	assert.ok(long.data.length <= MAX_CODEMODE_AUDIO_CHARS && long.data.length * 2 > MAX_CODEMODE_AUDIO_CHARS);
+	const f = await sessionFixture(t, { customTools: [{
+		name: "fixture_wav", label: "wav", description: "fixture", parameters: { type: "object" },
+		execute: async () => ({ content: [{ type: "text", text: "group marker" }, long], details: {} }),
+	}] });
+	const script = "const r=await tools.fixture_wav({}); await show(r.ref);";
+	const first = (await f.run(script + "await show(r.ref);")).result;
+	assert.equal(first.content.filter(b => b.type === "audio").length, 1);
+	assert.equal(first.content.filter(b => b.type === "text" && b.text === "group marker").length, 1);
+	assert.ok(first.content.some(b => b.type === "text" && b.text.includes("shorter interval")));
+	assert.equal(first.details.codemode.displayLimited, true);
+	const next = (await f.run(script)).result;
+	assert.equal(next.isError, false);
+	assert.equal(next.content.filter(b => b.type === "audio").length, 1);
 });
 
 test("large text, audio and images have separate limits and text recovery never serializes audio", async t => {

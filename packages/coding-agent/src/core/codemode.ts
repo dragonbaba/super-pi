@@ -505,18 +505,17 @@ export class CodemodeController {
 		if (record.automaticallyShown) return;
 		const limited = invocation.shownChars + record.contentChars > MAX_SHOWN_CHARS
 			|| invocation.shown.length + record.result.content.length > 256
-			|| invocation.shownImageChars + record.imageChars > MAX_SHOWN_IMAGE_CHARS;
-		if (record.audioChars && (limited || invocation.shownAudioChars + record.audioChars > MAX_CODEMODE_AUDIO_CHARS)) {
-			invocation.displayLimited = record.fact.displayLimited = true;
-			throw new Error("Cannot show this audio result in full. Request a shorter interval or fewer frames.");
-		}
+			|| invocation.shownImageChars + record.imageChars > MAX_SHOWN_IMAGE_CHARS
+			|| invocation.shownAudioChars + record.audioChars > MAX_CODEMODE_AUDIO_CHARS;
 		if (limited) return this.showLimited(invocation, record);
 		this.appendShown(invocation, record, false);
 	}
 	/** Only display overflow crosses an I/O boundary. Ordinary show remains synchronous. */
 	private async showLimited(invocation: Invocation, record: ChildRecord): Promise<void> {
-		invocation.pending++;
 		invocation.displayLimited = record.fact.displayLimited = true;
+		// Text recovery cannot represent an audio group. Reject it before appending any block.
+		if (record.audioChars) throw new Error("Cannot show this audio result in full. Request a shorter interval or fewer frames.");
+		invocation.pending++;
 		try { await this.recoverRecord(record); this.appendShown(invocation, record, true); }
 		catch (error) { invocation.failed = true; throw error; }
 		finally { if (--invocation.pending === 0) { invocation.resolveIdle?.(); invocation.resolveIdle = undefined; } }
