@@ -144,6 +144,7 @@ export interface ResponsesEffortHistory {
 	current: string;
 	initial?: string;
 	previous?: string;
+	persistentDeadline?: number;
 }
 
 const MID_CONVERSATION_EFFORT_MODELS = new Set([
@@ -354,10 +355,12 @@ export function convertResponsesMessages<TApi extends Api>(
 				if (options.replayCodexModes || assistantMsg.codexPersistentDeadline === undefined) {
 					appendResponsesEffort(messages, options.effort, assistantMsg.providerThinkingLevel);
 					if (assistantMsg.codexPersistentDeadline !== undefined) {
-						messages.push(persistentStep(assistantMsg.timestamp, assistantMsg.codexPersistentDeadline));
+						messages.push(persistentStep(assistantMsg.timestamp, assistantMsg.codexPersistentDeadline,
+							assistantMsg.codexPersistentClockOnly && options.effort.persistentDeadline === assistantMsg.codexPersistentDeadline));
 					} else if (options.replayCodexModes && assistantMsg.codexUltraDelegation) {
 						messages.push(ultraStep());
 					}
+					if (options.replayCodexModes) options.effort.persistentDeadline = assistantMsg.codexPersistentDeadline;
 				}
 			}
 			messages.push(...output);

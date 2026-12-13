@@ -399,7 +399,10 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                 output.providerThinkingLevel = effectiveResponsesEffort(body.input, body.reasoning?.effort);
                 if (output.codexPersistentDeadline !== undefined || output.codexUltraDelegation) {
                     const mode = codexStepMode(body.input?.at(-1));
-                    if (mode !== "persistent") output.codexPersistentDeadline = undefined;
+                    if (mode !== "persistent") {
+                        output.codexPersistentDeadline = undefined;
+                        output.codexPersistentClockOnly = undefined;
+                    }
                     if (output.codexUltraDelegation && mode !== "ultra") output.codexUltraDelegation = false;
                 }
             }
@@ -688,9 +691,14 @@ export function buildOpenAICodexRequestBody(
     if (ultra && output) output.codexUltraDelegation = false;
     if (persistent) {
         const now = output?.timestamp ?? Date.now();
-        const deadline = persistentDeadline(now, options?.codexTurnStartedAt);
-        messages.push(persistentStep(now, deadline));
-        if (output) output.codexPersistentDeadline = deadline;
+        const previous = effortHistory?.persistentDeadline;
+        const deadline = persistentDeadline(now, options?.codexTurnStartedAt, previous);
+        const clockOnly = options?.codexTurnStartedAt !== undefined && previous === deadline;
+        messages.push(persistentStep(now, deadline, clockOnly));
+        if (output) {
+            output.codexPersistentDeadline = deadline;
+            if (clockOnly) output.codexPersistentClockOnly = true;
+        }
     } else if (ultra && capabilities.toolCalling && options?.toolChoice !== "none") {
         // Only the current top-level tool projection can opt this step into delegation.
         for (const tool of toolPlacement.immediate) {

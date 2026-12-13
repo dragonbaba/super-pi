@@ -5,7 +5,7 @@
  * and model-key logic out of the higher-level extension wiring.
  */
 import type { ExtensionConfig, JsonRecord } from "./config.ts";
-import { codexStepMode, setOwnProperty } from "@super-pi/ai";
+import { codexStepMode, ensurePersistentPolicy, setOwnProperty } from "@super-pi/ai";
 import type {
   RemoteCompactionServiceTier,
   ResponsesReasoningConfig,
@@ -187,9 +187,17 @@ export function applyRemoteHistoryPayloadPatch(params: {
     if (requested !== undefined) break;
   }
   let previous = isRecord(params.payload.reasoning) ? params.payload.reasoning.effort : undefined;
+  let hasPolicy = false;
   for (let i = 0; i < params.explicitHistory.length; i++) {
-    const item = params.explicitHistory[i];
+    let item = params.explicitHistory[i];
     const effort = effortOfConfigurationUpdate(item);
+    if ((effort !== undefined && effort !== "disabled") || (isRecord(item) && item.type === "compaction")) hasPolicy = false;
+    if (!hasPolicy && codexStepMode(item) === "persistent") {
+      const restored = ensurePersistentPolicy(item);
+      if (restored !== item) input ??= params.explicitHistory.slice(0, i);
+      item = restored;
+      hasPolicy = true;
+    }
     if (effort !== undefined) {
       if (requested === undefined || previous === effort) {
         input ??= params.explicitHistory.slice(0, i);
@@ -205,8 +213,9 @@ export function applyRemoteHistoryPayloadPatch(params: {
   // Each step owns its mode guidance. Rebuild prior steps from the journal and
   // preserve the new one after the replacement history and effort transitions.
   const tail = original.at(-1);
-  if (codexStepMode(tail)) {
-    (input ??= params.explicitHistory.slice()).push(tail);
+  const mode = codexStepMode(tail);
+  if (mode) {
+    (input ??= params.explicitHistory.slice()).push(mode === "persistent" && !hasPolicy ? ensurePersistentPolicy(tail) : tail);
   }
   nextPayload.input = input ?? params.explicitHistory;
   return nextPayload;
