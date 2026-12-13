@@ -21,20 +21,26 @@ export function omittedAudio(audio: Partial<AudioContent>, reason?: string): Tex
 	return { type: "text", text: audioNotice(audio, reason) };
 }
 
+/** Copy only arrays containing audio. Other blocks retain their original identities. */
+export function omitAudioBlocks(blocks: InputContent[]): InputContent[] {
+	let content: InputContent[] | undefined;
+	for (let j = 0; j < blocks.length; j++) {
+		const block = blocks[j]!;
+		if (block?.type !== "audio") continue;
+		content ??= blocks.slice();
+		content[j] = omittedAudio(block);
+	}
+	return content ?? blocks;
+}
+
 /** Build a request view without changing a saved message, a tool pair or its source blocks. */
 export function projectAudioHistory(context: Context): Context {
 	let messages: Context["messages"] | undefined;
 	for (let i = 0; i < context.messages.length; i++) {
 		const message = context.messages[i]!;
 		if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) continue;
-		let content: InputContent[] | undefined;
-		for (let j = 0; j < message.content.length; j++) {
-			const block = message.content[j]!;
-			if (block.type !== "audio") continue;
-			content ??= message.content.slice();
-			content[j] = omittedAudio(block);
-		}
-		if (content) {
+		const content = omitAudioBlocks(message.content);
+		if (content !== message.content) {
 			messages ??= context.messages.slice();
 			messages[i] = { ...message, content };
 		}

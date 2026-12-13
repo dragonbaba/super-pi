@@ -19,6 +19,9 @@ import { NestedToolDispatch } from "../packages/agent/src/nested-tool-dispatch.t
 import { boundCodemodeResult, capCodemodeOutput, persistCodemodeResult, MAX_CODEMODE_AUDIO_CHARS } from "../packages/coding-agent/src/core/codemode-result.ts";
 import { createToolResultPresentationOwner } from "../packages/coding-agent/src/core/tool-result-presentation.ts";
 import { estimateToolOutputTokens } from "../packages/coding-agent/src/core/tool-output-budget.ts";
+import { jsonMessages, toJsonEvent } from "../packages/coding-agent/src/modes/json-event.ts";
+import type { AgentSessionEvent } from "../packages/coding-agent/src/core/agent-session.ts";
+import { sessionFixture } from "./codemode-recovery/fixture.ts";
 
 function wav(): AudioContent {
 	const bytes = Buffer.alloc(44 + 32000);
@@ -105,6 +108,51 @@ test("audio survives as a reference in local and remote summaries and text/image
 		return 0;
 	} });
 	assert.equal(exact, true);
+});
+
+test("CLI JSON and RPC events and history omit audio without changing session messages or ordinary events", () => {
+	const next: UserMessage = { role: "user", content: "continue", timestamp: 4 };
+	const history = [user, result, next];
+	const projected = jsonMessages(history);
+	assert.equal(projected[2], next);
+	assert.equal(jsonMessages(projected), projected);
+	assert.deepEqual(history[1]!.content, [clip]);
+	checkNotice(projected[0]);
+	checkNotice(projected[1]);
+	const details = { toolName: call.name, toolCallId: call.id, args: {} };
+	const events: AgentSessionEvent[] = [
+		{ type: "message_start", message: user },
+		{ type: "message_end", message: result, toolResultPresentation: { version: 1, modelContent: [clip] } },
+		{ type: "entry_appended", entry: { type: "message", message: user, id: "one", timestamp: "2026-12-14", parentId: null } },
+		{ type: "agent_end", messages: history, willRetry: false },
+		{ type: "turn_end", message: next, toolResults: [result] },
+		{ type: "tool_execution_update", ...details, partialResult: { content: [clip] } },
+		{ type: "tool_execution_end", ...details, result, isError: false },
+	];
+	for (const event of events) {
+		checkNotice(toJsonEvent(event));
+		assert.ok(JSON.stringify(event).includes(clip.data));
+	}
+	const ordinary = { type: "tool_execution_update" as const, ...details, partialResult: { content: [{ type: "text", text: "working" }] } };
+	assert.equal(toJsonEvent(ordinary), ordinary);
+	const sidecar = toJsonEvent({ type: "message_end", message: next, toolResultPresentation: { version: 1, modelContent: [clip] } });
+	assert.ok(!JSON.stringify(sidecar).includes(clip.data));
+});
+
+test("session history keeps the original shown audio on the next turn without replaying the tool", async t => {
+	let calls = 0;
+	const f = await sessionFixture(t, { customTools: [{
+		name: "fixture_wav", label: "wav", description: "fixture", parameters: { type: "object" },
+		execute: async () => { calls++; return { content: [clip], details: {} }; },
+	}] });
+	const shown = await f.run("await show((await tools.fixture_wav({})).ref);");
+	const next = await f.run('text("new turn")');
+	const history = next.requests[0]!;
+	const persisted = history.find(m => m.role === "toolResult" && m.toolCallId === shown.result.toolCallId);
+	assert.ok(persisted?.role === "toolResult" && persisted.content.some(b => b.type === "audio" && b.data === clip.data));
+	checkNotice(jsonMessages(history));
+	checkNotice(contextForModelCapabilities(getModel("openai-codex", "gpt-6.2-sol"), { messages: history }));
+	assert.equal(calls, 1);
 });
 
 test("CodeMode only attaches audio with show(ref), never in the script or later invocations", async () => {
