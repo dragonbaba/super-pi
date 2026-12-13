@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
+import { MEDIA_HEADER_BYTES, mediaFileNotice } from "../../utils/media-signature.mjs";
 
 export const READ_SMALL_FILE_BYTES = 256 * 1024;
 export const READ_CHUNK_BYTES = 256 * 1024;
@@ -13,10 +14,12 @@ const VERSION = 1;
 const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "ascii");
 
 /** Inspect only bytes supplied by the read, including when the scratch buffer is larger. */
-export function rejectSqliteTextRead(bytes: Buffer, count = bytes.length): void {
+export function rejectBinaryTextRead(bytes: Buffer, count = bytes.length, size = bytes.length): void {
 	if (count >= SQLITE_HEADER.length && bytes[0] === SQLITE_HEADER[0] && SQLITE_HEADER.compare(bytes, 0, SQLITE_HEADER.length) === 0) {
 		throw new Error("Unsupported binary file: SQLite database. Inspect tables or records with a read-only SQLite query.");
 	}
+	const notice = mediaFileNotice(bytes, size, count);
+	if (notice) throw new Error(notice);
 }
 
 /** @internal Nonserializing metadata handoff; never attached to public details. */
@@ -215,6 +218,7 @@ export async function readSmallFileIfStable(path: string, signal?: AbortSignal, 
 			await realpath(path) !== canonical || generation(await stat(canonical, { bigint: true })) !== identity) return undefined;
 		checkAbort(signal);
 		const bytes = buffer.subarray(0, position);
+		rejectBinaryTextRead(bytes);
 		if (evidenceIdentity && info.size === BigInt(position)) {
 			handoffIdentity(evidenceIdentity, canonical, info, "small-file line policy v1");
 			if (evidenceIdentity.captureMutationSource) mutationSource(evidenceIdentity, 0, position, createHash("sha256").update(bytes).digest("hex"));
@@ -326,7 +330,7 @@ export async function readWindow(
 			// Persisted cursors can predate format detection. Check their header on
 			// the opened descriptor, reusing this scan's buffer and short-read loop.
 			const resumeHeader = position === 0 && resumeByte > 0;
-			const requested = Math.min(resumeHeader ? SQLITE_HEADER.length : buffer.length, size - position);
+			const requested = Math.min(resumeHeader ? Math.max(SQLITE_HEADER.length, MEDIA_HEADER_BYTES) : buffer.length, size - position);
 			let count = 0;
 			while (count < requested) {
 				checkAbort(signal);
@@ -344,7 +348,7 @@ export async function readWindow(
 			// or its size is overreported. Never decode/trim a short, incomplete chunk.
 			if (count !== requested) throw new ReadCursorError("stale-cursor");
 			if (position === 0) {
-				rejectSqliteTextRead(buffer, count);
+				rejectBinaryTextRead(buffer, count, size);
 				if (resumeHeader) {
 					position = resumeByte;
 					continue;
