@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ImageContent, TextContent } from "@super-pi/ai/compat";
+import type { AudioContent, ImageContent, TextContent } from "@super-pi/ai/compat";
 
 /** Existing MCP transport envelope; not a token budget or a retention policy. */
 export const MCP_SOURCE_BYTES = 10 * 1024 * 1024;
@@ -47,7 +47,8 @@ export interface McpTypedSource {
 	readonly requiresRecovery?: boolean;
 }
 
-type McpHookContent = (Readonly<TextContent> & { readonly mcpSource?: McpTypedSource; readonly mcpInput?: true }) | (Readonly<ImageContent> & { readonly mcpInput?: true });
+type McpHookContent = (Readonly<TextContent> & { readonly mcpSource?: McpTypedSource; readonly mcpInput?: true }) | (Readonly<ImageContent> & { readonly mcpInput?: true })
+	| (Readonly<AudioContent> & { readonly mcpInput?: never });
 
 /** A mutable extension hook is a new input generation, before canonical delivery. */
 export function prepareMcpHookContent(content: McpHookContent[], allowRecovery: boolean): McpHookContent[] {

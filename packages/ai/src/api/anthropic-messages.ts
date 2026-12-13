@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { omittedAudio } from "../audio.ts";
 import type {
 	CacheControlEphemeral,
 	RawMessageStreamEvent,
@@ -19,7 +20,7 @@ import type {
 	AssistantMessage,
 	CacheRetention,
 	Context,
-	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	ProviderEnv,
@@ -90,7 +91,7 @@ function getCacheControl(
 /**
  * Convert content blocks to Anthropic API format
  */
-function convertContentBlocks(content: (TextContent | ImageContent)[]):
+function convertContentBlocks(content: InputContent[]):
 	| string
 	| Array<
 			| { type: "text"; text: string }
@@ -104,13 +105,14 @@ function convertContentBlocks(content: (TextContent | ImageContent)[]):
 			  }
 	  > {
 	// If only text blocks, return as concatenated string for simplicity
-	const hasImages = content.some((c) => c.type === "image");
-	if (!hasImages) {
+	const hasAttachments = content.some((c) => c.type !== "text");
+	if (!hasAttachments) {
 		return sanitizeSurrogates(content.map((c) => (c as TextContent).text).join("\n"));
 	}
 
 	// If we have images, convert to content block array
 	const blocks = content.map((block) => {
+		if (block.type === "audio") return omittedAudio(block);
 		if (block.type === "text") {
 			return {
 				type: "text" as const,

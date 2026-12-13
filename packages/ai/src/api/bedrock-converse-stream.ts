@@ -1,4 +1,5 @@
 import type { Agent as HttpsAgent } from "node:https";
+import { audioNotice } from "../audio.ts";
 import {
 	BedrockRuntimeClient,
 	type BedrockRuntimeClientConfig,
@@ -35,7 +36,7 @@ import type {
 	AssistantMessage,
 	CacheRetention,
 	Context,
-	ImageContent,
+	InputContent,
 	Model,
 	ModelThinkingLevel,
 	ProviderEnv,
@@ -944,13 +945,13 @@ function sanitizeBedrockDocument(value: unknown): unknown {
 	return value;
 }
 
-function convertToolResultContent(content: (TextContent | ImageContent)[]): ToolResultContentBlock[] {
+function convertToolResultContent(content: InputContent[]): ToolResultContentBlock[] {
 	const result: ToolResultContentBlock[] = [];
 	for (const c of content) {
 		if (c.type === "image") {
 			result.push({ image: createImageBlock(c.mimeType, c.data) });
 		} else {
-			const textBlock = createNonBlankTextBlock(c.text);
+			const textBlock = createNonBlankTextBlock(c.type === "audio" ? audioNotice(c) : c.text);
 			if (textBlock) result.push(textBlock);
 		}
 	}

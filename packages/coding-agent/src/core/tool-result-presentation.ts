@@ -1,6 +1,6 @@
 import { createHash, type Hash } from "node:crypto";
-import type { ImageContent, Message, TextContent, ToolResultMessage } from "@super-pi/ai/compat";
-import { estimateContextTokensFromParts, estimateMessageTokens, type Tool } from "@super-pi/ai";
+import type { AudioContent, ImageContent, Message, TextContent, ToolResultMessage } from "@super-pi/ai/compat";
+import { estimateContextTokensFromParts, estimateMessageTokens, omittedAudio, type Tool } from "@super-pi/ai";
 import { CONTEXT_SAFETY_TOKENS, minimumRequestOutputTokens } from "@super-pi/ai/api/simple-options";
 import { estimateToolOutputTokens, estimateToolOutputTextRange, type ToolOutputTokenEstimate } from "./tool-output-budget.ts";
 import { MCP_INLINE_BYTES, type McpTypedSource, verifiedMcpSource, mcpTextDigest, mcpImageDigest } from "./tool-result-source.ts";
@@ -37,7 +37,8 @@ const GRAPHEME_SEGMENTER = new Intl.Segmenter("en", { granularity: "grapheme" })
 
 // Read hints follow native read/snapshot verification; projectionPrefix is an
 // atomic text-layout hint. Neither grants authority: receipts and freshness remain server-owned.
-export type ToolResultPresentationContent = (Readonly<TextContent> & { readonly mcpSource?: McpTypedSource; readonly mcpInput?: true; readonly readBoundary?: "lines" | "metadata"; readonly projectionPrefix?: number }) | (Readonly<ImageContent> & { readonly mcpInput?: true });
+export type ToolResultPresentationContent = (Readonly<TextContent> & { readonly mcpSource?: McpTypedSource; readonly mcpInput?: true; readonly readBoundary?: "lines" | "metadata"; readonly projectionPrefix?: number }) | (Readonly<ImageContent> & { readonly mcpInput?: true })
+	| (Readonly<AudioContent> & { readonly mcpInput?: never });
 
 /** Phase 5B-A behavior. V1 always exposes the complete legacy result to both consumers. */
 export interface ToolResultPresentationV1 {
@@ -842,6 +843,12 @@ function appendSourceIdentityBlock(
 		digest.update("t").update(textLength).update(":").update(block.text, "utf16le");
 		return artifactBytes + 1 + textLength.length + 1 + block.text.length * 2;
 	}
+	if (block.type === "audio") {
+		const source = block.source ?? "";
+		const header = `a${block.mimeType}:${block.durationSeconds}:${block.startSeconds ?? 0}:${source.length}:${block.data.length}:`;
+		digest.update(header).update(source, "utf16le").update(block.data);
+		return artifactBytes + Buffer.byteLength(header) + source.length * 2 + Buffer.byteLength(block.data);
+	}
 	const mimeLength = block.mimeType.length.toString(36);
 	const dataLength = block.data.length.toString(36);
 	if (block.mcpInput) {
@@ -965,8 +972,9 @@ function scanSource(
 				}
 			}
 		} else {
-			imageDataCodeUnits += block.data.length;
+			if (block.type === "image") imageDataCodeUnits += block.data.length;
 			retainedCodeUnits += block.data.length + block.mimeType.length;
+			if (block.type === "audio") retainedCodeUnits += block.source?.length ?? 0;
 		}
 	}
 	if (readPending) throw new ToolResultContinuationError("invalid-read-layout", READ_LAYOUT_ERROR);
@@ -1396,7 +1404,7 @@ function advancePosition(
 	while (index < content.length && (index < end.blockIndex || (index === end.blockIndex && offset < end.textOffset))) {
 		if (blocks >= MAX_CONTINUATION_BLOCKS) return { blockIndex: index, textOffset: offset };
 		const block = content[index]!;
-		if (block.type === "image") {
+		if (block.type !== "text") {
 			index++;
 			offset = 0;
 			blocks++;
@@ -1435,7 +1443,7 @@ function appendRegion(
 ): void {
 	for (let index = start.blockIndex; index <= end.blockIndex && index < content.length; index++) {
 		const block = content[index]!;
-		if (block.type === "image") {
+		if (block.type !== "text") {
 			if (index < end.blockIndex || end.textOffset > 0) result.push(block);
 			continue;
 		}
@@ -1985,7 +1993,7 @@ export class ToolResultPresentationOwner {
 				if (typeof block !== "object" || block === null) return undefined;
 				if (block.type === "text") {
 					if (typeof block.text !== "string") return undefined;
-				} else if (block.type === "image") {
+				} else if (block.type === "image" || block.type === "audio") {
 					if (typeof block.data !== "string" || typeof block.mimeType !== "string") return undefined;
 				} else {
 					return undefined;
@@ -2024,11 +2032,11 @@ export class ToolResultPresentationOwner {
 		let imageDataCodeUnits = 0;
 		for (let index = 0; index < legacyContent.length; index++) {
 			const block = legacyContent[index]!;
-			uiContent[index] = block;
+			uiContent[index] = block.type === "audio" ? omittedAudio(block, "audio playback unavailable in this view") : block;
 			if (block.type === "text") {
 				this.counters.textStringReferencesReused++;
 				textCodeUnits += block.text.length;
-			} else {
+			} else if (block.type === "image") {
 				this.counters.imageDataReferencesReused++;
 				imageDataCodeUnits += block.data.length;
 			}

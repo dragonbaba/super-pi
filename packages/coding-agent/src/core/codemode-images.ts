@@ -3,7 +3,7 @@ import { closeSync, mkdtempSync, rmdirSync, unlinkSync, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import type { ImageContent, TextContent } from "@super-pi/ai";
+import type { InputContent } from "@super-pi/ai";
 import { privateOutputFileSystem } from "../utils/private-output-file.ts";
 
 const MAX_IMAGES = 16;
@@ -58,14 +58,14 @@ async function writePrivate(path: string, data: Buffer | string): Promise<void> 
 /** No state survives the call except private files and small returned metadata.
  * Images remain in the ordinary result even if storage is unavailable.
  */
-export function saveCodemodeImages(content: readonly (TextContent | ImageContent)[]): Promise<CodemodeImageFiles> | undefined {
+export function saveCodemodeImages(content: readonly InputContent[]): Promise<CodemodeImageFiles> | undefined {
 	let count = 0;
 	for (const block of content) if (block.type === "image") count++;
 	if (count === 0) return undefined;
 	return persistImages(content, count);
 }
 
-async function persistImages(content: readonly (TextContent | ImageContent)[], count: number): Promise<CodemodeImageFiles> {
+async function persistImages(content: readonly InputContent[], count: number): Promise<CodemodeImageFiles> {
 	const images: { image: number; path: string; bytes: number }[] = [];
 	const hashes = new Map<string, string>();
 	let directory: string | undefined, manifestPath: string | undefined;

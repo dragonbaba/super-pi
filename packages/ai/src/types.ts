@@ -488,6 +488,18 @@ export interface ImageContent {
 	mimeType: string; // e.g., "image/jpeg", "image/png"
 }
 
+/** Inline PCM WAV. Source labels are for display only and never authorize a file read. */
+export interface AudioContent {
+	type: "audio";
+	mimeType: "audio/wav";
+	data: string;
+	durationSeconds: number;
+	source?: string;
+	startSeconds?: number;
+}
+
+export type InputContent = TextContent | ImageContent | AudioContent;
+
 export interface ToolCall {
 	type: "toolCall";
 	id: string;
@@ -541,7 +553,7 @@ export interface DeferredHandle {
 
 export interface UserMessage {
 	role: "user";
-	content: string | (TextContent | ImageContent)[];
+	content: string | InputContent[];
 	timestamp: number; // Unix timestamp in milliseconds
 }
 
@@ -614,7 +626,7 @@ export interface ToolResultMessage<TDetails = any> {
 	role: "toolResult";
 	toolCallId: string;
 	toolName: string;
-	content: (TextContent | ImageContent)[]; // Supports text and images
+	content: InputContent[];
 	details?: TDetails;
 	/** Usage from the tool execution itself, if available. Not part of main LLM context accounting. */
 	usage?: Usage;

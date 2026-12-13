@@ -8,6 +8,7 @@ import type {
 	ModelProfileSource,
 	ModelThinkingLevel,
 } from "./types.ts";
+import { projectAudioHistory } from "./audio.ts";
 
 const TOOL_APIS = new Set<Api>([
 	"anthropic-messages",
@@ -535,6 +536,7 @@ function plainToolHistoryText(label: string, value: unknown): string {
 
 /** Remove provider-native tool protocol while retaining a plain-text account of prior activity. */
 export function contextForModelCapabilities<TApi extends Api>(model: Model<TApi>, context: Context): Context {
+	context = projectAudioHistory(context);
 	if (getModelCapabilities(model).toolCalling) return context;
 	const messages: Context["messages"] = [];
 	for (const message of context.messages) {

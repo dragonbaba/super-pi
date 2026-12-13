@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import type { AgentTool } from "@super-pi/agent-core";
-import type { Api, ImageContent, Model, TextContent } from "@super-pi/ai";
+import type { Api, ImageContent, InputContent, Model, TextContent } from "@super-pi/ai";
 import { Text } from "@super-pi/tui";
 import { constants } from "fs";
 import { access as fsAccess, readFile as fsReadFile } from "fs/promises";
@@ -175,7 +175,7 @@ function formatCompactReadCall(
 
 function formatReadResult(
 	args: ReadRenderArgs | undefined,
-	result: { content: (TextContent | ImageContent)[]; details?: ReadToolDetails },
+	result: { content: InputContent[]; details?: ReadToolDetails },
 	options: ToolRenderResultOptions,
 	theme: Theme,
 	showImages: boolean,

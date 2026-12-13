@@ -1,4 +1,4 @@
-import type { Api, ImageContent, Message, TextContent, ToolResultMessage } from "@super-pi/ai";
+import type { Api, ImageContent, InputContent, Message, TextContent, ToolResultMessage } from "@super-pi/ai";
 import { resizeImage, type ImageResizeOptions } from "../utils/image-resize.ts";
 import { wasImageProcessed } from "../utils/processed-image.ts";
 import type { ToolResultImageRange } from "./tool-result-presentation.ts";
@@ -280,7 +280,7 @@ export class RequestImageBudget {
 			if (same) return cached.result;
 		}
 		if (cached) this.forgetProjection(message);
-		let content: (TextContent | ImageContent)[] | undefined;
+		let content: InputContent[] | undefined;
 		const original = source ?? message;
 		const omittedUntil = this.omittedUntil.get(original) ?? 0;
 		let sourceIndex = sourceImageIndex ?? 0;
@@ -318,7 +318,7 @@ export class RequestImageBudget {
 			if (!content && (omit || view && (view.image !== selected || view.note))) content = message.content.slice(0, i);
 			if (content) {
 				// A sanitizer's plain image must not regain the canonical MCP sidecars.
-				let replacement: TextContent | ImageContent = view && view.image !== selected ? view.image : block;
+				let replacement: InputContent = view && view.image !== selected ? view.image : block;
 				if (omit && block.type === "image") {
 					replacement = { type: "text", text: `[Tool result ${message.toolCallId.slice(0,128)}, content block ${occurrence+1}] ${OMITTED.text}` };
 				}
@@ -331,7 +331,7 @@ export class RequestImageBudget {
 			let bytes = 256 + (message.content.length + content.length) * 16;
 			for (const block of content) {
 				if (block.type === "text") bytes += block.text.length * 2;
-				else if (!this.seen.has(block)) bytes += block.data.length * 2;
+				else if (block.type === "audio" || !this.seen.has(block)) bytes += block.data.length * 2;
 			}
 			if (bytes <= PROJECTION_CACHE_BYTES - this.metrics.projectionCacheBytes) {
 				this.projected.set(message, { source: message.content.slice(), result: projected, bytes }); this.metrics.projectionCacheBytes += bytes;

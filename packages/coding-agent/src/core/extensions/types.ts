@@ -29,6 +29,7 @@ import type {
 	ConstrainedSamplingConfig,
 	Context,
 	ImageContent,
+	InputContent,
 	Model,
 	OAuthCredentials,
 	OAuthLoginCallbacks,
@@ -1108,7 +1109,7 @@ interface ToolResultEventBase {
 	/** Nested content has not necessarily been presented to the model. */
 	parentToolCallId?: string;
 	input: Record<string, unknown>;
-	content: (TextContent | ImageContent)[];
+	content: InputContent[];
 	isError: boolean;
 	/** Usage from the tool execution itself, if available. */
 	usage?: Usage;
@@ -1239,7 +1240,7 @@ export interface CodemodeReadEvent {
 	toolCallId: string;
 	parentToolCallId: string;
 	input: Record<string, unknown>;
-	content: (TextContent | ImageContent)[];
+	content: InputContent[];
 	details?: unknown;
 	/** Host-attested position of `content[0]` in the canonical parent Codemode result. */
 	parentContentIndex: number;
@@ -1310,7 +1311,7 @@ export interface UserBashEventResult {
 }
 
 export interface ToolResultEventResult {
-	content?: (TextContent | ImageContent)[];
+	content?: InputContent[];
 	details?: unknown;
 	isError?: boolean;
 	usage?: Usage;

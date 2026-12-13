@@ -60,6 +60,7 @@ import type {
 	AssistantMessage,
 	AuthResult,
 	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	ProviderHeaders,
@@ -1341,7 +1342,7 @@ export class AgentSession {
 				: undefined;
 
 			const content = hookResult?.content ?? result.content ?? [];
-			let finalContent: (TextContent | ImageContent)[] = content;
+			let finalContent: InputContent[] = content;
 			if (mcpTool && hasResultHook) {
 				try {
 					const configured = this._toolResultPresentation?.mcpInputConfigured ?? false;
@@ -3741,7 +3742,10 @@ export class AgentSession {
 			if (message.role !== "user" || !message.imageSubmission || typeof message.content === "string") continue;
 			let images: ImageContent[] = [];
 			let text = "";
-			for (const part of message.content) { if (part.type === "image") images.push(part); else text += part.text; }
+			for (const part of message.content) {
+				if (part.type === "image") images.push(part);
+				else if (part.type === "text") text += part.text;
+			}
 			if (!images.length) continue;
 			this._imageRequest ??= { model: this.model, signal, sessionId: this.sessionManager.getSessionId(), policyRevision: this.settingsManager.getImagePolicyRevision() };
 			this.assertImageRequestAllowed();
@@ -3776,7 +3780,11 @@ export class AgentSession {
 			if (this.model !== preparedModel) throw new Error("Image submission blocked: 图片处理期间模型已切换；请重新提交或重试");
 			if (result.action !== "transform" || result.images?.length !== 0) throw new Error("Image submission blocked: 图片处理后端不可用或失败；原附件已保留，请配置辅助视觉或更换模型后重试");
 			projected ??= messages.slice();
-			projected[i] = { role: "user", content: [{ type: "text", text: result.text }], timestamp: message.timestamp };
+			const content: InputContent[] = [{ type: "text", text: result.text }];
+			for (const part of message.content) {
+				if (part.type === "audio") content.push(part);
+			}
+			projected[i] = { role: "user", content, timestamp: message.timestamp };
 		}
 		return projected ?? messages;
 	}

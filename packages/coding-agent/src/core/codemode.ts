@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import type { AgentTool, AgentToolExecutionContext, AgentToolResult } from "@super-pi/agent-core";
-import type { Message, ToolResultMessage, TextContent, ImageContent } from "@super-pi/ai";
+import type { Message, ToolResultMessage, TextContent, InputContent } from "@super-pi/ai";
 import type { CodemodeSandbox, CodemodeTool, CodemodeResult, CodemodeStoreWrites } from "@super-pi/codemode";
 import { assignCodemodeIdentifiers, renderToolSignature } from "@super-pi/codemode/declarations";
 import { parseCodemodeSource } from "@super-pi/codemode/source";
@@ -14,7 +14,7 @@ import { CODEMODE_MUTATION_NAMES } from "./codemode-constants.ts";
 import { CodemodeStore } from "./codemode-store.ts";
 import { CodemodeOutputs, type OutputReference } from "./codemode-output.ts";
 import { saveCodemodeImages } from "./codemode-images.ts";
-import { boundCodemodeResult, capCodemodeOutput, codemodeContentChars, codemodeImageChars, persistCodemodeResult } from "./codemode-result.ts";
+import { boundCodemodeResult, capCodemodeOutput, MAX_CODEMODE_AUDIO_CHARS, persistCodemodeResult } from "./codemode-result.ts";
 import { MUTATION_READ_SOURCE } from "./tools/read-window.ts";
 import { completedFileBatchFailure } from "./files/file-batch-outcome.ts";
 import { isCleanShellCancellation, readShellExecution } from "./tools/shell-execution.ts";
@@ -24,7 +24,7 @@ import { codemodeChildDiagnostic } from "./codemode-failure.ts";
 
 /** Result quota excludes input. Only native-read path/range primitives survive dispatch. */
 interface ChildRecord { result: ToolResultMessage; input: Record<string, unknown> | undefined; chars: number; contentChars: number; imageChars: number;
-	fact: ChildFact; recovery: { path: string; capped: boolean } | undefined;
+	audioChars: number; fact: ChildFact; recovery: { path: string; capped: boolean } | undefined;
 	recoveryAttempted: boolean; recoveryPending: Promise<{ path: string; capped: boolean }> | undefined; automaticallyShown: boolean; }
 /** Durable mutation outcome; `observationError` is kept outside the receipt-bearing result. */
 interface CodemodeResultEntry { version: 1; parentToolCallId: string; result: ToolResultMessage; observationError?: string; }
@@ -44,9 +44,11 @@ interface Invocation {
 	recovering: Map<string, ChildRecord>;
 	retainedChars: number;
 	retainedImageChars: number;
+	retainedAudioChars: number;
+	shownAudioChars: number;
 	shownChars: number;
 	shownImageChars: number;
-	shown: (TextContent | ImageContent)[];
+	shown: InputContent[];
 	reads: DisplayedRead[];
 	facts: ChildFact[];
 	failed: boolean;
@@ -96,12 +98,12 @@ function splitsSurrogatePair(text: string, offset: number): boolean {
 function unicodePrefix(text: string, limit: number): string {
 	return text.slice(0, splitsSurrogatePair(text, limit) ? limit - 1 : limit);
 }
-/** Script copy of a result with large images: their data stays host-side and is attached whole by show(ref). */
-function scriptContent(content: readonly (TextContent | ImageContent)[]): (TextContent | ImageContent)[] {
-	const copy: (TextContent | ImageContent)[] = [];
+/** Audio and large images stay host-side and are attached whole by show(ref). */
+function scriptContent(content: readonly InputContent[]): InputContent[] {
+	const copy: InputContent[] = [];
 	for (const block of content) {
-		copy.push(block.type === "image"
-			? { type: "text", text: `[image ${block.mimeType} (${block.data.length} base64 chars) held by the host; attach it with await show(result.ref)]` }
+		copy.push(block.type !== "text"
+			? { type: "text", text: `[${block.type} ${block.mimeType} (${block.data.length} base64 chars) held by the host; attach it with await show(result.ref)]` }
 			: block);
 	}
 	return copy;
@@ -122,7 +124,7 @@ function requiredReadBlocks(content: readonly ToolResultPresentationContent[]): 
 	return content.length;
 }
 /** The read survived only if its exact blocks occupy their own positions; equal text elsewhere is not this read. */
-function readSurvived(read: CodemodeReadEvent, visible: readonly (TextContent | ImageContent)[], start = read.parentContentIndex): boolean {
+function readSurvived(read: CodemodeReadEvent, visible: readonly InputContent[], start = read.parentContentIndex): boolean {
 	const count = read.requiredContentBlocks ?? read.content.length;
 	if (count === 0 || start < 0 || start + count > visible.length) return false;
 	for (let offset = 0; offset < count; offset++) {
@@ -246,7 +248,7 @@ export class CodemodeController {
 	}
 	/** Completion hook boundary: never leave an OK summary after store/observer failure. */
 	observationFailed(result: AgentToolResult<any>, error: unknown): AgentToolResult<any> {
-		const content: (TextContent | ImageContent)[] = [];
+		const content: InputContent[] = [];
 		const display = result.details?.codemode;
 		let digest = display?.summaryDigest;
 		for (const block of result.content) {
@@ -421,20 +423,26 @@ export class CodemodeController {
 		}
 		fact.outputDigests = codemodeOutputDigests(result.content);
 		fact.outputPath = result.details?.codemodeOutput?.path ?? result.details?.fullOutputPath;
-		const contentChars = codemodeContentChars(result);
+		let contentChars = 0, imageChars = 0, audioChars = 0;
+		for (const block of result.content) {
+			if (block.type === "text") contentChars += block.text.length;
+			else if (block.type === "image") imageChars += block.data.length;
+			else audioChars += block.data.length;
+		}
 		const chars = contentChars + (this.serializer.stringify(result.details, 128 * 1024)?.length ?? 0);
-		const imageChars = codemodeImageChars(result.content);
 		const readInput = name === "read" && typeof input.path === "string" && input.path.length <= 32768
 			&& (input.offset === undefined || typeof input.offset === "number") && (input.limit === undefined || typeof input.limit === "number")
 			? { path: input.path, offset: input.offset, limit: input.limit } : undefined;
-		const record: ChildRecord = { result, input: readInput, chars, contentChars, imageChars, fact, recovery: undefined, recoveryAttempted: false, recoveryPending: undefined, automaticallyShown: false };
+		const record: ChildRecord = { result, input: readInput, chars, contentChars, imageChars, audioChars, fact, recovery: undefined, recoveryAttempted: false, recoveryPending: undefined, automaticallyShown: false };
 		while ((invocation.retainedChars + chars > MAX_CODEMODE_RETAINED_CHARS
 			|| invocation.retainedImageChars + imageChars > MAX_RETAINED_IMAGE_CHARS
+			|| invocation.retainedAudioChars + audioChars > MAX_CODEMODE_AUDIO_CHARS
 			|| invocation.records.size >= MAX_CODEMODE_RETAINED_RESULTS) && invocation.records.size) {
 			const oldest = invocation.records.keys().next().value!;
 			const evicted = invocation.records.get(oldest)!;
 			invocation.retainedChars -= evicted.chars;
 			invocation.retainedImageChars -= evicted.imageChars;
+			invocation.retainedAudioChars -= evicted.audioChars;
 			invocation.records.delete(oldest);
 			invocation.evicted.set(oldest, evicted.fact);
 			evicted.fact.evicted = true;
@@ -446,6 +454,7 @@ export class CodemodeController {
 			invocation.records.set(ref, record);
 			invocation.retainedChars += chars;
 			invocation.retainedImageChars += imageChars;
+			invocation.retainedAudioChars += audioChars;
 		} else {
 			invocation.evicted.set(ref, fact);
 			fact.evicted = true;
@@ -470,7 +479,7 @@ export class CodemodeController {
 						? unicodePrefix(block.text, Math.max(0, remaining - notice.length)) + notice.slice(0, remaining) : block.text;
 					invocation.shown.push(text === block.text ? block : { type: "text", text });
 					invocation.shownChars += text.length;
-				} else if (invocation.shownImageChars + block.data.length <= MAX_SHOWN_IMAGE_CHARS) {
+				} else if (block.type === "image" && invocation.shownImageChars + block.data.length <= MAX_SHOWN_IMAGE_CHARS) {
 					invocation.shown.push(block);
 					invocation.shownImageChars += block.data.length;
 				}
@@ -480,7 +489,7 @@ export class CodemodeController {
 			const diagnostic = codemodeChildDiagnostic(fact.preview);
 			throw new ChildToolFailure(`[${ref}] ${diagnostic}${fact.outputPath ? "\nOutput: " + fact.outputPath : ""}`);
 		}
-		const content = imageChars > MAX_SCRIPT_IMAGE_CHARS ? scriptContent(result.content) : result.content;
+		const content = audioChars || imageChars > MAX_SCRIPT_IMAGE_CHARS ? scriptContent(result.content) : result.content;
 		return { content, details: result.details, isError: result.isError, ref, outputs, executed: fact.executed, resultComplete: fact.resultComplete,
 			failureHandled, failureReason: result.isError ? codemodeFailureReason(fact.preview, "model") : undefined };
 	}
@@ -497,6 +506,10 @@ export class CodemodeController {
 		const limited = invocation.shownChars + record.contentChars > MAX_SHOWN_CHARS
 			|| invocation.shown.length + record.result.content.length > 256
 			|| invocation.shownImageChars + record.imageChars > MAX_SHOWN_IMAGE_CHARS;
+		if (record.audioChars && (limited || invocation.shownAudioChars + record.audioChars > MAX_CODEMODE_AUDIO_CHARS)) {
+			invocation.displayLimited = record.fact.displayLimited = true;
+			throw new Error("Cannot show this audio result in full. Request a shorter interval or fewer frames.");
+		}
 		if (limited) return this.showLimited(invocation, record);
 		this.appendShown(invocation, record, false);
 	}
@@ -512,7 +525,10 @@ export class CodemodeController {
 		const shownIndex = invocation.shown.length;
 		for (const block of record.result.content) {
 			if (invocation.shown.length >= 256) break;
-			if (block.type === "image") {
+			if (block.type === "audio") {
+				invocation.shownAudioChars += block.data.length;
+				invocation.shown.push(block);
+			} else if (block.type === "image") {
 				if (invocation.shownImageChars + block.data.length > MAX_SHOWN_IMAGE_CHARS) continue;
 				invocation.shownImageChars += block.data.length;
 				invocation.shown.push(block);
@@ -622,7 +638,7 @@ export class CodemodeController {
 			else parts.push(snapshot.schemas[index]!, "\n");
 		}
 		parts.push("\nTypeScript is a summary; use format:'json' for exact input constraints, long defaults/patterns, or unknown types. ", CODEMODE_FAILURE_GUIDANCE,
-			" Ref values belong only to this script; show(ref) reports eviction with a saved path. Display limits do not change execution status.\n");
+			" Ref values belong only to this script. show(ref) reports eviction with a saved path. Audio stays on the host until show(ref). Recovery text omits audio bytes. Display limits do not change execution status.\n");
 		let position = 0, pageOffset = offset, text = "", pageComplete = false;
 		for (const part of parts) {
 			let start = Math.max(0, pageOffset - position);
@@ -677,7 +693,7 @@ export class CodemodeController {
 		const outputTokens = parsed.options.maxOutputTokens ?? 8000;
 		if (outputTokens < 256 || outputTokens > 16384) throw new Error("Codemode max_output_tokens must be 256..16384; no tools were executed");
 		const invocation: Invocation = { context, signal, extensionContext, prefix: randomUUID(), issued: 0, started: 0, records: new Map(), evicted: new Map(), recovering: new Map(), retainedChars: 0, retainedImageChars: 0,
-			shownChars: 0, shownImageChars: 0, shown: [], reads: [], facts: [], failed: false, failedRecordings: undefined, displayLimited: false, pending: 0, resolveIdle: undefined };
+			retainedAudioChars: 0, shownAudioChars: 0, shownChars: 0, shownImageChars: 0, shown: [], reads: [], facts: [], failed: false, failedRecordings: undefined, displayLimited: false, pending: 0, resolveIdle: undefined };
 		this.current = invocation;
 		let result: CodemodeResult;
 		try {
@@ -711,7 +727,7 @@ export class CodemodeController {
 			let failed = invocation.failed || !result.ok || childFailed || unhandled > 0 || !!result.unobservedGlobals?.length;
 			for (const call of result.calls) if (call.status !== "ok" && !(call.status === "error" && call.failureHandled)) failed = true;
 			if (failed) this.documentationSnapshot = undefined;
-			const content: (TextContent | ImageContent)[] = result.output;
+			const content: InputContent[] = result.output;
 			const beforeExecution = !result.ok && result.error.beforeExecution === true;
 			if (result.ok && result.value !== undefined) content.push({ type: "text", text: typeof result.value === "string" ? result.value : JSON.stringify(result.value) });
 			if (!result.ok) {
@@ -782,7 +798,7 @@ export class CodemodeController {
 			}
 			const summaryBlock: TextContent & { projectionPrefix?: number } = { type: "text", text: summary };
 			content.unshift(summaryBlock);
-			let projected: (TextContent | ImageContent)[];
+			let projected: InputContent[];
 			try { projected = await capCodemodeOutput(content, outputTokens, imageFiles?.notice, imageFiles); }
 			finally { if (imageFiles) imageFiles.ownedFiles = undefined; }
 			summary = summaryBlock.text;
@@ -818,6 +834,7 @@ export class CodemodeController {
 			invocation.failedRecordings = undefined;
 			invocation.shown.length = 0;
 			invocation.retainedChars = invocation.retainedImageChars = invocation.shownChars = invocation.shownImageChars = 0;
+			invocation.retainedAudioChars = invocation.shownAudioChars = 0;
 			this.current = undefined;
 		}
 	}

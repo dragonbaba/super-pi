@@ -1,5 +1,7 @@
 import {
 	type ImageContent as AiImageContent,
+	type InputContent,
+	omittedAudio,
 	type TextContent as AiTextContent,
 	type Usage as AiUsage,
 	type Api,
@@ -270,6 +272,7 @@ function toProtocolUserContent(content: UserMessage["content"]): UserTranscriptI
 		switch (part.type) {
 			case "text":
 				return { type: "text", text: part.text };
+			case "audio": return omittedAudio(part, "audio unavailable over this protocol");
 			case "image":
 				return { type: "image", data: part.data, mimeType: part.mimeType };
 			default: {
@@ -372,11 +375,12 @@ export function toProtocolAssistantMessage(
 	}
 }
 
-function toProtocolToolContent(content: Array<AiTextContent | AiImageContent>): ToolTranscriptItem["content"] {
+function toProtocolToolContent(content: InputContent[]): ToolTranscriptItem["content"] {
 	return content.map((part) => {
 		switch (part.type) {
 			case "text":
 				return { type: "text", text: part.text };
+			case "audio": return omittedAudio(part, "audio unavailable over this protocol");
 			case "image":
 				return { type: "image", data: part.data, mimeType: part.mimeType };
 			default: {
