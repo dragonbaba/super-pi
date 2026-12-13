@@ -13,6 +13,7 @@ const OUTPUT_OPTIONS = Object.freeze({ maxBytes: 32 * 1024, maxLines: 400 });
 const FORCE_SPILL_OPTIONS = Object.freeze({ maxBytes: 1, maxLines: 1 });
 /** Images stay attachable blocks; base64 in a text spill file is useless to the model. */
 export const MAX_KEPT_IMAGES = 16;
+export const MAX_CODEMODE_IMAGE_CHARS = 16 * 1024 * 1024;
 /** Separate host quotas for retained and shown audio, measured in Base64 characters. */
 export const MAX_CODEMODE_AUDIO_CHARS = 16 * 1024 * 1024;
 
@@ -139,8 +140,8 @@ export async function capCodemodeOutput(content: InputContent[], tokens: number,
 			const summary = content[0];
 			if (summary?.type === "text") summary.text = summary.text.replace(imageNotice, imageFiles.notice);
 			imageNotice = imageFiles.notice;
-			// No ownership argument on the retry: it cannot reclaim or retry twice.
-			if (reclaimed) return capCodemodeOutput(content, tokens, imageNotice);
+			// Reclaim cleared the owned files. Keep the frame map for the retry.
+			if (reclaimed) return capCodemodeOutput(content, tokens, imageNotice, imageFiles);
 		}
 		// This spill is for display recovery. A write failure does not change
 		// the recorded script outcome or the original child capture.
@@ -160,7 +161,8 @@ export async function capCodemodeOutput(content: InputContent[], tokens: number,
 		notice.text = `[Text truncated; text recovery details omitted here. Do not repeat tools.]\n${imageNotice}`;
 		remaining = tokens - estimateToolOutputTokens(sample).estimatedTokens - 2;
 		if (remaining < 0) {
-			notice.text = "[Text truncated. File paths exceed this output budget; image paths remain in the saved result metadata. Images are attached. Do not repeat tools.]";
+			notice.text = imageFiles?.timeline ? "[Text truncated. Paths in saved metadata.]\n" + imageFiles.timeline
+				: "[Text truncated. File paths exceed this output budget; image paths remain in the saved result metadata. Images are attached. Do not repeat tools.]";
 			remaining = tokens - estimateToolOutputTokens(sample).estimatedTokens - 2;
 		}
 	}

@@ -19,11 +19,11 @@ try {
     const { id, workspaces, input, exchange } = request;
     const root = workspaces[input.workspaceIndex ?? 0];
     if (typeof root !== 'string' || !/^[0-9a-f]{32}$/.test(id)) throw new Error('Invalid media request');
-    const { info, audio } = await readLocalMedia(path.resolve(root, input.path), input, input.limits, undefined, root, workspaces);
+    const { info, artifact } = await readLocalMedia(path.resolve(root, input.path), input, input.limits, undefined, root, workspaces);
     const media = { info };
-    if (audio) {
-      media.artifact = { name: id + '-0.bin', bytes: audio.length, sha256: createHash('sha256').update(audio).digest('hex') };
-      fs.writeFileSync(path.join(exchange, media.artifact.name), audio, { flag: 'wx' });
+    if (artifact) {
+      media.artifact = { name: id + '-0.bin', bytes: artifact.length, sha256: createHash('sha256').update(artifact).digest('hex') };
+      fs.writeFileSync(path.join(exchange, media.artifact.name), artifact, { flag: 'wx' });
     }
     process.stdout.write(JSON.stringify({ id, ok: true, text: 'Media read', media }));
   } else runFileWorker(request);

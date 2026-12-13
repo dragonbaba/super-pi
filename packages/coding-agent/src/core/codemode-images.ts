@@ -10,6 +10,8 @@ const MAX_IMAGES = 16;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const writeFileAsync = promisify(writeFile);
+/** Private to native tool output. The provider receives only the normal image fields. */
+export const FRAME_SECONDS = Symbol.for("pi.read-media.frame-seconds");
 
 export interface CodemodeImageFiles {
 	directory?: string;
@@ -17,6 +19,7 @@ export interface CodemodeImageFiles {
 	saved: number;
 	omitted: number;
 	notice: string;
+	timeline?: string;
 	/** Completion-owned cleanup records; cleared before session persistence. */
 	ownedFiles?: { image: number; path: string; bytes: number }[];
 }
@@ -60,12 +63,17 @@ async function writePrivate(path: string, data: Buffer | string): Promise<void> 
  */
 export function saveCodemodeImages(content: readonly InputContent[]): Promise<CodemodeImageFiles> | undefined {
 	let count = 0;
-	for (const block of content) if (block.type === "image") count++;
+	let times = "";
+	for (const block of content) if (block.type === "image") {
+		count++;
+		const time = (block as { [FRAME_SECONDS]?: number })[FRAME_SECONDS];
+		if (typeof time === "number" && Number.isFinite(time)) times += " " + count + "=" + time;
+	}
 	if (count === 0) return undefined;
-	return persistImages(content, count);
+	return persistImages(content, count, times ? "[Image number in this result = video second" + times + "]" : undefined);
 }
 
-async function persistImages(content: readonly InputContent[], count: number): Promise<CodemodeImageFiles> {
+async function persistImages(content: readonly InputContent[], count: number, timeline?: string): Promise<CodemodeImageFiles> {
 	const images: { image: number; path: string; bytes: number }[] = [];
 	const hashes = new Map<string, string>();
 	let directory: string | undefined, manifestPath: string | undefined;
@@ -93,7 +101,7 @@ async function persistImages(content: readonly InputContent[], count: number): P
 		}
 		if (directory) {
 			const path = join(directory, "images.json");
-			await writePrivate(path, JSON.stringify({ version: 1, images, omitted: count - images.length }) + "\n");
+			await writePrivate(path, JSON.stringify({ version: 1, images, omitted: count - images.length, timeline }) + "\n");
 			manifestPath = path;
 		}
 	} catch (error) {
@@ -110,7 +118,7 @@ async function persistImages(content: readonly InputContent[], count: number): P
 	// read evidence in the later model projection. The tool description explains retention.
 	const warning = failure ? ` ${failure}; do not repeat tools.` : omitted ? ` ${omitted} skipped (format/size/count).` : "";
 	return { directory, manifestPath, saved: images.length, omitted, ownedFiles: images,
-		notice: `[${location}${warning}]` };
+		timeline, notice: (timeline ? timeline + "\n" : "") + `[${location}${warning}]` };
 }
 
 /** ENOSPC fallback: reclaim this completion's optional files, never replay tools. */
@@ -131,6 +139,6 @@ export function reclaimCodemodeImages(files: CodemodeImageFiles): boolean {
 	files.saved = 0;
 	files.manifestPath = undefined;
 	files.ownedFiles = undefined;
-	files.notice = `[Image files reclaimed for text recovery.${failed ? " Some cleanup failed." : ""} Images remain attached; do not repeat tools.]`;
+	files.notice = (files.timeline ? files.timeline + "\n" : "") + `[Image files reclaimed for text recovery.${failed ? " Some cleanup failed." : ""} Images remain attached; do not repeat tools.]`;
 	return reclaimed;
 }

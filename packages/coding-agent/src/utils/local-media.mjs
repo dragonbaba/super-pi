@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { MEDIA_HEADER_BYTES, mediaKind } from "./media-signature.mjs";
-import { mediaPrograms, probeTracks, chooseAudio, decodeTrack, OUTPUT_HZ } from "./media-decoder.mjs";
+import { mediaPrograms, probeTracks, chooseAudio, decodeTrack, OUTPUT_HZ, videoWindow, decodeFrames, decodeTimedAudio } from "./media-decoder.mjs";
 
 const HEADER = 44;
 const CHANGED = "Media source changed. Request fresh info before reading a clip.";
@@ -97,39 +97,90 @@ async function clip(file, wav, window, signal) {
 	return out;
 }
 
-async function decodedClip(file, canonical, before, input, info, limits, signal, directories) {
-	const programs = mediaPrograms(directories);
-	const timeout = AbortSignal.timeout(30_000);
-	const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
-	await probeTracks(file, programs, info, stop);
-	if (input.mode === "info" || !limits.audio) return;
+async function decodeSource(source, track, window, operation, limits) {
+	const { canonical, before, stop, programs } = source;
+	stop.throwIfAborted();
+	// A prior reader consumed its descriptor's offset. Keep the original open
+	// while comparing every new decoder handle against the same source.
+	const file = await open(canonical, READ_FLAGS);
+	try {
+		requireMedia(sameFile(before, await file.stat({ bigint: true })), CHANGED);
+		const decoded = await operation(file, programs, track, window, stop, limits);
+		requireMedia(sameFile(before, await file.stat({ bigint: true })), CHANGED);
+		stop.throwIfAborted();
+		return decoded;
+	} finally {
+		await file.close();
+	}
+}
+
+async function decodedAudio(source, input, info, limits, timed) {
 	const track = chooseAudio(info, input.audioTrack);
-	const duration = track.duration ?? info.durationSeconds;
+	const duration = timed ? info.durationSeconds : track.duration ?? info.durationSeconds;
 	requireMedia(duration || input.end !== undefined, "Duration unknown. Supply a bounded end in seconds.");
 	const wav = { channels: 1, sampleRate: OUTPUT_HZ, align: 2, byteRate: OUTPUT_HZ * 2,
 		frames: sampleAtOrAfter(duration ?? input.end, OUTPUT_HZ) };
 	const window = clipWindow(wav, input, limits);
 	requireMedia(Number.isSafeInteger(window.last), "Choose a shorter interval inside the recording.");
-	stop.throwIfAborted();
-	// ffprobe consumed the first descriptor's shared offset. The original
-	// remains open, so a reused path cannot silently supply a second source.
-	const source = await open(canonical, READ_FLAGS);
-	try {
-		requireMedia(sameFile(before, await source.stat({ bigint: true })), CHANGED);
-		const samples = await decodeTrack(source, programs, track, window, stop);
-		requireMedia(sameFile(before, await source.stat({ bigint: true })), CHANGED);
-		info.audioTrack = track.index;
-		info.outputHz = wav.sampleRate;
-		info.startSeconds = window.first / wav.sampleRate;
-		info.clipSeconds = samples.length / wav.byteRate;
-		info.endSeconds = (window.first + samples.length / wav.align) / wav.sampleRate;
-		info.short = samples.length < window.length;
-		const audio = wavBuffer(wav, samples.length);
-		samples.copy(audio, HEADER);
-		return audio;
-	} finally {
-		await source.close();
+	let first = window.first, samples;
+	if (timed) {
+		const decoded = await decodeSource(source, track, window, decodeTimedAudio);
+		if (!decoded.bytes.length) return;
+		first = decoded.first;
+		samples = decoded.bytes;
+	} else samples = await decodeSource(source, track, window, decodeTrack);
+	info.audioTrack = track.index;
+	info.outputHz = wav.sampleRate;
+	info.startSeconds = first / wav.sampleRate;
+	info.clipSeconds = samples.length / wav.byteRate;
+	info.endSeconds = (first + samples.length / wav.align) / wav.sampleRate;
+	info.short = first + samples.length / wav.align < window.last;
+	const audio = wavBuffer(wav, samples.length);
+	samples.copy(audio, HEADER);
+	return audio;
+}
+
+function audioOnly(input) {
+	requireMedia(input.fps === undefined && input.crop === undefined && input.audio === undefined,
+		"Frame rate, crop and the audio switch apply only to videos.");
+}
+
+async function decodedClip(file, canonical, before, input, info, limits, signal, directories) {
+	const programs = mediaPrograms(directories);
+	const timeout = AbortSignal.timeout(30_000);
+	const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+	await probeTracks(file, programs, info, stop);
+	if (input.mode === "info") return;
+	const source = { canonical, before, stop, programs };
+	let track, hasAudio = false;
+	for (const item of info.tracks ?? []) {
+		if (item.type === "video" && !track) track = item;
+		if (item.type === "audio") hasAudio = true;
 	}
+	if (!track) {
+		if (info.tracks) audioOnly(input);
+		if (!limits.audio) return;
+		return decodedAudio(source, input, info, limits, false);
+	}
+	const window = videoWindow(track, info, input, limits);
+	const video = info.video = { ...window, track: track.index, frames: [], bytes: 0 };
+	requireMedia(input.audioTrack === undefined || input.audio === true, "Set audio to true to select a video soundtrack.");
+	let wav;
+	if (!hasAudio) video.audioNotice = "No audio track.";
+	else if (!input.audio) video.audioNotice = "Audio not requested.";
+	else if (!limits.audio) video.audioNotice = "Tool audio unavailable on this route.";
+	else {
+		wav = await decodedAudio(source, input, info, limits, true);
+		if (!wav) video.audioNotice = "No audio samples in the selected interval.";
+	}
+	if (!limits.images) return wav;
+	const result = await decodeSource(source, track, window, decodeFrames, limits);
+	video.frames = result.frames;
+	video.bytes = result.bytes.length;
+	if (!video.bytes) return wav;
+	if (!wav) return result.bytes;
+	requireMedia(video.bytes + wav.length <= limits.artifactBytes, "Combined media exceeds the artifact budget. Request a shorter interval.");
+	return Buffer.concat([result.bytes, wav]);
 }
 
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
@@ -137,6 +188,8 @@ const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants
 export async function readLocalMedia(filename, input, limits, signal, workspace, directories = []) {
 	signal?.throwIfAborted();
 	requireMedia(input.mode === "info" || input.mode === "clip", "Choose info or clip.");
+	if (input.mode === "info") audioOnly(input);
+	requireMedia(input.audio === undefined || typeof input.audio === "boolean", "Use a boolean for audio.");
 	requireMedia(input.mode === "clip" || (input.start === undefined && input.end === undefined), "Intervals require clip mode.");
 	const start = input.start ?? 0;
 	requireMedia(Number.isFinite(start) && start >= 0 && (input.end === undefined || Number.isFinite(input.end) && input.end > start),
@@ -162,17 +215,18 @@ export async function readLocalMedia(filename, input, limits, signal, workspace,
 		const format = mediaKind(header, header.length, size);
 		requireMedia(format, "Unrecognized media header. Use read for text or images.");
 		const wav = format === "WAV" ? await wave(file, header, size, signal) : undefined;
-		const info = { format, bytes: size, version, nativeWav: !!wav, toolAudio: limits.audio,
+		const info = { format, bytes: size, version, nativeWav: !!wav, toolAudio: limits.audio, toolImages: limits.images,
 			sampleRate: wav?.sampleRate, channels: wav?.channels, durationSeconds: wav ? wav.frames / wav.sampleRate : undefined };
-		let audio;
+		let artifact;
 		if (!wav && format !== "AVIF image" && format !== "HEIF image container") {
-			audio = await decodedClip(file, canonical, before, input, info, limits, signal, directories);
+			artifact = await decodedClip(file, canonical, before, input, info, limits, signal, directories);
 		} else if (input.mode === "clip") {
+			audioOnly(input);
 			requireMedia(wav, "Use an image reader for HEIF and AVIF.");
 			requireMedia(input.audioTrack === undefined || input.audioTrack === 0, "A native WAV has one audio track at index 0.");
 			const window = clipWindow(wav, input, limits);
 			if (limits.audio) {
-				audio = await clip(file, wav, window, signal);
+				artifact = await clip(file, wav, window, signal);
 				info.audioTrack = 0;
 				info.startSeconds = window.first / wav.sampleRate;
 				info.endSeconds = window.last / wav.sampleRate;
@@ -182,7 +236,7 @@ export async function readLocalMedia(filename, input, limits, signal, workspace,
 		requireMedia(sameFile(before, await file.stat({ bigint: true })) && sameFile(before, await lstat(canonical, { bigint: true })) &&
 			path.relative(await realpath(filename), canonical) === "", CHANGED);
 		signal?.throwIfAborted();
-		return { info, audio };
+		return { info, artifact };
 	} finally {
 		await file.close();
 	}

@@ -1,4 +1,8 @@
 export interface MediaLimits {
+	images: boolean;
+	imageChars: number;
+	frames: number;
+	artifactBytes: number;
 	audio: boolean;
 	seconds: number;
 	bytes: number;
@@ -11,10 +15,17 @@ export interface MediaInfo {
 	version: string;
 	nativeWav: boolean;
 	toolAudio: boolean;
+	toolImages: boolean;
+	video?: {
+		first: number; last: number; fps: number; points: number; tolerance: number; rotation: number; track: number;
+		crop: { x: number; y: number; width: number; height: number };
+		audioNotice?: string; bytes: number;
+		frames: Array<{ slot: number; seconds: number; bytes: number; width: number; height: number }>;
+	};
 	decoder?: "installed" | "missing" | "probe failed";
 	startTime?: number;
 	tracks?: Array<{ index: number; type: "audio" | "video"; start?: number; duration?: number;
-		sampleRate?: number; channels?: number; width?: number; height?: number; frameRate?: number; rotation?: number }>;
+		sampleRate?: number; channels?: number; width?: number; height?: number; frameRate?: number; tickSeconds?: number; rotation?: number }>;
 	audioTrack?: number;
 	outputHz?: number;
 	short?: boolean;
@@ -25,5 +36,6 @@ export interface MediaInfo {
 	endSeconds?: number;
 	clipSeconds?: number;
 }
-export function readLocalMedia(filename: string, input: { mode: "info" | "clip"; start?: number; end?: number; version?: string; audioTrack?: number },
-	limits: MediaLimits, signal?: AbortSignal, workspace?: string, directories?: readonly string[]): Promise<{ info: MediaInfo; audio?: Buffer }>;
+export function readLocalMedia(filename: string, input: { mode: "info" | "clip"; start?: number; end?: number; version?: string; audioTrack?: number;
+	fps?: number; audio?: boolean; crop?: { x: number; y: number; width: number; height: number } },
+	limits: MediaLimits, signal?: AbortSignal, workspace?: string, directories?: readonly string[]): Promise<{ info: MediaInfo; artifact?: Buffer }>;
