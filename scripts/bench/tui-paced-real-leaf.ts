@@ -341,7 +341,7 @@ async function profilePaced(
 
 async function measureAssistant(
 	name: string,
-	scenario: "replacement" | "thinking" | "prose" | "code",
+	scenario: "replacement" | "thinking" | "prose" | "code" | "mixed" | "painted",
 	historyItems: number,
 	deliveries: number,
 	warmupDeliveries: number,
@@ -379,7 +379,10 @@ async function measureAssistant(
 	let promisesBefore = builtInListenerPromises;
 	let finalSentinel = "";
 	const thinking = scenario === "thinking";
-	const growing = scenario === "prose" || scenario === "code";
+	const code = scenario === "code" || scenario === "mixed" || scenario === "painted";
+	const growing = scenario === "prose" || code;
+	const opening = (scenario === "code" ? "" : "Here is the implementation:\n\n") +
+		(scenario === "painted" ? "```js\n" : "```ts\n");
 	let body = "";
 	const deliveryTimes = growing && timingOnly ? new Float64Array(deliveries) : undefined;
 	const renderTimes = growing && timingOnly ? new Float64Array(deliveries) : undefined;
@@ -390,8 +393,8 @@ async function measureAssistant(
 			finalSentinel = `${thinking ? "thinking" : "assistant"}-${index}`;
 			let delta = "";
 			if (growing) {
-				delta = scenario === "code" ? `// ${finalSentinel}\n` : `${finalSentinel} 中文 `;
-				if (scenario === "code" && body.length === 0) delta = "```ts\n" + delta;
+				delta = code ? `// ${finalSentinel}\n` : `${finalSentinel} 中文 `;
+				if (code && body.length === 0) delta = opening + delta;
 				body += delta;
 			}
 			const message = {
@@ -435,7 +438,7 @@ async function measureAssistant(
 		if (growing) {
 			const oracle = new AssistantMessageComponent({
 				role: "assistant", content: [{ type: "text", text: body }], stopReason: "stop",
-			} as AssistantMessage, false, scenario === "code" ? { ...getMarkdownTheme(), highlightCode: code => code.split("\n") } : getMarkdownTheme(), "Thinking...", 1);
+			} as AssistantMessage, false, scenario === "code" || scenario === "mixed" ? { ...getMarkdownTheme(), highlightCode: source => source.split("\n") } : getMarkdownTheme(), "Thinking...", 1);
 			assert.equal(rendered, oracle.render(120).join("\n"), "growing stream must match a fresh render");
 			assert.equal(stats.delivered - statsBefore.delivered, deliveries);
 			assert.equal(metrics.updateContentCalls, deliveries);
@@ -481,13 +484,17 @@ if (typeof globalThis.gc !== "function") throw new Error("tui-paced-real-leaf re
 initTheme("dark");
 const samplingInterval = readIntegerOption("--sampling-interval", 8_192);
 const timingOnly = process.argv.includes("--timing-only");
-const growing = process.argv.includes("--growing");
+const painted = process.argv.includes("--painted");
+const growing = painted || process.argv.includes("--growing");
 const deliveries = readIntegerOption("--deliveries", growing ? 100 : 1_000);
 const warmupDeliveries = readIntegerOption("--warmup-deliveries", growing ? 10 : 100);
 const historyItems = readIntegerOption("--history-items", 5_000);
-const fixtures = growing ? [
+const fixtures = painted ? [
+	await measureAssistant("prose-and-highlighted-js", "painted", historyItems, deliveries, warmupDeliveries),
+] : growing ? [
 	await measureAssistant("growing-prose", "prose", historyItems, deliveries, warmupDeliveries),
 	await measureAssistant("growing-code", "code", historyItems, deliveries, warmupDeliveries),
+	await measureAssistant("prose-and-code", "mixed", historyItems, deliveries, warmupDeliveries),
 ] : [
 	await measureAssistant("assistant-plain-text", "replacement", historyItems, deliveries, warmupDeliveries),
 	await measureAssistant("assistant-thinking", "thinking", historyItems, deliveries, warmupDeliveries),
