@@ -26,8 +26,8 @@ function usage(input: string, cached: string, output: string) {
 	return { input: count(input), cacheRead: cached === "null" ? null : count(cached), output: count(output) };
 }
 
-test("documented Persistent counts reconstruct the redacted capture including the post-compaction user", () => {
-	const { rows, sha256 } = capture("Persistent continuation");
+for (const header of ["Persistent continuation", "Persistent with a shared task budget"]) test(`${header} reconstructs the redacted capture including the post-compaction user`, () => {
+	const { rows, sha256 } = capture(header);
 	const results = rows.map(([turn, send, user, persistent, echoed, input, cached, output], i) => {
 		assert.equal(send, ["Full", "Delta", "Delta after native compaction"][i]);
 		return { turn: count(turn), delta: send !== "Full", user: count(user), persistent: count(persistent),
@@ -36,8 +36,8 @@ test("documented Persistent counts reconstruct the redacted capture including th
 	assert.equal(encodeAstraEvidence({ model, compaction: "websocket-delta", results }).sha256, sha256);
 });
 
-test("documented Ultra counts reconstruct the separate parent, child and result steps", () => {
-	const { rows, section, sha256 } = capture("Ultra and session behavior");
+for (const header of ["Ultra and session behavior", "Ultra with allowed tools"]) test(`${header} reconstructs the separate parent, child and result steps`, () => {
+	const { rows, section, sha256 } = capture(header);
 	const outcome = section.match(/Scout calls (\d+), exact echo (Yes|No)\./);
 	assert.ok(outcome);
 	const [request, child, answer] = rows.map(([role, effort, guided, input, cached, output], i) => {
