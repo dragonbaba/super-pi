@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import type { AgentTool, AgentToolExecutionContext, AgentToolResult } from "@super-pi/agent-core";
 import type { Message, ToolResultMessage, TextContent, InputContent } from "@super-pi/ai";
+import { acceptsAudio, reserveAudioBytes } from "@super-pi/ai";
+import { remainingToolAudioBytes } from "./request-audio-budget.ts";
 import type { CodemodeSandbox, CodemodeTool, CodemodeResult, CodemodeStoreWrites } from "@super-pi/codemode";
 import { assignCodemodeIdentifiers, renderToolSignature } from "@super-pi/codemode/declarations";
 import { parseCodemodeSource } from "@super-pi/codemode/source";
@@ -24,7 +26,7 @@ import { codemodeChildDiagnostic } from "./codemode-failure.ts";
 
 /** Result quota excludes input. Only native-read path/range primitives survive dispatch. */
 interface ChildRecord { result: ToolResultMessage; input: Record<string, unknown> | undefined; chars: number; contentChars: number; imageChars: number;
-	audioChars: number; fact: ChildFact; recovery: { path: string; capped: boolean } | undefined;
+	audioChars: number; audioBytes: number; fact: ChildFact; recovery: { path: string; capped: boolean } | undefined;
 	recoveryAttempted: boolean; recoveryPending: Promise<{ path: string; capped: boolean }> | undefined; automaticallyShown: boolean; }
 /** Durable mutation outcome; `observationError` is kept outside the receipt-bearing result. */
 interface CodemodeResultEntry { version: 1; parentToolCallId: string; result: ToolResultMessage; observationError?: string; }
@@ -46,6 +48,7 @@ interface Invocation {
 	retainedImageChars: number;
 	retainedAudioChars: number;
 	shownAudioChars: number;
+	remainingAudioBytes?: number;
 	shownChars: number;
 	shownImageChars: number;
 	shown: InputContent[];
@@ -423,17 +426,25 @@ export class CodemodeController {
 		}
 		fact.outputDigests = codemodeOutputDigests(result.content);
 		fact.outputPath = result.details?.codemodeOutput?.path ?? result.details?.fullOutputPath;
-		let contentChars = 0, imageChars = 0, audioChars = 0;
+		let contentChars = 0, imageChars = 0, audioChars = 0, audioBytes = 0;
 		for (const block of result.content) {
 			if (block.type === "text") contentChars += block.text.length;
 			else if (block.type === "image") imageChars += block.data.length;
-			else audioChars += block.data.length;
+			else {
+				audioChars += block.data.length;
+				const ctx = invocation.extensionContext;
+				const model = ctx?.model;
+				if (model && acceptsAudio(model, "toolResult")) {
+					invocation.remainingAudioBytes ??= remainingToolAudioBytes(ctx, model);
+					audioBytes += reserveAudioBytes(block);
+				}
+			}
 		}
 		const chars = contentChars + (this.serializer.stringify(result.details, 128 * 1024)?.length ?? 0);
 		const readInput = name === "read" && typeof input.path === "string" && input.path.length <= 32768
 			&& (input.offset === undefined || typeof input.offset === "number") && (input.limit === undefined || typeof input.limit === "number")
 			? { path: input.path, offset: input.offset, limit: input.limit } : undefined;
-		const record: ChildRecord = { result, input: readInput, chars, contentChars, imageChars, audioChars, fact, recovery: undefined, recoveryAttempted: false, recoveryPending: undefined, automaticallyShown: false };
+		const record: ChildRecord = { result, input: readInput, chars, contentChars, imageChars, audioChars, audioBytes, fact, recovery: undefined, recoveryAttempted: false, recoveryPending: undefined, automaticallyShown: false };
 		while ((invocation.retainedChars + chars > MAX_CODEMODE_RETAINED_CHARS
 			|| invocation.retainedImageChars + imageChars > MAX_RETAINED_IMAGE_CHARS
 			|| invocation.retainedAudioChars + audioChars > MAX_CODEMODE_AUDIO_CHARS
@@ -506,15 +517,18 @@ export class CodemodeController {
 		const limited = invocation.shownChars + record.contentChars > MAX_SHOWN_CHARS
 			|| invocation.shown.length + record.result.content.length > 256
 			|| invocation.shownImageChars + record.imageChars > MAX_SHOWN_IMAGE_CHARS
-			|| invocation.shownAudioChars + record.audioChars > MAX_CODEMODE_AUDIO_CHARS;
+			|| invocation.shownAudioChars + record.audioChars > MAX_CODEMODE_AUDIO_CHARS
+			|| record.audioBytes > 0 && record.audioBytes > invocation.remainingAudioBytes!;
 		if (limited) return this.showLimited(invocation, record);
+		// Charge only successfully shown groups, including a repeated show of the same ref.
+		if (record.audioBytes) invocation.remainingAudioBytes! -= record.audioBytes;
 		this.appendShown(invocation, record, false);
 	}
 	/** Only display overflow crosses an I/O boundary. Ordinary show remains synchronous. */
 	private async showLimited(invocation: Invocation, record: ChildRecord): Promise<void> {
 		invocation.displayLimited = record.fact.displayLimited = true;
 		// Text recovery cannot represent an audio group. Reject it before appending any block.
-		if (record.audioChars) throw new Error("Cannot show this audio result in full. Request a shorter interval or fewer frames.");
+		if (record.audioChars) throw new Error("Cannot show this audio result in full. Compact the session or request a shorter interval or fewer frames.");
 		invocation.pending++;
 		try { await this.recoverRecord(record); this.appendShown(invocation, record, true); }
 		catch (error) { invocation.failed = true; throw error; }

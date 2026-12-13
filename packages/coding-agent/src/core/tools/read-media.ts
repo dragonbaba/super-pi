@@ -2,15 +2,14 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type, type Static } from "typebox";
 import {
-	acceptsAudio, MAX_AUDIO_SECONDS, MAX_DECODED_AUDIO_BYTES, projectAudioHistory, reserveAudioBytes,
+	acceptsAudio, MAX_AUDIO_SECONDS, MAX_DECODED_AUDIO_BYTES, reserveAudioBytes,
 	RESERVED_AUDIO_BYTES_PER_SECOND, type AudioContent, type InputContent,
 } from "@super-pi/ai";
 import { readLocalMedia, type MediaInfo, type MediaLimits } from "../../utils/local-media.mjs";
 import { MAX_CODEMODE_AUDIO_CHARS } from "../codemode-result.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { consumeToolPathBinding } from "../files/tool-path-authorization.ts";
-import { convertToLlm } from "../messages.ts";
-import { sessionEntryToContextMessages } from "../session-manager.ts";
+import { remainingToolAudioBytes } from "../request-audio-budget.ts";
 import { resolveReadPathAsync } from "./path-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
@@ -28,19 +27,7 @@ export const readMediaDescription = "Inspect local audio or video headers with m
 export function mediaLimits(ctx: ExtensionContext | undefined, mode: unknown): MediaLimits {
 	const model = ctx?.model;
 	const audio = !!model && acceptsAudio(model, "toolResult");
-	let remaining = MAX_DECODED_AUDIO_BYTES;
-	if (audio && mode === "clip" && ctx?.sessionManager) {
-		const messages = [];
-		for (const entry of ctx.sessionManager.buildContextEntries()) {
-			for (const message of sessionEntryToContextMessages(entry)) messages.push(message);
-		}
-		const projected = projectAudioHistory({ messages: convertToLlm(messages) }, model);
-		for (const message of projected.messages) {
-			if ((message.role === "user" || message.role === "toolResult") && Array.isArray(message.content)) {
-				for (const block of message.content) if (block.type === "audio") remaining -= reserveAudioBytes(block);
-			}
-		}
-	}
+	const remaining = audio && mode === "clip" ? remainingToolAudioBytes(ctx, model) : MAX_DECODED_AUDIO_BYTES;
 	return { audio, bytes: Math.floor(MAX_CODEMODE_AUDIO_CHARS / 4) * 3, remaining, seconds: MAX_AUDIO_SECONDS,
 		byteRate: RESERVED_AUDIO_BYTES_PER_SECOND };
 }

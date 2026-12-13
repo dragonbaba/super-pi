@@ -433,6 +433,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
     private async ruleAsks(tool: string, input: Record<string, any>, paths: readonly string[], cwd: string,
         definition: McpRuleIdentity | undefined): Promise<boolean> {
         if (await this.decision(tool, input.command, paths, cwd, "allow", definition) === "ask") return true;
+        if (tool === "read_media") return await this.decision("read", undefined, paths, cwd, "allow", undefined, true) === "ask";
         if (!isFileMutationOperation(tool)) return false;
         let index = 0; const itemCount = fileMutationItemCount(tool, input);
         for (let itemIndex = 0; itemIndex < itemCount; itemIndex++) {

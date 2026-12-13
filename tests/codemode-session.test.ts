@@ -43,6 +43,7 @@ import { conservativeModelCapabilities } from "../packages/ai/src/model-capabili
 import { fixtureWav } from "./helpers/media-wav.ts";
 import { getModel } from "@super-pi/ai/compat";
 import { buildOpenAICodexRequestBody } from "../packages/ai/src/api/openai-codex-responses.ts";
+import { assertResponsesAudio } from "../packages/ai/src/responses-audio.ts";
 import type { Api, Model, SimpleStreamOptions, StreamFunction } from "../packages/ai/src/types.ts";
 import { CODEMODE_PARAMETERS, CODEMODE_SAMPLING } from "../packages/coding-agent/src/core/codemode-constants.ts";
 // @ts-expect-error JavaScript bridge
@@ -370,6 +371,35 @@ test("excluded reads cannot be activated through the media contract", async t =>
 		const f = await fixture(t, options, [toolClassification]);
 		assert.ok(!f.session.getAllTools().some(tool => tool.name === "read_media"));
 	}
+});
+
+test("read_media counts all shown clips against the same decoded history before the next request", async t => {
+	const model = getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+	const f = await fixture(t, { model, tools: ["read_media"] });
+	const bytes = Buffer.alloc(60 + 400 * 16000);
+	fixtureWav().copy(bytes, 0, 0, 60);
+	bytes.writeUInt32LE(bytes.length - 8, 4);
+	bytes.writeUInt16LE(1, 22);
+	bytes.writeUInt32LE(16000, 28);
+	bytes.writeUInt16LE(2, 32);
+	bytes.writeUInt32LE(bytes.length - 60, 56);
+	writeFileSync(join(f.cwd, "long.wav"), bytes);
+	const read = 'await tools.read_media({path:"long.wav",mode:"clip",end:310})';
+	const full = 'await show((await tools.read_media({path:"long.wav",mode:"clip"})).ref)';
+	const { results, wires } = await f.run([full, full,
+		'const a=' + read + ', b=' + read + '; await show(a.ref); await show(b.ref)',
+		'const r=await tools.read_media({path:"long.wav",mode:"clip",end:150}); await show(r.ref); await show(r.ref)',
+		'await show((await tools.read_media({path:"long.wav",mode:"clip",end:1})).ref)',
+	], undefined, false, true);
+	assert.equal(results.length, 5);
+	assert.equal(wires.length, 6);
+	for (const wire of wires) assertResponsesAudio(model, wire, buildOpenAICodexRequestBody(model, wire, {}, "stable"));
+	assert.deepEqual(results.map(result => result.content.filter(part => part.type === "audio").length), [1, 1, 1, 1, 1]);
+	for (const result of [results[2], results[3]]) {
+		assert.equal(result.content.filter(p => p.type === "text" && p.text.startsWith("WAV,")).length, 1);
+		assert.ok(result.content.some(p => p.type === "text" && p.text.includes("shorter interval")));
+	}
+	assert.equal(results[4].isError, false);
 });
 
 test("read_media discovery, info and repeated clips preserve the Astra CodeMode prefix and attach only shown audio", async t => {
