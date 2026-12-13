@@ -269,7 +269,8 @@ test("Codemode output cap uses no nested callbacks, dynamic patterns or per-grou
 
 test("MCP normalization and Codemode result delivery add no callback or promise factories", () => {
 	let found = 0;
-	for (const path of ["packages/mcp-bridge/src/result.js", "packages/coding-agent/src/core/codemode-result.ts"]) {
+	for (const path of ["packages/mcp-bridge/src/result.js", "packages/coding-agent/src/core/codemode-result.ts",
+		"packages/coding-agent/src/utils/local-media.mjs", "packages/coding-agent/src/core/tool-result-source.ts"]) {
 		const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
 		function audit(node: ts.Node): void {
 			assert.equal(ts.isArrowFunction(node) || ts.isFunctionExpression(node), false, node.getText(source));
@@ -277,11 +278,13 @@ test("MCP normalization and Codemode result delivery add no callback or promise 
 			ts.forEachChild(node, audit);
 		}
 		for (const node of source.statements) if (ts.isFunctionDeclaration(node) &&
-			["repeatsText", "convertMcpResult", "boundCodemodeResult", "appendText"].includes(node.name?.text ?? "")) {
+			["repeatsText", "convertMcpResult", "boundCodemodeResult", "appendText", "mcpAudio", "pcmAttachment", "waveStart",
+				"waveChunk", "waveFormat", "waveEnd", "decodedBase64Bytes"].includes(node.name?.text ?? "")) {
+			if (node.name?.text !== "boundCodemodeResult") assert.equal(node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false, false);
 			found++; audit(node.body!);
 		}
 	}
-	assert.equal(found, 4);
+	assert.equal(found, 11);
 });
 
 test("user-message render has no per-frame callbacks or pattern/string constructors", () => {

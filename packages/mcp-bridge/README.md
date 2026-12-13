@@ -421,7 +421,8 @@ override. Search for its tools again to activate the project definition.
 - At most 16 configured servers, 128 tools per server, and 64 KiB per tool schema.
 - Tool descriptions, errors, and text/resource output are stripped of ANSI/OSC/control sequences.
 - Text is bounded to approximately 50 KiB; images are bounded to 5 MiB each and 10 MiB total. Response bodies are capped at 10 MiB, SSE events at 4 MiB, and content arrays at 256 items before conversion.
-- MCP audio/blob content is not injected; metadata is returned instead.
+- With result recovery enabled, CodeMode can hold a valid MCP `audio` block (`audio/wav` or `audio/x-wav`, mono or stereo PCM16) on the host. Use `await show(result.ref)` to include it in a successful tool result on the official ChatGPT Astra route. The host rebuilds the WAV from samples. Audio can be saved in the session. The API route and other unsupported targets receive an omission notice.
+- CodeMode excludes audio bytes, binary resource blobs and server `_meta` from its text and spill files. Structured output and ordinary server text remain visible, including any data a server explicitly embeds in those fields. Local source recovery has its own budget and lifetime.
 - Calls support cancellation and hard total timeouts; pre-aborted calls do not create a new client, and oversized/aborted readers are explicitly cancelled.
 - A disconnected server may reconnect before a new call. A failed or timed-out tool call is never automatically replayed because it may have performed a destructive action.
 - Session shutdown closes every MCP client and stdio transport and clears stale remote-tool names.

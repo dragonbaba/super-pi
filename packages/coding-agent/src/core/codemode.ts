@@ -420,7 +420,7 @@ export class CodemodeController {
 			const captured = await this.outputs.capture(raw, ref);
 			outputs = captured.outputs;
 			fact.outputRefs = outputs;
-			result = await boundCodemodeResult(raw, this.serializer, captured.structured);
+			result = await boundCodemodeResult(raw, this.serializer, captured.structured, invocation.extensionContext?.model);
 		}
 		catch (error) { invocation.failed = true; throw error; }
 		if (result.details?.codemodeOutput?.capped === true) fact.resultComplete = false;

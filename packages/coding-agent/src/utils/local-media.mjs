@@ -28,35 +28,61 @@ async function fill(file, bytes, offset, length, position, signal) {
 	}
 }
 
-// Read chunk headers only. Skip metadata and rebuild a plain WAV so unselected
-// samples, comments and arbitrary ancillary chunks cannot ride along.
-async function wave(file, header, size, signal) {
-	if (header.toString("ascii", 0, 4) !== "RIFF") return;
+const FMT_CHUNK = 0x666d7420; // "fmt "
+const DATA_CHUNK = 0x64617461; // "data"
+
+// A file and a bounded MCP buffer share the same RIFF reader. The in-memory
+// path never schedules per-block or per-chunk I/O.
+function waveStart(header, size) {
+	if (size < 12 || header.toString("latin1", 0, 4) !== "RIFF" || header.toString("latin1", 8, 12) !== "WAVE") return;
 	requireMedia(header.readUInt32LE(4) + 8 === size, BAD_WAV);
-	const bytes = Buffer.allocUnsafe(16);
-	let offset = 12, fmt, dataStart, dataBytes;
-	while (offset + 8 <= size) {
-		await fill(file, bytes, 0, 8, offset, signal);
-		const length = bytes.readUInt32LE(4);
-		const id = bytes.toString("latin1", 0, 4);
-		offset += 8;
-		requireMedia(offset + length <= size, BAD_WAV);
-		if (id === "fmt ") {
-			requireMedia(!fmt && length >= 16, BAD_WAV);
-			await fill(file, bytes, 0, 16, offset, signal);
-			fmt = { codec: bytes.readUInt16LE(0), channels: bytes.readUInt16LE(2), sampleRate: bytes.readUInt32LE(4),
-				byteRate: bytes.readUInt32LE(8), align: bytes.readUInt16LE(12), bits: bytes.readUInt16LE(14) };
-		} else if (id === "data") {
-			requireMedia(fmt && dataStart === undefined && length > 0, BAD_WAV);
-			dataStart = offset;
-			dataBytes = length;
-		}
-		offset += length + (length % 2);
+	return { offset: 12, size, fmt: undefined, dataStart: undefined, dataBytes: 0 };
+}
+
+function waveChunk(state, bytes, at) {
+	const id = bytes.readUInt32BE(at);
+	const length = bytes.readUInt32LE(at + 4);
+	const body = state.offset + 8;
+	requireMedia(body + length <= state.size, BAD_WAV);
+	state.offset = body + length + (length % 2);
+	if (id === FMT_CHUNK) {
+		requireMedia(!state.fmt && length >= 16, BAD_WAV);
+		return true;
 	}
+	if (id === DATA_CHUNK) {
+		requireMedia(state.fmt && state.dataStart === undefined && length > 0, BAD_WAV);
+		state.dataStart = body;
+		state.dataBytes = length;
+	}
+	return false;
+}
+
+function waveFormat(bytes, at) {
+	return { codec: bytes.readUInt16LE(at), channels: bytes.readUInt16LE(at + 2), sampleRate: bytes.readUInt32LE(at + 4),
+		byteRate: bytes.readUInt32LE(at + 8), align: bytes.readUInt16LE(at + 12), bits: bytes.readUInt16LE(at + 14) };
+}
+
+function waveEnd({ offset, size, fmt, dataStart, dataBytes }) {
 	requireMedia(offset === size && fmt && dataBytes && fmt.channels && fmt.sampleRate, BAD_WAV);
 	if (fmt.codec !== 1 || fmt.channels > 2 || fmt.bits !== 16) return;
 	requireMedia(fmt.align === 2 * fmt.channels && fmt.byteRate === fmt.sampleRate * fmt.align && dataBytes % fmt.align === 0, BAD_WAV);
 	return { ...fmt, dataStart, frames: dataBytes / fmt.align };
+}
+
+// Read only chunk headers and the sample format before selecting a file interval.
+async function wave(file, header, size, signal) {
+	const state = waveStart(header, size);
+	if (!state) return;
+	const bytes = Buffer.allocUnsafe(16);
+	while (state.offset + 8 <= size) {
+		const at = state.offset;
+		await fill(file, bytes, 0, 8, at, signal);
+		if (waveChunk(state, bytes, 0)) {
+			await fill(file, bytes, 0, 16, at + 8, signal);
+			state.fmt = waveFormat(bytes, 0);
+		}
+	}
+	return waveEnd(state);
 }
 
 function sampleAtOrAfter(seconds, sampleRate) {
@@ -81,14 +107,31 @@ function clipWindow(wav, input, limits) {
 	return { first, last, length, seconds };
 }
 
-function wavBuffer(wav, length) {
-	const out = Buffer.allocUnsafe(HEADER + length);
+function wavBuffer(wav, length, out = Buffer.allocUnsafe(HEADER + length)) {
 	out.write("RIFF", 0); out.writeUInt32LE(out.length - 8, 4); out.write("WAVEfmt ", 8);
 	out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(wav.channels, 22);
 	out.writeUInt32LE(wav.sampleRate, 24); out.writeUInt32LE(wav.byteRate, 28);
 	out.writeUInt16LE(wav.align, 32); out.writeUInt16LE(16, 34);
 	out.write("data", 36); out.writeUInt32LE(length, 40);
 	return out;
+}
+
+/** Input has already passed MCP byte and Base64 admission. Keep only the PCM samples.
+ * Write the rebuilt header just before them in the private decoded buffer. */
+export function pcmAttachment(data, maxSeconds) {
+	const bytes = Buffer.from(data, "base64");
+	const state = waveStart(bytes, bytes.length);
+	if (!state) return;
+	while (state.offset + 8 <= state.size) {
+		const at = state.offset;
+		if (waveChunk(state, bytes, at)) state.fmt = waveFormat(bytes, at + 8);
+	}
+	const wav = waveEnd(state);
+	if (!wav || wav.frames / wav.sampleRate > maxSeconds) return;
+	const length = wav.frames * wav.align;
+	const out = bytes.subarray(wav.dataStart - HEADER, wav.dataStart + length);
+	wavBuffer(wav, length, out);
+	return { data: out.toString("base64"), durationSeconds: wav.frames / wav.sampleRate };
 }
 
 async function clip(file, wav, window, signal) {

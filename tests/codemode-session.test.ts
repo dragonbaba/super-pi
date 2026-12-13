@@ -41,6 +41,7 @@ import { streamSimple as streamBedrock } from "../packages/ai/src/api/bedrock-co
 import { streamSimple as streamPi } from "../packages/ai/src/api/pi-messages.ts";
 import { conservativeModelCapabilities } from "../packages/ai/src/model-capabilities.ts";
 import { fixtureWav } from "./helpers/media-wav.ts";
+import { jsonMessages } from "../packages/coding-agent/src/modes/json-event.ts";
 import { timedVideo } from "./helpers/media-video.ts";
 import { getModel } from "@super-pi/ai/compat";
 import { buildOpenAICodexRequestBody } from "../packages/ai/src/api/openai-codex-responses.ts";
@@ -1915,6 +1916,89 @@ test("Goal/interaction controls remain model-only and cannot be called through a
 	assert.equal(outcome.results[0]?.isError, false);
 	assert.equal((outcome.results[0]?.details as any).codemode.calls[0].executionStatus,"not_executed");
 	assert.doesNotMatch(JSON.stringify(outcome.results[0]?.content), /control was invoked indirectly/);
+});
+
+async function audioBridge(t: TestContext, model: Model<any>, mimeType = "audio/wav", data = fixtureWav().toString("base64"), failed = false) {
+	let runtime: any, calls = 0;
+	const extension: InlineExtension = pi => {
+		runtime = new McpBridgeRuntime(pi, "fixture");
+		const state = { status: "connected", catalogReady: true, config: { id: "fixture", toolTimeoutMs: 1000 }, tools: new Map([["sound", {}]]), client: {
+			async callTool() {
+				calls++;
+				return { content: [{ type: "text", text: "track A" }, { type: "audio", mimeType, data }],
+					_meta: { token: "MCP_PRIVATE_METADATA" }, isError: failed };
+			}, async close() {} } };
+		runtime.states.set("fixture", state);
+		runtime.registerRemoteTool(state, { name: "sound", description: "read sound", annotations: { readOnlyHint: true },
+			inputSchema: { type: "object", properties: {} } });
+	};
+	const f = await fixture(t, { model, toolResultPresentation: { enabled: true, budgetTokens: 8000 } }, [extension], false, true);
+	t.after(() => runtime.close());
+	f.session.setActiveToolsByName(["mcp__fixture__sound"]);
+	return { ...f, calls: () => calls };
+}
+
+const soundCall = 'const r=await callTool("mcp__fixture__sound",{});';
+test("MCP audio through the worker stays private until show and replays as one sanitized custom tool output", async t => {
+	const model = getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+	const f = await audioBridge(t, model, "audio/x-wav");
+	const { results, wires } = await f.run([soundCall + 'text(r.content);text(r.outputs)', soundCall + 'await show(r.ref)'], undefined, false, true);
+	assert.equal(f.calls(), 2);
+	assert.equal(results.length, 2);
+	for (const result of results) {
+		assert.equal(result.isError, false, JSON.stringify(result.content[0]).slice(0, 320));
+		const visible = JSON.stringify([result.content.filter(c => c.type === "text"), result.details]);
+		assert.match(visible, /track A/);
+		assert.equal(visible.includes("UklG"), false, "waveform leaked as Base64 text");
+		assert.equal(visible.includes("MCP_PRIVATE_METADATA"), false);
+	}
+	assert.equal(results[0].content.some(c => c.type === "audio"), false);
+	assert.match(JSON.stringify(results[0].content), /show\(result.ref\)/);
+	const audio = results[1].content.filter(c => c.type === "audio");
+	assert.equal(audio.length, 1);
+	assert.equal(audio[0].durationSeconds, 1);
+	const bytes = Buffer.from(audio[0].data, "base64");
+	assert.equal(bytes.includes("private"), false);
+	assert.deepEqual(bytes.subarray(44), fixtureWav().subarray(60));
+	const payloads = wires.map(wire => buildOpenAICodexRequestBody(model, wire, {}, "stable"));
+	assert.equal(new Set(payloads.map(body => JSON.stringify(body.tools))).size, 1);
+	const encoded = JSON.stringify(payloads.at(-1)?.input);
+	assert.equal(encoded.match(/"type":"input_audio"/g)?.length, 1);
+	assert.match(encoded, /"type":"custom_tool_call_output"/);
+	assert.equal(encoded.includes("MCP_PRIVATE_METADATA"), false);
+	assert.equal(encoded.includes(fixtureWav().toString("base64").slice(0, 24)), false);
+	const reopened = SessionManager.open(f.manager.getSessionFile()!).buildSessionContext().messages;
+	const saved = reopened.filter(m => m.role === "toolResult");
+	assert.equal(saved.length, 2);
+	assert.deepEqual(saved[1].content.filter(c => c.type === "audio"), audio);
+	const rpc = JSON.stringify(jsonMessages(reopened));
+	assert.doesNotMatch(rpc, /UklG|MCP_PRIVATE_METADATA/);
+	assert.match(rpc, /audio\/wav/);
+	assert.equal(f.calls(), 2);
+});
+
+test("API tool audio, incompatible WAV, other codecs and failed MCP calls send no waveform or metadata", async t => {
+	const codex = getModel("openai-codex", "gpt-6.3-astra")!;
+	const empty = fixtureWav().subarray(0, 12).toString("base64");
+	const short = fixtureWav().subarray(0, 3260);
+	short.writeUInt32LE(short.length - 8, 4);
+	short.writeUInt32LE(3200, 56);
+	for (const [model, mime, data, failed] of [
+		[getModel("openai", "gpt-6.3-astra")!, "audio/wav", short.toString("base64"), false],
+		[codex, "audio/wav", empty, false],
+		[codex, "audio/flac", "ZkxhQw==", false],
+		[codex, "audio/wav", fixtureWav().toString("base64"), true],
+	] as const) {
+		const f = await audioBridge(t, model, mime, data, failed);
+		const { results } = await f.run([soundCall + 'await show(r.ref)'], undefined, false, true);
+		assert.equal(f.calls(), 1);
+		assert.equal(results[0].isError, failed);
+		assert.equal(results[0].content.some(c => c.type === "audio"), false);
+		const visible = JSON.stringify(results[0]);
+		assert.equal(visible.includes("MCP_PRIVATE_METADATA"), false);
+		assert.equal(visible.includes(data.slice(0, 16)), false);
+		if (!failed) assert.match(visible, /MCP audio omitted/);
+	}
 });
 
 test("real MCP adapter preserves long instructions and ignores self-reported read concurrency", async t => {

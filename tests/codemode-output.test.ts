@@ -8,6 +8,9 @@ import { estimateToolOutputTokens } from "../packages/coding-agent/src/core/tool
 import { BoundedJson } from "../packages/codemode/src/bounded-json.ts";
 import { schemaToType, renderToolSignature } from "../packages/codemode/src/declarations.ts";
 import { CodemodeStore } from "../packages/coding-agent/src/core/codemode-store.ts";
+import { createMcpTypedSource } from "../packages/coding-agent/src/core/tool-result-source.ts";
+import { fixtureWav } from "./helpers/media-wav.ts";
+import { getModel } from "@super-pi/ai/compat";
 
 function removeOwned(path: string) {
   assert.equal(readFileSync(path + ".sp-owned", "utf8"), "super-pi-output-spill-v2\n");
@@ -62,6 +65,26 @@ test("Codemode token cap preserves a bounded preview and recoverable Unicode wit
     assert.doesNotMatch(JSON.stringify(result), /�/);
     assert.match(notice.text, /Do not repeat completed side effects/);
   } finally { removeOwned(path); }
+});
+
+test("MCP audio and server metadata stay out of text spills even with a long sibling", async () => {
+  const model = getModel("openai-codex", "gpt-6.3-astra")!;
+  const audio = { type: "text" as const, text: "local recovery", mcpSource: createMcpTypedSource("audio",
+    { type: "audio", mimeType: "audio/wav", data: fixtureWav().toString("base64") }) };
+  const source = { role: "toolResult" as const, toolName: "mcp__fixture__sound", toolCallId: "m", timestamp: 0, isError: false };
+  const result = await boundCodemodeResult({ ...source, content: [audio, { type: "text", text: "x".repeat(150000) },
+    { type: "text", text: "opaque", mcpSource: createMcpTypedSource("metadata", { token: "PRIVATE_META" }) } as typeof audio] },
+    new BoundedJson(), undefined, model);
+  const path = result.details.codemodeOutput.path;
+  try {
+    const saved = readFileSync(path, "utf8");
+    assert.doesNotMatch(saved, /UklG|PRIVATE_META/);
+    assert.ok(saved.includes("x".repeat(150000)));
+    assert.equal(result.content[1]?.type, "audio");
+  } finally { removeOwned(path); }
+  const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+  await assert.rejects(boundCodemodeResult({ ...source, content: [audio, ...Array(17).fill(image)] },
+    new BoundedJson(), undefined, model), /attachment budget/);
 });
 
 test("Codemode 10 MiB single-line result reports recovery cap honestly", async () => {
