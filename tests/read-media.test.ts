@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, writeFile, readFile, rm, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -144,6 +145,9 @@ for (const mode of ["read-only", "sandbox-write"] as const) test("live MXC media
 	const runtimeDir = join(root, "runtime");
 	await mkdir(runtimeDir);
 	await writeFile(join(root, "outside.wav"), bytes);
+	const decode = process.env.SUPERPI_MEDIA_LIVE === "1";
+	if (decode) execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=600:r=16000:d=1",
+		"-c:a", "flac", join(cwd, "tone.flac")], { windowsHide: true });
 	const f = sandboxFileSession(cwd, mode);
 	f.ctx.model = model;
 	const owner = new WorkspaceSandboxTools(cwd, runtimeDir, mode, () => f.runtime, { network: "disabled" });
@@ -158,6 +162,18 @@ for (const mode of ["read-only", "sandbox-write"] as const) test("live MXC media
 		checkClip(result, bytes);
 		assert.equal(owner.diagnostics.ownedArtifacts, 0);
 		await assert.rejects(f.invoke(defs, "read_media", { ...clip, path: "../outside.wav" }), /workspace|sandbox|outside|工作区/i);
+		if (decode) {
+			const path = "tone.flac";
+			const meta = await f.invoke(defs, "read_media", { ...metadata, path });
+			assert.equal(meta.details.tracks?.[0].sampleRate, 16000, meta.content[0].text);
+			const out = await f.invoke(defs, "read_media", { ...clip, path, version: meta.details.version });
+			assert.equal(out.details?.sandbox, true, out.content[0].text);
+			const pcm = Buffer.from(out.content[1].data, "base64");
+			assert.equal(pcm.length, 3244);
+			let count = 0;
+			for (let i = 46; i < pcm.length; i += 2) if (pcm.readInt16LE(i) > 0 && pcm.readInt16LE(i - 2) <= 0) count++;
+			assert.ok(Math.abs(count - 60) <= 1, String(count));
+		}
 		assert.equal(owner.diagnostics.ownedArtifacts, 0);
 	} finally {
 		await owner.close();

@@ -17,6 +17,8 @@ export const MXC_FILE_RUNTIME_ASSETS = Object.freeze([
   Object.freeze(['../../utils/image-signature.mjs', 'utils/image-signature.mjs']),
   Object.freeze(['../../utils/media-signature.mjs', 'utils/media-signature.mjs']),
   Object.freeze(['../../utils/local-media.mjs', 'utils/local-media.mjs']),
+  Object.freeze(['../../utils/system-tool-path.mjs', 'utils/system-tool-path.mjs']),
+  Object.freeze(['../../utils/media-decoder.mjs', 'utils/media-decoder.mjs']),
   Object.freeze(['../files/file-operation-limits.mjs', 'core/files/file-operation-limits.mjs']),
   Object.freeze(['../files/file-tree-core.mjs', 'core/files/file-tree-core.mjs']),
   Object.freeze(['../files/file-manifest-artifact.mjs', 'core/files/file-manifest-artifact.mjs']),

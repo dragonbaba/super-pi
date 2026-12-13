@@ -18,11 +18,12 @@ export const readMediaParameters = Type.Object({
 	mode: Type.Union([Type.Literal("info"), Type.Literal("clip")]),
 	start: Type.Optional(Type.Number({ minimum: 0, description: "First included time in seconds, default 0" })),
 	end: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "Excluded end in seconds, default file end" })),
+	audioTrack: Type.Optional(Type.Integer({ minimum: 0, description: "Stream index from info, defaults to the first audio track" })),
 	version: Type.Optional(Type.String({ description: "Source version from info. Reuse to detect a changed recording." })),
 }, { additionalProperties: false });
 
 export type ReadMediaInput = Static<typeof readMediaParameters>;
-export const readMediaDescription = "Inspect local audio or video headers with mode info. For 16-bit PCM WAV, use clip with start and end in seconds to hear a short interval on a supported route. Pass the info version to detect changes. In CodeMode use await show(result.ref) for the actual audio. No edit snapshot.";
+export const readMediaDescription = "Use info to inspect local audio or video tracks. For audio files, use clip with start and end in seconds from the selected track start. PCM16 WAV works directly. Other audio needs local FFmpeg and returns mono PCM. Pass the info version to detect changes. In CodeMode use await show(result.ref) to send audio on a supported route. No edit snapshot.";
 
 export function mediaLimits(ctx: ExtensionContext | undefined, mode: unknown): MediaLimits {
 	const model = ctx?.model;
@@ -40,14 +41,22 @@ export function mediaResult(input: ReadMediaInput, info: MediaInfo, limits: Medi
 	const content: InputContent[] = [];
 	let text = info.format + ", " + info.bytes + " bytes. Source version " + info.version + ".";
 	if (info.nativeWav) text += " PCM16, " + info.sampleRate + " Hz, " + info.channels + " channel(s), " + info.durationSeconds + " seconds.";
-	else text += " Container signature only. Track details and duration unknown.";
+	else if (info.tracks) {
+		text += " Duration in seconds " + (info.durationSeconds ?? "unknown") + ". Tracks " + JSON.stringify(info.tracks) + ".";
+		if (info.decoder === "missing") text += " FFmpeg unavailable for clips.";
+	} else {
+		text += " Container signature only. Track details and duration unknown.";
+		if (info.decoder) text += " FFmpeg decoder " + info.decoder + ".";
+	}
 	if (bytes) {
-		if (!limits.audio || input.mode !== "clip" || !info.nativeWav || !Number.isFinite(info.startSeconds) ||
+		if (!limits.audio || input.mode !== "clip" || !Number.isInteger(info.audioTrack) || !Number.isFinite(info.startSeconds) ||
 			!info.clipSeconds || bytes.length > limits.bytes) throw new Error("Unexpected audio artifact.");
 		const audio: AudioContent = { type: "audio", mimeType: "audio/wav", data: bytes.toString("base64"),
 			source: path.basename(input.path), startSeconds: info.startSeconds, durationSeconds: info.clipSeconds };
 		if (reserveAudioBytes(audio) > limits.remaining) throw new Error("Compact the session or choose a shorter interval.");
+		if (info.outputHz) text += " Track " + info.audioTrack + " converted to mono PCM16 at " + info.outputHz + " Hz.";
 		text += " Prepared [" + info.startSeconds + ", " + info.endSeconds + ") seconds.";
+		if (info.short) text += " Decoded samples ended before the requested endpoint.";
 		content.push({ type: "text", text }, audio);
 	} else {
 		if (input.mode === "clip" && limits.audio) throw new Error("Missing audio artifact.");
@@ -70,7 +79,7 @@ export function createReadMediaToolDefinition(cwd: string, remote = false): Tool
 			if (grant && path.relative(grant.canonical, canonical)) throw new Error("Authorized media path changed.");
 			const limits = mediaLimits(ctx, input.mode);
 			grant?.assertCurrent();
-			const { info, audio } = await readLocalMedia(canonical, input, limits, signal);
+			const { info, audio } = await readLocalMedia(canonical, input, limits, signal, undefined, [cwd, ...(grant?.scope?.directories ?? [])]);
 			if (path.relative(canonical, await realpath(filename))) throw new Error("Authorized media path changed.");
 			grant?.assertCurrent();
 			signal?.throwIfAborted();
