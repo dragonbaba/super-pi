@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { printAstraEvidence } from "./astra-evidence.ts";
 import { createOpenAICodexTransportOwner } from "../../packages/ai/src/api/openai-codex-responses.ts";
 import { codexStepMode } from "../../packages/ai/src/codex-modes.ts";
 import type { AssistantMessage, Context, Model, ProviderHeaders } from "../../packages/ai/src/types.ts";
@@ -67,7 +68,7 @@ async function live() {
 		!runtime.isUsingOAuth(model.provider)) throw Error("Expected built-in subscription");
 	const auth = (await runtime.getAuth(model))?.auth;
 	if (!auth?.apiKey || (auth.baseUrl && auth.baseUrl !== model.baseUrl)) throw Error("Unexpected route");
-	console.log(JSON.stringify(await probeUltra(model as Model<"openai-codex-responses">, { apiKey: auth.apiKey, headers: auth.headers })));
+	printAstraEvidence(await probeUltra(model as Model<"openai-codex-responses">, { apiKey: auth.apiKey, headers: auth.headers }));
 }
 
 if (import.meta.main) live().catch(() => {
