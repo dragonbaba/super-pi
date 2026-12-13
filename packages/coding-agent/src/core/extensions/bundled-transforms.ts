@@ -6,11 +6,20 @@ import type { Jiti, TransformOptions } from "jiti";
 
 export const transformDirectory = new URL("./bundled-transforms/", import.meta.url);
 const root = fileURLToPath(new URL("../../../../../", import.meta.url)).replaceAll("\\", "/");
+// Only the Windows drive letter is interchangeable. Preserve module path case and the caller's URL.
+const driveRoot = process.platform === "win32" && /^[A-Za-z]:\//.test(root)
+	? (root[0] === root[0].toUpperCase() ? root[0].toLowerCase() : root[0].toUpperCase()) + root.slice(1)
+	: undefined;
 const URL_SLOT = "\0super-pi:module-url\0";
 
+function isBundledModule(filename: string): boolean {
+	return (filename.startsWith(root) || (driveRoot !== undefined && filename.startsWith(driveRoot))) &&
+		(filename.startsWith("packages/", root.length) || filename.startsWith(".sp/extensions/", root.length)) &&
+		!filename.includes("/../") && !filename.includes("\\");
+}
+
 function moduleKey(filename: string): string {
-	if (!(filename.startsWith(root + "packages/") || filename.startsWith(root + ".sp/extensions/")) ||
-		filename.includes("/../") || filename.includes("\\")) throw Error("Outside bundled module root");
+	if (!isBundledModule(filename)) throw Error("Outside bundled module root");
 	return filename.slice(root.length);
 }
 
@@ -45,7 +54,7 @@ export function portableTransform(filename: string, code: string, other: string,
 function readTransform(options: TransformOptions): string | undefined {
 	const { filename, source } = options;
 	if (!filename || !filename.endsWith(".ts") ||
-		!(filename.startsWith(root + "packages/") || filename.startsWith(root + ".sp/extensions/")) ||
+		!isBundledModule(filename) ||
 		!options.ts || !options.async || !options.interopDefault || options.jsx || options.retainLines ||
 		(options.babel && Object.keys(options.babel).length)) return;
 	try {
