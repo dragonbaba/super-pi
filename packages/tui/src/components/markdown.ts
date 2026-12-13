@@ -379,6 +379,7 @@ export class Markdown implements Component {
 	// Owned renderToken output, truncated before the first wrapped row. Its text
 	// is a subset of the bounded rendered checkpoint, never a highlighter's array.
 	private incrementalCodeRows?: string[];
+	private incrementalCodeIndex = -1;
 	// A plain checkpoint owns only the current source, rendered lines, and the mutable final visual line.
 	// Heading ANSI enters only after its style proves to be a stable prefix/suffix wrapper.
 	private incrementalPlainContentLines?: string[];
@@ -563,18 +564,19 @@ export class Markdown implements Component {
 			plainKind = 0;
 		}
 		const signatureEligible = incrementalEligible && plainKind === 0;
-		const onlyToken = tokens.length === 1 ? tokens[0] : undefined;
-		const soleCode = onlyToken?.type === "code" ? onlyToken as Tokens.Code : undefined;
+		// Only the last top-level fence needs a row checkpoint while streaming.
+		let codeIndex = -1;
 		const linksSignature = signatureEligible ? getTokenSignature(tokens.links ?? {}) : undefined;
 		const tokenSignatures = signatureEligible ? new Array<string | undefined>(tokens.length) : undefined;
 		let signaturesValid = signatureEligible && linksSignature !== undefined;
 		if (tokenSignatures) {
 			for (let i = 0; i < tokens.length; i++) {
-				// For a lone code block the parser has already resolved the fence and
-				// indentation. Only the language and resulting body reach the renderer.
-				// Length-prefix the language and distinguish absent from empty.
-				const signature = soleCode
-					? "C" + (soleCode.lang === undefined ? "-" : soleCode.lang.length + ":" + soleCode.lang) + soleCode.text
+				// Code rendering depends on the resolved language, body and trailing spacing.
+				const code = tokens[i].type === "code" ? tokens[i] as Tokens.Code : undefined;
+				if (code) codeIndex = i;
+				const signature = code
+					? (tokens[i + 1] && tokens[i + 1].type !== "space" ? "C+" : "C-") +
+						(code.lang === undefined ? "-" : code.lang.length + ":" + code.lang) + code.text
 					: getTokenSignature(tokens[i]);
 				tokenSignatures[i] = signature;
 				if (signature === undefined) signaturesValid = false;
@@ -589,7 +591,7 @@ export class Markdown implements Component {
 			this.incrementalTokenSignatures &&
 			this.incrementalTokenContentLines
 		) {
-			if (soleCode && tokenSignatures?.[0] === this.incrementalTokenSignatures[0]) {
+			if (tokens.length === 1 && codeIndex === 0 && tokenSignatures?.[0] === this.incrementalTokenSignatures[0]) {
 				reuseCount = 1;
 			} else if (normalizedText.startsWith(this.incrementalNormalizedText)) {
 				const comparable = Math.min(tokens.length, this.incrementalTokenSignatures.length);
@@ -609,7 +611,8 @@ export class Markdown implements Component {
 		const contentLines: string[] = [];
 		let padding = "";
 		let plainWrappedLines: string[] | undefined;
-		let codeRows = soleCode && reuseCount ? this.incrementalCodeRows : undefined;
+		const sameBlock = codeIndex >= 0 && codeIndex === this.incrementalCodeIndex && this.incrementalWidth === width;
+		let codeRows = sameBlock && codeIndex < reuseCount ? this.incrementalCodeRows : undefined;
 		let renderedCharacterCount = 0;
 		for (let i = 0; i < tokens.length; i++) {
 			let lines: string[];
@@ -621,13 +624,13 @@ export class Markdown implements Component {
 				lines = [];
 				let reused = 0;
 				let simpleRows = tokenLines.length;
-				if (soleCode && signaturesValid && !bgFn) {
+				if (i === codeIndex && signaturesValid && !bgFn) {
 					codeRows = tokenLines;
 					const previous = this.incrementalCodeRows;
-					const painted = this.incrementalTokenContentLines?.[0];
+					const painted = this.incrementalTokenContentLines?.[i];
 					// Re-evaluate the full highlighter first. An edit at the end may
 					// recolor earlier lines even when the source prefix is unchanged.
-					if (previous && painted && this.incrementalWidth === width) {
+					if (sameBlock && previous && painted) {
 						const limit = Math.min(previous.length, tokenLines.length);
 						while (reused < limit && previous[reused] === tokenLines[reused]) {
 							lines.push(painted[reused]);
@@ -645,7 +648,7 @@ export class Markdown implements Component {
 						appendLines(wrappedLines, wrapTextWithAnsi(line, contentWidth));
 					}
 				}
-				if (codeRows && simpleRows < tokenLines.length) codeRows.length = simpleRows;
+				if (i === codeIndex && codeRows && simpleRows < tokenLines.length) codeRows.length = simpleRows;
 				if (plainKind !== 0 && i === 0) plainWrappedLines = wrappedLines;
 				for (const line of wrappedLines) {
 					if (isImageLine(line)) { lines.push(line); continue; }
@@ -681,6 +684,7 @@ export class Markdown implements Component {
 			this.incrementalTokenSignatures = tokenSignatures;
 			this.incrementalTokenContentLines = tokenContentLines;
 			this.incrementalCodeRows = codeRows;
+			this.incrementalCodeIndex = codeRows ? codeIndex : -1;
 			this.incrementalPlainContentLines = undefined;
 			this.incrementalPlainLexicalTailSourceOffset = 0;
 			this.incrementalPlainPendingEmail = false;

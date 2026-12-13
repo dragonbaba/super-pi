@@ -95,6 +95,39 @@ test("a growing code block reuses only identical, single-row painted lines", () 
 	assert.equal(metrics.cachedRenderedLines, 0);
 });
 
+test("mixed Markdown reuses the last fence across prose, lists, other fences and trailing text", () => {
+	const theme = { ...PLAIN_THEME, highlightCode(source: string) {
+		const color = source.includes("recolor") ? "\x1b[32m" : "\x1b[33m";
+		return source.split("\n").map(line => color + line + "\x1b[0m");
+	} };
+	for (const intro of ["Here is the implementation:\n\n", "- one\n- two\n\n", "```css\np {}\n```\n\n说明\n\n"]) {
+		const metrics = createMetrics();
+		const candidate = new Markdown("", 1, 1, theme, undefined, { incrementalRenderCache: true }, metrics);
+		function verify(source: string, width = 36) {
+			candidate.setText(source);
+			assert.deepEqual(candidate.render(width), new Markdown(source, 1, 1, theme).render(width));
+		}
+		let source = intro + "```ts\n";
+		for (let n = 0; n < 40; n++) {
+			source += "// 中文 " + n + "\n";
+			verify(source);
+		}
+		assert.ok(metrics.renderedPrefixLinesReused >= 39 * 40 / 2, intro);
+		verify(source + "recolor");
+		verify(source + "x".repeat(130));
+		verify(source + "```\ntrailing text");
+		verify(source + "```\n\n- more\n- " + "x".repeat(100));
+		verify(source + "```\n\nmore");
+		verify(source + "```\n\nmore text");
+		verify(source + "```\n\nmore text\n\n```ts\n// next");
+		verify(source, 12);
+		verify("```ts\n// other");
+		verify("plain");
+		candidate.invalidate();
+		assert.equal(metrics.cachedRenderedLines, 0);
+	}
+});
+
 test("large Markdown lists and wrapped paragraphs append every rendered line", () => {
 	const count = 150000;
 	const list = new Markdown("- a\n".repeat(count), 0, 0, PLAIN_THEME).render(12);
