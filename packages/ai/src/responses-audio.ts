@@ -74,8 +74,9 @@ export function responsesAudioPart(audio: AudioContent): { type: "input_audio"; 
 }
 
 /** Recheck the complete request after extensions, before transport-specific delta selection.
- * Only the projected messages can supply audio. An opaque external previous id has no known budget. */
-export function assertResponsesAudio(model: Model<Api>, projected: Context, payload: unknown): void {
+ * Only the projected messages can supply audio. An opaque external previous id has no known budget.
+ * Returns whether the validated input contains any audio. */
+export function assertResponsesAudio(model: Model<Api>, projected: Context, payload: unknown): boolean {
 	const body = payload as { input?: unknown; model?: unknown; previous_response_id?: unknown } | undefined;
 	let expected: AudioContent[] | undefined;
 	let calls: (string | undefined)[] | undefined;
@@ -112,4 +113,5 @@ export function assertResponsesAudio(model: Model<Api>, projected: Context, payl
 		}
 	}
 	if (index !== (expected?.length ?? 0)) reject("A request hook removed required audio.");
+	return index > 0;
 }

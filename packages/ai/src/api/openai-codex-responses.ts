@@ -27,7 +27,7 @@ import { codexStepMode, currentCodexStepIndex, isPersistentClockOnly, persistent
 import { clampThinkingLevel } from "../models.ts";
 import { capabilityCacheRetention, contextForModelCapabilities, getModelCapabilities } from "../model-capabilities.ts";
 import { assertResponsesAudio } from "../responses-audio.ts";
-import { audioErrorMessage } from "../audio.ts";
+import { audioErrorMessage, compactAudioMessage } from "../audio.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
 import type {
 	Api,
@@ -61,7 +61,7 @@ import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
-import { convertResponsesMessages, convertResponsesTools, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
+import { convertResponsesMessages, convertResponsesTools, convertToolResultOutput, convertUserParts, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
 export interface OpenAICodexResponsesOptions extends StreamOptions {
@@ -125,6 +125,8 @@ export interface OpenAICodexCompactionDiagnostics {
 	usedPreviousResponseId: boolean;
 	instructions: boolean;
 	inputPrefix: boolean;
+	/** The exact omission preview matched. The original wire prefix remains distinct. */
+	audioOmissionPrefix?: true;
 	tools: boolean;
 	bodyWithoutInput: boolean;
 	promptCacheKey: boolean;
@@ -136,6 +138,7 @@ export interface OpenAICodexCompactionDiagnostics {
 		regularInstructions: string;
 		compactionInstructions?: string;
 		regularInputPrefix: string;
+		audioOmissionPrefix?: string;
 		compactionInputPrefix?: string;
 		regularResponseItems: string;
 		compactionResponseItems?: string;
@@ -419,7 +422,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             if (nextBody !== undefined) {
                 body = nextBody as OpenAICodexRequestBody;
             }
-            assertResponsesAudio(model, capabilityContext, body);
+            const hasAudio = assertResponsesAudio(model, capabilityContext, body);
             if (options?.onPayload && output.providerThinkingLevel !== undefined) {
                 output.providerThinkingLevel = effectiveResponsesEffort(body.input, body.reasoning?.effort);
                 if (output.codexPersistentDeadline !== undefined || output.codexUltraDelegation) {
@@ -548,6 +551,9 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             const dispatch = cacheSessionId || options.onEffectiveDispatch
                 ? createDispatchRequestCommitment(body, body, sseHeaders, "sse", cacheSessionId, body, bodyJson)
                 : undefined;
+            if (hasAudio && cacheSessionId && dispatch) {
+                dispatch.audioOmissionHash = audioOmissionHash(model, capabilityContext, body.input);
+            }
             const sseBody = compressedBody ?? bodyJson;
             const serializedJsonBytes = requestBodyUtf8Bytes(bodyJson);
             const wireBytes = typeof sseBody === "string" ? serializedJsonBytes : sseBody.byteLength;
@@ -1117,6 +1123,7 @@ interface CachedWebSocketConnection {
 
 interface SuccessfulDispatchCommitment {
     transport: OpenAICodexDispatchTransport;
+    audioOmissionHash?: string;
     instructionsHash: string;
     inputHash: string;
     inputItems: number;
@@ -2395,6 +2402,53 @@ function buildCompactionRequestBody(regularPayload: Record<string, unknown>): Re
         input: [...(regularBody.input ?? []), { type: "compaction_trigger" } as unknown as ResponseInput[number]],
     };
 }
+// SSE re-sends the full history. Commit to exactly one additional representation:
+// the same input with the session's audio omission notices. Preserve hook additions
+// and refuse to replace an audio-bearing block whose siblings were rewritten.
+// Save the digest only, never the projected messages or the original recordings.
+function audioOmissionHash(model: Model<"openai-codex-responses">, context: Context, input: ResponseInput | undefined): string | undefined {
+    if (!input) return;
+    let projected: ResponseInput | undefined;
+    let position = 0;
+    for (const message of context.messages) {
+        if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) continue;
+        const omitted = compactAudioMessage(message);
+        if (omitted === message || !Array.isArray(omitted.content)) continue;
+        // The preceding send gate has verified the order, call ids and audio URLs.
+        let found = false;
+        while (position < input.length) {
+            const index = position++;
+            const item = input[index] as unknown as Record<string, unknown>;
+            if (!item) continue;
+            const tool = item.type === "custom_tool_call_output" || item.type === "function_call_output";
+            const parts = tool ? item.output : item.content;
+            if (!Array.isArray(parts)) continue;
+            let audio = false;
+            for (const part of parts) if (part?.type === "input_audio") { audio = true; break; }
+            if (!audio) continue;
+            if (tool !== (message.role === "toolResult")) return;
+            const original = tool ? convertToolResultOutput(model, message.content) : convertUserParts(message.content);
+            if (typeof original === "string" || parts.length !== original.length) return;
+            for (let i = 0; i < parts.length; i++) {
+                const part = parts[i];
+                // assertResponsesAudio has checked each URL against the original
+                // clip. Verify the exact shape without flattening a second URL.
+                if (part?.type === "input_audio") {
+                    if ((original[i] as { type: string }).type !== "input_audio" ||
+                        !jsonValuesEqual(part, { type: "input_audio", audio_url: part.audio_url })) return;
+                } else if (!jsonValuesEqual(part, original[i])) return;
+            }
+            const replacement = tool ? convertToolResultOutput(model, omitted.content) : convertUserParts(omitted.content);
+            projected ??= input.slice();
+            projected[index] = { ...input[index]!, [tool ? "output" : "content"]: replacement };
+            found = true;
+            break;
+        }
+        if (!found) return;
+    }
+    return projected && sha256Json(projected);
+}
+
 function compareCompactionToSuccessfulDispatch(
     commitment: SuccessfulDispatchCommitment,
     body: RequestBody,
@@ -2414,11 +2468,10 @@ function compareCompactionToSuccessfulDispatch(
     const compactionServiceTierHash = requiredSha256Json(body.service_tier ?? null);
     const compactionHeadersHash = requiredSha256Json(normalizedHeadersForCommitment(headers));
     const instructions = compactionInstructionsHash === commitment.instructionsHash;
-    const inputPrefix = compactionTransport === "websocket-delta"
-        ? false
-        : input.length > responseEnd &&
-            compactionInputPrefixHash === commitment.inputHash &&
-            compactionResponseItemsHash === commitment.responseItemsHash;
+    const responseMatches = compactionTransport === "sse" && input.length > responseEnd &&
+        compactionResponseItemsHash === commitment.responseItemsHash;
+    const inputPrefix = responseMatches && compactionInputPrefixHash === commitment.inputHash;
+    const audioOmissionPrefix = responseMatches && compactionInputPrefixHash === commitment.audioOmissionHash;
     const tools = compactionToolsHash === commitment.toolsHash;
     const bodyWithoutInput = compactionBodyWithoutInputHash === commitment.bodyWithoutInputHash;
     const promptCacheKey = compactionPromptCacheKeyHash === commitment.promptCacheKeyHash;
@@ -2431,6 +2484,7 @@ function compareCompactionToSuccessfulDispatch(
         usedPreviousResponseId: compactionTransport === "websocket-delta",
         instructions,
         inputPrefix,
+        ...(audioOmissionPrefix ? { audioOmissionPrefix: true as const } : {}),
         tools,
         bodyWithoutInput,
         promptCacheKey,
@@ -2441,6 +2495,7 @@ function compareCompactionToSuccessfulDispatch(
             regularInstructions: commitment.instructionsHash,
             compactionInstructions: compactionInstructionsHash,
             regularInputPrefix: commitment.inputHash,
+            ...(audioOmissionPrefix ? { audioOmissionPrefix: commitment.audioOmissionHash } : {}),
             compactionInputPrefix: compactionInputPrefixHash,
             regularResponseItems: commitment.responseItemsHash,
             compactionResponseItems: compactionResponseItemsHash,
@@ -2460,7 +2515,7 @@ function compareCompactionToSuccessfulDispatch(
 function assertCompactionParity(diagnostics: OpenAICodexCompactionDiagnostics): void {
     if (!diagnostics.instructions)
         throw new Error("Codex compaction stopped: instructions differ from the last successful request.");
-    if (!diagnostics.inputPrefix && diagnostics.compactionTransport === "sse")
+    if (!diagnostics.inputPrefix && !diagnostics.audioOmissionPrefix && diagnostics.compactionTransport === "sse")
         throw new Error("Codex compaction stopped: input prefix differs from the last successful request.");
     if (!diagnostics.tools)
         throw new Error("Codex compaction stopped: tools differ from the last successful request.");
