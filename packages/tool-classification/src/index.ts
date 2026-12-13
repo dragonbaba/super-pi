@@ -66,6 +66,7 @@ const MEMORY_SUFFIX = /^(?:记录|历史)/u;
 const WEB_SUFFIX = /^(?:资料|信息|内容)/u;
 const OFFLINE_DIRECTIVE = /(?:不(?:要|许|得|可|允许)|别|勿|禁止|严禁|避免)\s*$/u;
 const OFFLINE_STATE = /(?:不(?:用|必|能|需要)?|无需|无须|无法|未)\s*$/u;
+const REQUEST_BOUNDARY = /(?:[，、,。；;]|请)\s*$/u;
 const ONLINE_DIRECTIVE = /(?:^|[，、,。；;]|请|先|再|帮忙|帮我|并)\s*$/u;
 const ONLINE_PREFIX = /(?:\s|需要|允许|可以)\s*$/u;
 const SERVER_QUERY = /^(\S+)\s+\S/u;
@@ -204,18 +205,20 @@ function lookupScope(query: string): "memory" | "web_search" | "offline" | null 
     else if (term === "联网" || term === "并联网") {
       const before = query.slice(0, end - "联网".length);
       const after = query.slice(end).trimStart();
-      // A prohibition applies to the search. A subject like 无需联网的缓存
-      // suppresses generic fallback but still allows explicit online research.
+      // A prohibition applies to the search even if a previous clause named the web.
+      const state = OFFLINE_STATE.exec(before);
       if (OFFLINE_DIRECTIVE.test(before)) offline = true;
-      else if (OFFLINE_STATE.test(before)) {
-        if (SCOPE_SUFFIX.test(after) || startsWithLookup(after)) offline = true;
+      else if (state) {
+        if (SCOPE_SUFFIX.test(after) || startsWithLookup(after) || REQUEST_BOUNDARY.test(before.slice(0, state.index))) offline = true;
         else offlineTopic = true;
       } else if (!scope && (ONLINE_DIRECTIVE.test(before) || startsWithLookup(after)
         || (ONLINE_PREFIX.test(before) && (!lookup || SCOPE_SUFFIX.test(after))))) {
         // 请联网 can span modifiers even after an earlier lookup in another clause.
         scope = "web_search";
       }
-    } else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
+    } else if (!scope && (MEMORY_TERMS.has(term) || (!offlineTopic && WEB_TERMS.has(term)))) {
+      // After 无需联网, a noun like 网页资料 cannot infer a web request across
+      // intervening modifiers. Explicit 联网 directives above still take precedence.
       // Segmentation alone does not make the noun a scope (e.g. 聊天 in 聊天机器人).
       const suffix = query.slice(end);
       const memory = MEMORY_TERMS.has(term);

@@ -178,6 +178,28 @@ test("an explicit online directive can follow a lookup or surround an offline su
 	}
 });
 
+test("a later web topic cannot turn an offline request into a web or browser lookup", async () => {
+	for (const catalog of [localDocs, lookupTools, lookupTools.slice(1)]) {
+		const selections = [["tool_search"]];
+		if (catalog.some(tool => tool.name === "web_search")) selections.push(["tool_search", "web_search"]);
+		for (const active of selections) {
+			const f = searchFixture(catalog);
+			f.setActive(active);
+			for (const query of ["无需联网详细查询网页资料", "不用联网直接搜索网页资料",
+				"不联网帮我搜索网络资料", "查询网络资料，请不用联网详细搜索"]) {
+				const result = await f.search(query);
+				assert.deepEqual(result.details.added, [], query);
+				assert.deepEqual(result.details.alreadyActive, [], query);
+			}
+			assert.equal(f.counters.activationCalls, 0);
+		}
+	}
+	for (const query of ["请联网搜索不联网的网页资料", "查询网页上的不联网方案",
+		"查询不联网的网页资料，请联网后再查"]) {
+		assert.deepEqual((await searchFixture(localDocs).search(query)).details.added, ["web_search"], query);
+	}
+});
+
 test("a configured server and capability select MCP discovery without activating the whole namespace", async () => {
 	const tools = [
 		{ name: "mcp_search_tools", description: "directory" },
