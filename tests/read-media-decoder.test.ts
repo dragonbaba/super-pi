@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -24,6 +24,7 @@ const input = Buffer.from("664c6143000000220000000000000000", "hex");
 function fake(t: TestContext) {
 	const root = mkdtempSync(join(tmpdir(), "media-decoder-"));
 	const cwd = join(root, "workspace"), bin = join(root, "bin");
+	const programs = new Map<string, string>();
 	const oldPath = process.env.PATH, oldCwd = process.cwd();
 	t.after(() => {
 		t.mock.restoreAll();
@@ -39,17 +40,20 @@ function fake(t: TestContext) {
 			const program = join(folder, process.platform === "win32" ? name + ".exe" : name);
 			writeFileSync(program, "fixture");
 			chmodSync(program, 0o755);
+			if (folder === bin) programs.set(name, realpathSync.native(program));
 		}
 	}
 	process.chdir(cwd);
-	process.env.PATH = [".", cwd, bin].join(delimiter);
+	// A short runner TEMP path or a differently cased PATH can resolve to a long canonical executable.
+	process.env.PATH = [".", cwd, process.platform === "win32" ? join(root, "BIN") : bin].join(delimiter);
 	const filename = join(cwd, info.path);
 	writeFileSync(filename, input);
 	const state = { kills: 0, calls: 0, output: Buffer.alloc(8000, 11), probe: JSON.stringify(tracks),
 		onProbe: undefined as (() => void) | undefined, cancel: undefined as AbortController | undefined };
 	t.mock.method(childProcess, "spawn", (program: string, args: string[], options: any) => {
 		state.calls++;
-		assert.ok(program.startsWith(bin), "only the separate installation can run");
+		const probe = args.includes("-show_entries");
+		assert.equal(program, programs.get(probe ? "ffprobe" : "ffmpeg"), "only the expected installed program can run");
 		assert.equal(args[args.indexOf("-protocol_whitelist") + 1], "fd");
 		assert.equal(args[args.indexOf("-i") + 1], "fd:");
 		assert.ok(!args.includes(info.path) && !args.includes(filename));
@@ -60,7 +64,6 @@ function fake(t: TestContext) {
 		const header = Buffer.alloc(4);
 		readSync(options.stdio[0], header, 0, 4, null);
 		assert.equal(header.toString(), "fLaC", "each descriptor starts at zero");
-		const probe = program.includes("ffprobe");
 		if (!probe) {
 			assert.equal(args[args.indexOf("-map") + 1], "0:3");
 			assert.ok(args.some(a => a.includes("start_sample=4000:end_sample=8000")));
