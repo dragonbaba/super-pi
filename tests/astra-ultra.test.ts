@@ -3,6 +3,7 @@ import test from "node:test";
 import { InMemoryCredentialStore, type Model } from "@super-pi/ai";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 import { probeUltra } from "../scripts/bench/astra-ultra.ts";
+import { encodeAstraEvidence } from "../scripts/bench/astra-evidence.ts";
 import { FakeCodexWebSocket } from "./helpers/codex-websocket-fixture.ts";
 import { codexToken } from "./helpers/responses-sse-fixture.ts";
 
@@ -30,6 +31,7 @@ test("Ultra probe forwards one isolated result and rejects writable work before 
 	};
 	const result = await probeUltra(model, { apiKey: codexToken() });
 	assert.equal(result.echoed, true);
+	assert.deepEqual(JSON.parse(encodeAstraEvidence(result).line), result);
 	assert.equal(sent.length, 3);
 	assert.equal(sent[0]!.tools[0].name, "subagent");
 	assert.match(sent[0]!.input.at(-1).content[0].text, /^<ultra_mode>/);

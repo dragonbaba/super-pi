@@ -3,6 +3,7 @@ import test from "node:test";
 import { InMemoryCredentialStore, type Model } from "@super-pi/ai";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 import { probeContinuation } from "../scripts/bench/astra-continuation.ts";
+import { encodeAstraEvidence } from "../scripts/bench/astra-evidence.ts";
 import { FakeCodexWebSocket } from "./helpers/codex-websocket-fixture.ts";
 import { codexToken, textEvents } from "./helpers/responses-sse-fixture.ts";
 
@@ -36,6 +37,11 @@ test("Astra probe preserves the third user across native compaction and rejects 
 	const result = await probeContinuation(model, { apiKey: codexToken() });
 	assert.equal(result.results.length, 3);
 	assert.deepEqual(result.results.map(row => row.cacheRead), [null, null, null]);
+	assert.deepEqual(JSON.parse(encodeAstraEvidence(result).line), result);
+	const missingUser = structuredClone(result);
+	missingUser.results[2].user = 0;
+	missingUser.results[2].persistent = 2;
+	assert.throws(() => encodeAstraEvidence(missingUser), /continuation step/);
 	const last = FakeCodexWebSocket.sentBodies[3]!;
 	assert.equal(last.previous_response_id, "resp_3");
 	assert.deepEqual(last.input.map((item: any) => item.role), ["user", "developer"]);
