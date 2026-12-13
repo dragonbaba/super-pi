@@ -160,6 +160,24 @@ test("connectivity terms preserve memory scope and explicit requests for an onli
 	}
 });
 
+test("an explicit online directive can follow a lookup or surround an offline subject", async () => {
+	for (const catalog of [localDocs, lookupTools]) {
+		const f = searchFixture(catalog);
+		for (const query of ["查询同步架构，请联网后再查询", "查询缓存策略，请联网详细搜索",
+			"查询缓存策略，联网仔细搜索", "请联网搜索不联网的缓存策略", "请联网查询无需联网的缓存策略",
+			"请联网搜索不联网也能使用的缓存策略", "不联网时的缓存策略，请联网搜索",
+			"查询不联网的缓存策略，并联网搜一下最新文档"]) {
+			f.setActive(["tool_search"]);
+			assert.deepEqual((await f.search(query)).details.added, ["web_search"], query);
+		}
+		for (const query of ["请联网搜索缓存策略，改为不要联网", "查询缓存策略，请勿联网检索",
+			"请联网查询无需联网的缓存策略，请勿联网", "请勿联网，查询缓存策略"]) {
+			f.setActive(["tool_search"]);
+			assert.deepEqual((await f.search(query)).details.added, catalog === localDocs ? ["cache_docs"] : [], query);
+		}
+	}
+});
+
 test("a configured server and capability select MCP discovery without activating the whole namespace", async () => {
 	const tools = [
 		{ name: "mcp_search_tools", description: "directory" },

@@ -64,8 +64,10 @@ const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网"]);
 const SCOPE_SUFFIX = /^(?:$|[\s:：，、。！？]|里|中|上|内)/u;
 const MEMORY_SUFFIX = /^(?:记录|历史)/u;
 const WEB_SUFFIX = /^(?:资料|信息|内容)/u;
-const NEGATED_ONLINE = /(?:不(?:要|用|必|能|得|可|需要|允许)?|别|勿|禁止|严禁|无需|无须|避免|无法|未)\s*$/u;
-const ONLINE_DIRECTIVE = /(?:^|[\s，、,:：]|请|先|再|帮忙|帮我|需要|允许|可以)\s*$/u;
+const OFFLINE_DIRECTIVE = /(?:不(?:要|许|得|可|允许)|别|勿|禁止|严禁|避免)\s*$/u;
+const OFFLINE_STATE = /(?:不(?:用|必|能|需要)?|无需|无须|无法|未)\s*$/u;
+const ONLINE_DIRECTIVE = /(?:^|[，、,。；;]|请|先|再|帮忙|帮我|并)\s*$/u;
+const ONLINE_PREFIX = /(?:\s|需要|允许|可以)\s*$/u;
 const SERVER_QUERY = /^(\S+)\s+\S/u;
 const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = Object.fromEntries(
   CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")]),
@@ -142,7 +144,8 @@ function searchWord(text: string, word: Intl.SegmentData): string {
   if (text.startsWith("浏览器", word.index)) return "浏览器";
   if (text.startsWith("联网", word.index + 1)) {
     const compound = text.slice(word.index, word.index + 3);
-    if (compound === "互联网" || compound === "物联网" || compound === "车联网") return compound;
+    // ICU also joins the conjunction in 并联网搜索 as 并联 + 网.
+    if (compound === "互联网" || compound === "物联网" || compound === "车联网" || compound === "并联网") return compound;
   }
   return text.startsWith("联网", word.index) ? "联网" : word.segment;
 }
@@ -190,6 +193,7 @@ function lookupScope(query: string): "memory" | "web_search" | "offline" | null 
   if (!HAN.test(query)) return undefined;
   let lookup = false;
   let offline = false;
+  let offlineTopic = false;
   let scope: "memory" | "web_search" | undefined;
   let end = 0;
   for (const word of WORD_SEGMENTER.segment(query)) {
@@ -197,16 +201,18 @@ function lookupScope(query: string): "memory" | "web_search" | "offline" | null 
     const term = searchWord(query, word);
     end = word.index + term.length;
     if (LOOKUP_VERBS.has(term)) lookup = true;
-    else if (term === "联网") {
-      const before = query.slice(0, word.index);
-      const after = query.slice(end);
-      // Leading directives can span modifiers. Inside a subject (多端联网同步),
-      // require a verb after 联网 or a standalone request (查询…，请联网).
-      if (NEGATED_ONLINE.test(before)) {
-        // A condition inside an explicit request (联网搜索不联网时…) describes its subject.
-        if (scope !== "web_search" || !after.startsWith("时")) offline = true;
-      } else if (!scope && (startsWithLookup(after.trimStart())
-        || (ONLINE_DIRECTIVE.test(before) && (!lookup || SCOPE_SUFFIX.test(after))))) {
+    else if (term === "联网" || term === "并联网") {
+      const before = query.slice(0, end - "联网".length);
+      const after = query.slice(end).trimStart();
+      // A prohibition applies to the search. A subject like 无需联网的缓存
+      // suppresses generic fallback but still allows explicit online research.
+      if (OFFLINE_DIRECTIVE.test(before)) offline = true;
+      else if (OFFLINE_STATE.test(before)) {
+        if (SCOPE_SUFFIX.test(after) || startsWithLookup(after)) offline = true;
+        else offlineTopic = true;
+      } else if (!scope && (ONLINE_DIRECTIVE.test(before) || startsWithLookup(after)
+        || (ONLINE_PREFIX.test(before) && (!lookup || SCOPE_SUFFIX.test(after))))) {
+        // 请联网 can span modifiers even after an earlier lookup in another clause.
         scope = "web_search";
       }
     } else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
@@ -219,7 +225,7 @@ function lookupScope(query: string): "memory" | "web_search" | "offline" | null 
     }
     if (scope === "memory" && lookup) return scope;
   }
-  if (offline) return "offline";
+  if (offline || (offlineTopic && !scope)) return "offline";
   return lookup ? scope ?? null : undefined;
 }
 

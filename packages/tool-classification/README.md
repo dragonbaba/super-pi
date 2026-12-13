@@ -32,7 +32,9 @@ Search keeps `物联网`, `车联网` and `互联网` intact when the segmenter 
 In `查询多端联网同步架构文档`, connectivity is the topic. Matching capabilities
 (including active ones) take precedence over a configured `web_search` fallback.
 In `查询不联网时的本地缓存策略` or `请勿联网，查询缓存策略`, discovery still ranks
-matching capabilities and skips that fallback even when none match. These heuristics
+matching capabilities and skips that fallback even when none match. An explicit
+request such as `请联网查询无需联网的缓存策略` still selects web search for
+an offline subject, unless the request also prohibits going online. These heuristics
 apply to the current lookup only. Discovery submits no query, leaves existing tools
 active and does not change network permissions.
 
