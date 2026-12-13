@@ -75,6 +75,7 @@ function cloneModelForExtension(model: Model<Api>): Model<Api> {
 			? structuredClone(model.samplingParamsByThinkingLevel)
 			: undefined,
 		input: [...model.input],
+		...(model.publishedLimits ? { publishedLimits: structuredClone(model.publishedLimits) } : {}),
 		thinkingLevelMap: model.thinkingLevelMap ? { ...model.thinkingLevelMap } : undefined,
 		thinkingBudgetMap: model.thinkingBudgetMap ? { ...model.thinkingBudgetMap } : undefined,
 		compat: model.compat ? structuredClone(model.compat) : undefined,

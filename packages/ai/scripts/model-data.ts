@@ -174,6 +174,17 @@ function validateModelValue(
 	if (typeof value.contextWindow !== "number" || !Number.isFinite(value.contextWindow) || value.contextWindow <= 0) {
 		errors.push(`${label} has invalid contextWindow`);
 	}
+	const limits = value.publishedLimits;
+	if (limits !== undefined) {
+		const modalities = isRecord(limits) ? limits.inputModalities : undefined;
+		if (!isRecord(limits) || typeof limits.maxContextWindow !== "number" || !Number.isSafeInteger(limits.maxContextWindow) ||
+			typeof value.contextWindow !== "number" || limits.maxContextWindow < value.contextWindow ||
+			!Array.isArray(modalities) || !modalities.length ||
+			modalities.some(entry => entry !== "text" && entry !== "image" && entry !== "audio") ||
+			(Array.isArray(value.input) && value.input.some(entry => !modalities.includes(entry)))) {
+			errors.push(`${label} has invalid published limits`);
+		}
+	}
 	if (typeof value.maxTokens !== "number" || !Number.isFinite(value.maxTokens) || value.maxTokens <= 0) {
 		errors.push(`${label} has invalid maxTokens`);
 	}

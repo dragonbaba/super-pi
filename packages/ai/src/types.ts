@@ -998,6 +998,11 @@ export interface Model<TApi extends Api> {
 	thinkingLevelMap?: ThinkingLevelMap;
 	/** Provider-owned default token budgets for budget-mode reasoning. */
 	thinkingBudgetMap?: Partial<Record<Exclude<ModelThinkingLevel, "off">, number>>;
+	/** Provider reference data only. Use contextWindow and input for actual requests. */
+	publishedLimits?: {
+		maxContextWindow: number;
+		inputModalities: readonly ("text" | "image" | "audio")[];
+	};
 	input: ("text" | "image")[];
 	cost: ModelCost;
 	contextWindow: number;
