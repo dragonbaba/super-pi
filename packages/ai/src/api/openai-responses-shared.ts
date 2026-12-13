@@ -86,7 +86,17 @@ function sdkAudioPart(item: Extract<InputContent, { type: "audio" }>): ToolResul
 	return responsesAudioPart(item) as unknown as ToolResultOutputContent[number];
 }
 
-function convertToolResultOutput<TApi extends Api>(
+export function convertUserParts(items: readonly InputContent[]): ResponseInputContent[] {
+	const content: ResponseInputContent[] = [];
+	for (const item of items) {
+		if (item.type === "audio") content.push(sdkAudioPart(item));
+		else if (item.type === "text") content.push({ type: "input_text", text: sanitizeSurrogates(item.text) });
+		else content.push({ type: "input_image", detail: "auto", image_url: `data:${item.mimeType};base64,${item.data}` });
+	}
+	return content;
+}
+
+export function convertToolResultOutput<TApi extends Api>(
 	model: Model<TApi>,
 	content: readonly InputContent[],
 ): string | ToolResultOutputContent {
@@ -256,25 +266,7 @@ export function convertResponsesMessages<TApi extends Api>(
 					content: [{ type: "input_text", text: sanitizeSurrogates(msg.content) }],
 				});
 			} else {
-				const content: ResponseInputContent[] = [];
-				for (const item of msg.content) {
-					if (item.type === "audio") {
-						content.push(sdkAudioPart(item));
-						continue;
-					}
-					if (item.type === "text") {
-						content.push({
-							type: "input_text",
-							text: sanitizeSurrogates(item.text),
-						} satisfies ResponseInputText);
-						continue;
-					}
-					content.push({
-						type: "input_image",
-						detail: "auto",
-						image_url: `data:${item.mimeType};base64,${item.data}`,
-					} satisfies ResponseInputImage);
-				}
+				const content = convertUserParts(msg.content);
 				if (content.length === 0) continue;
 				messages.push({
 					role: "user",

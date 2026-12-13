@@ -10,7 +10,7 @@ import { buildOpenAICodexRequestBody, createOpenAICodexTransportOwner } from "..
 import { buildOpenAIResponsesRequestBody, stream as streamAPI } from "../packages/ai/src/api/openai-responses.ts";
 import { applyRemoteHistoryPayloadPatch, modelKey } from "../packages/openai-server-compaction/src/openai.ts";
 import { prepareHttpFallbackPayload, selectInputItemsForContinuation } from "../packages/openai-server-compaction/src/openai-ws-stream.ts";
-import { getContextMessages } from "../packages/openai-server-compaction/src/index.ts";
+import { extractCanonicalCompactionRequest, getContextMessages } from "../packages/openai-server-compaction/src/index.ts";
 import type { SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
 import { codexToken, responsesOutput, sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
 import {
@@ -20,7 +20,7 @@ import {
 	type AudioContent, type Context, type ToolResultMessage, type UserMessage,
 } from "../packages/ai/src/index.ts";
 import { convertResponsesMessages } from "../packages/ai/src/api/openai-responses-shared.ts";
-import { messageToResponseItems, messageToPortableResponseItems } from "../packages/openai-server-compaction/src/remote-compaction.ts";
+import { buildRemoteCompactionV2History, messageToResponseItems, messageToPortableResponseItems, postCompactionResponseItems } from "../packages/openai-server-compaction/src/remote-compaction.ts";
 import { toProtocolModelMetadata, toProtocolUserMessage, toProtocolToolResultMessage } from "../packages/server/src/protocol.ts";
 import { estimateTokens, prepareCompaction } from "../packages/coding-agent/src/core/compaction/compaction.ts";
 import { serializeConversation } from "../packages/coding-agent/src/core/compaction/utils.ts";
@@ -209,6 +209,81 @@ test("the public API serializes only user WAV and keeps the tool receipt at the 
 	assert.deepEqual(input[0].content, [expected]);
 	assert.equal(input[2].call_id, call.id);
 	checkNotice(input[2]);
+});
+
+test("SSE compaction accepts only exact audio omissions with the same user, tool pair and response", async t => {
+	const code = new CodemodeController(() => {});
+	t.after(() => code.close());
+	for (const kind of ["function", "custom", "rejected", "mixed", "edited"]) {
+		const owner = createOpenAICodexTransportOwner();
+		t.after(() => owner.dispose());
+		const artifact = { type: "compaction", encrypted_content: "test" } as const;
+		const done = [{ type: "response.output_item.done", item: artifact },
+			{ type: "response.completed", response: { id: "shorter", status: "completed", output: [artifact] } }];
+		const bodies: string[] = [];
+		const settings = { apiKey: codexToken(), sessionId: "sse-" + kind, transport: "sse" as const,
+			codexRemoteCompaction: true, maxRetries: 0, fetch: async (_url: unknown, init?: RequestInit) => {
+				bodies.push(typeof init?.body === "string" ? init.body : zstdDecompressSync(init!.body as Uint8Array).toString());
+				return new Response(sseFrames(bodies.length === 2 ? done : textEvents()), { headers: { "content-type": "text/event-stream" } });
+			} };
+		const name = kind === "custom" ? "codemode" : call.name;
+		const history: Context = { messages: [
+			{ ...user, content: [{ type: "text", text: "question" }, clip] },
+			{ ...assistant, content: [{ ...call, name }] },
+			{ ...result, toolName: name, content: [{ type: "text", text: "before" }, clip, { type: "text", text: "after" }] },
+		] };
+		if (kind === "custom") {
+			history.tools = [code.definition];
+			history.messages.push({ ...user, content: [clip, { type: "image", mimeType: "image/png", data: "aW1n" }] });
+		}
+		if (kind === "rejected" || kind === "mixed") {
+			history.messages.push({ ...assistant, content: [], stopReason: "error", errorMessage: "400 invalid_audio" });
+			if (kind === "mixed") history.messages.push(user);
+		}
+		history.messages.push(follow);
+		const response = await owner.stream(subscription, history, { ...settings, onPayload(payload) {
+			if (kind === "edited") (payload as any).input[0].content[0].text = "overwritten";
+		} }).result();
+		assert.equal(response.stopReason, "stop", response.errorMessage);
+		assert.ok(bodies[0].includes(name === "codemode" ? "custom_tool_call_output" : "function_call_output"));
+		assert.equal(bodies[0].includes("input_audio"), kind !== "rejected");
+		const entries: SessionEntry[] = [...history.messages, response].map((message, i) => ({
+			type: "message", id: String(i), timestamp: new Date(i).toISOString(), parentId: i ? String(i - 1) : null, message,
+		}));
+		const messages = getContextMessages(entries, subscription) as Context["messages"];
+		const payload = buildOpenAICodexRequestBody(subscription, { ...history, messages }, settings, settings.sessionId);
+		const preview = extractCanonicalCompactionRequest(payload, subscription, settings.sessionId)!;
+		const serialized = JSON.stringify(preview.payload);
+		assert.doesNotMatch(serialized, /input_audio|UklGR/);
+		assert.equal(serialized.includes("earlier audio request rejected"), kind === "rejected" || kind === "mixed");
+		for (const term of ["question", "clip.wav", "before", "call1", "héllo✓"]) {
+			const changed = serialized.replace(term, "mismatch");
+			assert.notEqual(changed, serialized);
+			await assert.rejects(owner.compact(subscription, JSON.parse(changed), settings), /input prefix differs/);
+		}
+		assert.equal(bodies.length, 1);
+		if (kind === "edited") {
+			await assert.rejects(owner.compact(subscription, preview.payload, settings), /input prefix differs/);
+			assert.equal(bodies.length, 1);
+			continue;
+		}
+		const compact = await owner.compact(subscription, preview.payload, { ...settings, shapeDiagnostics: true });
+		assert.equal(compact.diagnostics?.inputPrefix, kind === "rejected");
+		assert.equal(compact.diagnostics?.audioOmissionPrefix, kind === "rejected" ? undefined : true);
+		assert.equal(JSON.parse(bodies[1]).input.at(-1).type, "compaction_trigger");
+		assert.doesNotMatch(bodies[1], /input_audio|UklGR/);
+		assert.deepEqual(compact.compactionItem, artifact);
+		const checkpoint = buildRemoteCompactionV2History(preview.input, artifact);
+		assert.doesNotMatch(JSON.stringify(checkpoint), /input_audio|UklGR/);
+		const resumed = await owner.stream(subscription, { ...history, messages: [user] }, { ...settings,
+			onPayload: input => applyRemoteHistoryPayloadPatch({ payload: input as Record<string, unknown>,
+				explicitHistory: [...checkpoint, ...postCompactionResponseItems(user, false)] }),
+		}).result();
+		assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
+		assert.equal(bodies.length, 3);
+		assert.equal(bodies[2].split("input_audio").length, 2);
+		assert.deepEqual(JSON.parse(bodies[2]).input.at(-1).content, [expected]);
+	}
 });
 
 test("a code-only subscription rejection is recoverable on the next text turn", async t => {

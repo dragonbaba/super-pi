@@ -1,4 +1,4 @@
-import type { Api, AudioContent, Context, InputContent, Model, TextContent } from "./types.ts";
+import type { Api, AssistantMessage, AudioContent, Context, InputContent, Model, TextContent } from "./types.ts";
 
 export function astraAudioRoute(model: Model<Api>): "subscription" | "api" | undefined {
 	if (model.id !== "gpt-6.3-astra" || !model.input.includes("audio") || !model.input.includes("image")) return;
@@ -23,6 +23,14 @@ export function audioErrorMessage(message: string, code: unknown): string {
 }
 
 export const COMPACTED_AUDIO_REASON = "audio omitted during compaction";
+export const REJECTED_AUDIO_REASON = "earlier audio request rejected";
+export const UNAVAILABLE_AUDIO_REASON = "audio unavailable here";
+
+export function rejectsEarlierAudio(message: AssistantMessage, model: Model<Api>): boolean {
+	return message.stopReason === "error" && message.provider === model.provider &&
+		message.model === model.id && message.api === model.api && !!message.errorMessage &&
+		(message.errorMessage.startsWith("Audio request rejected.") || AUDIO_REJECTION.test(message.errorMessage));
+}
 
 export function hasAudioHistory(context: Context): boolean {
 	for (const message of context.messages) {
@@ -40,7 +48,7 @@ export function estimateAudioTokens(audio: { durationSeconds?: number }): number
 }
 
 /** Never interpolate the data or resolve a path when projecting saved media. */
-export function audioNotice(audio: Partial<AudioContent>, reason = "audio unavailable here"): string {
+export function audioNotice(audio: Partial<AudioContent>, reason = UNAVAILABLE_AUDIO_REASON): string {
 	const label = typeof audio.source === "string" ? audio.source.slice(0, 256).replace(/[\x00-\x1f\x7f-\x9f\[\]]/g, " ") : "";
 	const start = audio.startSeconds ?? 0;
 	const duration = audio.durationSeconds;
@@ -67,10 +75,10 @@ export function omitAudioBlocks(blocks: InputContent[], reason?: string): InputC
 }
 
 /** Checkpoints and their remote previews share the same lightweight references. */
-export function compactAudioMessage<T extends { role: string; content?: unknown }>(message: T): T {
+export function compactAudioMessage<T extends { role: string; content?: unknown }>(message: T, reason = COMPACTED_AUDIO_REASON): T {
 	if ((message.role !== "user" && message.role !== "toolResult" && message.role !== "custom") ||
 		!Array.isArray(message.content)) return message;
-	const content = omitAudioBlocks(message.content, COMPACTED_AUDIO_REASON);
+	const content = omitAudioBlocks(message.content, reason);
 	return content === message.content ? message : { ...message, content };
 }
 
@@ -82,14 +90,12 @@ export function projectAudioHistory(context: Context, model?: Model<Api>): Conte
 	let rejected = false;
 	for (let i = context.messages.length - 1; i >= 0; i--) {
 		const message = context.messages[i]!;
-		if (user && message.role === "assistant" && message.stopReason === "error" && message.provider === model.provider &&
-			message.model === model.id && message.api === model.api && message.errorMessage &&
-			(message.errorMessage.startsWith("Audio request rejected.") || AUDIO_REJECTION.test(message.errorMessage))) {
+		if (user && message.role === "assistant" && rejectsEarlierAudio(message, model)) {
 			rejected = true;
 		}
 		if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) continue;
 		if (!rejected && (message.role === "user" ? user : tools)) continue;
-		const content = omitAudioBlocks(message.content, rejected ? "earlier audio request rejected" : undefined);
+		const content = omitAudioBlocks(message.content, rejected ? REJECTED_AUDIO_REASON : undefined);
 		if (content !== message.content) {
 			messages ??= context.messages.slice();
 			messages[i] = { ...message, content };

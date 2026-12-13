@@ -17,7 +17,7 @@ import {
   type SessionBeforeCompactResult,
 } from "@super-pi/coding-agent";
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@super-pi/agent-core";
-import { compactAudioMessage, type Model, type ProviderHeaders } from "@super-pi/ai";
+import { acceptsAudio, compactAudioMessage, rejectsEarlierAudio, REJECTED_AUDIO_REASON, UNAVAILABLE_AUDIO_REASON, type Api, type Model, type ProviderHeaders } from "@super-pi/ai";
 import { requestScope } from "./request-scope.ts";
 import { isRecord, loadConfig, type ExtensionConfig } from "./config.ts";
 import {
@@ -262,7 +262,7 @@ function loadContextConfig(ctx: Pick<SessionContextLike, "cwd" | "isProjectTrust
   return loadConfig(ctx.cwd, ctx.isProjectTrusted());
 }
 
-export function getContextMessages(contextEntries: readonly SessionEntry[]): AgentMessage[] {
+export function getContextMessages(contextEntries: readonly SessionEntry[], model?: Model<Api>): AgentMessage[] {
   const messages: AgentMessage[] = [];
   for (const entry of contextEntries) {
     if (entry.type === "compaction") {
@@ -277,12 +277,23 @@ export function getContextMessages(contextEntries: readonly SessionEntry[]): Age
       });
       const retainedTail = (entry as SessionEntry & { retainedTail?: AgentMessage[] }).retainedTail;
       if (retainedTail) {
-        for (const message of retainedTail) messages.push(compactAudioMessage(message));
+        for (const message of retainedTail) messages.push(message);
       }
       continue;
     }
     const entryMessages = sessionEntryToContextMessages(entry);
-    for (const message of entryMessages) messages.push(compactAudioMessage(message));
+    for (const message of entryMessages) messages.push(message);
+  }
+  // Keep the exact notices already sent for rejected clips and model switches.
+  // Only recordings that were still active acquire a compaction notice.
+  const user = model && acceptsAudio(model, "user");
+  const tools = model && acceptsAudio(model, "toolResult");
+  let rejected = false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (user && message.role === "assistant" && rejectsEarlierAudio(message, model)) rejected = true;
+    const unavailable = model && !(message.role === "toolResult" ? tools : user);
+    messages[i] = compactAudioMessage(message, rejected ? REJECTED_AUDIO_REASON : unavailable ? UNAVAILABLE_AUDIO_REASON : undefined);
   }
   return messages;
 }
@@ -765,7 +776,7 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
     }
 
     const sessionId = getSessionId(ctx);
-    const contextMessages = getContextMessages(ctx.sessionManager.buildContextEntries());
+    const contextMessages = getContextMessages(ctx.sessionManager.buildContextEntries(), model);
     const systemPrompt = ctx.getSystemPrompt();
     const thinkingLevel = pi.getThinkingLevel();
     let canonicalRequest: CanonicalCompactionRequest | undefined;
