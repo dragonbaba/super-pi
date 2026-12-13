@@ -12,4 +12,3 @@ export const CONTROL_PATTERN = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/gu;
 export const TRAILING_REPLACEMENT_CHARACTER_PATTERN = /\uFFFD$/u;
 export const UNSAFE_TOOL_NAME_PATTERN = /[^a-z0-9_-]+/gu;
 export const EDGE_UNDERSCORE_PATTERN = /^_+|_+$/gu;
-export const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/u;

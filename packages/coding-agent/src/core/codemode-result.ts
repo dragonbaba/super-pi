@@ -1,8 +1,9 @@
-import type { ToolResultMessage } from "@super-pi/ai";
+import type { Api, AudioContent, Model, ToolResultMessage } from "@super-pi/ai";
 import { OutputAccumulator } from "./tools/output-accumulator.ts";
 import { estimateToolOutputTokens } from "./tool-output-budget.ts";
-import { audioNotice, type TextContent, type InputContent } from "@super-pi/ai";
-import { serializeMcpStructured, verifiedMcpSource, type McpTypedSource } from "./tool-result-source.ts";
+import { acceptsAudio, audioNotice, MAX_AUDIO_SECONDS, type TextContent, type InputContent } from "@super-pi/ai";
+import { decodedBase64Bytes, MCP_SOURCE_BYTES, serializeMcpStructured, verifiedMcpSource, type McpTypedSource } from "./tool-result-source.ts";
+import { pcmAttachment } from "../utils/local-media.mjs";
 import { BoundedJson } from "@super-pi/codemode/bounded-json";
 import type { ToolResultPresentationContent } from "./tool-result-presentation.ts";
 import { reclaimCodemodeImages, type CodemodeImageFiles } from "./codemode-images.ts";
@@ -27,11 +28,24 @@ function appendText(output: OutputAccumulator, text: string): void {
 	}
 }
 
+/** Only a validated audio source can supply samples. Do not trust MIME, duration or paths from the server. */
+function mcpAudio(source: McpTypedSource): AudioContent | undefined {
+	const item = source.value as { type?: unknown; mimeType?: unknown; data?: unknown } | null;
+	if (!source.requiresRecovery || item?.type !== "audio" || (item.mimeType !== "audio/wav" && item.mimeType !== "audio/x-wav") ||
+		typeof item.data !== "string" || item.data.length > MCP_SOURCE_BYTES || !decodedBase64Bytes(item.data)) return;
+	try {
+		const clip = pcmAttachment(item.data, MAX_AUDIO_SECONDS);
+		if (clip) return { type: "audio", mimeType: "audio/wav", source: "MCP", data: clip.data, durationSeconds: clip.durationSeconds };
+	} catch { /* A signature alone may describe damaged or unsupported media. Keep the other result blocks. */ }
+	return;
+}
+
 /**
  * Reuse the native capped spill/cleanup mechanism; never join a large result to make a preview.
  * Only text counts toward the inline bound: up to MAX_KEPT_IMAGES image blocks are kept as images.
  */
-export async function boundCodemodeResult(result: ToolResultMessage, serializer: BoundedJson, structured?: ReadonlyMap<McpTypedSource, string>): Promise<ToolResultMessage> {
+export async function boundCodemodeResult(result: ToolResultMessage, serializer: BoundedJson, structured?: ReadonlyMap<McpTypedSource, string>,
+	model?: Model<Api>): Promise<ToolResultMessage> {
 	let chars = 0, images = 0, audioChars = 0, needsRecovery = false;
 	let detailsNeedRecovery = false;
 	let details: unknown;
@@ -55,6 +69,7 @@ export async function boundCodemodeResult(result: ToolResultMessage, serializer:
 		throw new Error("Audio result exceeds the attachment budget. Request a shorter interval or fewer frames.");
 	}
 	if (!needsRecovery && chars <= MAX_INLINE_CHARS && images <= MAX_KEPT_IMAGES && result.content.length <= 128) return details === undefined ? result : { ...result, details };
+	const imagesExceedGroup = images > MAX_KEPT_IMAGES;
 	images = 0;
 	const output = new OutputAccumulator(OUTPUT_OPTIONS);
 	const content: InputContent[] = [{ type: "text", text: "" }];
@@ -62,9 +77,27 @@ export async function boundCodemodeResult(result: ToolResultMessage, serializer:
 		for (const block of result.content) {
 			if (block.type === "text") {
 				// A structured block's text is a preview of its source; writing both repeats the value.
-				const source = (block as { mcpSource?: McpTypedSource }).mcpSource;
-				if (source?.kind !== "structured") appendText(output, block.text);
-				if (source) appendText(output, structured?.get(source) ?? serializeMcpStructured(verifiedMcpSource(source).value));
+				const typed = (block as { mcpSource?: McpTypedSource }).mcpSource;
+				const source = typed && verifiedMcpSource(typed);
+				if (source?.kind === "audio") {
+					const supported = !result.isError && result.toolName.startsWith("mcp__") && model && acceptsAudio(model, "toolResult");
+					const audio = supported ? mcpAudio(source) : undefined;
+					if (audio) {
+						audioChars += audio.data.length;
+						if (audioChars > MAX_CODEMODE_AUDIO_CHARS || result.content.length > 128 || imagesExceedGroup)
+							throw new Error("MCP audio group exceeds the attachment budget. Request a smaller result.");
+						content.push(audio);
+						appendText(output, "[MCP audio held by the host. PCM16 WAV, " + audio.durationSeconds + " seconds.]");
+					} else appendText(output, supported ? "[MCP audio omitted. Expected a valid short mono or stereo PCM16 WAV.]"
+						: "[MCP audio omitted. Requires a successful call and a route supporting tool audio.]");
+				} else if (source?.kind === "metadata") {
+					appendText(output, "[MCP server metadata omitted.]");
+				} else if (source?.kind === "resource" && (source.value as { resource?: { blob?: unknown } })?.resource?.blob !== undefined) {
+					appendText(output, "[MCP binary resource omitted.]");
+				} else {
+					if (source?.kind !== "structured") appendText(output, block.text);
+					if (source) appendText(output, structured?.get(source) ?? serializeMcpStructured(source.value));
+				}
 			} else if (block.type === "audio") {
 				content.push(block);
 				appendText(output, "[Audio kept separately by the host. Text recovery omits the audio bytes.]");
@@ -83,7 +116,7 @@ export async function boundCodemodeResult(result: ToolResultMessage, serializer:
 		await output.closeTempFile();
 		const recovery = snapshot.fullOutputPath
 			? `${snapshot.spillFileCapped ? "Capped output (5 MiB; later data was not saved)" : "Full output"}: ${snapshot.fullOutputPath}`
-			: "Complete source is included below.";
+			: "Display text is included below.";
 		content[0] = { type: "text", text: `${snapshot.content}\n[Codemode bounded result. ${recovery}]` };
 		return { ...result, content,
 			details: { ...(detailsNeedRecovery ? {} : details as object), codemodeOutput: { path: snapshot.fullOutputPath, capped: snapshot.spillFileCapped } } };

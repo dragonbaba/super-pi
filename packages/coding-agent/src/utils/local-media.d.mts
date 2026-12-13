@@ -1,3 +1,4 @@
+export function pcmAttachment(data: string, maxSeconds: number): { data: string; durationSeconds: number } | undefined;
 export interface MediaLimits {
 	userWav?: boolean;
 	images: boolean;

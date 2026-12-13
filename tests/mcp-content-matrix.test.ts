@@ -5,6 +5,30 @@ import { convertMcpResult } from "../packages/mcp-bridge/src/bridge.js";
 import { serializeMcpStructured } from "../packages/coding-agent/src/core/tool-result-source.ts";
 import { boundCodemodeResult } from "../packages/coding-agent/src/core/codemode-result.ts";
 import { BoundedJson } from "../packages/codemode/src/bounded-json.ts";
+import { getModel } from "@super-pi/ai/compat";
+import { fixtureWav } from "./helpers/media-wav.ts";
+
+test("restored MCP content preserves the source, checks its digest and keeps opaque bytes out of CodeMode text", async () => {
+	const model = getModel("openai-codex", "gpt-6.3-astra")!;
+	const wav = fixtureWav().toString("base64");
+	const content = convertMcpResult({ content: [
+		{ type: "audio", mimeType: "audio/wav", data: wav },
+		{ type: "resource", resource: { uri: "file:///private/local", blob: wav, mimeType: "audio/wav" } },
+	], _meta: { private: "opaque-sentinel" } });
+	const result = { role: "toolResult", toolCallId: "r", toolName: "mcp__fixture__clip", timestamp: 0,
+		isError: false, content: JSON.parse(JSON.stringify(content)) } as const;
+	const bounded = await boundCodemodeResult(result, new BoundedJson(), undefined, model);
+	assert.equal(bounded.content.filter(b => b.type === "audio").length, 1);
+	const display = JSON.stringify(bounded.content.filter(b => b.type === "text"));
+	assert.doesNotMatch(display, /UklG|private|opaque-sentinel/);
+	assert.equal(result.content[0].mcpSource.value.data, wav);
+	const changed = JSON.parse(JSON.stringify(result));
+	changed.content[0].mcpSource.value.data += "AA==";
+	await assert.rejects(boundCodemodeResult(changed, new BoundedJson(), undefined, model), { code: "invalid-typed-content" });
+	const foreign = await boundCodemodeResult({ ...result, toolName: "other" }, new BoundedJson(), undefined, model);
+	assert.equal(foreign.content.some(b => b.type === "audio"), false);
+	assert.doesNotMatch(JSON.stringify(foreign), /UklG|private|opaque-sentinel/);
+});
 
 test("no-budget image inside legacy image envelope remains inline", () => {
 	const data = Buffer.concat([Buffer.from("\xff\xd8\xff", "latin1"), Buffer.alloc(64 * 1024)]).toString("base64");

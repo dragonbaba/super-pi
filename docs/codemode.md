@@ -107,6 +107,12 @@ if (info.details.nativeWav && info.details.toolAudio && info.details.durationSec
 
 当前仅 ChatGPT 登录的官方 Astra 支持工具音频。不支持音频的目标用文字说明省略的音轨。执行受读取权限、CodeMode 容量和[请求音频预算](evidence/astra-audio-requests.md)约束。使用 MXC 时在沙箱内读取。音频可随原始会话保留。摘要和旧版 RPC 显示省略说明，恢复时不会重新打开文件。
 
+### MCP 音频
+
+启用结果恢复预算后，MCP 服务可以通过标准 `audio` 块返回 `audio/wav` 或 `audio/x-wav`。在 ChatGPT 登录的官方 Astra 上，CodeMode 宿主校验来源和 WAV 结构，保留单声道或双声道 PCM16 样本，去掉文件附加信息。脚本只看到说明。对成功结果使用 `await show(result.ref)` 才会附加声音。该引用只在当前脚本有效，重复展示会重复占用预算。已有音频历史、MCP 响应大小、宿主附件和展示上限都生效。
+
+公开 API 路由的工具结果、失败调用和不支持的格式不会附加声音。MCP 原始音频、二进制资源和服务端 `_meta` 不写入 CodeMode 的文本或临时文本文件。本地来源恢复另有容量和生命周期。已展示的声音可保存在会话中，旧版 RPC 返回文本说明。服务主动写入普通文本或结构化字段的内容仍可见，请只连接可信服务。详见 [MCP 限制](../packages/mcp-bridge/README.md)。
+
 ### 视频片段
 
 给出本地录屏路径和需要检查的时间范围即可。路径会作为文字发给模型。`read_media` 在本机读取文件，CodeMode 通过 `show` 把选中的帧和音频加入请求。比如在一段 1280×720 录屏中检查命中特效，可在工具激活后运行以下脚本。
