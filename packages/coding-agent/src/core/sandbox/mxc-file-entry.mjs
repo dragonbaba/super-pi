@@ -19,7 +19,7 @@ try {
     const { id, workspaces, input, exchange } = request;
     const root = workspaces[input.workspaceIndex ?? 0];
     if (typeof root !== 'string' || !/^[0-9a-f]{32}$/.test(id)) throw new Error('Invalid media request');
-    const { info, audio } = await readLocalMedia(path.resolve(root, input.path), input, input.limits, undefined, root);
+    const { info, audio } = await readLocalMedia(path.resolve(root, input.path), input, input.limits, undefined, root, workspaces);
     const media = { info };
     if (audio) {
       media.artifact = { name: id + '-0.bin', bytes: audio.length, sha256: createHash('sha256').update(audio).digest('hex') };

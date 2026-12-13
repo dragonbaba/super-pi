@@ -11,6 +11,13 @@ export interface MediaInfo {
 	version: string;
 	nativeWav: boolean;
 	toolAudio: boolean;
+	decoder?: "installed" | "missing" | "probe failed";
+	startTime?: number;
+	tracks?: Array<{ index: number; type: "audio" | "video"; start?: number; duration?: number;
+		sampleRate?: number; channels?: number; width?: number; height?: number; frameRate?: number; rotation?: number }>;
+	audioTrack?: number;
+	outputHz?: number;
+	short?: boolean;
 	sampleRate?: number;
 	channels?: number;
 	durationSeconds?: number;
@@ -18,5 +25,5 @@ export interface MediaInfo {
 	endSeconds?: number;
 	clipSeconds?: number;
 }
-export function readLocalMedia(filename: string, input: { mode: "info" | "clip"; start?: number; end?: number; version?: string },
-	limits: MediaLimits, signal?: AbortSignal, workspace?: string): Promise<{ info: MediaInfo; audio?: Buffer }>;
+export function readLocalMedia(filename: string, input: { mode: "info" | "clip"; start?: number; end?: number; version?: string; audioTrack?: number },
+	limits: MediaLimits, signal?: AbortSignal, workspace?: string, directories?: readonly string[]): Promise<{ info: MediaInfo; audio?: Buffer }>;

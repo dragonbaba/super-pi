@@ -1,7 +1,5 @@
 # Super Pi
 
-
-Pasting a media path leaves it as text. To inspect a local recording, ask the agent to discover `read_media` and specify a time range. The tool can prepare mono or stereo PCM16 WAV samples without FFmpeg. Only a supported route can receive the [shown clip](docs/codemode.md#音频引用). The session can retain those bytes.
 An extensible terminal AI coding assistant for real engineering work, focused on controlled execution, continuing project context, and long-session terminal workflows.
 
 [简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Documentation](docs/README.md) · [Upstream follow-up](docs/upstream-pi-history-followup-plan.md) · [GPL-3.0-only](LICENSE)
@@ -188,6 +186,8 @@ Resuming the same session on the same machine restores its explicitly selected p
 A long `node -e` script is not rejected merely because of its length. A one-off script that can be passed reliably can run directly; complex quoting, repeated maintenance, or multi-part scripts may be clearer as an explicit file or supported stdin input. Writing a file is not a way around authorization: the file write and the execution still have their own checks.
 
 ### Images and terminal modes
+
+Pasting a media path leaves it as text. To inspect a local recording, ask the agent to discover `read_media` and specify a time range. Mono or stereo PCM16 WAV works directly. Installed FFmpeg tools with file descriptor support can inspect tracks and convert other audio clips to mono PCM16 at 16 kHz. Only a supported route can receive the [shown clip](docs/codemode.md#音频引用). The session can retain those bytes.
 
 Images first enter an input draft and become part of the model request only after submission. If the active model accepts images, Super Pi can send them according to provider capability. For a text-only model, optional Auxiliary Vision can ask a configured vision-capable model for a description. Auxiliary Vision needs its own model and credentials and may create an additional service call.
 
