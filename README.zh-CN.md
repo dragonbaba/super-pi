@@ -185,6 +185,8 @@ MCP 是显式配置的集成。需要在 `~/.sp/agent/config/mcp.json` 中配置
 
 普通粘贴的音视频路径保留为文本。CLI 的 `@文件` 和 `read` 会检查文件头，识别出 WAV、MP3、MP4、WebM 等媒体时只报告格式、字节数和处理建议。此时没有发送媒体内容，也没有生成可用于编辑的读取凭据。需要听录音时，说明希望分析的时间段，让模型通过 `tool_search` 发现 [`read_media`](docs/codemode.md#音频引用)。ChatGPT 登录的 Astra 可接收经 `show` 展示的单声道或双声道 PCM16 WAV 片段。符合要求的 WAV 可直接读取。安装支持文件描述符的 FFmpeg 和 ffprobe 后，还能探测轨道并把其他音频转为 16 kHz 单声道。检查游戏录屏时可指定时间区间，通过同一工具提取[带时间戳的画面和可选音轨](docs/codemode.md#视频片段)。会话可以保留展示的画面和音频字节。文件头识别不校验完整轨道，无法可靠识别无头 PCM 或全部损坏文件。
 
+会话空闲时可用 `/audio "片段.wav"` 明确附加一份单声道或双声道 PCM16 WAV。看到音频草稿后输入问题，回车一起发送。`/audio-clear` 可取消。需要内置媒体读取工具、会话读权限和官方 GPT-6.3 Astra 路由。详见[音频附件的限制与重试](docs/codemode.md#音频附件)。
+
 图片先进入输入草稿，用户提交后才成为模型请求的一部分。当前模型支持图片时，Super Pi 按 provider 能力发送；文本模型需要图像理解时，可以显式配置 Auxiliary Vision，让另一个有视觉能力的模型生成描述。辅助视觉需要自己的模型和认证，可能产生额外服务调用。
 
 交互界面固定使用终端备用屏幕的全屏模式，每帧只布局可见视口。旧的 `tuiMode` 和 `fullscreenExitOutput` 设置会被忽略，`--tui-mode` 只输出警告。`--mode json` 用于非交互输出，`--mode rpc` 面向嵌入式 host；RPC 协议、client 和 server 包仍是实验接口，server 包本身不提供独立 coding-agent 服务。普通路径粘贴、内部文字选择和图片草稿是不同输入来源，项目没有承诺外部 Explorer 文件拖入终端的原生接收。

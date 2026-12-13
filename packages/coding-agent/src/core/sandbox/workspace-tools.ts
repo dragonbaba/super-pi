@@ -116,7 +116,10 @@ export class WorkspaceSandboxTools {
     return installed;
   }
   definition(name: string): ToolDefinition | undefined { return this.definitions.get(name); }
-  private async execute(name: string, input: Record<string, unknown>, ctx: ExtensionContext, signal?: AbortSignal) {
+  readAudioDraft(input: ReadMediaInput, ctx: ExtensionContext, signal: AbortSignal) {
+    return this.execute("read_media", input, ctx, signal, true);
+  }
+  private async execute(name: string, input: Record<string, unknown>, ctx: ExtensionContext, signal?: AbortSignal, userWav = false) {
     if (name === "write" || name === "edit" || name === "copy" || name === "delete" || name === "move" || name === "file_batch")
       throw new Error("[SANDBOX_UNSUPPORTED] File mutations require the session file invocation owner.");
     const runtime = this.runtime(), boundary = runtime.executionBoundary, generation = boundary.generation;
@@ -125,11 +128,11 @@ export class WorkspaceSandboxTools {
     try {
       return await this.operations.run(operationSignal, async () => {
         boundary.assertCurrent(generation);
-        return this.perform(name, input, ctx, operationSignal);
+        return this.perform(name, input, ctx, operationSignal, userWav);
       });
     } finally { reservation.release(); }
   }
-  private async perform(name: string, input: Record<string, unknown>, ctx: ExtensionContext, signal: AbortSignal) {
+  private async perform(name: string, input: Record<string, unknown>, ctx: ExtensionContext, signal: AbortSignal, userWav: boolean) {
     const runtime = this.runtime(), boundary = runtime.executionBoundary, generation = boundary.generation;
     const check = () => { boundary.assertCurrent(generation); signal?.throwIfAborted(); };
     const cwd = typeof input.cwd === "string" ? path.resolve(this.backend.workspace(), input.cwd) : this.backend.workspace();
@@ -145,7 +148,7 @@ export class WorkspaceSandboxTools {
     }
     check();
     let reply;
-    const limits = name === "read_media" ? mediaLimits(ctx, input.mode, this.mediaUsage) : undefined;
+    const limits = name === "read_media" ? mediaLimits(ctx, input.mode, userWav ? undefined : this.mediaUsage, userWav) : undefined;
     try { reply = await this.backend.invoke(name, limits ? { ...input, limits } : input, signal); }
     catch (error) {
       if (error instanceof WorkspaceOperationError) return { isError: true, content: [{ type: "text" as const,

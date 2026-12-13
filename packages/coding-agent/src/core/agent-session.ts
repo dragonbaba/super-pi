@@ -42,6 +42,8 @@ import type { ToolResultBudgetStatus } from "./tool-result-budget-status.ts";
 import { SKILL_BLOCK_PATTERN, COMPACTION_ERROR_NEWLINE_PATTERN, PROMPT_SNIPPET_NEWLINE_PATTERN, PROMPT_SNIPPET_WHITESPACE_PATTERN,
 	EXTENSION_LABEL_BRACKET_PATTERN, EXTENSION_SOURCE_SUFFIX_PATTERN, SESSION_EXPORT_TIMESTAMP_PATTERN } from "./agent-session-regex.ts";
 import { resolveReadPathAsync } from "./tools/path-utils.ts";
+import { createReadMediaToolDefinition } from "./tools/read-media.ts";
+import { remainingToolAudioBytes } from "./request-audio-budget.ts";
 import { READ_EVIDENCE_CAPTURE, READ_EVIDENCE_IDENTITY, hasPreciseReadIdentity, readFileGeneration, type ValidatedReadIdentity } from "./tools/read-window.ts";
 import {
 	Agent,
@@ -54,7 +56,7 @@ import {
 	type StreamFn,
 	type ThinkingLevel,
 } from "@super-pi/agent-core";
-import { contentText, stabilizeToolArguments } from "@super-pi/ai";
+import { acceptsAudio, type AudioContent, contentText, reserveAudioBytes, stabilizeToolArguments } from "@super-pi/ai";
 import { isRequestBudgetBlock } from "@super-pi/ai/api/simple-options";
 import type {
 	AssistantMessage,
@@ -498,8 +500,18 @@ export interface ExtensionBindings {
 	onError?: ExtensionErrorListener;
 }
 
+/** Single-use local snapshot. Remains retryable until Agent.prompt accepts the user turn. */
+export interface AudioDraft {
+	readonly audio: AudioContent;
+	readonly model: Model<any>;
+	readonly sessionId: string;
+	readonly signal: AbortSignal;
+	accepted: boolean;
+}
+
 /** Options for AgentSession.prompt() */
 export interface PromptOptions {
+	audioDraft?: AudioDraft;
 	/** Whether to expand file-based prompt templates (default: true) */
 	expandPromptTemplates?: boolean;
 	/** Image attachments */
@@ -518,6 +530,7 @@ export interface PromptOptions {
 }
 
 interface PreparedUserPrompt {
+	audioDraft?: AudioDraft;
 	text: string;
 	images?: ImageContent[];
 	submission?: ImageSubmission;
@@ -3042,6 +3055,46 @@ export class AgentSession {
 	// Prompting
 	// =========================================================================
 
+	private _checkAudioDraft(draft: AudioDraft): void {
+		draft.signal.throwIfAborted();
+		if (draft.accepted || this.sessionId !== draft.sessionId || this.model !== draft.model || !acceptsAudio(draft.model, "user"))
+			throw new Error("Audio draft already submitted or session/model changed. Clear the draft and attach again.");
+		if (this.isStreaming || this.isCompacting) throw new Error("Wait until the session is idle to send audio.");
+	}
+
+	async prepareAudioDraft(path: string, cancel: AbortSignal): Promise<AudioDraft> {
+		const runtime = this._resourceLoader.getExtensions().runtime, boundary = runtime.executionBoundary;
+		const model = this.model, sessionId = this.sessionId;
+		if (!model || !acceptsAudio(model, "user")) throw new Error("The selected model cannot receive user audio.");
+		const name = "read_media", definition = this._baseToolDefinitions.get(name);
+		if (!definition || this.getToolDefinition(name) !== definition || this._baseToolsOverride || runtime.parentExecution || !runtime.nativePermissions)
+			throw new Error("The built-in media reader is unavailable in this session.");
+		const signal = AbortSignal.any([cancel, boundary.signal]);
+		signal.throwIfAborted();
+		const id = "audio-draft-" + crypto.randomUUID(), input = { path, mode: "clip" as const };
+		const generation = boundary.beginPreparation();
+		try {
+			const runner = this._extensionRunner;
+			const decision = await runner.emitToolCall({ type: "tool_call", toolName: name, toolCallId: id, input }, definition, signal);
+			if (decision?.block || !decision?.finalAuthorization) throw new Error(decision?.reason ?? "Audio read blocked.");
+			try {
+				const ctx = runner.createContext(undefined, signal);
+				if (decision.finalAuthorization.consume(input, id, name, signal) !== input || input.path !== path ||
+					input.mode !== "clip" || Object.keys(input).length !== 2) throw new Error("Audio read request changed.");
+				const result = this._workspaceSandbox
+					? await this._workspaceSandbox.readAudioDraft(input, ctx, signal)
+					: await createReadMediaToolDefinition(this._cwd, false, undefined, true).execute(id, input, signal, undefined, ctx);
+				boundary.assertCurrent(generation);
+				signal.throwIfAborted();
+				const audio = result.content[1];
+				if (audio?.type !== "audio") throw new Error(result.content[0]?.type === "text" ? result.content[0].text : "Missing audio.");
+				const draft = { model, sessionId, signal, audio: Object.freeze(audio), accepted: false };
+				this._checkAudioDraft(draft);
+				return draft;
+			} finally { decision.finalAuthorization.release(); }
+		} finally { boundary.endPreparation(); }
+	}
+
 	private async _queuePreparedUserPrompt(text: string, images: ImageContent[] | undefined, submission: ImageSubmission | undefined, behavior: PromptOptions["streamingBehavior"]): Promise<void> {
 		if (!behavior) throw new Error("Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
 		if (behavior === "followUp") await this._queueFollowUp(text, images, submission);
@@ -3080,6 +3133,12 @@ export class AgentSession {
 			if (this._operationDisposed) throw new Error("Cannot prompt a disposed session");
 			// A custom-message drain or asynchronous startup hook can yield to another run.
 			// This final check and Agent.prompt's admission have no await between them.
+			if (promptState?.audioDraft) {
+				const draft = promptState.audioDraft;
+				this._checkAudioDraft(draft);
+				if (reserveAudioBytes(draft.audio) > remainingToolAudioBytes(this._extensionRunner.createContext(), draft.model))
+					throw new Error("Insufficient audio budget. Compact the session or attach a shorter file.");
+			}
 			if (promptState && this.isStreaming) {
 				await this._queuePreparedUserPrompt(promptState.text, promptState.images, promptState.submission, promptState.behavior);
 				admitted = true;
@@ -3090,6 +3149,7 @@ export class AgentSession {
 				admitted = true;
 				needsSettlement = true;
 				if (promptState) {
+					if (promptState.audioDraft) promptState.audioDraft.accepted = true;
 					this._acceptUserPrompt(messages, promptState);
 					promptState = undefined;
 				}
@@ -3226,6 +3286,7 @@ export class AgentSession {
 	 * @throws Error if no model selected or no API key available (when not streaming)
 	 */
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
+		const audioDraft = options?.audioDraft;
 		const submittedImages = options?.images?.length ? snapshotImageSubmission(options.images, options.submission) : undefined;
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
@@ -3237,6 +3298,11 @@ export class AgentSession {
 		let generation: number | undefined;
 
 		try {
+			if (audioDraft) {
+				this._checkAudioDraft(audioDraft);
+				if (options?.streamingBehavior || options?.queueOnly || options?.deferredInput || submittedImages || text.trimStart().startsWith("/"))
+					throw new Error("Audio requires an ordinary idle prompt without image attachments.");
+			}
 			// Handle extension commands first (execute immediately, even during streaming)
 			// Extension commands manage their own LLM interaction via pi.sendMessage()
 			if (expandPromptTemplates && text.startsWith("/")) {
@@ -3275,6 +3341,7 @@ export class AgentSession {
 					submission?.id,
 				);
 				if (inputResult.action === "handled") {
+					if (audioDraft) throw new Error("An extension handled the input. Audio was not submitted.");
 					preflightResult?.(true);
 					return;
 				}
@@ -3350,7 +3417,8 @@ export class AgentSession {
 			messages = [];
 
 			// Add user message
-			const userContent: (TextContent | ImageContent)[] = [{ type: "text", text: canonicalText }];
+		const userContent: InputContent[] = [{ type: "text", text: canonicalText }];
+		if (audioDraft) userContent.push(audioDraft.audio);
 			if (canonicalImages) {
 				userContent.push(...canonicalImages);
 			}
@@ -3371,7 +3439,7 @@ export class AgentSession {
 				this._baseSystemPromptOptions,
 				this._baseSystemPromptComposition,
 			);
-			promptState = { text: canonicalText, images: canonicalImages, submission, behavior: options?.streamingBehavior, nextTurnThrough, hook: result };
+		promptState = { text: canonicalText, images: canonicalImages, submission, audioDraft, behavior: options?.streamingBehavior, nextTurnThrough, hook: result };
 		} catch (error) {
 			preflightResult?.(false);
 			throw error;

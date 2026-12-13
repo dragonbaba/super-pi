@@ -1,4 +1,5 @@
 export interface MediaLimits {
+	userWav?: boolean;
 	images: boolean;
 	imageChars: number;
 	frames: number;

@@ -866,6 +866,14 @@ test("async owner closeout remains lifecycle-only in source", () => {
 		/Promise\.all|new AbortController|\.then\(|\.catch\(|\.finally\(/,
 	);
 	assert.equal(clipboardPasteSource.match(/new AbortController/g)?.length, 1, "one cancellable owner per explicit paste, never per key/frame");
+	const audioStart = interactiveSource.indexOf("private async loadAudioDraft");
+	const audioSubmit = interactiveSource.indexOf("private async submitAudioDraft", audioStart);
+	const editorSetup = interactiveSource.indexOf("private setupEditorSubmitHandler", audioSubmit);
+	assert.ok(audioStart > clipboardPasteEnd && audioSubmit > audioStart && editorSetup > audioSubmit);
+	const audioLoad = interactiveSource.slice(audioStart, audioSubmit);
+	assert.equal(audioLoad.match(/new AbortController/g)?.length, 1, "one controller per selected audio draft");
+	assert.ok(audioLoad.indexOf("new AbortController") > audioLoad.indexOf("if (this.audioDraft ||"));
+	assert.doesNotMatch(interactiveSource.slice(audioSubmit, editorSetup), /new AbortController/);
 	assert.doesNotMatch(clipboardPasteSource, /Promise\.all|\.then\(|\.catch\(|\.finally\(/);
 	const themeSource = readFileSync("packages/coding-agent/src/modes/interactive/theme/theme.ts", "utf8");
 	assert.match(themeSource, /export function offThemeChange\(callback: \(\) => void\): void \{\s*if \(onThemeChangeCallback === callback\) onThemeChangeCallback = undefined;\s*\}/);

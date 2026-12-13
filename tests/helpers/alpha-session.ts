@@ -64,6 +64,7 @@ export async function alphaSession(options: {
   g2?: boolean; budgetTokens?: number; settings?: Record<string, unknown>; allowReplacements?: boolean;
   /** Native-result/rendering fixtures use direct model-only probes; opt into the real Codemode transport for lifecycle coverage. */
   codemode?: boolean;
+  mediaReader?: boolean;
   /** Caller-owned isolated root for repeated-path GC controls; never a real user HOME. */
   fixtureRoot?: string;
   /** Persisted synthetic journals for resume/branch tests; never a real user session. */
@@ -79,7 +80,7 @@ export async function alphaSession(options: {
   for (const message of options.messages ?? []) sessionManager.appendMessage(message);
   const customTools = options.codemode ? options.customTools : options.customTools?.map(tool => ({ ...tool, modelOnly: true }));
   const { session } = await createAgentSession({ cwd: root, agentDir, model: ALPHA_MODEL, modelRuntime: options.runtime ?? alphaModelRuntime(),
-    settingsManager: settings, sessionManager, resourceLoader, noTools: options.customTools?.length ? 'builtin' : 'all',
+    settingsManager: settings, sessionManager, resourceLoader, noTools: options.mediaReader ? undefined : options.customTools?.length ? 'builtin' : 'all',
     customTools, toolResultPresentation: { enabled: options.g2 ?? true, budgetTokens: options.budgetTokens ?? 1024 } });
   const runtime = new AgentSessionRuntime(session, { cwd: root, agentDir } as never, async target => {
     if (!options.allowReplacements) throw new Error('unexpected replacement');
@@ -88,7 +89,7 @@ export async function alphaSession(options: {
     await loader.reload();
     const created = await createAgentSession({ cwd: target.cwd, agentDir: target.agentDir, sessionManager: target.sessionManager,
       sessionStartEvent: target.sessionStartEvent, model: ALPHA_MODEL, modelRuntime: options.runtime ?? alphaModelRuntime(),
-      settingsManager: settings, resourceLoader: loader, noTools: options.customTools?.length ? 'builtin' : 'all',
+      settingsManager: settings, resourceLoader: loader, noTools: options.mediaReader ? undefined : options.customTools?.length ? 'builtin' : 'all',
       customTools, toolResultPresentation: { enabled: options.g2 ?? true, budgetTokens: options.budgetTokens ?? 1024 } });
     return { ...created, services: { cwd: target.cwd, agentDir: target.agentDir } as never, diagnostics: [] };
   });

@@ -1,4 +1,4 @@
-import { IMAGE_ATTACHMENT_LIMITS, IMAGE_VISION_RESULT_TYPE, ImageAttachmentDraft, draftAttachmentText, parseImagePaths, attachmentLabel, attachmentDescription, type AttachmentMessage, type ImageSubmission, type ImageVisionResult } from "../../core/image-attachments.ts";
+import { IMAGE_ATTACHMENT_LIMITS, IMAGE_VISION_RESULT_TYPE, ImageAttachmentDraft, draftAttachmentText, parseImagePaths, parseAudioPath, attachmentLabel, attachmentDescription, type AttachmentMessage, type ImageSubmission, type ImageVisionResult } from "../../core/image-attachments.ts";
 /**
  * Interactive mode for the coding agent.
  * Handles TUI rendering and user interaction, delegating business logic to AgentSession.
@@ -16,7 +16,6 @@ import {
 	getStreamedToolArgumentOwnership,
 	type AssistantMessage,
 	type ImageContent,
-	type Message,
 	type Model,
 	type StreamedToolArgumentOwnership,
 } from "@super-pi/ai/compat";
@@ -69,7 +68,7 @@ import {
 	getShareViewerUrl,
 	VERSION,
 } from "../../config.ts";
-import { type AgentSession, type AgentSessionEvent, parseSkillBlock } from "../../core/agent-session.ts";
+import { type AgentSession, type AgentSessionEvent, type AudioDraft, parseSkillBlock } from "../../core/agent-session.ts";
 import type { ToolResultPresentation } from "../../core/tool-result-presentation.ts";
 import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
 import { DEFAULT_THINKING_LEVEL } from "../../core/defaults.ts";
@@ -568,11 +567,18 @@ export class InteractiveMode {
 		const editor = this.editor as Partial<CustomEditor> | undefined;
 		return typeof editor?.setAttachmentIds === "function" && typeof editor.setAttachmentText === "function" ? editor as CustomEditor : undefined;
 	}
+	private audioDraft?: { cancel: AbortController; ready?: AudioDraft; pending?: boolean };
 	private readonly refreshImageDraft = (): void => {
 		const items = this.imageDraft.items;
 		const editor = this.getAttachmentEditor();
 		editor?.setAttachmentIds(items);
 		let text = draftAttachmentText(items, editor?.selectedAttachmentId);
+		const draft = this.audioDraft;
+		if (draft) {
+			const audio = draft.ready?.audio;
+			text += (items.length ? "\n" : "") + "[音频 · " + (audio ? attachmentLabel(audio.source ?? "WAV") + " · " +
+				audio.durationSeconds + " 秒 · " + (draft.pending ? "正在预检" : "输入正文后回车发送") : "正在读取") + " · /audio-clear 取消]\n";
+		}
 		if (items.length) text += editor ? `正文开头 ${this.keybindings.getKeys("tui.editor.cursorLeft").join("/")} 选择图片 · ${this.keybindings.getKeys("tui.editor.deleteCharBackward").join("/")} / ${this.keybindings.getKeys("tui.editor.deleteCharForward").join("/")} 删除` : "当前编辑器不支持图片选择；/image-remove 序号 删除";
 		const recovery = this.imageSubmissionRecovery;
 		if (recovery) text += `\n[上次提交 · ${recovery.submission.attachments.length} 张图片 · ${recovery.state === "pending" ? "正在预检 · 尚未接受" : `未被接受：${attachmentLabel(recovery.error ?? "")} · /image-recover 恢复到空草稿 · /image-discard 取消`}]`;
@@ -878,6 +884,7 @@ export class InteractiveMode {
 		this.options = { ...options };
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
+			this.cancelAudioDraft();
 			this.codePaintQueue?.retire();
 			this.clearCacheOverlapCursor();
 			this.resetExtensionUI();
@@ -888,7 +895,7 @@ export class InteractiveMode {
 			// Budget revisions belong to one AgentSession. A replacement starts at
 			// zero; explicit configuration made by its factory stays pending (> 0).
 			this.toolResultBudgetUiGeneration = 0;
-			if (draftSessionId !== this.sessionManager.getSessionId()) { this.clipboardAbort?.abort(); this.imageSubmissionRecovery = undefined; this.imageDraft.clear(); draftSessionId = this.sessionManager.getSessionId(); }
+			if (draftSessionId !== this.sessionManager.getSessionId()) { this.cancelAudioDraft(); this.clipboardAbort?.abort(); this.imageSubmissionRecovery = undefined; this.imageDraft.clear(); draftSessionId = this.sessionManager.getSessionId(); }
 			const lifecycleGeneration = this.tuiLifecycleGeneration;
 			await this.rebindCurrentSession({ renderBeforeBind: true }, lifecycleGeneration);
 		});
@@ -3962,8 +3969,64 @@ export class InteractiveMode {
 		return true;
 	}
 
+	private cancelAudioDraft(): void {
+		const draft = this.audioDraft;
+		if (!draft) return;
+		this.audioDraft = undefined;
+		draft.cancel.abort();
+		this.refreshImageDraft();
+	}
+
+	private async loadAudioDraft(raw: string): Promise<void> {
+		const path = parseAudioPath(raw);
+		if (!path) { this.showWarning('用法 /audio "本地 PCM16 WAV 路径"'); return; }
+		if (this.audioDraft || this.imageDraft.items.length || this.clipboardPending || this.session.isStreaming || this.session.isCompacting) {
+			this.showWarning("请在会话空闲、附件草稿为空时添加音频。/audio-clear 取消音频"); return;
+		}
+		const draft = this.audioDraft = { cancel: new AbortController(), ready: undefined as AudioDraft | undefined };
+		this.refreshImageDraft();
+		try {
+			const snapshot = await this.session.prepareAudioDraft(path, draft.cancel.signal);
+			if (this.audioDraft === draft) { draft.ready = snapshot; this.refreshImageDraft(); }
+		} catch (error) {
+			if (this.audioDraft === draft) { this.cancelAudioDraft(); this.reportImageError(error); }
+		}
+	}
+
+	private async submitAudioDraft(text: string): Promise<void> {
+		const draft = this.audioDraft!;
+		if (!draft.ready || draft.pending || !text.trim() || this.session.isStreaming || this.session.isCompacting || this.imageDraft.items.length) {
+			this.editor.setText(text);
+			this.showWarning("音频需单独附在正文中，等读取完成且会话空闲后回车发送。/audio-clear 取消");
+			return;
+		}
+		draft.pending = true;
+		this.editor.setText("");
+		this.refreshImageDraft();
+		try {
+			await this.session.prompt(text, { audioDraft: draft.ready, preflightResult: accepted => {
+				if (accepted && this.audioDraft === draft) {
+					this.audioDraft = undefined;
+					this.refreshImageDraft();
+					this.editor.addToHistory?.(text);
+				}
+			} });
+		} catch (error) {
+			if (draft.cancel.signal.aborted) return;
+			if (this.audioDraft === draft) {
+				draft.pending = false;
+				if (!this.editor.getText()) this.editor.setText(text);
+				this.refreshImageDraft();
+			}
+			this.reportImageError(error);
+		}
+	}
+
 	private setupEditorSubmitHandler(): void {
 		this.defaultEditor.onSubmit = async (text: string) => {
+			const command = text.trim();
+			if (command === "/audio-clear") { this.cancelAudioDraft(); return; }
+			if (command === "/audio" || command.startsWith("/audio ")) { await this.loadAudioDraft(command.slice(6)); return; }
 			if (text === "/image-recover" || text === "/image-discard") {
 				const recovery = this.imageSubmissionRecovery;
 				if (!recovery) { this.showWarning("没有待恢复的图片提交"); return; }
@@ -3990,8 +4053,9 @@ export class InteractiveMode {
 				return;
 			}
 			if (this.blockPendingClipboardSubmit(text)) return;
+			if (this.audioDraft && !text.startsWith("/") && !text.startsWith("!")) { await this.submitAudioDraft(text); return; }
 			if (this.imageDraft.items.length && !text.startsWith("/") && !text.startsWith("!")) { await this.submitImageDraft(text); return; }
-			text = text.trim();
+			text = command;
 			if (!text) return;
 
 			// Handle commands
@@ -5242,16 +5306,6 @@ export class InteractiveMode {
 		if (item && !item.completed) item.complete();
 	}
 
-	/** Extract visible text content from a user message. */
-	private getUserMessageText(message: Message): string {
-		if (message.role !== "user") return "";
-		const textBlocks =
-			typeof message.content === "string"
-				? [{ type: "text", text: message.content }]
-				: message.content.filter((c: { type: string }) => c.type === "text");
-		return textBlocks.map((c) => (c as { text: string }).text).join("");
-	}
-
 	/**
 	 * Show a status message in the chat.
 	 *
@@ -5354,7 +5408,14 @@ export class InteractiveMode {
 				break;
 			}
 			case "user": {
-				let textContent = this.getUserMessageText(message);
+				let textContent = "", audioLabel = "";
+				if (typeof message.content === "string") textContent = message.content;
+				else for (const part of message.content) {
+					if (part.type === "text") textContent += part.text;
+					else if (part.type === "audio") audioLabel += "\n[音频 · " + attachmentLabel(part.source ?? "WAV") + " · 已提交]";
+				}
+				const promptText = textContent;
+				textContent += audioLabel;
 				const submission = (message as AttachmentMessage).imageSubmission;
 				if (submission) for (let i = 0; i < submission.attachments.length; i++) {
 					let available = false, index = 0;
@@ -5396,7 +5457,7 @@ export class InteractiveMode {
 						this.addCompletedTranscriptItem(userComponent, "user");
 					}
 					if (options?.populateHistory) {
-						this.editor.addToHistory?.(textContent);
+						this.editor.addToHistory?.(audioLabel ? promptText : textContent);
 					}
 				}
 				break;
@@ -5763,6 +5824,7 @@ export class InteractiveMode {
 		this.invalidateInitialization();
 		this.tuiLifecycleGeneration++;
 		this.clipboardAbort?.abort();
+		this.cancelAudioDraft();
 		this.imageSubmissionRecovery = undefined;
 		this.imageDraft?.clear();
 		// Final UI ownership ends before any shutdown await or terminal disposal.
@@ -5996,6 +6058,9 @@ export class InteractiveMode {
 
 	private async handleFollowUp(): Promise<void> {
 		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
+		if (this.audioDraft || text === "/audio" || text.startsWith("/audio ") || text === "/audio-clear") {
+			this.showWarning("音频操作请使用普通回车，不能排队"); return;
+		}
 		if (this.blockPendingClipboardSubmit(text)) return;
 		// Executing an extension command is not a message. Classify it before
 		// transferring images, preserving follow-up semantics for prompt templates.
@@ -6171,6 +6236,7 @@ export class InteractiveMode {
 	// =========================================================================
 
 	clearEditor(): void {
+		this.cancelAudioDraft();
 		this.clipboardAbort?.abort();
 		this.imageDraft.clear();
 		this.editor.setText("");
@@ -8513,7 +8579,7 @@ export class InteractiveMode {
 	}
 
 	private async handleClearCommand(): Promise<void> {
-		this.clipboardAbort?.abort(); this.imageSubmissionRecovery = undefined; this.imageDraft.clear();
+		this.cancelAudioDraft(); this.clipboardAbort?.abort(); this.imageSubmissionRecovery = undefined; this.imageDraft.clear();
 		const lifecycleGeneration = this.tuiLifecycleGeneration;
 		this.clearStatusIndicator();
 		try {
@@ -8722,6 +8788,7 @@ export class InteractiveMode {
 		this.invalidateInitialization();
 		this.tuiLifecycleGeneration++;
 		this.clipboardAbort?.abort();
+		this.cancelAudioDraft();
 		this.imageSubmissionRecovery = undefined;
 		this.imageDraft?.clear();
 		const operation = Promise.resolve().then(() => this.performStop());

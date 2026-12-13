@@ -139,6 +139,17 @@ export function localImagePath(value: string, cwd: string): string {
 
 /** Parse one complete paste/add unit. No shell evaluation and no filesystem probes. */
 export function parseImagePaths(text: string, explicit = false): string[] | undefined {
+	return parseAttachmentPaths(text, explicit, false);
+}
+
+/** Explicit local path only. The media reader checks the WAV header and sample format. */
+export function parseAudioPath(text: string): string | undefined {
+	const path = parseAttachmentPaths(text, true, true)?.[0];
+	if (!path || path.startsWith("@") || IMAGE_NETWORK_PATH_PATTERN.test(path) || IMAGE_REMOTE_URL_PATTERN.test(path) || IMAGE_FILE_URI_PATTERN.test(path)) return;
+	return path;
+}
+
+function parseAttachmentPaths(text: string, explicit: boolean, audio: boolean): string[] | undefined {
 	if (text.length > 32768 || IMAGE_PATH_CONTROL_PATTERN.test(text)) return undefined;
 	const paths: string[] = [];
 	let offset = 0;
@@ -158,10 +169,10 @@ export function parseImagePaths(text: string, explicit = false): string[] | unde
 			if (!quote && char === "\\" && text[offset] === " ") { value += " "; offset++; }
 			else value += char;
 		}
-		if (!closed || !IMAGE_FILE_EXTENSION_PATTERN.test(value)) return undefined;
+		if (!closed || !value || (!audio && !IMAGE_FILE_EXTENSION_PATTERN.test(value))) return undefined;
 		if (!explicit && !IMAGE_ABSOLUTE_PATH_PATTERN.test(value)) return undefined;
 		paths.push(value);
-		if (paths.length > IMAGE_ATTACHMENT_LIMITS.count) return undefined;
+		if (paths.length > (audio ? 1 : IMAGE_ATTACHMENT_LIMITS.count)) return undefined;
 	}
 	return paths.length ? paths : undefined;
 }
