@@ -26,7 +26,11 @@ For GPT-6.3 Astra, use a provider-qualified ID when both providers are authentic
 
 The default sign-in model remains GPT-6.2 Sol. To opt in to a larger Astra window in Super Pi, set `providers.openai-codex.modelOverrides["gpt-6.3-astra"].contextWindow` in `models.json`. The model list shows the active window and a larger published maximum when available. Check your account's limits before increasing the window. Both profiles use published API rates for cost estimates, including the long-context tier above 272,000 input tokens.
 
-The catalog's `publishedLimits` records provider specifications, including [audio input](https://developers.openai.com/api/docs/guides/audio-understanding). Super Pi accepts text and images on these routes. Clients should use `input` and `capabilities.inputModalities` for usable formats.
+The catalog's `publishedLimits` records provider specifications. For [audio input](https://developers.openai.com/api/docs/guides/audio-understanding), check `acceptsAudio(model, "user")` or `acceptsAudio(model, "toolResult")` against the resolved endpoint. Both built-in Astra profiles accept typed user WAV blocks. Only ChatGPT sign-in accepts audio in function and CodeMode results. The legacy RPC protocol still advertises text and images. Pasting a path keeps it as text.
+
+Use a mono or stereo 16-bit PCM WAV with an accurate `durationSeconds`. The final request check verifies route, projected audio and size after payload hooks. Each clip can span up to 20 minutes with a data URL of at most 50 MiB. The local 64 MiB reservation counts each WAV or its 24 kHz mono PCM equivalent, whichever is larger. Actual service decoding can differ. Shorten the clip or compact the conversation if it exceeds the budget. A rejected request leaves the original history intact. On the next request, explicit audio refusals on the same provider, API and model turn earlier clips into notices. New clips remain eligible.
+
+Compaction checkpoints retain source labels and time ranges. The subscription transport can send deltas after verifying the complete projected prefix. The API extension uses full input for histories containing audio because its continuation stores only a message count. See [request verification](evidence/astra-audio-requests.md).
 
 ### GPT-6.3 Astra agent modes
 
