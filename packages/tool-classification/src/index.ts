@@ -49,7 +49,7 @@ const CATEGORY_ALIASES: Readonly<Record<string, readonly string[]>> = {
   web_search: ["web_search", "web search", "public web search", "网页搜索", "网络搜索"],
   browser_debug: ["browser_debug", "devtools", "cdp", "chrome devtools", "local preview", "localhost", "browser debugging", "浏览器调试", "本地预览", "本地页面预览", "前端调试"],
   delegation: ["delegation", "delegate", "subagent", "agent", "parallel", "委派", "子代理", "并行"],
-  memory: ["memory", "recall", "session", "history", "remember", "记忆", "回忆", "会话", "历史"],
+  memory: ["memory", "recall", "session", "history", "remember", "记忆", "回忆", "会话"],
   skills: ["skill", "skills", "procedure", "workflow", "技能", "流程"],
   mcp: ["mcp", "remote", "integration", "external tool", "远程工具", "外部工具", "集成"],
   navigation: ["navigation", "lsp", "diagnostic", "symbol", "reference", "导航", "诊断", "符号", "引用"],
@@ -57,7 +57,7 @@ const CATEGORY_ALIASES: Readonly<Record<string, readonly string[]>> = {
 
 const CATEGORY_ENTRIES = Object.entries(CATEGORY_ALIASES);
 const CATEGORY_PREFIX_BOUNDARY = /[\s:]/u;
-const HAN_START = /^\p{Script=Han}/u;
+const HAN = /\p{Script=Han}/u;
 const LOOKUP_VERBS = new Set(["搜索", "搜", "检索", "查询", "查找", "查", "寻找", "翻查"]);
 const MEMORY_TERMS = new Set(["记忆", "会话", "对话", "聊天", "回忆"]);
 const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网"]);
@@ -146,7 +146,7 @@ function normalizedTerms(query: string): string[] {
   return Array.from(terms);
 }
 
-function requestedCategory(query: string, terms: readonly string[]): string | undefined {
+function requestedCategory(query: string): string | undefined {
   let longest = 0;
   let requested: string | undefined;
   for (const [category, aliases] of CATEGORY_ENTRIES) {
@@ -158,26 +158,37 @@ function requestedCategory(query: string, terms: readonly string[]): string | un
       }
     }
   }
-  if (requested || !HAN_START.test(query)) return requested;
-  // Use the first explicit scope. History alone can refer to weather, browser history, etc.
+  return requested;
+}
+
+// Keep every occurrence for intent. Only scoring uses a deduplicated set of terms.
+// null denotes a lookup without an explicit scope, undefined an ordinary capability query.
+function lookupScope(query: string): "memory" | "web_search" | null | undefined {
+  if (!HAN.test(query)) return undefined;
   let lookup = false;
-  let scope: string | undefined;
+  let scope: "memory" | "web_search" | undefined;
   // ICU can split 联网 into two single characters even on a Chinese host.
   const online = query.indexOf("联网");
-  for (let index = 0; index < terms.length; index++) {
-    const term = terms[index]!;
-    if (!scope && online >= 0 && query.indexOf(term) >= online) scope = "web_search";
+  for (const word of WORD_SEGMENTER.segment(query)) {
+    if (!word.isWordLike) continue;
+    const term = word.segment;
+    if (!scope && online >= 0 && word.index >= online) scope = "web_search";
     if (LOOKUP_VERBS.has(term)) lookup = true;
     else if (!scope && (MEMORY_TERMS.has(term) || WEB_TERMS.has(term))) {
       // Segmentation alone does not make the noun a scope (e.g. 聊天 in 聊天机器人).
-      const suffix = query.slice(query.indexOf(term) + term.length);
+      const suffix = query.slice(word.index + term.length);
       const memory = MEMORY_TERMS.has(term);
-      if (SCOPE_SUFFIX.test(suffix) || LOOKUP_VERBS.has(terms[index + 1] ?? "") ||
-        (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)) scope = memory ? "memory" : "web_search";
+      if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix)) {
+        scope = memory ? "memory" : "web_search";
+      } else {
+        for (const verb of LOOKUP_VERBS) {
+          if (suffix.startsWith(verb)) { scope = memory ? "memory" : "web_search"; break; }
+        }
+      }
     }
     if (scope && lookup) return scope;
   }
-  return undefined;
+  return lookup ? null : undefined;
 }
 
 function hasServerScope(query: string, catalog: ToolCatalogSnapshot, plan: boolean, active: ReadonlySet<string>): boolean {
@@ -234,8 +245,10 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
       const trimmedQuery = params.query.trim();
       const exactName = params.exact === true ? trimmedQuery : undefined;
       const query = trimmedQuery.toLowerCase().normalize("NFC");
+      const prefix = exactName === undefined ? requestedCategory(query) : undefined;
+      const scope = exactName === undefined && !prefix ? lookupScope(query) : undefined;
+      const requested = prefix ?? scope ?? undefined;
       const terms = exactName === undefined ? normalizedTerms(query) : EMPTY_TERMS;
-      const requested = exactName === undefined ? requestedCategory(query, terms) : undefined;
       const browserDebug = requested === "browser_debug"
         || (requested === undefined || requested === "browser") && BROWSER_DEBUG_QUERY.test(query);
       const wordScoreLimit = (terms.length + 1) ** 2;
@@ -252,13 +265,15 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
       const activeSet = new Set(active);
       const planSelection = planOwnsToolSelection(catalog, activeSet);
       // The bridge owns raw/qualified ambiguity, paging, visibility and schema budgets.
-      const scopedMcp = exactName === undefined && requested === undefined && !browserDebug
+      const scopedMcp = exactName === undefined && prefix === undefined && !browserDebug
         && hasServerScope(query, catalog, planSelection, activeSet);
       const guidance = scopedMcp
         ? "If mcp_search_tools is active, pass the original query to it to select the remote capability. " + DISCOVERED_TOOL_GUIDANCE
         : DISCOVERED_TOOL_GUIDANCE;
       const category = scopedMcp ? "mcp" : browserDebug ? "browser_debug"
         : requested === "web_search" && ((planSelection && !activeSet.has("web_search")) || !catalog.tools.some(isAvailableWebSearch)) ? "browser" : requested;
+      const unscoped = category === undefined && scope === null;
+      let fallbackWeb = false;
       for (const tool of catalog.tools) {
         if (
           tool.name === "tool_search"
@@ -273,9 +288,15 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
         if (toolCategory === "browser" && browserDebug) continue;
         if (category !== undefined && category !== toolCategory) continue;
         const name = tool.name.toLowerCase().normalize("NFC");
-        if (activeSet.has(tool.name)) {
+        const isActive = activeSet.has(tool.name);
+        if (isActive && (!unscoped || name === query)) {
           if (name === query) exactActive = tool.name;
           if (category === toolCategory && alreadyActive.length < limit) alreadyActive.push(tool.name);
+          continue;
+        }
+        // In a generic lookup, prefer relevant capabilities to a generic search verb.
+        if (unscoped && toolCategory === "web_search") {
+          fallbackWeb = true;
           continue;
         }
         // Each covered term outweighs all possible name bonuses. Exact names and
@@ -283,14 +304,25 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
         let score = name === query ? 2 * wordScoreLimit : category === toolCategory ? wordScoreLimit : 0;
         if (category === undefined && browserDebug && toolCategory === "browser_debug") score += wordScoreLimit;
         if (category === undefined) {
+          // Don't infer conversation retrieval from a topic (会话管理) or product name (Pi).
+          if (unscoped && toolCategory === "memory" && name !== query &&
+            !terms.includes("memory") && !terms.includes("session")) continue;
           const description = tool.description.toLowerCase().normalize("NFC");
           const categoryText = CATEGORY_SEARCH_TEXT[toolCategory] ?? toolCategory;
           for (const term of terms) {
+            if (unscoped && LOOKUP_VERBS.has(term)) continue;
             if (name.includes(term)) score += terms.length + 2;
             else if (description.includes(term) || categoryText.includes(term)) score += terms.length + 1;
           }
         }
-        if (score > 0) candidates.push({ name: tool.name, category: toolCategory, score });
+        if (score > 0) {
+          if (!isActive) candidates.push({ name: tool.name, category: toolCategory, score });
+          else if (alreadyActive.length < limit) alreadyActive.push(tool.name);
+        }
+      }
+      if (fallbackWeb && candidates.length === 0 && alreadyActive.length === 0) {
+        if (activeSet.has("web_search")) alreadyActive.push("web_search");
+        else candidates.push({ name: "web_search", category: "web_search", score: 1 });
       }
       candidates.sort(compareCandidates);
       if (candidates.length > limit) candidates.length = limit;

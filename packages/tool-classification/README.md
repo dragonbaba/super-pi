@@ -25,6 +25,11 @@ shorter browser prefix, so `browser DOM inspection` selects DevTools.
 - MCP: `mcp_search_tools`.
 - Other registered tools remain searchable by name and description, except policy-owned Goal, Plan-mode, and `inspect_image` tools. English and Chinese category aliases are supported.
 
+Chinese lookups recognize a conversation or public web scope even after a product name or number.
+For example, `Pi 查询对话记录` selects memory tools. `历史` alone has no memory scope.
+For an unscoped lookup, matching capabilities (including active ones) take precedence over a
+configured `web_search` fallback. No query is submitted during discovery.
+
 Search activates inactive tools and reports an exact active-name match without
 activating unrelated description matches. Exhausted categories report active
 names too. Results include `alreadyActive` alongside `added` and `rejected`;
