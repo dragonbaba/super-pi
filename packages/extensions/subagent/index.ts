@@ -1328,7 +1328,7 @@ const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
 	default: "user",
 });
 
-function subagentParameters(limits: SubagentLimits) { return Type.Object({
+export function subagentParameters(limits: SubagentLimits) { return Type.Object({
 	scope: Type.Optional(assignmentProperties.scope),
 	deliverable: Type.Optional(assignmentProperties.deliverable),
 	stopCondition: Type.Optional(assignmentProperties.stopCondition),

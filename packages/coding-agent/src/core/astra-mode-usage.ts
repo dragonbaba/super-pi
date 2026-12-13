@@ -19,6 +19,7 @@ function formatMode(name: string, usage: ReturnType<typeof counters>): string {
 /** On-demand /session report. Count actual parent responses on this branch, never inferred mode from effort. */
 export function formatAstraModeUsage(branch: readonly SessionEntry[]): string {
 	const persistent = counters(), ultra = counters();
+	let requested = 0;
 	for (const entry of branch) {
 		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
 		const message = entry.message;
@@ -39,9 +40,14 @@ export function formatAstraModeUsage(branch: readonly SessionEntry[]): string {
 			usage.timed++;
 			usage.durationMs += message.durationMs;
 		}
-		if (message.codexUltraDelegation) usage.delegationOffered++;
+		if (message.codexUltraDelegation) {
+			usage.delegationOffered++;
+			for (const block of message.content) {
+				if (block.type === "toolCall" && block.name === "subagent") requested++;
+			}
+		}
 	}
 	if (!persistent.steps && !ultra.steps) return "";
 	return formatMode("∞ Persistent", persistent) + formatMode("Ultra", ultra) +
-		(ultra.steps ? `  Delegation available on ${ultra.delegationOffered} of ${ultra.steps} steps\n` : "");
+		(ultra.steps ? `  Delegation available on ${ultra.delegationOffered} of ${ultra.steps} steps · subagent calls requested ${requested}\n` : "");
 }

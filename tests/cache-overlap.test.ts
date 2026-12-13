@@ -163,6 +163,11 @@ test("Astra mode report groups actual parent steps by branch, preserving incompl
 		model: "gpt-6.3-astra", providerThinkingLevel: "xhigh", durationMs: 1234 };
 	const persistent = { ...base, providerThinkingLevel: "disabled", codexPersistentDeadline: 2000 };
 	const ultra = { ...base, codexUltraDelegation: true };
+	const delegated: AssistantMessage = { ...ultra, stopReason: "toolUse", content: [
+		{ type: "toolCall", id: "one", name: "subagent", arguments: { tasks: [{}, {}] } },
+		{ type: "toolCall", id: "two", name: "subagent_tasks", arguments: {} },
+	] };
+	assert.match(formatAstraModeUsage(entries(delegated, ultra)), /available on 2 of 2 steps · subagent calls requested 1/);
 	const other = { ...base, codexUltraDelegation: false, durationMs: undefined,
 		usage: { ...message(40).usage, cacheReadReported: false } };
 	assert.equal(formatAstraModeUsage(entries(base, { ...persistent, stopReason: "aborted" },
@@ -186,6 +191,7 @@ test("Astra mode report groups actual parent steps by branch, preserving incompl
 		assert.match(output, /Ultra · 2 steps · response time 1\.2s \(1 timed\)/);
 		assert.match(output, /Input 70 · cached 10 \(1 reported\) · output 0/);
 		assert.match(output, /Delegation available on 1 of 2 steps/);
+		assert.match(output, /subagent calls requested 0/);
 	} finally { footer.dispose(); }
 });
 
