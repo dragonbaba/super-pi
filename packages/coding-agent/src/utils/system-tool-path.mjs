@@ -1,6 +1,6 @@
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { platform } from "node:os";
+import { homedir, platform } from "node:os";
 
 const DRIVE = /^[A-Za-z]:[\\/]/;
 
@@ -42,12 +42,42 @@ export function searchScopeRoots(scope) {
 	return roots;
 }
 
-function outsideSearchRoots(location, roots) {
+function inside(root, location) {
+	const suffix = relative(root, location);
+	return suffix === "" || suffix !== ".." && !suffix.startsWith(".." + sep) && !isAbsolute(suffix);
+}
+
+function outsideSearchRoots(location, roots, except) {
 	for (const root of roots) {
-		const suffix = relative(root, location);
-		if (suffix === "" || suffix !== ".." && !suffix.startsWith(".." + sep) && !isAbsolute(suffix)) return false;
+		if (root !== except && inside(root, location)) return false;
 	}
 	return true;
+}
+
+// Only an exact home scope can overlap a standard per-user decoder installation.
+// Never execute shims or trust their arguments. Return the pinned program under the package tree.
+function homeDecoder(directory, binary, roots, home) {
+	if (!outsideSearchRoots(directory, roots, home)) return;
+	const winget = join(home, "AppData", "Local", "Microsoft", "WinGet");
+	const packages = join(winget, "Packages");
+	const apps = join(home, "scoop", "apps");
+	let location = join(directory, binary);
+	let install;
+	if (inside(packages, directory) || relative(join(winget, "Links"), directory) === "") {
+		install = packages;
+	} else if (inside(apps, directory)) {
+		install = apps;
+	} else if (relative(join(home, "scoop", "shims"), directory) === "") {
+		if (!isToolExecutable(location)) return;
+		install = join(apps, "ffmpeg");
+		location = join(install, "current", "bin", binary);
+		if (!outsideSearchRoots(location, roots, home)) return;
+	} else return;
+	try {
+		const target = realpathSync.native(location);
+		if (inside(install, target) && basename(target).toLowerCase() === binary &&
+			outsideSearchRoots(target, roots, home) && isToolExecutable(target)) return target;
+	} catch { return undefined; }
 }
 
 export function toolCandidate(location, roots) {
@@ -73,6 +103,11 @@ function toolInDirectory(directory, binaryName, windows, roots) {
 export function systemToolPath(binaryName, roots, installedOnly = false) {
 	if (installedOnly && !roots) return undefined;
 	const windows = platform() === "win32";
+	let home;
+	if (installedOnly && windows && (binaryName === "ffmpeg" || binaryName === "ffprobe")) {
+		const profile = canonicalToolDirectory(homedir());
+		if (profile) home = roots.find(root => relative(root, profile) === "");
+	}
 	// Preserve libuv's portable-tool lookup and its opt-out environment boundary.
 	if (!roots && windows && process.env.NoDefaultCurrentDirectoryInExePath === undefined) {
 		if (toolInDirectory(".", binaryName, true)) return binaryName;
@@ -99,10 +134,13 @@ export function systemToolPath(binaryName, roots, installedOnly = false) {
 			if (windows && (directory.endsWith('"') || directory.endsWith("'"))) directory = directory.slice(0, -1);
 			// Decoders must come from an absolute installation outside the project.
 			const local = !windows || DRIVE.test(directory);
-			const found = installedOnly
-				? isAbsolute(directory) && local && outsideSearchRoots(directory, roots)
-					? toolCandidate(directory + sep + binaryName + (windows ? ".exe" : ""), roots) : undefined
-				: toolInDirectory(directory, binaryName, windows, roots);
+			let found;
+			if (!installedOnly) found = toolInDirectory(directory, binaryName, windows, roots);
+			else if (isAbsolute(directory) && local) {
+				if (outsideSearchRoots(directory, roots)) {
+					found = toolCandidate(directory + sep + binaryName + (windows ? ".exe" : ""), roots);
+				} else if (home) found = homeDecoder(directory, binaryName + ".exe", roots, home);
+			}
 			if (found && (!installedOnly || !windows || DRIVE.test(found))) return roots ? found : binaryName;
 		}
 		if (separator < 0) break;

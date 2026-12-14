@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -11,6 +11,7 @@ import type { MediaInfo } from "../packages/coding-agent/src/utils/local-media.m
 import { createReadMediaToolDefinition, type ReadMediaInput } from "../packages/coding-agent/src/core/tools/read-media.ts";
 import { generateMedia, timedVideo } from "./helpers/media-video.ts";
 import { fixtureWav } from "./helpers/media-wav.ts";
+import { searchScopeRoots, systemToolPath } from "../packages/coding-agent/src/utils/system-tool-path.mjs";
 
 const model = getModel("openai-codex", "gpt-6.3-astra");
 const info = { path: "track.mp3", mode: "info" as const };
@@ -125,6 +126,51 @@ test("video counts half-open sampling points, keeps actual timestamps and reject
 	const text = await execute(base, undefined, { ...model, input: ["text"] });
 	assert.equal(text.content.some(b => b.type === "image"), false);
 	assert.match(JSON.stringify(text.content), /Image input unavailable/);
+});
+
+test("Windows home scope admits installed decoders without trusting project copies or redirected package trees", {
+	skip: process.platform !== "win32",
+}, t => {
+	const home = realpathSync.native(mkdtempSync(join(tmpdir(), "decoder-home-")));
+	const cwd = process.cwd(), profile = process.env.USERPROFILE, path = process.env.PATH;
+	t.after(() => {
+		process.chdir(cwd);
+		if (profile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = profile;
+		if (path === undefined) delete process.env.PATH;
+		else process.env.PATH = path;
+		rmSync(home, { recursive: true, force: true });
+	});
+	process.env.USERPROFILE = home;
+	const winget = join(home, "AppData", "Local", "Microsoft", "WinGet");
+	const packages = join(winget, "Packages"), links = join(winget, "Links");
+	const bin = join(packages, "test", "bin"), project = join(home, "repo");
+	const apps = join(home, "scoop", "apps"), shims = join(home, "scoop", "shims");
+	const scoop = join(apps, "ffmpeg", "current", "bin");
+	for (const dir of [bin, project, shims, scoop, join(home, "downloads")]) {
+		mkdirSync(dir, { recursive: true });
+		for (const name of ["ffmpeg", "ffprobe", "rg"]) writeFileSync(join(dir, name + ".exe"), "fixture");
+	}
+	symlinkSync(bin, links, "junction");
+	const redirect = join(packages, "redirect");
+	symlinkSync(project, redirect, "junction");
+	process.chdir(home);
+	const roots = searchScopeRoots({ workspace: process.cwd(), directories: [project] })!;
+	for (const name of ["ffmpeg", "ffprobe"]) {
+		for (const dir of [project, join(home, "downloads"), redirect]) {
+			process.env.PATH = dir;
+			assert.equal(systemToolPath(name, roots, true), undefined);
+		}
+		for (const dir of [links, bin, scoop, shims]) {
+			process.env.PATH = [project, redirect, dir].join(delimiter);
+			const target = dir === links || dir === bin ? bin : scoop;
+			assert.equal(systemToolPath(name, roots, true), join(target, name + ".exe"));
+			assert.equal(systemToolPath(name, [project, home], true), join(target, name + ".exe"));
+			assert.equal(systemToolPath(name, [home, target], true), undefined);
+			assert.equal(systemToolPath(name, [home, dir], true), undefined);
+			assert.equal(systemToolPath("rg", roots), undefined);
+		}
+	}
 });
 
 test("only the authorized fd enters an installed decoder and only numeric media facts leave it", async t => {
