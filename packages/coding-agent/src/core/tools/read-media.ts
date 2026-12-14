@@ -54,7 +54,7 @@ function videoContent(content: InputContent[], info: MediaInfo, limits: MediaLim
 		throw new Error("Unexpected video artifact.");
 	let text = limits.images ? "Selected " + video.frames.length + " of " + video.points + " frame slots. Slots start at 0. Gaps have no source frame."
 		: "Image input unavailable. No frames sent.";
-	text += " Display crop " + JSON.stringify(video.crop) + ".";
+	text += " Video interval [" + video.start + ", " + video.end + ") seconds. Display crop " + JSON.stringify(video.crop) + ".";
 	if (video.audioNotice) text += " " + video.audioNotice;
 	content.push({ type: "text", text });
 	let offset = 0, chars = 0, previous = -1;

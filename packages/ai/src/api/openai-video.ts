@@ -16,6 +16,8 @@ export const VIDEO_INLINE_LIMIT = 512 * 1024 * 1024;
 export const VIDEO_FRAME_LIMIT = 16_384;
 export const VIDEO_IMAGE_LIMIT = 50 * 1024 * 1024;
 export const MIN_SOUNDTRACK_SECONDS = 0.0125;
+// Match FFmpeg's microsecond clock for selection and output validation. Keep the original call for replay.
+const MICROS = 1_000_000;
 
 interface Size { width: number; height: number }
 interface VideoMetadata extends Size { duration_seconds: number; source_fps: number; has_audio: boolean }
@@ -68,16 +70,19 @@ function validSize(s: Size): boolean {
 
 function selection(call: Item, meta: VideoMetadata): VideoSelection | undefined {
 	const modes = call.modalities;
-	const start = call.start_seconds;
+	const rawStart = call.start_seconds;
 	if (!Array.isArray(modes) || !modes.length || modes.some(m => m !== "frames" && m !== "audio") ||
-		modes.includes("frames") !== (call.frames != null) || typeof start !== "number" || !Number.isFinite(start) ||
-		start < 0 || !positive(call.end_seconds)) return;
-	const end = Math.min(call.end_seconds, meta.duration_seconds);
+		modes.includes("frames") !== (call.frames != null) || typeof rawStart !== "number" ||
+		rawStart < 0 || !positive(call.end_seconds)) return;
+	const first = Math.round(rawStart * MICROS);
+	const last = Math.round(Math.min(call.end_seconds, meta.duration_seconds) * MICROS);
+	if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last <= first) return;
+	const start = first / MICROS, end = last / MICROS;
 	const audio = modes.includes("audio") && meta.has_audio;
-	if (start >= end || (audio && end - start + 1e-12 < MIN_SOUNDTRACK_SECONDS)) return;
+	if (audio && last - first < MIN_SOUNDTRACK_SECONDS * MICROS) return;
 	if (call.frames == null) return audio ? { start, end, audio } : undefined;
 	const { fps, crop, size } = call.frames as NonNullable<VideoSelection["frames"]>;
-	if (!positive(fps) || Math.ceil((end - start) * fps) > VIDEO_FRAME_LIMIT) return;
+	if (!positive(fps) || Math.ceil((last - first) * fps / MICROS) > VIDEO_FRAME_LIMIT) return;
 	if (crop != null && (!validSize(crop) || !Number.isSafeInteger(crop.x) || !Number.isSafeInteger(crop.y) ||
 		crop.x < 0 || crop.y < 0 || crop.x + crop.width > meta.width || crop.y + crop.height > meta.height)) return;
 	const dimensions = size ?? crop ?? meta;

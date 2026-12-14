@@ -105,6 +105,11 @@ test("video counts half-open sampling points, keeps actual timestamps and reject
 	state.manifest = header + packet(100000) + packet(133000);
 	const first = await execute(base);
 	assert.equal(first.details.video?.points, 15);
+	const drift = await execute({ ...base, start: 0.3 - 0.2, end: 0.1 + 0.2 + 0.3 });
+	assert.deepEqual(drift.details.video, first.details.video);
+	assert.match(JSON.stringify(drift.content), /Video interval \[0\.1, 0\.6\)/);
+	await assert.rejects(execute({ ...base, start: 0.3, end: 0.3000004 }), /nonempty/);
+	await assert.rejects(execute({ ...base, start: -1e-10 }), /interval|nonnegative/i);
 	assert.deepEqual(first.details.video?.frames.map(f => [f.seconds, f.slot]), [[0.1, 0], [0.133, 1]]);
 	assert.equal(first.content.filter(b => b.type === "image").length, 2);
 	assert.equal((await execute({ ...base, fps: 32 })).details.video?.points, 16);
@@ -194,6 +199,15 @@ test("installed FFmpeg handles variable rate, real source times, rotation, crop,
 			audio: result.content.find(x => x.type === "audio") };
 	}
 	const timed = await sample("timed.mkv", { start: 0.1, end: 0.6, fps: 30, audio: true });
+	const probe = await tool.execute("info", { path: "timed.mkv", mode: "info" }, undefined, undefined, { model } as any);
+	assert.equal((probe.details as MediaInfo).durationSeconds, 2);
+	assert.equal(timed.details.durationSeconds, 2);
+	await assert.rejects(sample("timed.mkv", { start: 2.5, end: 4.5 }), /inside the recording/);
+	const drift = await sample("timed.mkv", { start: 0.1 + 0.2, end: 0.3 + 0.3 + 0.3, fps: 10, audio: true });
+	assert.equal(drift.details.video?.frames[0].seconds, 0.3);
+	assert.equal(drift.audio?.startSeconds, 0.3);
+	assert.equal(drift.audio?.durationSeconds, 0.6);
+	assert.equal((await sample("timed.mkv", { start: 1 / 3, end: 0.5 })).details.video?.first, 333333);
 	assert.equal(timed.details.startTime, 3);
 	assert.equal(timed.details.video?.frames.length, 15);
 	assert.equal(timed.frames.length, 15);
