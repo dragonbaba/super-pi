@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { MEDIA_HEADER_BYTES, mediaKind } from "./media-signature.mjs";
-import { mediaPrograms, probeTracks, chooseAudio, decodeTrack, OUTPUT_HZ, clientVideoDuration, videoWindow, decodeFrames, decodeTimedAudio } from "./media-decoder.mjs";
+import { mediaPrograms, probeTracks, chooseAudio, decodeTrack, OUTPUT_HZ, videoDuration, videoWindow, decodeFrames, decodeTimedAudio } from "./media-decoder.mjs";
 
 const HEADER = 44;
 const CHANGED = "Media source changed. Request fresh info before reading a clip.";
@@ -157,16 +157,17 @@ async function decodeSource(source, track, window, operation, limits) {
 	}
 }
 
-async function decodedAudio(source, input, info, limits, timed, align) {
+async function decodedAudio(source, input, info, limits, video, align) {
 	const track = chooseAudio(info, input.audioTrack);
-	const duration = timed ? info.durationSeconds : track.duration ?? info.durationSeconds;
-	requireMedia(duration || input.end !== undefined, "Duration unknown. Supply a bounded end in seconds.");
+	const interval = video ?? input;
+	const duration = video ? info.durationSeconds : track.duration ?? info.durationSeconds;
+	requireMedia(duration || interval.end !== undefined, "Duration unknown. Supply a bounded end in seconds.");
 	const wav = { channels: 1, sampleRate: OUTPUT_HZ, align: 2, byteRate: OUTPUT_HZ * 2,
-		frames: sampleAtOrAfter(duration ?? input.end, OUTPUT_HZ) };
-	const window = clipWindow(wav, input, limits);
+		frames: sampleAtOrAfter(duration ?? interval.end, OUTPUT_HZ) };
+	const window = clipWindow(wav, interval, limits);
 	requireMedia(Number.isSafeInteger(window.last), "Choose a shorter interval inside the recording.");
 	let first = window.first, samples;
-	if (timed) {
+	if (video) {
 		const decoded = await decodeSource(source, track, window, decodeTimedAudio);
 		if (!decoded.bytes.length) return;
 		first = decoded.first;
@@ -206,13 +207,13 @@ async function decodedClip(file, canonical, before, input, info, limits, signal,
 		if (item.type === "video" && !track) track = item;
 		if (item.type === "audio") hasAudio = true;
 	}
-	if (client && track) info.durationSeconds = clientVideoDuration(track, info);
+	if (track) info.durationSeconds = videoDuration(track, info);
 	if (input.mode === "info") return;
 	const source = { canonical, before, stop, programs };
 	if (!track) {
 		if (info.tracks) audioOnly(input);
 		if (!limits.audio) return;
-		return decodedAudio(source, input, info, limits, false);
+		return decodedAudio(source, input, info, limits);
 	}
 	const window = videoWindow(track, info, input, limits, client?.size);
 	const video = info.video = { ...window, track: track.index, frames: [], bytes: 0 };
@@ -222,7 +223,7 @@ async function decodedClip(file, canonical, before, input, info, limits, signal,
 	else if (!input.audio) video.audioNotice = "Audio not requested.";
 	else if (!limits.audio) video.audioNotice = "Tool audio unavailable on this route.";
 	else {
-		wav = await decodedAudio(source, input, info, limits, true, !!client);
+		wav = await decodedAudio(source, input, info, limits, window, !!client);
 		if (!wav) video.audioNotice = "No audio samples in the selected interval.";
 	}
 	if (!limits.images) return wav;

@@ -19,7 +19,7 @@ export interface MediaInfo {
 	toolAudio: boolean;
 	toolImages: boolean;
 	video?: {
-		first: number; last: number; fps: number; points: number; tolerance: number; rotation: number; track: number;
+		first: number; last: number; start: number; end: number; fps: number; points: number; tolerance: number; rotation: number; track: number;
 		crop: { x: number; y: number; width: number; height: number };
 		audioNotice?: string; bytes: number;
 		frames: Array<{ slot: number; seconds: number; bytes: number; width: number; height: number }>;

@@ -116,6 +116,30 @@ test("reject unknown, redirected, incomplete and duplicate calls before any read
 	for (const body of f.sent) assert.equal(body.input.length, 1);
 });
 
+test("client reads and validates the same microsecond interval while replaying the original call", async t => {
+	const frames = { modalities: ["frames"], frames: { fps: 3 } };
+	const f = transport((_body, _url, n, id) => n > 1 ? response(answer) : response([
+		read(id, "drift", { ...frames, start_seconds: 0.1 + 0.2, end_seconds: 0.3 + 0.3 + 0.3 }),
+		read(id, "third", { ...frames, start_seconds: 1 / 3 }),
+		read(id, "collapsed", { ...frames, start_seconds: 0.1, end_seconds: 0.1000004 }),
+		read(id, "negative", { ...frames, start_seconds: -1e-10 }),
+		read(id, "exclusive", { ...frames, end_seconds: 0.3000001 }),
+	]));
+	const seen: number[][] = [];
+	const session = createVideoSession(f.api, { metadata, async read({ start, end }) {
+		seen.push([start, end]);
+		return { frames: [{ seconds: start === 0 ? 0.3 : start, png: Buffer.from("fixture") }] };
+	} });
+	t.after(() => session.close());
+	await session.ask("inspect", options);
+	assert.deepEqual(seen, [[0.3, 0.9], [0.333333, 1], [0, 0.3]]);
+	const input = f.sent[1].input;
+	assert.equal(input.find((item: Json) => item.call_id === "drift").start_seconds, 0.1 + 0.2);
+	assert.equal(input.at(-5).output.frames[0].timestamp_seconds, 0.3);
+	assert.equal(input.at(-4).output.frames[0].timestamp_seconds, 0.333333);
+	for (const result of input.slice(-3)) assert.match(result.output, /shorter/);
+});
+
 test("bad media requests and private decoder failures produce matching, sanitized diagnostics", async t => {
 	const f = transport((_body, _url, n, id) => n > 1 ? response(answer) : response([
 		read(id, "tiny", { end_seconds: 0.0124 }), read(id, "empty", { start_seconds: 2 }),

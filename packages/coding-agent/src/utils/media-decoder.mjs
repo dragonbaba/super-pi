@@ -133,13 +133,14 @@ function requireVideo(ok, message = DECODE_FAILED) {
 
 function micros(time) {
 	const value = Math.round(time * MICROS);
-	requireVideo(Number.isSafeInteger(value) && value >= 0 && value / MICROS === time, "Use nonnegative times with microsecond precision.");
+	requireVideo(Number.isFinite(time) && time >= 0 && Number.isSafeInteger(value), "Use nonnegative times within the decoder clock range.");
 	return value;
 }
 
 // Add and subtract timestamps on the decoder clock. Matroska format duration
 // can be the final timestamp including the mux offset.
-export function clientVideoDuration(track, info) {
+export function videoDuration(track, info) {
+	if (!track.duration && !info.durationSeconds) return undefined;
 	const origin = Math.round((info.startTime ?? 0) * MICROS);
 	const end = Math.round((info.durationSeconds ?? 0) * MICROS);
 	const start = track.start === undefined ? origin : Math.round(track.start * MICROS);
@@ -175,7 +176,7 @@ export function videoWindow(track, info, input, limits, clientSize) {
 	// Timestamp quantization can put a 30 fps frame at 33 ms just before
 	// the next slot. Round within half a source tick, only after the trim.
 	const tolerance = Math.min(Math.floor(MICROS / (2 * fps)), Math.ceil((track.tickSeconds ?? 0) * MICROS / 2));
-	return { first, last, fps, points, crop, rotation, tolerance, clientSize };
+	return { first, last, start: first / MICROS, end: last / MICROS, fps, points, crop, rotation, tolerance, clientSize };
 }
 
 async function timedStream(file, programs, track, filters, output, limit, signal) {
