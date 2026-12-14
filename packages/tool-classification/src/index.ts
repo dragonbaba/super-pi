@@ -72,8 +72,20 @@ const ONLINE_PREFIX = /(?:\s|需要|允许|可以)\s*$/u;
 const SERVER_QUERY = /^(\S+)\s+\S/u;
 const CATEGORY_SEARCH_TEXT: Readonly<Record<string, string>> = {
   ...Object.fromEntries(CATEGORY_ENTRIES.map(([category, aliases]) => [category, aliases.join(" ")])),
-  media: "media audio recording video wav 音频 录音 录屏 视频 音轨",
+  media: "media audio recording video 音频 录音 录屏 视频 音轨",
 };
+const MEDIA_FORMATS = new Set(["wav", "wave", "mp3", "m4a", "aac", "flac", "ogg", "opus", "mp4", "m4v", "mkv", "webm", "mov", "avi"]);
+const MEDIA_SUFFIX = /\.([a-z0-9]+)["']?$/u;
+const PATH_START = /(?:^|\s)(?:["']|[a-z]:[\\/]|\.{0,2}[\\/])/u;
+const ENGLISH_WORD = /[a-z0-9]/u;
+
+// A format like avi is a whole token in avi_export, but not in lsp_navigate.
+function matchesFormat(text: string, term: string): boolean {
+  for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + 1)) {
+    if (!ENGLISH_WORD.test(text.charAt(at - 1)) && !ENGLISH_WORD.test(text.charAt(at + term.length))) return true;
+  }
+  return false;
+}
 const TOKEN_SPLIT = /[^\p{L}\p{N}\p{M}]+/u;
 const EMPTY_TERMS: readonly string[] = Object.freeze([]);
 const CJK_TERM = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
@@ -154,6 +166,14 @@ function searchWord(text: string, word: Intl.SegmentData): string {
 }
 
 function normalizedTerms(query: string): string[] {
+  // Drive letters and arbitrary filename components are not capability keywords.
+  const suffix = MEDIA_SUFFIX.exec(query)?.[1];
+  if (suffix && MEDIA_FORMATS.has(suffix)) {
+    const start = query.search(PATH_START);
+    const prefix = query.slice(0, start < 0 ? Math.max(0, query.lastIndexOf(" ")) : start);
+    query = prefix ? prefix + " " + suffix : suffix;
+  }
+  if (query === "read_media") return [query];
   const terms = new Set<string>();
   for (const part of query.split(TOKEN_SPLIT)) {
     if (!part) continue;
@@ -356,7 +376,10 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
             // Standalone 联网 must not score every 物联网/互联网 description.
             if (unscoped && (LOOKUP_VERBS.has(term) || term === "联网")) continue;
             if (scope === "offline" && toolCategory === "browser" && WEB_TERMS.has(term)) continue;
-            if (name.includes(term)) score += terms.length + 2;
+            if (MEDIA_FORMATS.has(term)) {
+              if (matchesFormat(name, term)) score += terms.length + 2;
+              else if (toolCategory === "media" || matchesFormat(description, term)) score += terms.length + 1;
+            } else if (name.includes(term)) score += terms.length + 2;
             else if (description.includes(term) || categoryText.includes(term)) score += terms.length + 1;
           }
         }

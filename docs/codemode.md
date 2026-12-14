@@ -89,6 +89,8 @@ await show(result.ref);
 
 粘贴路径只会输入文字。要让模型听一小段本地录音，可说明文件路径和时间范围。若目录尚未激活该工具，先用 `tools.tool_search({query:"read_media",exact:true})` 发现，再在新脚本执行。以下示例取第 2 秒到第 5 秒之前的样本。
 
+`read` 和 `@文件` 遇到可识别的音视频文件头时只返回类型、字节数和读取提示。`tool_search` 也接受 `读取 mp4`、`combat.mkv` 等格式和文件名查询。后缀用于发现工具，实际读取仍检查文件头、权限和路由能力。
+
 ```js
 const path = "capture.wav"
 const info = await tools.read_media({path, mode:"info"})

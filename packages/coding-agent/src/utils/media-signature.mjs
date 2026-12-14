@@ -69,5 +69,7 @@ export function mediaKind(bytes, length, fileSize) {
 export function mediaFileNotice(bytes, size, count = bytes.length) {
 	const kind = mediaKind(bytes, count, size);
 	if (!kind) return null;
-	return "Binary media detected (" + kind + ", " + size + " bytes). Content omitted. Provide a transcript or a supported still image for analysis.";
+	const notice = "Binary media detected (" + kind + ", " + size + " bytes). Content omitted. ";
+	if (kind === "AVIF image" || kind === "HEIF image container") return notice + "Use a supported still image for analysis.";
+	return notice + 'If available, discover read_media with tool_search({query:"read_media",exact:true}), then use mode:"info" with this path before selecting a clip. Media support depends on the decoder and model route.';
 }
