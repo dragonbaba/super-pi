@@ -2168,6 +2168,8 @@ export class AgentSession {
 			leaseShutdown !== undefined,
 		);
 		this._disconnectFromAgent();
+		this._audioDraftModel?.abort();
+		this._audioDraftModel = undefined;
 		this._toolOutputShadow?.dispose();
 		this._toolOutputShadow = undefined;
 		this._toolResultPresentation?.dispose();
@@ -3055,6 +3057,21 @@ export class AgentSession {
 	// Prompting
 	// =========================================================================
 
+	private _audioDraftModel?: AbortController;
+
+	/** Shared only while the exact destination of pending audio is current. */
+	get audioDraftModelSignal(): AbortSignal {
+		return (this._audioDraftModel ??= new AbortController()).signal;
+	}
+
+	private _selectModel(model: Model<any>): void {
+		if (model === this.model) return;
+		this.agent.state.model = model;
+		const previous = this._audioDraftModel;
+		this._audioDraftModel = undefined;
+		previous?.abort();
+	}
+
 	private _checkAudioDraft(draft: AudioDraft): void {
 		draft.signal.throwIfAborted();
 		if (draft.accepted || this.sessionId !== draft.sessionId || this.model !== draft.model || !acceptsAudio(draft.model, "user"))
@@ -3069,7 +3086,7 @@ export class AgentSession {
 		const name = "read_media", definition = this._baseToolDefinitions.get(name);
 		if (!definition || this.getToolDefinition(name) !== definition || this._baseToolsOverride || runtime.parentExecution || !runtime.nativePermissions)
 			throw new Error("The built-in media reader is unavailable in this session.");
-		const signal = AbortSignal.any([cancel, boundary.signal]);
+		const signal = AbortSignal.any([cancel, boundary.signal, this.audioDraftModelSignal]);
 		signal.throwIfAborted();
 		const id = "audio-draft-" + crypto.randomUUID(), input = { path, mode: "clip" as const };
 		const generation = boundary.beginPreparation();
@@ -3300,7 +3317,9 @@ export class AgentSession {
 		try {
 			if (audioDraft) {
 				this._checkAudioDraft(audioDraft);
-				if (options?.streamingBehavior || options?.queueOnly || options?.deferredInput || submittedImages || text.trimStart().startsWith("/"))
+				const command = text.trimStart();
+				if (options?.streamingBehavior || options?.queueOnly || options?.deferredInput || submittedImages ||
+					command.startsWith("/") || command.startsWith("!"))
 					throw new Error("Audio requires an ordinary idle prompt without image attachments.");
 			}
 			// Handle extension commands first (execute immediately, even during streaming)
@@ -3953,7 +3972,7 @@ export class AgentSession {
 
 		const previousModel = this.model;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
-		this.agent.state.model = model;
+		this._selectModel(model);
 		this._refreshSystemPromptForCurrentModel();
 		this.sessionManager.appendModelChange(model.provider, model.id);
 		if (options.persist) this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
@@ -4013,7 +4032,7 @@ export class AgentSession {
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(next.model, next.thinkingLevel);
 
 		// Apply model
-		this.agent.state.model = next.model;
+		this._selectModel(next.model);
 		this._refreshSystemPromptForCurrentModel();
 		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
 		if (options.persist) this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);
@@ -4050,7 +4069,7 @@ export class AgentSession {
 		const nextModel = availableModels[nextIndex];
 
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
-		this.agent.state.model = nextModel;
+		this._selectModel(nextModel);
 		this._refreshSystemPromptForCurrentModel();
 		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
 		if (options.persist) this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);
@@ -4929,7 +4948,7 @@ export class AgentSession {
 			return;
 		}
 
-		this.agent.state.model = refreshedModel;
+		this._selectModel(refreshedModel);
 		this._refreshSystemPromptForCurrentModel();
 	}
 

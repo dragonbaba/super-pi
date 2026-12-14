@@ -567,7 +567,14 @@ export class InteractiveMode {
 		const editor = this.editor as Partial<CustomEditor> | undefined;
 		return typeof editor?.setAttachmentIds === "function" && typeof editor.setAttachmentText === "function" ? editor as CustomEditor : undefined;
 	}
-	private audioDraft?: { cancel: AbortController; ready?: AudioDraft; pending?: boolean };
+	private audioDraft?: { cancel: AbortController; modelSignal: AbortSignal; ready?: AudioDraft; pending?: boolean; pendingText?: string };
+	private readonly onAudioModelChange = (): void => {
+		const draft = this.audioDraft;
+		if (!draft?.modelSignal.aborted) return;
+		this.cancelAudioDraft();
+		if (draft.pendingText && !this.editor.getText()) this.editor.setText(draft.pendingText);
+		this.showWarning("模型已切换，音频草稿已取消。需要时请用 /audio 重新添加。");
+	};
 	private readonly refreshImageDraft = (): void => {
 		const items = this.imageDraft.items;
 		const editor = this.getAttachmentEditor();
@@ -3973,17 +3980,20 @@ export class InteractiveMode {
 		const draft = this.audioDraft;
 		if (!draft) return;
 		this.audioDraft = undefined;
+		draft.modelSignal.removeEventListener("abort", this.onAudioModelChange);
 		draft.cancel.abort();
 		this.refreshImageDraft();
 	}
 
 	private async loadAudioDraft(raw: string): Promise<void> {
 		const path = parseAudioPath(raw);
-		if (!path) { this.showWarning('用法 /audio "本地 PCM16 WAV 路径"'); return; }
+		if (!path) { this.showWarning('用法 /audio "本地 PCM16 WAV 路径"，含空格的路径请加引号'); return; }
 		if (this.audioDraft || this.imageDraft.items.length || this.clipboardPending || this.session.isStreaming || this.session.isCompacting) {
 			this.showWarning("请在会话空闲、附件草稿为空时添加音频。/audio-clear 取消音频"); return;
 		}
-		const draft = this.audioDraft = { cancel: new AbortController(), ready: undefined as AudioDraft | undefined };
+		const draft = this.audioDraft = { cancel: new AbortController(), modelSignal: this.session.audioDraftModelSignal,
+			ready: undefined as AudioDraft | undefined };
+		draft.modelSignal.addEventListener("abort", this.onAudioModelChange, { once: true });
 		this.refreshImageDraft();
 		try {
 			const snapshot = await this.session.prepareAudioDraft(path, draft.cancel.signal);
@@ -4001,12 +4011,14 @@ export class InteractiveMode {
 			return;
 		}
 		draft.pending = true;
+		draft.pendingText = text;
 		this.editor.setText("");
 		this.refreshImageDraft();
 		try {
 			await this.session.prompt(text, { audioDraft: draft.ready, preflightResult: accepted => {
 				if (accepted && this.audioDraft === draft) {
 					this.audioDraft = undefined;
+					draft.modelSignal.removeEventListener("abort", this.onAudioModelChange);
 					this.refreshImageDraft();
 					this.editor.addToHistory?.(text);
 				}
@@ -4015,6 +4027,7 @@ export class InteractiveMode {
 			if (draft.cancel.signal.aborted) return;
 			if (this.audioDraft === draft) {
 				draft.pending = false;
+				draft.pendingText = undefined;
 				if (!this.editor.getText()) this.editor.setText(text);
 				this.refreshImageDraft();
 			}
@@ -4025,6 +4038,9 @@ export class InteractiveMode {
 	private setupEditorSubmitHandler(): void {
 		this.defaultEditor.onSubmit = async (text: string) => {
 			const command = text.trim();
+			// Custom editors may preserve leading whitespace. Keep ordinary message text intact.
+			const isCommand = command.startsWith("/") || command.startsWith("!");
+			if (isCommand) text = command;
 			if (command === "/audio-clear") { this.cancelAudioDraft(); return; }
 			if (command === "/audio" || command.startsWith("/audio ")) { await this.loadAudioDraft(command.slice(6)); return; }
 			if (text === "/image-recover" || text === "/image-discard") {
@@ -4053,8 +4069,8 @@ export class InteractiveMode {
 				return;
 			}
 			if (this.blockPendingClipboardSubmit(text)) return;
-			if (this.audioDraft && !text.startsWith("/") && !text.startsWith("!")) { await this.submitAudioDraft(text); return; }
-			if (this.imageDraft.items.length && !text.startsWith("/") && !text.startsWith("!")) { await this.submitImageDraft(text); return; }
+			if (this.audioDraft && !isCommand) { await this.submitAudioDraft(text); return; }
+			if (this.imageDraft.items.length && !isCommand) { await this.submitImageDraft(text); return; }
 			text = command;
 			if (!text) return;
 
