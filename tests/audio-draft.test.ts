@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
@@ -95,6 +96,106 @@ test("TUI reads only on explicit selection, keeps a failed preflight and submits
 	} finally { await f.release(); }
 });
 
+test("model selection and cycling detach audio only after a successful switch and preserve prose", async () => {
+	const runtime = alphaModelRuntime();
+	runtime.getAvailableSnapshot = () => [codex, api];
+	runtime.getAvailable = async () => [codex, api];
+	const f = await alphaSession({ ...reader, runtime });
+	try {
+		await f.mode.init();
+		await f.session.setModel(codex);
+		f.session.setScopedModels([{ model: codex }, { model: api }]);
+		const ui = f.internal, submit = ui.defaultEditor.onSubmit, warnings: string[] = [];
+		ui.showWarning = (text: string) => warnings.push(text);
+		writeFileSync(join(f.root, "clip.wav"), fixtureWav());
+		await submit("/audio clip.wav");
+		const draft = ui.audioDraft;
+		assert.ok(draft.ready);
+		await f.session.setModel(codex);
+		const auth = runtime.checkAuth;
+		runtime.checkAuth = async () => undefined;
+		await assert.rejects(f.session.setModel(api), /No API key/);
+		runtime.checkAuth = auth;
+		assert.equal(ui.audioDraft, draft);
+		assert.equal(warnings.length, 0);
+		await submit(" /model openai/gpt-6.3-astra");
+		assert.equal(f.session.model?.provider, "openai");
+		assert.ok(draft.ready.signal.aborted);
+		assert.equal(ui.audioDraft, undefined);
+		assert.equal(getEventListeners(draft.modelSignal, "abort").length, 0);
+		await submit("/audio clip.wav");
+		assert.ok(ui.audioDraft?.ready);
+		ui.editor.setText("keep this body");
+		await ui.cycleModel("forward");
+		assert.equal(f.session.model?.provider, "openai-codex");
+		assert.equal(ui.editor.getText(), "keep this body");
+		assert.equal(ui.audioDraft, undefined);
+		assert.equal(warnings.filter(text => text.includes("音频草稿已取消")).length, 2);
+		assert.equal(f.session.messages.length, 0);
+	} finally { await f.release(); }
+});
+
+test("model changes retire drafts in approval and restore pending text before admission", async () => {
+	const read = deferred(), start = deferred(), allow = deferred(), finish = deferred();
+	const f = await alphaSession({ ...reader, extensions: [(pi: any) => {
+		pi.on("tool_call", async () => { read.resolve(); await allow.promise; });
+		pi.on("before_agent_start", async () => { start.resolve(); await finish.promise; });
+	}] });
+	try {
+		await f.mode.init();
+		await f.session.setModel(api);
+		writeFileSync(join(f.root, "clip.wav"), fixtureWav());
+		const ui = f.internal, submit = ui.defaultEditor.onSubmit;
+		const loading = submit("/audio clip.wav");
+		await Promise.race([read.promise, loading]);
+		assert.ok(ui.audioDraft);
+		await f.session.setModel(codex);
+		assert.equal(ui.audioDraft, undefined);
+		allow.resolve();
+		await loading;
+		await submit("/audio clip.wav");
+		const pending = submit("preserve on switch");
+		await Promise.race([start.promise, pending]);
+		assert.ok(ui.audioDraft?.pending);
+		await f.session.setModel(api);
+		assert.equal(ui.editor.getText(), "preserve on switch");
+		assert.equal(ui.audioDraft, undefined);
+		finish.resolve();
+		await pending;
+		assert.equal(f.session.messages.length, 0);
+	} finally { allow.resolve(); finish.resolve(); await f.release(); }
+});
+
+test("whitespace-preserving editors route slash and shell commands before either attachment", async () => {
+	const f = await alphaSession(reader);
+	try {
+		await f.mode.init();
+		await f.session.setModel(api);
+		writeFileSync(join(f.root, "clip.wav"), fixtureWav());
+		const ui = f.internal, submit = ui.defaultEditor.onSubmit;
+		const commands: string[] = [];
+		ui.handleCompactCommand = async (args: string) => commands.push(args);
+		ui.handleBashCommand = async (cmd: string, excluded: boolean) => commands.push(excluded + ":" + cmd);
+		await submit(" /audio clip.wav ");
+		const draft = ui.audioDraft;
+		assert.ok(draft.ready);
+		await submit(" /compact one ");
+		await submit(" !echo hello ");
+		assert.equal(ui.audioDraft, draft);
+		await submit(" /audio-clear");
+		assert.equal(getEventListeners(draft.modelSignal, "abort").length, 0);
+		const image = ui.imageDraft.begin("sample.png", "clipboard");
+		await ui.imageDraft.finish(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=", "base64"));
+		await submit(" /compact two");
+		await submit("  !!echo bye");
+		assert.equal(ui.imageDraft.items.length, 1);
+		await submit(" /image-clear ");
+		assert.equal(ui.imageDraft.items.length, 0);
+		assert.deepEqual(commands, ["one", "false:echo hello", "two", "true:echo bye"]);
+		assert.equal(f.session.messages.length, 0);
+	} finally { await f.release(); }
+});
+
 test("cancel during approval or admission discards the old draft, including concurrent submits", async () => {
 	const read = deferred(), start = deferred();
 	const allow = deferred(), finish = deferred();
@@ -156,6 +257,7 @@ test("unavailable reader, incompatible route, non-WAV, intercepted inputs and qu
 		await assert.rejects(prepare("blocked.wav"), /denied by hook/);
 		writeFileSync(join(f.root, "clip.wav"), fixtureWav());
 		const audioDraft = await prepare("clip.wav");
+		await assert.rejects(f.session.prompt(" !echo test", { audioDraft }), /ordinary idle/);
 		await assert.rejects(f.session.prompt("queue", { audioDraft, streamingBehavior: "followUp" }), /ordinary idle/);
 		await assert.rejects(f.session.prompt("intercept", { audioDraft }), /extension handled/);
 		assert.equal(audioDraft.accepted, false);
