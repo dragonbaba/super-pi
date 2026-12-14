@@ -25,7 +25,7 @@ export interface VideoSelection {
 	start: number;
 	end: number;
 	audio: boolean;
-	frames?: { fps: number; size: Size; crop?: Size & { x: number; y: number } };
+	frames?: { fps: number; size: Size; implicitSize?: boolean; crop?: Size & { x: number; y: number } };
 }
 export interface ClientVideo {
 	metadata: VideoMetadata;
@@ -87,7 +87,8 @@ function selection(call: Item, meta: VideoMetadata): VideoSelection | undefined 
 		crop.x < 0 || crop.y < 0 || crop.x + crop.width > meta.width || crop.y + crop.height > meta.height)) return;
 	const dimensions = size ?? crop ?? meta;
 	if (!validSize(dimensions)) return;
-	return { start, end, audio, frames: { fps, crop: crop ?? undefined, size: { width: dimensions.width, height: dimensions.height } } };
+	return { start, end, audio, frames: { fps, crop: crop ?? undefined, implicitSize: size == null,
+		size: { width: dimensions.width, height: dimensions.height } } };
 }
 
 async function readSelection(source: ClientVideo, call: Item, used: Budget, signal: AbortSignal): Promise<Charge> {

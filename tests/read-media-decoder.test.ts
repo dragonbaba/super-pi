@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { getModel } from "@super-pi/ai/compat";
-import type { MediaInfo } from "../packages/coding-agent/src/utils/local-media.mjs";
-import { createReadMediaToolDefinition, type ReadMediaInput } from "../packages/coding-agent/src/core/tools/read-media.ts";
+import { readLocalMedia, type MediaInfo } from "../packages/coding-agent/src/utils/local-media.mjs";
+import { createReadMediaToolDefinition, mediaLimits, type ReadMediaInput } from "../packages/coding-agent/src/core/tools/read-media.ts";
 import { generateMedia, timedVideo } from "./helpers/media-video.ts";
 import { fixtureWav } from "./helpers/media-wav.ts";
 import { searchScopeRoots, systemToolPath } from "../packages/coding-agent/src/utils/system-tool-path.mjs";
@@ -24,7 +24,7 @@ const tracks = { format: { duration: "1" }, streams: [
 const input = Buffer.from("664c6143000000220000000000000000", "hex");
 
 function fake(t: TestContext) {
-	const root = mkdtempSync(join(tmpdir(), "media-decoder-"));
+	const root = realpathSync.native(mkdtempSync(join(tmpdir(), "media-decoder-")));
 	const cwd = join(root, "workspace"), bin = join(root, "bin");
 	const programs = new Map<string, string>();
 	const oldPath = process.env.PATH, oldCwd = process.cwd();
@@ -50,7 +50,7 @@ function fake(t: TestContext) {
 	process.env.PATH = [".", cwd, process.platform === "win32" ? join(root, "BIN") : bin].join(delimiter);
 	const filename = join(cwd, info.path);
 	writeFileSync(filename, input);
-	const state = { kills: 0, calls: 0, output: Buffer.alloc(8000, 11), probe: JSON.stringify(tracks), manifest: "",
+	const state = { kills: 0, calls: 0, decodeExit: 0, output: Buffer.alloc(8000, 11), probe: JSON.stringify(tracks), manifest: "",
 		onProbe: undefined as (() => void) | undefined, cancel: undefined as AbortController | undefined };
 	t.mock.method(childProcess, "spawn", (program: string, args: string[], options: any) => {
 		state.calls++;
@@ -66,7 +66,10 @@ function fake(t: TestContext) {
 		const header = Buffer.alloc(4);
 		readSync(options.stdio[0], header, 0, 4, null);
 		assert.equal(header.toString(), "fLaC", "each descriptor starts at zero");
-		if (!probe && state.manifest) {
+		if (!probe && args.includes("[f=s16le]pipe:1|[f=framecrc]pipe:2")) {
+			assert.ok(args.includes("-xerror"));
+			assert.equal(args[args.indexOf("-map") + 1], "0:3");
+		} else if (!probe && state.manifest) {
 			assert.equal(args[args.indexOf("-map") + 1], "0:1");
 			assert.ok(args.includes("[f=image2pipe]pipe:1|[f=framecrc]pipe:2"));
 		} else if (!probe) {
@@ -82,7 +85,7 @@ function fake(t: TestContext) {
 			else if (state.cancel) { state.cancel.abort(); return; }
 			if (!probe && state.manifest) stderr.emit("data", Buffer.from(state.manifest));
 			stdout.emit("data", probe ? Buffer.from(state.probe) : state.output);
-			if (!child.killed) child.emit("close", 0);
+			if (!child.killed) child.emit("close", probe ? 0 : state.decodeExit);
 		});
 		return child;
 	});
@@ -93,6 +96,31 @@ function fake(t: TestContext) {
 		return { ...result, details: result.details as MediaInfo };
 	} };
 }
+
+test("client silence needs a successful empty timed decode, valid clock and audio budget", async t => {
+	const { state, filename, cwd } = fake(t);
+	state.probe = JSON.stringify({ format: { duration: "2" }, streams: [
+		{ index: 1, codec_type: "video", width: 3840, height: 2160 }, tracks.streams[2],
+	] });
+	const limits = { ...mediaLimits({ model } as any, "clip"), images: false };
+	const select = () => readLocalMedia(filename, { mode: "clip", start: 0.1, end: 0.6, audio: true }, limits, undefined, cwd, [cwd], {});
+	state.output = Buffer.alloc(0);
+	state.manifest = "#tb 0: 1/1000\n";
+	await assert.rejects(select(), /decoder/);
+	state.manifest = "#tb 0: 1/16000\n";
+	state.decodeExit = 1;
+	await assert.rejects(select(), /decoder/);
+	state.decodeExit = 0;
+	const budget = limits.remaining;
+	limits.remaining = 1;
+	await assert.rejects(select(), /Audio history/);
+	limits.remaining = budget;
+	const result = await select();
+	assert.equal(result.artifact?.length, 16044);
+	assert.ok(result.artifact?.subarray(44).every(b => b === 0));
+	assert.equal(result.info.startSeconds, 0.1);
+	assert.equal(result.info.clipSeconds, 0.5);
+});
 
 test("video counts half-open sampling points, keeps actual timestamps and rejects bad manifests", async t => {
 	const { state, execute } = fake(t);

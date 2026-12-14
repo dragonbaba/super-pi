@@ -150,18 +150,15 @@ export function videoDuration(track, info) {
 	return duration / MICROS;
 }
 
-export function videoWindow(track, info, input, limits, clientSize) {
+export function videoWindow(track, info, input, limits, client) {
 	requireVideo(input.end !== undefined || info.durationSeconds !== undefined, "Video duration unknown. Supply an end time.");
 	const first = micros(input.start ?? 0);
 	const last = micros(input.end ?? info.durationSeconds);
 	const fps = input.fps ?? 1;
 	requireVideo(last > first && (info.durationSeconds === undefined || last <= micros(info.durationSeconds)),
 		"Choose a nonempty video interval inside the recording.");
-	if (clientSize) {
-		// Only the explicit Responses client can request exact output dimensions.
-		requireVideo(Number.isFinite(fps) && fps > 0 && Number.isSafeInteger(clientSize.width) && clientSize.width > 0 &&
-			Number.isSafeInteger(clientSize.height) && clientSize.height > 0 && clientSize.width * clientSize.height * 3 <= limits.artifactBytes);
-	} else requireVideo(Number.isSafeInteger(fps) && fps >= 1, "Use a positive integer fps.");
+	if (client) requireVideo(Number.isFinite(fps) && fps > 0);
+	else requireVideo(Number.isSafeInteger(fps) && fps >= 1, "Use a positive integer fps.");
 	const points = Math.ceil((last - first) * fps / MICROS);
 	requireVideo(Number.isSafeInteger(points) && (!limits.images || points <= limits.frames), TOO_MANY);
 	const rotation = ((track.rotation ?? 0) % 360 + 360) % 360;
@@ -173,6 +170,16 @@ export function videoWindow(track, info, input, limits, clientSize) {
 	requireVideo(Number.isSafeInteger(crop.x) && Number.isSafeInteger(crop.y) && Number.isSafeInteger(crop.width) && Number.isSafeInteger(crop.height)
 		&& crop.x >= 0 && crop.y >= 0 && crop.width > 0 && crop.height > 0 && crop.x + crop.width <= width && crop.y + crop.height <= height,
 		"Choose a crop inside the displayed frame after rotation.");
+	let clientSize;
+	if (client && limits.images) {
+		// Only downsample an implicit size. Use the same divisor for both axes after rotation and crop.
+		const pixels = Math.floor(limits.artifactBytes / 3);
+		const divisor = Math.ceil(Math.sqrt(crop.width * crop.height / pixels));
+		clientSize = client.size ?? { width: Math.max(1, Math.round(crop.width / divisor)),
+			height: Math.max(1, Math.round(crop.height / divisor)) };
+		requireVideo(Number.isSafeInteger(clientSize.width) && clientSize.width > 0 &&
+			Number.isSafeInteger(clientSize.height) && clientSize.height > 0 && clientSize.width * clientSize.height <= pixels);
+	}
 	// Timestamp quantization can put a 30 fps frame at 33 ms just before
 	// the next slot. Round within half a source tick, only after the trim.
 	const tolerance = Math.min(Math.floor(MICROS / (2 * fps)), Math.ceil((track.tickSeconds ?? 0) * MICROS / 2));
@@ -238,7 +245,7 @@ export async function decodeFrames(file, programs, track, window, signal, limits
 
 export async function decodeTimedAudio(file, programs, track, window, signal) {
 	const filter = "aresample=" + OUTPUT_HZ + ",atrim=start_pts=" + window.first + ":end_pts=" + window.last;
-	const { bytes, text } = await timedStream(file, programs, track, ["-af", filter, "-ac", "1",
+	const { bytes, text } = await timedStream(file, programs, track, ["-xerror", "-af", filter, "-ac", "1",
 		"-enc_time_base", "1:" + OUTPUT_HZ, "-c:a", "pcm_s16le"], "s16le", window.length, signal);
 	let first;
 	for (const { pts, duration, offset, length } of packets(text, OUTPUT_HZ, bytes.length)) {

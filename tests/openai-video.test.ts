@@ -265,6 +265,44 @@ test("packaged host uses exact dimensions, source timestamps, padded sound and o
 	assert.deepEqual(result.frames.map((frame: Json) => frame.timestamp_seconds), [0, 0.4, 0.8]);
 });
 
+test("the packaged client fits implicit 4K sizes and pads windows outside an existing soundtrack", {
+	skip: process.env.SUPERPI_MEDIA_LIVE !== "1", timeout: 60000,
+}, async t => {
+	const workspace = mkdtempSync(join(tmpdir(), "video-4k-"));
+	t.after(() => rmSync(workspace, { force: true, recursive: true }));
+	const path = "wide.mkv";
+	generateMedia(workspace, ["-f", "lavfi", "-i", "color=blue:size=3840x2160:rate=4:duration=2",
+		"-itsoffset", "0.5", "-f", "lavfi", "-i", "sine=f=440:r=16000:d=0.5", "-c:v", "ffv1", "-c:a", "pcm_s16le", path]);
+	const full = { width: 3840, height: 2160 };
+	const crop = { x: 20, y: 30, width: 720, height: 480 };
+	const av = { modalities: ["frames", "audio"], end_seconds: 0.5 };
+	const f = transport((_body, _url, n, id) => n > 1 ? response(answer) : response([
+		meta(id), read(id, "before", { ...av, frames: { fps: 4 } }),
+		read(id, "oversize", { ...av, frames: { fps: 2, size: full } }),
+		read(id, "cropped", { ...av, frames: { fps: 2, crop } }),
+		read(id, "after", { start_seconds: 1.25, end_seconds: 1.75 }),
+		read(id, "tone", { start_seconds: 0.5, end_seconds: 1 }),
+	]));
+	const session = await openOpenAIVideo({ ...f.api, source: { execution: "client", workspace, path } });
+	t.after(() => session.close());
+	await session.ask("inspect", options);
+	const [metaOut, before, oversized, cropped, after, tone] = f.sent[1].input.slice(-6).map((item: Json) => item.output);
+	assert.deepEqual(metaOut, { ...full, duration_seconds: 2, source_fps: 4, has_audio: true });
+	assert.equal(before.frames.length, 2);
+	for (const [out, width, height] of [[before, 1920, 1080], [cropped, 720, 480]]) {
+		const png = Buffer.from(out.frames[0].image_url.slice("data:image/png;base64,".length), "base64");
+		assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [width, height]);
+	}
+	assert.match(oversized, /shorter/);
+	for (const [output, start, silence] of [[before, 0, true], [after, 1.25, true], [tone, 0.5, false]]) {
+		assert.equal(output.audio.start_seconds, start);
+		const wav = Buffer.from(output.audio.audio_url.slice("data:audio/wav;base64,".length), "base64");
+		assert.equal(wav.length, 16044);
+		assert.equal(wav.subarray(44).every(b => !b), silence);
+	}
+	assert.deepEqual(f.wire, f.reported);
+});
+
 test("offset track and container end times round trip through metadata and the last requested frame", {
 	skip: process.env.SUPERPI_MEDIA_LIVE !== "1", timeout: 60000,
 }, async t => {
