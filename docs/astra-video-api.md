@@ -6,7 +6,7 @@
 
 ## 本地视频
 
-仅从可信宿主应用传入用户选定的工作区和文件。这个入口直接使用宿主的文件权限，不接收来自 Agent 的路径，也不经过 Agent 的权限提示和 MXC。不要用它代替受沙箱约束的工具调用。需要在工作区外安装支持 `fd` 协议的 FFmpeg 和 ffprobe。
+仅从可信宿主应用传入用户选定的工作区和文件。这个入口直接使用宿主的文件权限，不接收来自 Agent 的路径，也不经过 Agent 的权限提示和 MXC。不要用它代替受沙箱约束的工具调用。需要在工作区外安装支持 `fd` 协议的 FFmpeg 和 ffprobe。Windows 主目录下的标准包管理器安装参见[解码器查找规则](codemode.md#音频引用)。
 
 ```js
 import { openOpenAIVideo } from "@super-pi/coding-agent/openai-video"

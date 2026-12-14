@@ -107,6 +107,8 @@ if (info.details.nativeWav && info.details.toolAudio && info.details.durationSec
 
 工具从工作区之外的绝对 PATH 目录查找解码器。仅安装可信来源的程序。工作区内的副本不参与查找。解码器通过文件描述符接收已核验的文件，输入协议仅允许 `fd`。探测和片段解码共用 30 秒，轨道探测输出上限 256 KiB。较晚的区间可能耗时较长。程序缺失或探测失败时保留文件头信息。MXC 使用沙箱内可用的程序，无法解码时不会切换到主机。
 
+Windows 从主目录启动或授权主目录时，也会识别 PATH 中标准 WinGet 的 `Links` 和 `Packages`、Scoop 的 `apps`。默认 `scoop\shims` 入口需要对应的 `.exe`，实际运行 `scoop\apps\ffmpeg\current\bin` 下的程序。最终文件必须位于相应安装树中，其他项目目录和授权目录的排除规则继续生效。自定义安装位置可放在工作区外。
+
 当前仅 ChatGPT 登录的官方 Astra 支持工具音频。不支持音频的目标用文字说明省略的音轨。执行受读取权限、CodeMode 容量和[请求音频预算](evidence/astra-audio-requests.md)约束。使用 MXC 时在沙箱内读取。音频可随原始会话保留。摘要和旧版 RPC 显示省略说明，恢复时不会重新打开文件。
 
 ### MCP 音频
