@@ -36,7 +36,7 @@ async function openLocalVideo(workspace: string, path: string, signal?: AbortSig
 			const { start, end, audio, frames } = selection;
 			const { info, artifact } = await readLocalMedia(filename, {
 				mode: "clip", start, end, version, audio, fps: frames?.fps, crop: frames?.crop,
-			}, limits(!!frames, audio, remaining, inline), stop, root, [root], { size: frames?.size });
+			}, limits(!!frames, audio, remaining, inline), stop, root, [root], { size: frames?.implicitSize ? undefined : frames?.size });
 			if (!info.video || !artifact || artifact.length > IMAGE_LIMIT) throw new Error("Video selection unavailable.");
 			const images = [];
 			let offset = 0;

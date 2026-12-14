@@ -169,26 +169,26 @@ async function decodedAudio(source, input, info, limits, video, align) {
 	let first = window.first, samples;
 	if (video) {
 		const decoded = await decodeSource(source, track, window, decodeTimedAudio);
-		if (!decoded.bytes.length) return;
-		first = decoded.first;
+		if (!decoded.bytes.length && !align) return;
+		first = decoded.first ?? window.first;
 		samples = decoded.bytes;
-		// A client video result is anchored at the requested start. Preserve
-		// leading/trailing silence without shifting the recorded sound.
-		if (align && (first !== window.first || samples.length !== window.length)) {
-			const padded = Buffer.alloc(window.length);
-			samples.copy(padded, (first - window.first) * wav.align);
-			samples = padded;
-			first = window.first;
-		}
 	} else samples = await decodeSource(source, track, window, decodeTrack);
+	// After a successful timed decode and manifest check, preserve the client window
+	// even if all of its samples precede or follow the track. Pad only the final WAV.
+	const length = align ? window.length : samples.length;
+	const offset = align ? (first - window.first) * wav.align : 0;
+	requireMedia(offset >= 0 && offset + samples.length <= length, "Audio samples exceed the selected interval.");
+	if (align) first = window.first;
 	info.audioTrack = track.index;
 	info.outputHz = wav.sampleRate;
 	info.startSeconds = first / wav.sampleRate;
-	info.clipSeconds = samples.length / wav.byteRate;
-	info.endSeconds = (first + samples.length / wav.align) / wav.sampleRate;
-	info.short = first + samples.length / wav.align < window.last;
-	const audio = wavBuffer(wav, samples.length);
-	samples.copy(audio, HEADER);
+	info.clipSeconds = length / wav.byteRate;
+	info.endSeconds = (first + length / wav.align) / wav.sampleRate;
+	info.short = first + length / wav.align < window.last;
+	const audio = wavBuffer(wav, length);
+	if (offset) audio.fill(0, HEADER, HEADER + offset);
+	samples.copy(audio, HEADER + offset);
+	if (offset + samples.length < length) audio.fill(0, HEADER + offset + samples.length);
 	return audio;
 }
 
@@ -215,7 +215,7 @@ async function decodedClip(file, canonical, before, input, info, limits, signal,
 		if (!limits.audio) return;
 		return decodedAudio(source, input, info, limits);
 	}
-	const window = videoWindow(track, info, input, limits, client?.size);
+	const window = videoWindow(track, info, input, limits, client);
 	const video = info.video = { ...window, track: track.index, frames: [], bytes: 0 };
 	requireMedia(input.audioTrack === undefined || input.audio === true, "Set audio to true to select a video soundtrack.");
 	let wav;
