@@ -24,7 +24,7 @@ const tracks = { format: { duration: "1" }, streams: [
 const input = Buffer.from("664c6143000000220000000000000000", "hex");
 
 function fake(t: TestContext) {
-	const root = mkdtempSync(join(tmpdir(), "media-decoder-"));
+	const root = realpathSync.native(mkdtempSync(join(tmpdir(), "media-decoder-")));
 	const cwd = join(root, "workspace"), bin = join(root, "bin");
 	const programs = new Map<string, string>();
 	const oldPath = process.env.PATH, oldCwd = process.cwd();
