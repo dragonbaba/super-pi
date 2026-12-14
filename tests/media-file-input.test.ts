@@ -26,6 +26,7 @@ test("bounded signatures distinguish supported images, image containers and audi
 	]) {
 		const bytes = Buffer.from(header, "hex");
 		assert.ok(mediaFileNotice(bytes, 8192)?.includes(label), label);
+		if (label === "AVIF" || label === "HEIF") assert.doesNotMatch(mediaFileNotice(bytes, 8192)!, /read_media/);
 		assert.equal(mediaFileNotice(bytes, 8192, 3), null, "never inspect unused bytes");
 	}
 	for (const header of ["524946461200000057454250", "49443304000080000000", "fff000", "fffbffff", "fffec26100",
@@ -69,11 +70,11 @@ for (const [label, bytes] of [["WAV", wav], ["MP4", mp4]] as const) {
 		const remote = createReadToolDefinition(f.input, { operations: { readFile, access: async () => {} } });
 		for (const size of [bytes.length, 3 * 1024 * 1024]) {
 			await truncate(path, size);
-			const expected = new RegExp(label + ".*" + size + " bytes");
+			const expected = new RegExp(label + ".*" + size + ' bytes.*tool_search.*read_media.*exact:true.*mode:"info"');
 			const files = await processFileArguments([path]);
 			assert.deepEqual(files.images, []);
 			assert.match(files.text, expected);
-			assert.doesNotMatch(files.text, /[\0\uFFFD]|read_media|RIFF|ftyp/);
+			assert.doesNotMatch(files.text, /[\0\uFFFD]|transcript|RIFF|ftyp/);
 			await assert.rejects(local.execute("local", { path, offset: 7 }, undefined, undefined, ctx), expected);
 			await assert.rejects(remote.execute("remote", { path }, undefined, undefined, ctx), expected);
 			for (const mode of ["read-only", "sandbox-write"]) {

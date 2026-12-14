@@ -15,6 +15,31 @@ test("local media discovery supports Chinese and exact lookup without moving pub
 	assert.deepEqual((await other.search("video edit")).details.added, ["video_edit"]);
 });
 
+test("media formats and filenames use token boundaries and preserve explicit scopes", async () => {
+	const f = searchFixture([
+		{ name: "read_media", description: "inspect local tracks" },
+		{ name: "ast_search", description: "Use lsp_navigate for navigation. Read movement declarations." },
+		{ name: "session_search", description: "search prior conversations" },
+		{ name: "web_search", description: "search the web" },
+	]);
+	for (const ext of ["mp4", "mp3", "m4a", "mkv", "webm", "flac", "ogg", "mov", "avi", "aac", "opus", "wav"]) {
+		for (const query of ["读取 " + ext, "session." + ext, "D:\\My Videos\\Battle clip." + ext.toUpperCase()]) {
+			f.setActive(["tool_search"]);
+			assert.deepEqual((await f.search(query)).details.added, ["read_media"], query);
+		}
+	}
+	f.setActive(["tool_search"]);
+	assert.deepEqual((await f.search("联网搜索 combat.mp4")).details.added, ["web_search"]);
+	assert.deepEqual((await f.search("读取avi")).details.added, ["read_media"]);
+	f.setActive(["tool_search"]);
+	assert.deepEqual((await f.search("read_media")).details.added, ["read_media"]);
+	assert.deepEqual((await f.search("avi", 6, true)).details.added, []);
+	const specialized = searchFixture([{ name: "avi_export", description: "export frames" },
+		{ name: "convert", description: "navigate and convert AVI" }, { name: "read_media", description: "inspect tracks" }]);
+	assert.deepEqual((await specialized.search("convert clip.avi", 1)).details.added, ["convert"]);
+	assert.deepEqual((await specialized.search("avi", 1)).details.added, ["avi_export"]);
+});
+
 test("Chinese search intent distinguishes memory and public web lookup", async () => {
 	const f = searchFixture([
 		{ name: "web_search", description: "搜索网页" }, { name: "browser_exec", description: "搜索网页" },
