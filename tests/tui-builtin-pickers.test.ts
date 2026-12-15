@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters as strip } from "node:util";
-import { setKeybindings, SettingsList, visibleWidth } from "@super-pi/tui";
+import { CURSOR_MARKER, setKeybindings, SettingsList, visibleWidth } from "@super-pi/tui";
 import { KeybindingsManager } from "../packages/coding-agent/src/core/keybindings.ts";
 import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { ModelSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/model-selector.ts";
 import { OAuthSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/oauth-selector.ts";
 import { ScopedModelsSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts";
-import { settingsTheme } from "../packages/coding-agent/src/modes/interactive/components/picker-panel.ts";
-import { SelectSubmenu } from "../packages/coding-agent/src/modes/interactive/components/settings-submenu.ts";
+import { SearchPicker, settingsTheme } from "../packages/coding-agent/src/modes/interactive/components/picker-panel.ts";
+import { SelectSubmenu, SteppedSubmenu } from "../packages/coding-agent/src/modes/interactive/components/settings-submenu.ts";
 import { ThinkingSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/thinking-selector.ts";
 
 initTheme("dark", false);
@@ -26,7 +26,9 @@ test("a refreshed catalog keeps the focused provider, not just the model id", as
 	let selected;
 	const selector = new ModelSelectorComponent({ terminal: { rows: 16 }, requestRender() {} } as any,
 		first, runtime as any, [], () => assert.fail(), assert.fail, undefined, item => selected = item, second);
+	selector.handleInput("a");
 	selector.handleInput(down);
+	selector.handleInput("\x1b[D");
 	assert.match(strip(selector.render(60).join("\n")), /› 默认 astra +c/);
 	models = [first, third, second];
 	await setImmediate();
@@ -107,4 +109,44 @@ test("narrow settings keep values visible and preview cancellation returns to th
 	list.handleInput("\x1b");
 	assert.equal(preview, "dark");
 	assert.match(strip(list.render(40, 3).join("\n")), /› .*dark/);
+});
+
+test("settings search preserves selection, propagates IME focus and bounds plain layouts", () => {
+	const items = ["aa", "ab", "ac"].map(id => ({ id, label: id, currentValue: "yes" }));
+	const list = new SettingsList(items, 10, { ...settingsTheme(), panelHint: undefined }, assert.fail, assert.fail, {enableSearch:true});
+	list.focused = true;
+	list.handleInput("a"); list.handleInput(down); list.handleInput("\x1b[D");
+	for (const height of [2,3,4,5]) {
+		const lines = list.render(40, height);
+		assert.ok(lines.length <= height);
+		assert.ok(lines.join("").includes(CURSOR_MARKER));
+		assert.match(strip(lines.join("")), /› ab/);
+	}
+	const options = [{label:"a", value:"a"}];
+	const steps = new SteppedSubmenu([{ key:"1", title:"first", description:"", options:()=>options, searchable:true },
+		{key:"2",title:"second",description:"",options:()=>options,searchable:true}],() => assert.fail(),assert.fail);
+	steps.focused = true;
+	assert.ok(steps.renderWithin(40,5).join("").includes(CURSOR_MARKER));
+	steps.handleInput("\r");
+	assert.ok(steps.renderWithin(40,5).join("").includes(CURSOR_MARKER));
+	steps.focused = false;
+	assert.ok(!steps.renderWithin(40,5).join("").includes(CURSOR_MARKER));
+});
+
+test("picker footer survives detail rows appearing and disappearing within the same viewport", () => {
+	class Picker extends SearchPicker {
+		select(index: number) { this.selectedIndex = index; }
+		protected title() { return "Pick"; }
+		protected count() { return 3; }
+		protected row(index: number) { return "row " + index; }
+		protected detail() { return this.selectedIndex === 1 ? "DETAIL-OF-B" : ""; }
+		protected hint() { return "FOOTER"; }
+	}
+	const picker = new Picker();
+	for (const index of [0, 1, 2, 1, 0]) {
+		picker.select(index);
+		const lines = picker.render(40);
+		assert.equal(lines.at(-1), "FOOTER");
+		assert.equal(lines.some(line => line.includes("DETAIL-OF-B")), index === 1);
+	}
 });

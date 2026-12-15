@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripVTControlCharacters as strip } from "node:util";
 import { createJiti } from "jiti";
-import { visibleWidth } from "@super-pi/tui";
+import { CURSOR_MARKER, visibleWidth } from "@super-pi/tui";
 import { menuOptions } from "./helpers/menu-allocation-fixture.ts";
 import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 
@@ -106,4 +106,25 @@ test("skill deletion requires a visible current confirmation and excludes stale 
 	picker.handleInput("\x1b[121u");
 	assert.deepEqual(deleted, [["0"]]);
 	picker.dispose();
+});
+
+test("plain hosts keep the input even at two rows and offer alternative paging on Alt aliases", () => {
+	const options = menuOptions({kind:"input", title:"test", placeholder:"type", value:"text"}, 2);
+	const input = createMenuScreenComponent(options);
+	input.focused = true;
+	const frame = input.render(40);
+	assert.equal(frame.length, 1);
+	assert.ok(frame[0].includes(CURSOR_MARKER));
+	input.dispose();
+	for (const alias of ["Alt+Up", "alt+n", "alt+p"]) {
+		const detail = menuOptions({kind:"detail",title:"detail",lines:["x".repeat(1000)+"END"]}, 8);
+		detail.keybindings.getKeys = () => [alias];
+		const view = createMenuScreenComponent(detail);
+		const first = view.render(40);
+		assert.ok(first.length <= 7);
+		assert.match(strip(first.join("")),/Alt\+PgUp/);
+		view.handleInput("\x1b[6;3~");
+		assert.notDeepEqual(view.render(40), first);
+		view.dispose();
+	}
 });

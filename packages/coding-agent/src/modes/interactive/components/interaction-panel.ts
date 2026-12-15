@@ -35,6 +35,20 @@ export class InteractionPanel {
 	private lines: string[] = [];
 	private frame: string[] | undefined;
 	private body: string;
+	private heading?: string;
+	private description?: string;
+	private formatQuestion(): void {
+		const page = this.page;
+		const progress = page && page.count > 1 ? theme.fg("dim", (page.index + 1) + "/" + page.count + "  ") : "";
+		this.body = progress + theme.fg("accent", theme.bold(this.heading!));
+		if (this.description) this.body += "\n" + theme.fg("muted", this.description);
+	}
+
+	setQuestion(title: string, description?: string): void {
+		this.heading = sanitizeDialogText(title);
+		this.description = description && sanitizeDialogText(description);
+		this.invalidate();
+	}
 	private choices: readonly string[];
 	private readonly terminal: TUI["terminal"];
 	private done: ((index?: number) => void) | undefined;
@@ -47,13 +61,11 @@ export class InteractionPanel {
 	}
 
 	static forQuestion(page: QuestionPage, terminal: TUI["terminal"], done: (result?: QuestionPageResult) => void): InteractionPanel {
-		const progress = page.count > 1 ? theme.fg("dim", `${page.index + 1}/${page.count}  `) : "";
-		let body = progress + theme.fg("accent", theme.bold(sanitizeDialogText(page.title)));
-		if (page.description) body += "\n" + theme.fg("muted", sanitizeDialogText(page.description));
 		const choices = page.options.map(sanitizeDialogChoice);
 		if (choices.length) choices.push(`${choices.length + 1}. 自定义回答…`);
-		const panel = new InteractionPanel(body, choices, terminal, () => done());
+		const panel = new InteractionPanel("", choices, terminal, () => done());
 		panel.page = page;
+		panel.setQuestion(page.title, page.description);
 		panel.finishPage = done;
 		panel.selected = page.selected;
 		panel.input = new Input();
@@ -70,6 +82,7 @@ export class InteractionPanel {
 	}
 
 	invalidate(): void {
+		if (this.heading !== undefined) this.formatQuestion();
 		this.width = -1;
 		this.painted = -1;
 		this.frame = undefined;
@@ -140,7 +153,10 @@ export class InteractionPanel {
 	}
 
 	private cancelKey(): string {
-		for (const key of getKeybindings().getKeys("tui.select.cancel")) {
+		const kb = getKeybindings();
+		for (let index = 0; ; index++) {
+			const key = kb.getKeyAt("tui.select.cancel", index);
+			if (!key) break;
 			if (key !== "escape" && key !== "shift+tab") return key;
 		}
 		return "escape";
@@ -215,6 +231,7 @@ export class InteractionPanel {
 		this.page = undefined;
 		this.finishPage = undefined;
 		this.input = undefined;
+		this.heading = this.description = undefined;
 		this.body = "";
 		this.choices = [];
 		this.lines = [];

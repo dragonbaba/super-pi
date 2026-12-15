@@ -1,16 +1,15 @@
-import { wrapTextWithAnsi } from "../utils.ts";
+import { wrapTextWithAnsi, getGraphemeSegmenter } from "../utils.ts";
 
-// Leave one code unit for a surrogate pair crossing the boundary.
+// Resolve both sides of a page from the same bounded source neighborhood.
 export const DETAIL_WINDOW_STRIDE = 4095;
 
 export function detailWindowBoundary(value: string, page: number): number {
- let offset = Math.min(value.length, page * DETAIL_WINDOW_STRIDE);
- if (offset > 0 && offset < value.length) {
-  const current = value.charCodeAt(offset);
-  const previous = value.charCodeAt(offset - 1);
-  if (current >= 0xdc00 && current <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff) offset--;
- }
- return offset;
+	const offset = Math.min(value.length, page * DETAIL_WINDOW_STRIDE);
+	if (offset <= 0 || offset === value.length) return offset;
+	const start = Math.max(0, offset - DETAIL_WINDOW_STRIDE);
+	const context = value.slice(start, offset + DETAIL_WINDOW_STRIDE);
+	const cluster = getGraphemeSegmenter().segment(context).containing(offset - start);
+	return cluster ? start + cluster.index : offset;
 }
 
 /** One bounded source window for a sanitized label or prompt. */
@@ -20,6 +19,7 @@ export class DialogPages {
 	private page = 0;
 	private cached = -1;
 	private capacity = 1;
+	private displayedOffset = 0;
 	lines: string[] = [];
 	offset = 0;
 
@@ -28,6 +28,13 @@ export class DialogPages {
 		this.lines = [];
 		this.cached = -1;
 		this.page = this.offset = 0;
+	}
+
+	update(source: string): void {
+		if (this.source === source) return;
+		this.source = source;
+		this.page = Math.min(this.page, Math.max(0, Math.ceil(source.length / DETAIL_WINDOW_STRIDE) - 1));
+		this.cached = -1;
 	}
 
 	layout(width: number, capacity: number): void {
@@ -39,7 +46,7 @@ export class DialogPages {
 			this.cached = this.page;
 			this.width = width;
 		}
-		this.offset = Math.max(0, Math.min(this.offset, this.lines.length - this.capacity));
+		this.displayedOffset = this.offset = Math.max(0, Math.min(this.offset, this.lines.length - this.capacity));
 	}
 
 	get overflowing(): boolean { return this.lines.length > this.capacity || this.source.length > DETAIL_WINDOW_STRIDE; }
@@ -51,7 +58,7 @@ export class DialogPages {
 	}
 
 	move(forward: boolean, single = false): void {
-		if (this.cached !== this.page) return;
+		if (this.cached !== this.page || this.displayedOffset !== this.offset) return;
 		const step = single ? 1 : this.capacity;
 		if (forward) {
 			if (this.end < this.lines.length) this.offset += step;

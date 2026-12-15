@@ -53,7 +53,8 @@ export class MenuWindow {
 		this.host = host;
 		this.canPage = true;
 		for (const binding of MENU_BINDINGS) for (const key of keybindings.getKeys(binding)) {
-			if (key === "alt+up" || key === "alt+down") this.canPage = false;
+			const normalized = key.toLowerCase();
+			if (normalized === "alt+up" || normalized === "alt+down" || normalized === "alt+p" || normalized === "alt+n") this.canPage = false;
 		}
 		if (lines) for (const line of lines) this.base += (this.base ? "\n" : "") + safeMenuText(line);
 		this.pages.reset(this.base);
@@ -62,10 +63,12 @@ export class MenuWindow {
 	attach(component: MenuScreenComponent): void {
 		const input = component.handleInput;
 		const dispose = component.dispose;
+		component.selectionPaging = true;
 		component.handleInput = data => {
 			if (this.disposeRequested) return;
-			if (this.canPage && this.pages.overflowing && (matchesKey(data, "alt+up") || matchesKey(data, "alt+down"))) {
-				this.pages.move(matchesKey(data, "alt+down"));
+			if (this.pages.overflowing && (this.canPage ? matchesKey(data, "alt+up") || matchesKey(data, "alt+down")
+				: matchesKey(data, "alt+pageUp") || matchesKey(data, "alt+pageDown"))) {
+				this.pages.move(matchesKey(data, this.canPage ? "alt+down" : "alt+pageDown"));
 				this.host.requestRender();
 				return;
 			}
@@ -107,7 +110,7 @@ export class MenuWindow {
 		const header = rows >= 4;
 		const footer = rows >= 3;
 		const rule = rows >= 6;
-		const showSearch = search && rows >= 2;
+		const showSearch = search && (rows >= 2 || action === "submit");
 		const space = rows - Number(header) - Number(rule) - Number(footer) - Number(!!showSearch) - content.length;
 		this.pages.layout(cols - 2, space);
 		const hasText = this.base || note || details?.length;
@@ -130,7 +133,7 @@ export class MenuWindow {
 			const cancel = bindingText(keybindings, "tui.select.cancel", "ctrl+c") || "ctrl+c";
 			const verb = action === "submit" ? "提交" : action === "change" ? "更改" : action === "toggle" ? "勾选" : "选择";
 			const keys = (action && enter ? enter + " " + verb + "  " : "") + cancel + (destination === "back" ? " 返回" : " 关闭");
-			const page = paged && this.canPage ? "Alt+↑↓ 详情   " : "";
+			const page = paged ? (this.canPage ? "Alt+↑↓ 详情   " : "Alt+PgUp/PgDn 详情   ") : "";
 			lines.push(theme.fg("dim", truncateToWidth(" " + page + keys, cols)));
 		}
 		return truncateOwnedLines(lines, width);

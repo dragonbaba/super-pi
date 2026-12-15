@@ -43,7 +43,7 @@ export function createMenuScreenComponent<ScreenId extends string, ActionId exte
 	options: MenuScreenComponentOptions<ScreenId, ActionId>,
 ): MenuScreenComponent {
 	let component: MenuScreenComponent;
-	if (options.theme.bg && options.screen.kind !== "browse" && options.screen.kind !== "review") {
+	if (options.tui?.terminal && options.screen.kind !== "browse" && options.screen.kind !== "review") {
 		options = { ...options, window: new MenuWindow(options.tui, options.keybindings, options.screen.lines) };
 	}
 	switch (options.screen.kind) {

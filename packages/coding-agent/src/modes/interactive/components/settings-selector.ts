@@ -5,6 +5,8 @@ import {
 	Container,
 	getCapabilities,
 	Input,
+	isFocusable,
+	truncateToWidth,
 	type ScrollViewScrollbar,
 	type SelectItem,
 	type SettingItem,
@@ -193,6 +195,8 @@ class WarningSettingsSubmenu extends Container {
 	handleInput(data: string): void {
 		this.settingsList.handleInput(data);
 	}
+
+	renderWithin(width: number, height: number): string[] { return this.settingsList.render(width, height); }
 }
 
 function themeItems(availableThemes: string[]): SelectItem[] {
@@ -256,11 +260,30 @@ export class AutoCompactionPercentageSubmenu extends Container {
 		} catch (error) { this.errorText.setText(error instanceof Error ? error.message : String(error)); }
 	};
 	private readonly cancel = (): void => { this.done(); };
+	get focused(): boolean { return this.input.focused; }
+	set focused(value: boolean) { this.input.focused = value; }
+	renderWithin(width: number, height: number): string[] {
+		const rows = this.input.render(width);
+		if (height >= 2) rows.unshift(truncateToWidth("自动压缩百分比 1–100 · Esc 取消", width));
+		if (height > 2) {
+			for (const error of this.errorText.render(width)) {
+				if (rows.length >= height) break;
+				rows.push(error);
+			}
+		}
+		return rows;
+	}
 	handleInput(data: string): void { this.input.handleInput(data); }
 }
 
 class ThemeSubmenu extends Container {
 	private inputComponent: Component | undefined;
+	private hasFocus = false;
+	get focused(): boolean { return this.hasFocus; }
+	set focused(value: boolean) {
+		this.hasFocus = value;
+		if (this.inputComponent && isFocusable(this.inputComponent)) this.inputComponent.focused = value;
+	}
 	private readonly callbacks: SettingsCallbacks;
 	private readonly availableThemes: string[];
 	private readonly terminalTheme: TerminalTheme;
@@ -308,6 +331,12 @@ class ThemeSubmenu extends Container {
 	}
 
 	renderWithin(width: number, height: number): string[] {
+		if (this.inputComponent instanceof SettingsList) {
+			if (height < 6 || this.inputComponent.hasSubmenu()) return this.inputComponent.render(width, height);
+			const rows = this.inputComponent.render(width, height - 1);
+			rows.unshift(truncateToWidth(" Automatic Theme · 自动主题", width));
+			return rows;
+		}
 		return this.inputComponent instanceof SelectSubmenu ? this.inputComponent.renderWithin(width, height) : this.render(width);
 	}
 
@@ -315,6 +344,7 @@ class ThemeSubmenu extends Container {
 		this.clear();
 		this.addChild(renderComponent);
 		this.inputComponent = inputComponent;
+		this.focused = this.hasFocus;
 	}
 
 	private showSingleMenu(): void {

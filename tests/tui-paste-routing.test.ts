@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
-import { Input, MAX_PASTE_UNITS, PasteBuffer, ProcessTerminal, StdinBuffer, TuiAltScreen, type Component } from "@super-pi/tui";
+import { CURSOR_MARKER, DialogPages, detailWindowBoundary, Input, MAX_PASTE_UNITS, PasteBuffer, ProcessTerminal, StdinBuffer, TuiAltScreen, type Component } from "@super-pi/tui";
 import { ExtensionSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
 import { ExtensionInputComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-input.ts";
 import { MenuPanel } from "../packages/coding-agent/src/modes/interactive/components/menu-panel.ts";
@@ -195,4 +195,32 @@ test("recovery keeps partial key reports and paste markers across every read bou
 			buffer.destroy();
 		}
 	}
+});
+
+test("title paging survives invalidation and a small placeholder preserves IME focus", () => {
+	const answers: string[] = [];
+	const field = new ExtensionInputComponent("first\n" + "line\n".repeat(50), "example", value => answers.push(value), ignore);
+	field.focused = true;
+	field.render(40); field.handleInput("\x1b[6~");
+	const next = field.render(40);
+	assert.ok(!next.join("").includes("first"));
+	field.invalidate(); assert.deepEqual(field.render(40), next);
+	for (const width of [1,2,3,4,5,8]) assert.ok(field.render(width).join("").includes(CURSOR_MARKER));
+	field.handleInput("\r"); field.handleInput("\r");
+	assert.deepEqual(answers, [""]);
+});
+
+test("page boundaries preserve clusters and repeated moves cannot skip the last frame", () => {
+	for (const cluster of ["e\u0301","👨‍👩‍👧","👍🏽"]) {
+		for (let j = 1; j < cluster.length; j++) {
+			const prefix = "a".repeat(4095 - j);
+			assert.equal(detailWindowBoundary(prefix + cluster + "END", 1), prefix.length);
+		}
+	}
+	const pages = new DialogPages();
+	pages.reset("first\nsecond\n" + "x".repeat(4081) + "Z" + "after");
+	pages.layout(4096, 2);
+	pages.move(true); pages.move(true);
+	pages.layout(4096,2);
+	assert.equal(pages.lines.at(-1)?.at(-1), "Z");
 });

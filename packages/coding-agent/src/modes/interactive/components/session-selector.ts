@@ -354,6 +354,10 @@ class SessionList implements Component, Focusable {
 		this.currentSessionPaths.clear();
 		this.deleteShown = false;
 		this.deleteTerminal = undefined;
+		this.allSessions = [];
+		this.filteredSessions = [];
+		this.searchInput.setValue("");
+		this.confirmingDeletePath = null;
 		this.paste.clear();
 	}
 
@@ -893,6 +897,10 @@ export class SessionSelectorComponent extends PickerPanel implements Focusable {
 		this.allLoading = false;
 		this.header.dispose();
 		this.sessionList.dispose();
+		this.currentSessions = [];
+		this.allSessions = [];
+		this.renameInput.setValue("");
+		this.renameTargetPath = null;
 		this.requestRender = ignoreSessionSelectorRender;
 	}
 
