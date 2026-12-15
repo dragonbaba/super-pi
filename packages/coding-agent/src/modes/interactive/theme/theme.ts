@@ -381,6 +381,9 @@ export class Theme {
 	bg(color: ThemeBg, text: string): string {
 		const ansi = this.bgColors.get(color);
 		if (!ansi) throw new Error(`Unknown theme background color: ${color}`);
+		if (color === "selectedBg" && text.includes("\x1b[")) {
+			text = text.replaceAll("\x1b[0m", "\x1b[0m" + ansi).replaceAll("\x1b[49m", ansi);
+		}
 		return `${ansi}${text}\x1b[49m`; // Reset only background color
 	}
 

@@ -95,6 +95,8 @@ export {
 	type KeyEventType,
 	type KeyId,
 	matchesKey,
+	parseKeyId,
+	matchesParsedKey,
 	parseKey,
 	setKittyProtocolActive,
 } from "./keys.ts";
@@ -184,6 +186,7 @@ export {
 	sliceByColumn,
 	stripTerminalSequences,
 	truncateToWidth,
+	truncatePanelText,
 	visibleWidth,
 	wrapTextWithAnsi,
 	wrapTextWithAnsiTail,

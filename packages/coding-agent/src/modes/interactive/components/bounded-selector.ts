@@ -1,5 +1,5 @@
 import { PasteBuffer } from "@super-pi/tui";
-import { isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
+import { isKeyRelease, isKeyRepeat, matchesKey, truncatePanelText, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
 import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { Theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
@@ -175,7 +175,7 @@ export class BoundedMemorySelector<T> {
   }
 
   private line(text: string, width: number, color: Parameters<SelectorTheme["fg"]>[0] = "text"): string {
-    return this.theme.fg(color, truncateToWidth(text, width, "…"));
+    return this.theme.fg(color, truncatePanelText(text, width, "…"));
   }
 
   private row(text: string, selected: boolean, width: number, color: "dim" | "error" | "text" = "text"): string {

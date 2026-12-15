@@ -2,7 +2,7 @@
  * Utilities for formatting keybinding hints in the UI.
  */
 
-import { getKeybindings, type Keybinding, type KeyId } from "@super-pi/tui";
+import { getKeybindings, type Keybinding } from "@super-pi/tui";
 import { theme } from "../theme/theme.ts";
 
 export interface KeyTextFormatOptions {
@@ -29,21 +29,24 @@ export function formatKeyText(key: string, options: KeyTextFormatOptions = DEFAU
 	return result + formatKeyPart(key.slice(start), options);
 }
 
-function formatKeys(keys: KeyId[], options: KeyTextFormatOptions = DEFAULT_FORMAT_OPTIONS): string {
+function formatKeys(binding: Keybinding, options: KeyTextFormatOptions = DEFAULT_FORMAT_OPTIONS): string {
 	let result = "";
-	for (let index = 0; index < keys.length; index++) {
+	const keys = getKeybindings();
+	for (let index = 0; ; index++) {
+		const key = keys.getKeyAt(binding, index);
+		if (key === undefined) break;
 		if (index > 0) result += "/";
-		result += formatKeyText(keys[index]!, options);
+		result += formatKeyText(key, options);
 	}
 	return result;
 }
 
 export function keyText(keybinding: Keybinding): string {
-	return formatKeys(getKeybindings().getKeys(keybinding));
+	return formatKeys(keybinding);
 }
 
 export function keyDisplayText(keybinding: Keybinding): string {
-	return formatKeys(getKeybindings().getKeys(keybinding), CAPITALIZED_FORMAT_OPTIONS);
+	return formatKeys(keybinding, CAPITALIZED_FORMAT_OPTIONS);
 }
 
 export function keyHint(keybinding: Keybinding, description: string): string {
