@@ -1,3 +1,4 @@
+import { isKeyRelease, isKeyRepeat, matchesParsedKey, parseKeyId } from "./keys.ts";
 import { TEXT_CONTROL_PATTERN as CONTROL } from "./regex.ts";
 export const PASTE_START = "\x1b[200~";
 export const PASTE_END = "\x1b[201~";
@@ -8,6 +9,42 @@ export type PasteEvent = "start" | "text" | PasteIssue;
 
 export interface PasteTarget {
 	acceptPaste(text: string): void;
+}
+
+const CANCEL = parseKeyId("ctrl+c")!;
+const CSI_LIMIT = 64;
+
+// A fragmented end marker or encoded Ctrl+C can share a prefix with pasted text.
+function partialControl(data: string): number {
+	const pos = data.lastIndexOf("\x1b");
+	if (pos < 0 || data.length - pos >= CSI_LIMIT) return data.length;
+	if (pos + 1 < data.length && data[pos + 1] !== "[") return data.length;
+	for (let i = pos + 2; i < data.length; i++) {
+		const code = data.charCodeAt(i);
+		if (code < 48 || code > 59) return data.length;
+	}
+	return pos;
+}
+
+// 0 = ordinary text, 1 = cancel, 2 = isolated key press eligible for explicit recovery.
+function cancellation(data: string, stop: number): number {
+	const raw = data.indexOf("\x03");
+	if (raw >= 0 && raw < stop) return data.length === 1 ? 2 : 1;
+	for (let pos = data.indexOf("\x1b["); pos >= 0 && pos < stop; pos = data.indexOf("\x1b[", pos + 2)) {
+		const limit = Math.min(pos + CSI_LIMIT, stop);
+		for (let i = pos + 2; i < limit; i++) {
+			const code = data.charCodeAt(i);
+			if (code >= 48 && code <= 59) continue;
+			if (code === 117 || code === 126) {
+				const key = data.slice(pos, i + 1);
+				if (!isKeyRelease(key) && !isKeyRepeat(key) && matchesParsedKey(key, CANCEL)) {
+					return key.length === data.length ? 2 : 1;
+				}
+			}
+			break;
+		}
+	}
+	return 0;
 }
 
 /** One pending paste per input owner. Never replay an interrupted prefix or a discarded tail as keys. */
@@ -33,19 +70,15 @@ export class PasteBuffer {
 		this.active = true;
 		const data = this.tail ? this.tail + chunk : chunk;
 		const end = data.indexOf(PASTE_END);
-		let stop = end;
-		if (end < 0) {
-			stop = data.lastIndexOf("\x1b");
-			if (stop < 0 || data.length - stop >= PASTE_END.length || !PASTE_END.startsWith(data.slice(stop))) stop = data.length;
-		}
+		const stop = end < 0 ? partialControl(data) : end;
 		this.tail = end < 0 ? data.slice(stop) : "";
-		const cancel = end < 0 ? data.indexOf("\x03") : data.slice(0, end).indexOf("\x03");
-		if ((cancel >= 0 && cancel < stop) || this.text.length + stop > MAX_PASTE_UNITS) {
-			const reset = this.discard && chunk === "\x03";
+		const cancel = cancellation(data, stop);
+		if (cancel || (!this.discard && this.text.length + stop > MAX_PASTE_UNITS)) {
+			const reset = this.discard && cancel === 2;
 			this.text = "";
 			this.discard = true;
 			if (end >= 0 || reset) this.clear();
-			onIssue?.(cancel >= 0 && cancel < stop ? "cancel" : "overflow");
+			onIssue?.(cancel ? "cancel" : "overflow");
 			return "";
 		}
 		if (!this.discard) this.text += data.slice(0, stop);
@@ -62,10 +95,6 @@ export class PasteBuffer {
 		if (!this.active && !this.prefix && !input.includes("\x1b")) return input;
 		let data = this.prefix && (this.prefix !== "\x1b" || input.startsWith("[")) ? this.prefix + input : input;
 		this.prefix = "";
-		if (this.active && input === "\x03") {
-			this.clear();
-			return input;
-		}
 		let pasted = this.active;
 		while (data) {
 			if (this.active) {

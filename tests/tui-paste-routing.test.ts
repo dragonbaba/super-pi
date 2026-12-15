@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
-import { Input, MAX_PASTE_UNITS, ProcessTerminal, StdinBuffer, TuiAltScreen, type Component } from "@super-pi/tui";
+import { Input, MAX_PASTE_UNITS, PasteBuffer, ProcessTerminal, StdinBuffer, TuiAltScreen, type Component } from "@super-pi/tui";
 import { ExtensionSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
 import { ExtensionInputComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-input.ts";
 import { MenuPanel } from "../packages/coding-agent/src/modes/interactive/components/menu-panel.ts";
@@ -111,4 +111,30 @@ test("ProcessTerminal and default Alt screen deliver pages once and pin paste to
 		terminal.dispose();
 	}
 	assert.equal(input.listenerCount("data"), 0);
+});
+
+test("legacy and terminal pastes quarantine decisions until the terminator or a second cancel press", () => {
+	for (const key of ["\x03", "\x1b[99;5u", "\x1b[99;5:1u", "\x1b[27;5;99~"]) {
+		const paste = new PasteBuffer();
+		const received: string[] = [];
+		const target = { acceptPaste(text: string) { received.push(text); } };
+		for (const chunk of [start + "text", ...key, "y", "\r", end, start + "next" + end]) {
+			assert.equal(paste.key(chunk, target), "");
+		}
+		assert.deepEqual(received, ["next"]);
+		for (const chunk of [start, key, "\x1b[99;5:2u", "\x1b[99;5:3u", "y", "\r", ...key]) {
+			assert.equal(paste.key(chunk, target), "");
+		}
+		assert.equal(paste.key("z", target), "z");
+
+		const buffer = new StdinBuffer();
+		const events: string[] = [];
+		buffer.on("data", text => events.push(text));
+		buffer.on("pasteIssue", reason => events.push(reason));
+		buffer.process(start + "x".repeat(MAX_PASTE_UNITS + 1));
+		for (const ch of key) buffer.process(ch);
+		buffer.process("z");
+		assert.deepEqual(events, ["overflow", "cancel", "z"]);
+		buffer.destroy();
+	}
 });
