@@ -50,3 +50,11 @@ MCP servers
 enter select | ↑↓ navigate
 escape/ctrl+c cancel
 ```
+
+## Shared list host
+
+A TUI extension can pass `{ menu: { rows, initialIndex, searchable, confirmLabel, cancelLabel } }` to `ui.select` for single-line choices. All fields are optional. The original string array is the selection and RPC contract. Optional display rows follow the same index order and contain a label, status, metadata and semantic tone. Keep RPC labels meaningful. Permission, details and question handling take precedence.
+
+Run the same two commands with `--menu` for a separate generic list control. This selects directly through the host and excludes MCP actions and help. Do not use it as an MCP speed comparison. The panel owns a choice snapshot and search indices until disposal. The last immutable visible frame is invalidated by navigation, filtering, size, focus or theme changes. Ordinary moves build a viewport array and repaint the old and new selection. There is no per-move callback, Promise or controller in the panel. The host owns cancellation and focus restoration.
+
+The 2 / 17 / 18 / 10,000 row controls at 80×24 wrote 342 B per move and two changed rows. Sampled allocation was 42,392 / 91,292 / 92,051 / 92,793 B per move, led by overlay column slicing. Peak sampled process heap reached 129.3 MB with 10,000 rows, then 43.6 MB after GC. Unsampled p95 was 90 / 188 / 175 / 184 µs and process CPU was 94 / 140 / 141 / 188 ms over 1,000 moves. Worst unsampled outlier was 11.14 ms. Both runs released 7/7 panels. This measures navigation after preparation, excluding initial filtering and list construction.

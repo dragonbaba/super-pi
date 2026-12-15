@@ -148,6 +148,7 @@ import { EarendilAnnouncementComponent } from "./components/earendil-announcemen
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
+import { MENU_OVERLAY, MenuPanel } from "./components/menu-panel.ts";
 import { InteractionPanel } from "./components/interaction-panel.ts";
 import { sanitizeDialogChoice, sanitizeDialogText } from "./components/selector-text.ts";
 import { FooterComponent, formatTokens } from "./components/footer.ts";
@@ -775,7 +776,7 @@ export class InteractiveMode {
 	private extensionSelectorOverlay: OverlayHandle | undefined;
  private extensionSelectorCancel: (() => void) | undefined;
 	private extensionInputCancel: (() => void) | undefined;
-	private extensionSelector: ExtensionSelectorComponent | InteractionPanel | undefined = undefined;
+	private extensionSelector: ExtensionSelectorComponent | InteractionPanel | MenuPanel | undefined = undefined;
 	private extensionInput: ExtensionInputComponent | undefined = undefined;
 	private extensionEditor: ExtensionEditorComponent | undefined = undefined;
 	private activeLoginDialog: LoginDialogComponent | undefined = undefined;
@@ -3072,6 +3073,9 @@ export class InteractiveMode {
 				return new InteractionPanel(body, options.map(sanitizeDialogChoice), this.ui.terminal,
 					index => finish(index === undefined ? undefined : options[index]));
 			}
+			if (opts?.menu && !opts.kind && opts.details === undefined && blockedKind !== "permission") {
+				return new MenuPanel(title, options, opts.menu, this.ui.terminal, finish);
+			}
 			return new ExtensionSelectorComponent(title, options, finish, onAbort,
 				{ tui: this.ui, details: opts?.details, onToggleToolsExpanded: () => this.toggleToolOutputExpansion() });
 		});
@@ -3081,7 +3085,7 @@ export class InteractiveMode {
 		opts: ExtensionUISelectOptions | undefined,
 		blockedKind: "question" | "permission",
 		statusTitle: string,
-		create: (finish: (value?: T) => void, cancel: () => void) => ExtensionSelectorComponent | InteractionPanel,
+		create: (finish: (value?: T) => void, cancel: () => void) => ExtensionSelectorComponent | InteractionPanel | MenuPanel,
 	): Promise<T | undefined> {
 		if (!opts?.signal?.aborted) this.dismissSessionInfo();
 		return new Promise((resolve, reject) => {
@@ -3090,7 +3094,7 @@ export class InteractiveMode {
 				return;
 			}
 			let settled = false;
-			let component: ExtensionSelectorComponent | InteractionPanel | undefined;
+			let component: ExtensionSelectorComponent | InteractionPanel | MenuPanel | undefined;
 			const finish = (value?: T) => {
 				if (settled) return;
 				settled = true;
@@ -3108,7 +3112,9 @@ export class InteractiveMode {
 				this.extensionSelector = component;
 				this.extensionSelectorCancel = onAbort;
 				this.programStatus?.setBlocked("extension-dialog", blockedKind, statusTitle);
-    if (opts?.kind === "question") {
+    if (component instanceof MenuPanel) {
+     this.extensionSelectorOverlay = this.ui.showOverlay(component, MENU_OVERLAY);
+    } else if (opts?.kind === "question") {
      this.extensionSelectorOverlay = this.ui.showOverlay(component, { width: 88, maxHeight: "100%", anchor: "bottom-center" });
     } else if (opts?.details !== undefined) {
      // A full-terminal overlay is outside the shrinkable fullscreen editor dock.
