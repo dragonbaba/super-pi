@@ -141,9 +141,10 @@ export function createMultiSelectComponent<ScreenId extends string, ActionId ext
 	};
 	const component: MenuScreenComponent & Partial<Focusable> = {
 		render(width) {
-			const safeWidth = Math.max(1, width);
+			const safeWidth = Math.max(1, options.window ? Math.min(96, width) : width);
 			const requestedViewport = options.screen.viewportSize ?? 13;
-			const viewportSize = Math.min(requestedViewport, rows.length);
+			const limit = options.window?.limit(!!options.screen.enableSearch) ?? Infinity;
+			const viewportSize = Math.min(requestedViewport, rows.length, Math.max(1, limit - Number(rows.length > limit)));
 			const viewportStart = Math.max(
 				0,
 				Math.min(selectedIndex - Math.floor(viewportSize / 2), rows.length - viewportSize),
@@ -161,10 +162,17 @@ export function createMultiSelectComponent<ScreenId extends string, ActionId ext
 				const label = `${prefix}${marker}${safeMenuText(row.item.label)}${unavailable}`;
 				rowContent.push(isSelected ? focusRow(options.theme, label, safeWidth) : row.item.disabled ? options.theme.fg("dim", label) : label);
 			}
-			if (viewportSize < rows.length) {
+			if (viewportSize < rows.length && viewportSize < limit) {
 				rowContent.push(options.theme.fg("dim", `  (${selectedIndex + 1}/${rows.length})`));
 			}
 			const row = selectedRow();
+			if (options.window) {
+				const hint = row?.kind === "toggle" && row.item.disabled ? "Unavailable: " + (row.item.disabledReason ?? "") : "";
+				if (!rows.length) rowContent.push(options.theme.fg("muted", "  无匹配"));
+				const info = (rows.length === actionRows.length ? "无匹配项  " : "") + hint + " " + (row?.item.description ?? "");
+				return options.window.render(options, width, rowContent, options.screen.hint ?? "back",
+					row?.kind === "action" ? "select" : "toggle", options.screen.enableSearch ? searchInput : undefined, info.trim());
+			}
 			const descriptions: string[] = [];
 			if (row?.item.description) descriptions.push(row.item.description);
 			if (row?.kind === "toggle" && row.item.disabled) descriptions.push(row.item.disabledReason ? `Unavailable: ${row.item.disabledReason}` : "Unavailable");

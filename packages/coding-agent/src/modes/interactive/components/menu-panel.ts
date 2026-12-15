@@ -4,7 +4,7 @@ import {
 } from "@super-pi/tui";
 import type { ExtensionUISelectOptions } from "../../../core/extensions/types.ts";
 import { theme } from "../theme/theme.ts";
-import { DialogPages } from "./dialog-pages.ts";
+import { DialogPages } from "@super-pi/tui";
 import { keyDisplayText } from "./keybinding-hints.ts";
 import { sanitizeDialogChoice, sanitizeDialogText } from "./selector-text.ts";
 

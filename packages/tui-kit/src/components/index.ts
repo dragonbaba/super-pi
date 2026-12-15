@@ -24,7 +24,7 @@ import type {
 import { DynamicBorder } from "./dynamic-border.ts";
 import { createInputComponent, type InputOptions } from "./input.ts";
 import { createMultiSelectComponent } from "./multi-select.ts";
-import { appendMutedLines, findItem, findValueIndex, focusRow, getSearchLabel, handleSearchInput, menuHint, renderFrame, safeMenuText, truncateOwnedLines } from "./rendering.ts";
+import { appendMutedLines, findItem, findValueIndex, focusRow, getSearchLabel, handleSearchInput, menuHint, MenuWindow, renderFrame, safeMenuText, truncateOwnedLines } from "./rendering.ts";
 import { createReviewComponent, type ReviewOptions } from "./review.ts";
 
 export { browseDialogLabel, browseDialogPages } from "./browse.ts";
@@ -43,6 +43,9 @@ export function createMenuScreenComponent<ScreenId extends string, ActionId exte
 	options: MenuScreenComponentOptions<ScreenId, ActionId>,
 ): MenuScreenComponent {
 	let component: MenuScreenComponent;
+	if (options.theme.bg && options.screen.kind !== "browse" && options.screen.kind !== "review") {
+		options = { ...options, window: new MenuWindow(options.tui, options.keybindings, options.screen.lines) };
+	}
 	switch (options.screen.kind) {
 		case "actions":
 			component = createActionsComponent(options as ActionsOptions<ScreenId, ActionId>);
@@ -69,6 +72,7 @@ export function createMenuScreenComponent<ScreenId extends string, ActionId exte
 			component = createMultiSelectComponent(options as MultiSelectOptions<ScreenId, ActionId>);
 			break;
 	}
+	options.window?.attach(component);
 	Object.defineProperty(component, "__piTuiKitScreen", { value: true });
 	return component;
 }
@@ -126,6 +130,7 @@ function createDetailComponent<ScreenId extends string, ActionId extends string>
 	let disposed = false;
 	return {
 		render(width) {
+			if (options.window) return options.window.render(options, width, [], options.screen.hint ?? "back", "");
 			return renderFrame(
 				options.screen.title,
 				options.screen.lines,
@@ -175,18 +180,18 @@ function createChoiceComponent<ScreenId extends string, ActionId extends string>
 	const initialId = items.some((item) => item.value === options.selectedItemId)
 		? options.selectedItemId
 		: items[0]?.value;
-	let selectedItemId = initialId;
+	let selectedIndex = Math.max(0, findValueIndex(items, initialId));
 	setInitialSelection(list, items, initialId);
 	const select = (index: number) => {
 		if (items.length === 0) return;
-		const selectedIndex = Math.max(0, Math.min(index, items.length - 1));
+		selectedIndex = Math.max(0, Math.min(index, items.length - 1));
 		list.setSelectedIndex(selectedIndex);
-		selectedItemId = items[selectedIndex]?.value;
+		const selectedItemId = items[selectedIndex]?.value;
 		if (selectedItemId) options.onSelectionChange?.(selectedItemId);
 	};
 	const move = (delta: number) => {
 		if (items.length === 0) return;
-		const index = findValueIndex(items, selectedItemId);
+		const index = selectedIndex;
 		select((index + delta + items.length) % items.length);
 	};
 	const activate = (itemId: string | undefined) => {
@@ -198,7 +203,13 @@ function createChoiceComponent<ScreenId extends string, ActionId extends string>
 	return {
 		render(width) {
 			const safeWidth = Math.max(1, width);
-			const selected = findItem(options.screen.items, selectedItemId);
+			const selected = options.screen.items[selectedIndex];
+			if (options.window) {
+				const cols = Math.min(96, safeWidth);
+				const rows = items.length ? list.render(cols, options.window.limit(false)) : [options.theme.fg("dim", "  无可选项")];
+				return options.window.render(options, width, rows, options.screen.hint ?? "back", "select", undefined,
+					selected?.disabledReason ? "Unavailable: " + selected.disabledReason : "", selected?.details);
+			}
 			const content: string[] = [];
 			if (items.length === 0) content.push(options.theme.fg("dim", "  No choices available"));
 			else {
@@ -242,15 +253,15 @@ function createChoiceComponent<ScreenId extends string, ActionId extends string>
 			} else if (options.keybindings.matches(data, "tui.select.up")) move(-1);
 			else if (options.keybindings.matches(data, "tui.select.down")) move(1);
 			else if (options.keybindings.matches(data, "tui.select.pageUp")) {
-				const index = findValueIndex(items, selectedItemId);
+				const index = selectedIndex;
 				select(index - Math.max(1, viewportSize));
 			} else if (options.keybindings.matches(data, "tui.select.pageDown")) {
-				const index = findValueIndex(items, selectedItemId);
+				const index = selectedIndex;
 				select(index + Math.max(1, viewportSize));
 			} else if (matchesKey(data, Key.home)) select(0);
 			else if (matchesKey(data, Key.end)) select(items.length - 1);
 			else if (options.keybindings.matches(data, "tui.select.confirm") || data === " ") {
-				activate(selectedItemId);
+				activate(items[selectedIndex]?.value);
 			}
 			options.tui.requestRender();
 		},
@@ -355,6 +366,10 @@ function createSettingsComponent<ScreenId extends string, ActionId extends strin
 			searchInput.focused = value;
 		},
 		render(width) {
+			if (options.window) {
+				const rows = renderSettingsRows(filteredItems, searchableItems, selectedIndex, displayed, Math.min(width, 96), options);
+				return options.window.render(options, width, rows, "back", "change", searchInput, selectedItem()?.description);
+			}
 			const safeWidth = Math.max(1, width);
 			const result: string[] = [];
 			for (const line of border.render(safeWidth)) result.push(line);
@@ -424,15 +439,21 @@ function renderSettingsRows<ScreenId extends string, ActionId extends string>(
 	if (allItems.length === 0) return [options.theme.fg("dim", "  No settings available")];
 	if (filteredItems.length === 0) return [options.theme.fg("dim", "  No matching settings")];
 
-	const maxVisible = Math.min(filteredItems.length, 10);
+	const limit = options.window?.limit(true) ?? Infinity;
+	const maxVisible = Math.min(filteredItems.length, 10, Math.max(1, limit - Number(filteredItems.length > limit)));
 	const startIndex = Math.max(
 		0,
 		Math.min(selectedIndex - Math.floor(maxVisible / 2), filteredItems.length - maxVisible),
 	);
 	const endIndex = Math.min(startIndex + maxVisible, filteredItems.length);
 	let maxLabelWidth = 0;
-	for (const candidate of allItems) maxLabelWidth = Math.max(maxLabelWidth, visibleWidth(candidate.label));
-	maxLabelWidth = Math.min(30, maxLabelWidth);
+	if (options.window) {
+		for (let i = startIndex; i < endIndex; i++) maxLabelWidth = Math.max(maxLabelWidth, visibleWidth(filteredItems[i]!.label));
+		maxLabelWidth = Math.min(30, maxLabelWidth, Math.floor(width * 0.6));
+	} else {
+		for (const candidate of allItems) maxLabelWidth = Math.max(maxLabelWidth, visibleWidth(candidate.label));
+		maxLabelWidth = Math.min(30, maxLabelWidth);
+	}
 	const lines: string[] = [];
 	for (let index = startIndex; index < endIndex; index += 1) {
 		const candidate = filteredItems[index];
@@ -440,7 +461,8 @@ function renderSettingsRows<ScreenId extends string, ActionId extends string>(
 		const { item, label } = candidate;
 		const selected = index === selectedIndex;
 		const prefix = selected ? options.theme.bg ? "› " : options.theme.fg("accent", "→ ") : "  ";
-		const labelPadded = label + " ".repeat(Math.max(0, maxLabelWidth - visibleWidth(label)));
+		const shown = options.window ? truncateToWidth(label, maxLabelWidth) : label;
+		const labelPadded = shown + " ".repeat(Math.max(0, maxLabelWidth - visibleWidth(shown)));
 		const currentValue = safeMenuText(displayed.get(item.id) ?? item.currentValue);
 		const value = item.disabled ? `(unavailable) ${currentValue}` : currentValue;
 		const valueWidth = Math.max(0, width - visibleWidth(prefix) - maxLabelWidth - 2);
@@ -458,11 +480,11 @@ function renderSettingsRows<ScreenId extends string, ActionId extends string>(
 		const line = truncateToWidth(`${prefix}${labelText}  ${valueText}`, width, "");
 		lines.push(selected && options.theme.bg ? focusRow(options.theme, line, width) : line);
 	}
-	if (startIndex > 0 || endIndex < filteredItems.length) {
+	if (lines.length < limit && (startIndex > 0 || endIndex < filteredItems.length)) {
 		lines.push(options.theme.fg("dim", `  (${selectedIndex + 1}/${filteredItems.length})`));
 	}
 	const selected = filteredItems[selectedIndex]?.item;
-	if (selected?.description) {
+	if (!options.window && selected?.description) {
 		lines.push("");
 		for (const line of wrapTextWithAnsi(
 			safeMenuText(selected.description),
@@ -526,6 +548,10 @@ function commonListComponent<ScreenId extends string, ActionId extends string>(
 	};
 	return {
 		render(width) {
+			if (options.window) {
+				const rows = list.render(Math.max(1, Math.min(width, 96)), options.window.limit(false));
+				return options.window.render(options, width, rows, destination, "select");
+			}
 			return renderFrame(
 				options.screen.title,
 				lines,
@@ -575,7 +601,8 @@ function commonListComponent<ScreenId extends string, ActionId extends string>(
 function selectTheme(theme: Pick<Theme, "fg"> & Partial<Pick<Theme, "bg">>) {
 	return {
 		selectedPrefix: (text: string) => theme.fg("accent", text),
-		selectedText: (text: string) => focusRow(theme, text),
+		selectedText: (text: string) => theme.bg ? text : focusRow(theme, text),
+		selectedRow: theme.bg ? (text: string, width: number) => focusRow(theme, text, width) : undefined,
 		description: (text: string) => theme.fg("muted", text),
 		scrollInfo: (text: string) => theme.fg("dim", text),
 		noMatch: (text: string) => theme.fg("warning", text),

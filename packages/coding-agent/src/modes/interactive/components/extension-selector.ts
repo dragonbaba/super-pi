@@ -9,7 +9,7 @@ import { CountdownTimer } from "./countdown-timer.ts";
 import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
 import { keyHint } from "./keybinding-hints.ts";
 
-import { DETAIL_WINDOW_STRIDE, detailWindowBoundary } from "./dialog-pages.ts";
+import { DETAIL_WINDOW_STRIDE, detailWindowBoundary } from "@super-pi/tui";
 
 export interface ExtensionSelectorOptions {
 	tui?: TUI;

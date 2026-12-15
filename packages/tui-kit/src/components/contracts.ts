@@ -1,8 +1,9 @@
 import type { Theme } from "@super-pi/coding-agent";
+import type { MenuWindow } from "./rendering.ts";
 import type { Component } from "@super-pi/tui";
 import type { MenuScreen, MenuTransition } from "../types.ts";
 
-const MENU_BINDINGS = [
+export const MENU_BINDINGS = [
 	"tui.select.up",
 	"tui.select.down",
 	"tui.select.pageUp",
@@ -57,6 +58,7 @@ export type MenuChangeResponse<ScreenId extends string> =
 
 export interface MenuScreenComponentOptions<ScreenId extends string, ActionId extends string> {
 	screen: MenuScreen<ScreenId, ActionId>;
+	window?: MenuWindow;
 	selectedItemId?: string;
 	tui: RenderHost;
 	theme: Pick<Theme, "fg" | "bold"> & Partial<Pick<Theme, "bg">>;
