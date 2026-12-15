@@ -1,7 +1,13 @@
-import { type Input, truncateToWidth, wrapTextWithAnsi } from "@super-pi/tui";
+import { type Input, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
 import type { MenuBinding, MenuKeybindings, MenuScreenComponentOptions } from "./contracts.ts";
 
 const WHITESPACE_PATTERN = /\s+/gu;
+
+export function focusRow(theme: Pick<MenuScreenComponentOptions<string, string>["theme"], "fg" | "bg">, text: string, width?: number): string {
+	if (!theme.bg) return theme.fg("accent", text);
+	const line = text.startsWith("→ ") ? "› " + text.slice(2) : text;
+	return theme.bg("selectedBg", width === undefined ? line : line + " ".repeat(Math.max(0, width - visibleWidth(line))));
+}
 
 export function truncateOwnedLines(lines: string[], width: number): string[] {
 	for (let index = 0; index < lines.length; index++) lines[index] = truncateToWidth(lines[index]!, width, "");

@@ -11,7 +11,7 @@ import {
 } from "@super-pi/tui";
 import type { MenuBrowseItem } from "../types.ts";
 import type { BrowseOptions, MenuKeybindings, MenuScreenComponent } from "./contracts.ts";
-import { appendMutedLines, findItemIndex, handleSearchInput, safeMenuText } from "./rendering.ts";
+import { appendMutedLines, findItemIndex, focusRow, handleSearchInput, safeMenuText } from "./rendering.ts";
 import { reviewDialogPages } from "./review.ts";
 
 const RESERVED_HOST_ROWS = 3;
@@ -261,7 +261,7 @@ function listRows<ScreenId extends string, ActionId extends string>(
 		const labelWidth = Math.max(0, width - visibleWidth(prefix) - visibleWidth(suffix));
 		const label = truncateToWidth(candidate.label, labelWidth, "");
 		const line = truncateToWidth(`${prefix}${label}${suffix}`, width, "");
-		lines.push(index === selectedIndex ? options.theme.fg("accent", line) : line);
+		lines.push(index === selectedIndex ? focusRow(options.theme, line, width) : line);
 	}
 	return lines;
 }

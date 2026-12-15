@@ -8,7 +8,7 @@ import {
 } from "@super-pi/tui";
 import type { ActionMenuItem, MenuMultiSelectItem } from "../types.ts";
 import type { MenuChangeResponse, MenuScreenComponent, MultiSelectOptions } from "./contracts.ts";
-import { findItemIndex, getSearchText, handleSearchInput, renderFrame, safeMenuText } from "./rendering.ts";
+import { findItemIndex, focusRow, getSearchText, handleSearchInput, renderFrame, safeMenuText } from "./rendering.ts";
 
 type ToggleRow = { kind: "toggle"; item: MenuMultiSelectItem };
 type ActionRow<ScreenId extends string, ActionId extends string> = {
@@ -159,7 +159,7 @@ export function createMultiSelectComponent<ScreenId extends string, ActionId ext
 						: "";
 				const unavailable = row.item.disabled ? " (unavailable)" : "";
 				const label = `${prefix}${marker}${safeMenuText(row.item.label)}${unavailable}`;
-				rowContent.push(isSelected ? options.theme.fg("accent", label) : row.item.disabled ? options.theme.fg("dim", label) : label);
+				rowContent.push(isSelected ? focusRow(options.theme, label, safeWidth) : row.item.disabled ? options.theme.fg("dim", label) : label);
 			}
 			if (viewportSize < rows.length) {
 				rowContent.push(options.theme.fg("dim", `  (${selectedIndex + 1}/${rows.length})`));

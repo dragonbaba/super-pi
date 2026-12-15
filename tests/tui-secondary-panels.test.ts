@@ -107,6 +107,69 @@ test("the interactive host restores the draft, aborts stale menus and keeps appr
 	}
 });
 
+test("plain extension selection keeps the complete original value without building offscreen Text children", async () => {
+	const { ExtensionSelectorComponent } = await import("../packages/coding-agent/src/modes/interactive/components/extension-selector.ts");
+	const values = Array.from({ length: 1000 }, (_, i) => "value " + i);
+	values[999] = "中文".repeat(50) + "FINAL";
+	const received: string[] = [];
+	const list = new ExtensionSelectorComponent("菜单", values, value => received.push(value), () => assert.fail());
+	list.render(40);
+	list.handleInput("\x1b[F");
+	assert.equal(list.children.length, 0);
+	const lines = list.render(40);
+	assert.ok(lines.length <= 23);
+	assert.equal(lines, list.render(40));
+	assert.match(lines.map(strip).join("\n"), /详情/);
+	list.handleInput("\x1b[C");
+	assert.match(list.render(40).map(strip).join("\n"), /FINAL/);
+	list.handleInput("\r");
+	assert.deepEqual(received, []);
+	list.handleInput("\x1b[D");
+	list.render(40);
+	list.handleInput("\r");
+	assert.deepEqual(received, [values[999]]);
+	list.dispose();
+});
+
+test("extension input shows its hint, pages the title and restores draft and focus", async () => {
+	const ui = new TuiAltScreen(new FakeTerminal(40, 8));
+	const mode = Object.create(InteractiveMode.prototype);
+	mode.ui = ui;
+	mode.editor = new Input();
+	mode.editor.setValue("preserved");
+	mode.editorContainer = new Container();
+	ui.addChild(mode.editor);
+	ui.setFocus(mode.editor);
+	ui.start();
+	try {
+		const pending = mode.showExtensionInput("step\n".repeat(6) + "last", "example");
+		const component = mode.extensionInput;
+		ui.renderNow();
+		assert.equal(component.focused, true);
+		assert.match(component.render(40).map(strip).join("\n"), /example/);
+		component.handleInput("\x1b[6~");
+		assert.match(component.render(40).map(strip).join("\n"), /last/);
+		component.handleInput("new");
+		assert.doesNotMatch(component.render(40).map(strip).join("\n"), /example/);
+		component.handleInput("\r");
+		assert.equal(await pending, "new");
+		assert.deepEqual(component.render(40), []);
+		assert.equal(mode.editor.focused, true);
+		assert.equal(mode.editor.getValue(), "preserved");
+		const confirm = mode.showExtensionConfirm("标题", "内容\n".repeat(200) + "末尾");
+		ui.renderNow();
+		const view = mode.extensionSelector;
+		for (let i = 0; i < 210; i++) view.handleInput("\x1b[6~");
+		assert.match(view.render(40).map(strip).join("\n"), /末尾/);
+		view.handleInput("\x1b[B");
+		view.handleInput("\r");
+		assert.equal(await confirm, false);
+	} finally {
+		mode.cancelExtensionDialogs();
+		await ui.stop();
+	}
+});
+
 test("MCP TUI uses snapshot rows, restores search and distinguishes refresh from reload", async () => {
 	// @ts-expect-error JavaScript extension package.
 	const { chooseMcpAction } = await import("../packages/mcp-bridge/src/manager.js");
