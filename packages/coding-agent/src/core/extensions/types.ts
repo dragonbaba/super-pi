@@ -123,6 +123,10 @@ export interface ExtensionUISelectOptions extends ExtensionUIDialogOptions {
 		rows?: readonly { label: string; status?: string; meta?: string; tone?: "success" | "error" | "warning" | "muted" }[];
 		initialIndex?: number;
 		searchable?: boolean;
+		/** Caller-owned state for returning from a detail screen. Reuse only for the same options snapshot. */
+		resume?: { query?: string; index?: number; top?: number };
+		/** Optional shortcuts referencing existing choices in a non-searchable list. */
+		footer?: readonly { key: "r" | "tab"; index: number; label: string }[];
 		confirmLabel?: string;
 		cancelLabel?: string;
 	};

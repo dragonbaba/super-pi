@@ -49,10 +49,12 @@ export function panelHint(width: number, confirm: string, cancel: string, extra 
 	const down = keyDisplayText("tui.select.down");
 	const move = up === "Up" && down === "Down" ? "↑↓" : up + "/" + down;
 	const enter = keyDisplayText("tui.select.confirm") + " " + confirm;
-	const back = keyDisplayText("tui.select.cancel") + " " + cancel;
+	const keys = keyDisplayText("tui.select.cancel");
+	const back = (keys === "Escape/Ctrl+C" ? "Esc" : keys) + " " + cancel;
 	const actions = enter + (extra ? "   " + extra : "") + "   " + back;
 	const full = move + " 选择   " + actions;
-	const text = visibleWidth(full) < width ? full : visibleWidth(actions) < width ? actions : enter + "  " + back;
+	const compact = enter + "  " + (extra ? extra + "  " : "") + back;
+	const text = visibleWidth(full) < width ? full : visibleWidth(actions) < width ? actions : compact;
 	return theme.fg("dim", truncateToWidth(" " + text, width));
 }
 
@@ -71,6 +73,10 @@ export class MenuPanel {
 	private done?: (value?: string) => void;
 	private confirm: string;
 	private back: string;
+	private shortcuts = "";
+	private tab = -1;
+	private refresh = -1;
+	private resume?: Presentation["resume"];
 	private width = -1;
 	private height = -1;
 	private frame?: string[];
@@ -85,7 +91,18 @@ export class MenuPanel {
 		this.options = values.slice();
 		this.confirm = sanitizeDialogChoice(menu.confirmLabel ?? "确认");
 		this.back = sanitizeDialogChoice(menu.cancelLabel ?? "关闭");
+		this.resume = menu.resume;
 		if (menu.searchable) this.input = new Input();
+		else if (menu.footer) {
+			for (const item of menu.footer) {
+				if (!Number.isInteger(item.index) || item.index < 0 || item.index >= values.length) continue;
+				const key = item.key === "tab" ? keyDisplayText("tui.input.tab") : "R";
+				if (!key) continue;
+				if (item.key === "tab") this.tab = item.index;
+				else this.refresh = item.index;
+				this.shortcuts += (this.shortcuts ? "  " : "") + key + " " + sanitizeDialogChoice(item.label);
+			}
+		}
 		for (let i = 0; i < values.length; i++) {
 			const source = menu.rows?.[i];
 			const label = sanitizeDialogChoice(source?.label ?? values[i]!);
@@ -93,10 +110,16 @@ export class MenuPanel {
 			const meta = sanitizeDialogChoice(source?.meta ?? "");
 			this.rows.push({ label, status, meta, tone: source?.tone });
 			if (this.input) this.search.push((label + " " + status + " " + meta).toLowerCase());
-			this.indices.push(i);
+			if (i !== this.tab && i !== this.refresh) this.indices.push(i);
 		}
-		const initial = menu.initialIndex ?? 0;
-		if (Number.isInteger(initial) && initial >= 0 && initial < values.length) this.selected = initial;
+		if (this.input && this.resume?.query) {
+			const query = sanitizeDialogChoice(this.resume.query);
+			this.input.setValue(query);
+			this.filter(query);
+		}
+		const initial = this.indices.indexOf(this.resume?.index ?? menu.initialIndex ?? 0);
+		if (initial >= 0) this.selected = initial;
+		if (Number.isSafeInteger(this.resume?.top)) this.top = this.resume!.top!;
 	}
 
 	get focused(): boolean { return this.hasFocus; }
@@ -146,7 +169,7 @@ export class MenuPanel {
 			const row = this.rows[this.indices[i]!]!;
 			frame.push(panelRow(row.label, i === this.selected, content, row.status, row.meta, row.tone));
 		}
-		if (footer) frame.push(previous?.[frame.length] ?? panelHint(content, this.confirm, this.back));
+		if (footer) frame.push(previous?.[frame.length] ?? panelHint(content, this.confirm, this.back, this.shortcuts));
 		this.painted = this.selected;
 		this.first = this.top;
 		return this.frame = frame;
@@ -164,24 +187,39 @@ export class MenuPanel {
 		else if (kb.matches(key, "tui.select.pageDown")) this.selected = Math.min(last, this.selected + this.capacity);
 		else if (!this.input && matchesKey(key, "home")) this.selected = 0;
 		else if (!this.input && matchesKey(key, "end")) this.selected = last;
-		else if (kb.matches(key, "tui.select.confirm")) {
+		else if (this.tab >= 0 && kb.matches(key, "tui.input.tab")) {
+			if (!isKeyRepeat(key)) this.finish(this.options[this.tab]);
+		} else if (this.refresh >= 0 && matchesKey(key, "r")) {
+			if (!isKeyRepeat(key)) this.finish(this.options[this.refresh]);
+		} else if (kb.matches(key, "tui.select.confirm")) {
 			const index = this.indices[this.selected];
 			if (index !== undefined && !isKeyRepeat(key)) this.finish(this.options[index]);
 		} else if (this.input) {
 			const before = this.input.getValue();
 			this.input.handleInput(key);
 			this.invalidate();
-			const value = this.input.getValue();
-			if (before === value) return;
-			const query = value.toLowerCase();
-			this.indices.length = 0;
-			for (let i = 0; i < this.search.length; i++) if (this.search[i]!.includes(query)) this.indices.push(i);
-			this.selected = this.top = 0;
+			const raw = this.input.getValue();
+			if (before === raw) return;
+			const value = sanitizeDialogChoice(raw);
+			if (raw !== value) this.input.setValue(value);
+			this.filter(value);
 		}
+	}
+
+	private filter(value: string): void {
+		const query = value.toLowerCase();
+		this.indices.length = 0;
+		for (let i = 0; i < this.search.length; i++) if (this.search[i]!.includes(query)) this.indices.push(i);
+		this.selected = this.top = 0;
 	}
 
 	private finish(value?: string): void {
 		const done = this.done;
+		if (this.resume) {
+			this.resume.query = this.input?.getValue();
+			this.resume.index = this.indices[this.selected];
+			this.resume.top = this.top;
+		}
 		this.dispose();
 		done?.(value);
 	}
@@ -190,6 +228,8 @@ export class MenuPanel {
 
 	dispose(): void {
 		this.done = this.terminal = this.input = this.frame = undefined;
+		this.resume = undefined;
+		this.shortcuts = "";
 		this.options = [];
 		this.indices = [];
 		this.rows = [];

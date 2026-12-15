@@ -106,3 +106,60 @@ test("the interactive host restores the draft, aborts stale menus and keeps appr
 		await ui.stop();
 	}
 });
+
+test("MCP TUI uses snapshot rows, restores search and distinguishes refresh from reload", async () => {
+	// @ts-expect-error JavaScript extension package.
+	const { chooseMcpAction } = await import("../packages/mcp-bridge/src/manager.js");
+	const terminal = new FakeTerminal(40, 8);
+	const ui = new TuiAltScreen(terminal);
+	const mode = Object.create(InteractiveMode.prototype);
+	mode.ui = ui;
+	mode.editor = new Input();
+	mode.editorContainer = new Container();
+	ui.addChild(mode.editorContainer);
+	ui.start();
+	const controller = new AbortController();
+	const servers = Array.from({ length: 16 }, (_, i) => ({ id: "sv" + i, enabled: true, source: "global", transport: "stdio" }));
+	const tools = new Map(Array.from({ length: 47 }, (_, i) => ["tool_" + i, { description: "说明 " + i + "\x1b[31m" }]));
+	const state = { status: "cached", tools };
+	const pending = chooseMcpAction({ servers }, { states: new Map([["sv15", state]]) }, undefined,
+		{ mode: "tui", ui: { select: mode.showExtensionSelector.bind(mode) } }, controller.signal);
+	async function screen(key = "") {
+		if (key) mode.extensionSelector.handleInput(key);
+		await new Promise<void>(resolve => setImmediate(resolve));
+		ui.renderNow();
+		const lines = mode.extensionSelector.render(40).map(strip);
+		assert.ok(lines.length <= terminal.rows);
+		return lines.join("\n");
+	}
+	try {
+		const start = await screen();
+		assert.doesNotMatch(start, /window 1|Reload configuration|Enlarge/);
+		assert.match(start, /Tab 操作/);
+		assert.match(await screen("\x1b[F"), /› sv15.*已缓存.*47 个工具/);
+		state.status = "connected";
+		assert.match(await screen("r"), /› sv15.*已连接/);
+		assert.match(await screen("\r"), /浏览工具/);
+		assert.match(await screen("\r"), /\/ 47/);
+		assert.match(await screen("\x1b[200~tool_4\x1b[201~"), /› tool_4 /);
+		assert.match(await screen("\x1b[B"), /› tool_40/);
+		tools.clear();
+		assert.match(await screen("\r"), /说明 40/);
+		const restored = await screen("\x1b");
+		assert.match(restored, /> tool_4/);
+		assert.match(restored, /› tool_40/);
+		assert.match(await screen("\x1b"), /浏览工具/);
+		assert.match(await screen("\x1b"), /› sv15.*0 个工具/);
+		assert.match(await screen("\t"), /重新加载配置/);
+		assert.match(await screen("\x1b"), /› sv15/);
+		await screen("\t");
+		await screen("\x1b[B");
+		mode.extensionSelector.handleInput("\r");
+		assert.deepEqual(await pending, { action: "reload" });
+		assert.equal(mode.extensionSelector, undefined);
+	} finally {
+		controller.abort();
+		await pending;
+		await ui.stop();
+	}
+});
