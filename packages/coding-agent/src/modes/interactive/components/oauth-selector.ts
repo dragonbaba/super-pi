@@ -1,6 +1,6 @@
 import type { ApiKeyAuth, AuthCheck, OAuthAuth } from "@super-pi/ai";
 import { fuzzyFilter, getKeybindings } from "@super-pi/tui";
-import { theme } from "../theme/theme.ts";
+import { ENV_AUTH_SOURCE } from "./selector-regex.ts";
 import { panelHint, panelRow } from "./menu-panel.ts";
 import { SearchPicker } from "./picker-panel.ts";
 import { sanitizeDialogChoice as clean } from "./selector-text.ts";
@@ -80,26 +80,26 @@ export class OAuthSelectorComponent extends SearchPicker {
 		const item = this.filteredProviders[index]!;
 		const type = formatAuthSelectorProviderType(item.authType);
 		const label = this.showAuthTypeLabels ? "[" + type + "] " + clean(item.name) : clean(item.name);
-		return panelRow(label, active, width, this.formatStatusIndicator(item));
+		return panelRow(label, active, width, this.formatStatusIndicator(item), "", !item.status ? "muted" : item.status.type !== item.authType ? "warning" : "success");
 	}
 
 	private formatStatusIndicator(provider: AuthSelectorProvider): string {
-		if (!provider.status) return theme.fg("muted", "未配置");
+		if (!provider.status) return "未配置";
 		if (provider.status.type !== provider.authType) {
 			const label = provider.status.type === "oauth" ? "subscription configured" : "API key configured";
-			return theme.fg("muted", " • ") + theme.fg("warning", label);
+			return " • " + label;
 		}
 		if (
 			!provider.status.source ||
 			provider.status.source === "OAuth" ||
 			provider.status.source === "stored credential"
 		) {
-			return theme.fg("success", "✓ 已配置");
+			return "✓ 已配置";
 		}
-		const source = /^[A-Z][A-Z0-9_]*(?:, [A-Z][A-Z0-9_]*)*$/.test(provider.status.source)
+		const source = ENV_AUTH_SOURCE.test(provider.status.source)
 			? `env: ${provider.status.source}`
 			: provider.status.source;
-		return theme.fg("success", `✓ ${clean(source)}`);
+		return `✓ ${clean(source)}`;
 	}
 
 	handleInput(keyData: string): void {

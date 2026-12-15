@@ -40,7 +40,12 @@ export function sanitizeText(value, maxLength = 1000) {
     .replace(ANSI_CSI_PATTERN, "")
     .replace(ANSI_ESCAPE_PATTERN, "")
     .replace(CONTROL_PATTERN, "");
-  if (text.length > maxLength) text = `${text.slice(0, Math.max(0, maxLength - 1))}…`;
+  if (text.length > maxLength) {
+    let end = Math.max(0, maxLength - 1);
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end--;
+    text = text.slice(0, end) + "…";
+  }
   return text;
 }
 

@@ -17,7 +17,7 @@ import {
   matchesKey,
   isKeyRepeat,
   isKeyRelease,
-  truncateToWidth,
+  truncatePanelText,
   visibleWidth,
   DialogPages,
   type Focusable,
@@ -1127,7 +1127,7 @@ export class SkillsManagerModal implements Focusable {
   }
 
   private row(text: string, active: boolean, width: number): string {
-    const line = truncateToWidth((active ? "› " : "  ") + text, width);
+    const line = truncatePanelText((active ? "› " : "  ") + text, width);
     return active ? this.theme.bg("selectedBg", line + " ".repeat(Math.max(0, width - visibleWidth(line)))) : line;
   }
 
@@ -1146,7 +1146,7 @@ export class SkillsManagerModal implements Focusable {
     if (this.closed) return [];
     const height = this.tui.terminal.rows - 1;
     this.confirmedWidth = this.confirmedHeight = 0;
-    if (height < 5 || width < 24) return [truncateToWidth("放大窗口 · Esc 取消", width)];
+    if (height < 5 || width < 24) return [truncatePanelText("放大窗口 · Esc 取消", width)];
     const cols = Math.min(96, width);
     const lines: string[] = [];
     if (height >= 7) lines.push(this.theme.fg("borderMuted", "─".repeat(width)));
@@ -1155,7 +1155,7 @@ export class SkillsManagerModal implements Focusable {
       lines.push(this.theme.fg("error", this.theme.bold(" 删除 " + count + " 项技能？")));
       this.addNotes(lines, this.pendingDeleteConfirm.summary, cols, height - lines.length - 1);
       const more = this.notes.overflowing ? "  Alt+↑↓ 详情" : "";
-      lines.push(this.theme.fg("dim", truncateToWidth(" Y 删除   N/Esc 取消" + more, cols)));
+      lines.push(this.theme.fg("dim", truncatePanelText(" Y 删除   N/Esc 取消" + more, cols)));
       this.confirmedWidth = width;
       this.confirmedHeight = height;
       return lines;
@@ -1169,7 +1169,7 @@ export class SkillsManagerModal implements Focusable {
         const item = options[i]!;
         lines.push(this.row((filters[item.key] ? "[x] " : "[ ] ") + item.label, i === this.filterCursor, cols));
       }
-      lines.push(this.theme.fg("dim", truncateToWidth(" Space 切换   Enter 应用   Esc 取消", cols)));
+      lines.push(this.theme.fg("dim", truncatePanelText(" Space 切换   Enter 应用   Esc 取消", cols)));
       return lines;
     }
 
@@ -1181,7 +1181,7 @@ export class SkillsManagerModal implements Focusable {
     const title = " 技能 · 已选 " + this.selectedCount + " · " + range + rows.length + "  " +
       sortModeLabel(this.sortMode) + " " + filtersLabel(this.activeFilters) +
       (this.callbacks.projectName ? " · " + sanitizeDialogChoice(this.callbacks.projectName) : "");
-    lines.push(this.theme.fg("accent", this.theme.bold(truncateToWidth(title, cols))));
+    lines.push(this.theme.fg("accent", this.theme.bold(truncatePanelText(title, cols))));
     lines.push(this.searchInput.render(cols)[0]!);
 
     if (!rows.length) lines.push(this.theme.fg("muted", this.rows.length ? "  无匹配" : "  暂无技能"));
@@ -1204,9 +1204,9 @@ export class SkillsManagerModal implements Focusable {
     }
     const extra = height >= 10;
     this.addNotes(lines, this.info, cols, Math.min(5, height - lines.length - 1 - Number(extra)));
-    if (extra) lines.push(this.theme.fg("dim", truncateToWidth(" G 全局 · P 项目 · E 外部只读   a 全选   n 清空   g 移至全局   p 移至项目   d 删除", cols)));
+    if (extra) lines.push(this.theme.fg("dim", truncatePanelText(" G 全局 · P 项目 · E 外部只读   a 全选   n 清空   g 移至全局   p 移至项目   d 删除", cols)));
     const hint = this.focusArea === "search" ? " Tab 列表  Esc 关闭" : cols < 60 ? " Esc 关闭  / 搜索  f 筛选" : " Esc 关闭  / 搜索  Space 勾选  f 筛选  s 排序";
-    lines.push(this.theme.fg("dim", truncateToWidth((this.notes.overflowing ? " Alt+↑↓ 详情 " : "") + hint, cols)));
+    lines.push(this.theme.fg("dim", truncatePanelText((this.notes.overflowing ? " Alt+↑↓ 详情 " : "") + hint, cols)));
     return lines;
   }
 }

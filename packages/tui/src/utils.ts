@@ -1224,6 +1224,12 @@ export function applyBackgroundToLine(line: string, width: number, bgFn: (text: 
 	return bgFn(withPadding);
 }
 
+/** Clip plain panel labels before styling, retaining ANSI resets on rich text. */
+export function truncatePanelText(text: string, width: number, ellipsis = "..."): string {
+	const value = truncateToWidth(text, width, ellipsis);
+	return value !== text && !text.includes("\x1b") ? value.replaceAll("\x1b[0m", "") : value;
+}
+
 /**
  * Truncate text to fit within a maximum visible width, adding ellipsis if needed.
  * Optionally pad with spaces to reach exactly maxWidth.

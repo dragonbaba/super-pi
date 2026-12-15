@@ -1,5 +1,7 @@
 import { sanitizeText } from "./security.js";
 
+const LIST_BREAKS = /[\r\n\t]+/gu;
+
 function serverDetails(server, runtime) {
   const state = runtime?.states.get(server.id);
   return `${server.id}: ${state?.status ?? (server.enabled ? "not started" : "disabled")}\n`
@@ -25,7 +27,7 @@ async function browseTools(server, state, ctx, signal) {
       if (ctx.mode === "tui") {
         const description = sanitizeText(tool.description, 1000);
         descriptions.push(description);
-        rows.push({ label, meta: sanitizeText(description, 36) });
+        rows.push({ label, meta: description.replace(LIST_BREAKS, " ") });
       }
     }
   }
@@ -55,12 +57,13 @@ async function browseTools(server, state, ctx, signal) {
 }
 
 // Explicit snapshots only. Neither navigation nor viewing a tool starts discovery or invokes it.
-export async function chooseMcpAction(config, runtime, configError, ctx, signal) {
-  const servers = config?.servers ?? [];
+export async function chooseMcpAction(config, runtime, configError, ctx, signal, snapshot) {
   const tui = ctx.mode === "tui";
   let selectedId;
   const root = {};
   while (!signal.aborted) {
+    if (snapshot) ({ config, runtime, configError } = snapshot());
+    const servers = configError ? [] : config?.servers ?? [];
     const labels = [], rows = [];
     for (const server of servers) {
       const state = runtime?.states.get(server.id);
@@ -108,6 +111,11 @@ export async function chooseMcpAction(config, runtime, configError, ctx, signal)
     selectedId = server.id;
     const submenu = {};
     while (!signal.aborted) {
+      if (snapshot) {
+        const current = snapshot();
+        if (current.config !== config || current.configError) break;
+        runtime = current.runtime;
+      }
       const state = runtime?.states.get(server.id);
       const actions = tui ? ["View tools", "Refresh status", "Information"] : ["Back", "View tools", "Refresh status"];
       if (server.oauth) actions.push("Sign in", "Sign out");

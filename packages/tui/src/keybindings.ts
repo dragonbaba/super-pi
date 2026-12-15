@@ -265,6 +265,10 @@ export class KeybindingsManager {
 		return false;
 	}
 
+	getKeyAt(keybinding: Keybinding, index: number): KeyId | undefined {
+		return this.keysById.get(keybinding)?.keys[index];
+	}
+
 	getKeys(keybinding: Keybinding): KeyId[] {
 		return [...(this.keysById.get(keybinding)?.keys ?? [])];
 	}

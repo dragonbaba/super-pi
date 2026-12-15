@@ -1,7 +1,7 @@
 import { PasteBuffer } from "@super-pi/tui";
 import {
-	getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesKey, RELEASE_COMPONENT_RENDER_CACHE,
-	truncateToWidth, visibleWidth, type OverlayOptions, type TUI,
+	getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesParsedKey, parseKeyId, RELEASE_COMPONENT_RENDER_CACHE,
+	truncatePanelText, truncateToWidth, visibleWidth, type OverlayOptions, type TUI,
 } from "@super-pi/tui";
 import type { ExtensionUISelectOptions } from "../../../core/extensions/types.ts";
 import { theme } from "../theme/theme.ts";
@@ -11,6 +11,14 @@ import { sanitizeDialogChoice, sanitizeDialogText } from "./selector-text.ts";
 
 // Cover the old composer across the whole screen. Cap only the readable content.
 const FOOTER_ROWS = 1;
+const LEFT = parseKeyId("left")!;
+const RIGHT = parseKeyId("right")!;
+const HOME = parseKeyId("home")!;
+const END = parseKeyId("end")!;
+const PREVIOUS = parseKeyId("k")!;
+const NEXT = parseKeyId("j")!;
+const REFRESH = parseKeyId("r")!;
+const SHIFT_REFRESH = parseKeyId("shift+r")!;
 export const MENU_OVERLAY: OverlayOptions = {
 	anchor: "bottom-left", width: "100%", maxHeight: "100%", margin: { bottom: FOOTER_ROWS },
 };
@@ -36,9 +44,17 @@ export function panelTitle(title: string, position: string, width: number): stri
 	const room = Math.max(0, width - 2);
 	const space = titleSpace(position, width);
 	const right = space === room ? "" : position;
-	const left = truncateToWidth(title, space);
+	const left = truncatePanelText(title, space);
 	return " " + theme.fg("accent", theme.bold(left)) +
 		(right ? " ".repeat(Math.max(0, room - visibleWidth(left) - visibleWidth(right))) + theme.fg("muted", right) : "");
+}
+
+function labelSpace(width: number, status: string, meta: string): number {
+	const room = width - 3;
+	const statusWidth = status ? visibleWidth(status) + 2 : 0;
+	const afterStatus = room - (statusWidth + 8 <= room ? statusWidth : 0);
+	const metaWidth = meta ? Math.max(12, visibleWidth(meta) + 2) : 0;
+	return afterStatus - (metaWidth + 8 <= afterStatus ? metaWidth : 0);
 }
 
 export function panelRow(label: string, active: boolean, width: number, status = "", meta = "", tone: Row["tone"] = "muted"): string {
@@ -47,12 +63,12 @@ export function panelRow(label: string, active: boolean, width: number, status =
 	const statusWidth = status ? visibleWidth(status) + 2 : 0;
 	const showStatus = statusWidth > 0 && statusWidth + 8 <= room;
 	const showMeta = metaWidth > 0 && metaWidth + (showStatus ? statusWidth : 0) + 8 <= room;
-	const text = truncateToWidth(label, Math.max(0, room - (showStatus ? statusWidth : 0) - (showMeta ? metaWidth : 0)));
+	const text = truncatePanelText(label, Math.max(0, room - (showStatus ? statusWidth : 0) - (showMeta ? metaWidth : 0)));
 	let line = (active ? "› " : "  ") + text;
 	if (showStatus || showMeta || active) {
 		line += " ".repeat(Math.max(0, room - visibleWidth(text) - (showStatus ? visibleWidth(status) : 0) - (showMeta ? metaWidth : 0)));
 	}
-	if (showStatus) line += active ? status : theme.fg(tone, status);
+	if (showStatus) line += active ? status : theme.fg(tone === "success" || tone === "warning" || tone === "error" ? tone : "muted", status);
 	if (showMeta) line += " ".repeat(metaWidth - visibleWidth(meta)) + (active ? meta : theme.fg("muted", meta));
 	return active ? theme.bg("selectedBg", line + " ") : line;
 }
@@ -68,7 +84,7 @@ export function panelHint(width: number, confirm: string, cancel: string, extra 
 	const full = move + " 选择   " + actions;
 	const compact = enter + "  " + (extra ? extra + "  " : "") + back;
 	const text = visibleWidth(full) < width ? full : visibleWidth(actions) < width ? actions : compact;
-	return theme.fg("dim", truncateToWidth(" " + text, width));
+	return theme.fg("dim", truncatePanelText(" " + text, width));
 }
 
 /** One immutable source snapshot per open. Filtering changes indices, never the return values. */
@@ -92,6 +108,7 @@ export class MenuPanel {
 	private resume?: Presentation["resume"];
 	private width = -1;
 	private height = -1;
+	private columns = -1;
 	private frame?: string[];
 	private painted = -1;
 	private first = -1;
@@ -126,9 +143,10 @@ export class MenuPanel {
 			const source = menu.rows?.[i];
 			const label = sanitizeDialogChoice(source?.label ?? values[i]!);
 			const status = sanitizeDialogChoice(source?.status ?? "");
-			const meta = sanitizeDialogChoice(source?.meta ?? "");
+			const fullMeta = sanitizeDialogChoice(source?.meta ?? "");
+			const meta = truncatePanelText(fullMeta, 32, "…");
 			this.rows.push({ label, status, meta, tone: source?.tone });
-			if (this.input) this.search.push((label + " " + status + " " + meta).toLowerCase());
+			if (this.input) this.search.push((label + " " + status + " " + fullMeta).toLowerCase());
 			if (i !== this.tab && i !== this.refresh) this.indices.push(i);
 		}
 		if (this.input && this.resume?.query) {
@@ -159,7 +177,8 @@ export class MenuPanel {
 	render(width: number): string[] {
 		if (!this.terminal) return [];
 		const height = menuHeight(this.terminal.rows);
-		const sameSize = this.width === width && this.height === height;
+		const sameSize = this.width === width && this.height === height && this.columns === this.terminal.columns;
+		this.columns = this.terminal.columns;
 		if (sameSize && this.frame && this.painted === this.selected) return this.frame;
 		this.width = width;
 		this.height = height;
@@ -171,7 +190,8 @@ export class MenuPanel {
 				detail.push(truncateToWidth(" " + this.preview.lines[i]!, width));
 			}
 			if (height > 1) detail.push(truncateToWidth(theme.fg("dim", " ← 返回  " + this.preview.position), width));
-			return detail;
+			this.painted = this.selected;
+			return this.frame = detail;
 		}
 		const header = height >= 4;
 		const rule = height >= 6;
@@ -179,7 +199,8 @@ export class MenuPanel {
 		const search = !!this.input;
 		let promptRows = 0;
 		if (header) {
-			this.prompt.layout(content - 2, Math.max(1, Math.min(4, height - 4)));
+			const reserve = titleSpace(this.indices.length + "–" + this.indices.length + " / " + this.indices.length, content);
+			this.prompt.layout(reserve, Math.max(1, Math.min(4, height - 4)));
 			promptRows = Math.max(1, this.prompt.end);
 		}
 		const available = height - promptRows - Number(rule) - Number(footer) - Number(search);
@@ -202,7 +223,7 @@ export class MenuPanel {
 			const position = count > this.capacity ? (this.top + 1) + "–" + end + " / " + count : String(count);
 			const title = this.prompt.lines[0] ?? "";
 			this.clippedTitle = this.prompt.overflowing || visibleWidth(title) > titleSpace(position, content);
-			frame.push(panelTitle(title, position, content));
+			frame.push(panelTitle(title, visibleWidth(title) > titleSpace(position, content) ? "" : position, content));
 		}
 		for (let line = 1; line < promptRows; line++) {
 			frame.push(previous?.[frame.length] ?? theme.fg("muted", truncateToWidth(" " + this.prompt.lines[line]!, content)));
@@ -218,10 +239,10 @@ export class MenuPanel {
 			frame.push(panelRow(row.label, i === this.selected, content, row.status, row.meta, row.tone));
 		}
 		const current = this.rows[this.indices[this.selected]!];
-		const inspectable = !this.input && !!current && !this.shortcuts &&
-			(visibleWidth(current.label) > content - 3 || this.clippedTitle);
+		const inspectable = !this.input && !!current &&
+			(visibleWidth(current.label) > labelSpace(content, current.status ?? "", current.meta ?? "") || this.clippedTitle);
 		if (footer) frame.push(previous && inspectable === this.inspectable ? previous[frame.length]!
-			: panelHint(content, this.confirm, this.back, inspectable ? "→ 详情" : this.shortcuts));
+			: panelHint(content, this.confirm, this.back, inspectable ? (this.shortcuts ? this.shortcuts + "  " : "") + "→ 详情" : this.shortcuts));
 		this.inspectable = inspectable;
 		this.painted = this.selected;
 		this.first = this.top;
@@ -247,7 +268,8 @@ export class MenuPanel {
 		if (!this.done || !this.terminal || isKeyRelease(key)) return;
 		const kb = getKeybindings();
 		if (this.inspecting) {
-			if (matchesKey(key, "left") || kb.matches(key, "tui.select.cancel")) {
+			this.invalidate();
+			if (matchesParsedKey(key, LEFT) || kb.matches(key, "tui.select.cancel")) {
 				this.inspecting = false;
 				this.preview.reset();
 				this.invalidate();
@@ -258,27 +280,27 @@ export class MenuPanel {
 			return;
 		}
 		if (kb.matches(key, "tui.select.cancel")) return this.cancel();
-		if (!this.capacity || this.terminal.columns !== this.width || menuHeight(this.terminal.rows) !== this.height) return;
-		if (this.inspectable && matchesKey(key, "right")) {
+		if (!this.capacity || this.terminal.columns !== this.columns || menuHeight(this.terminal.rows) !== this.height) return;
+		if (this.inspectable && matchesParsedKey(key, RIGHT)) {
 			this.inspecting = true;
 			this.preview.reset(this.title + "\n" + this.rows[this.indices[this.selected]!]!.label);
 			this.invalidate();
 			return;
 		}
 		const last = Math.max(0, this.indices.length - 1);
-		if (kb.matches(key, "tui.select.up") || (!this.input && key === "k")) this.selected = Math.max(0, this.selected - 1);
-		else if (kb.matches(key, "tui.select.down") || (!this.input && key === "j")) this.selected = Math.min(last, this.selected + 1);
+		if (kb.matches(key, "tui.select.up") || (!this.input && matchesParsedKey(key, PREVIOUS))) this.selected = Math.max(0, this.selected - 1);
+		else if (kb.matches(key, "tui.select.down") || (!this.input && matchesParsedKey(key, NEXT))) this.selected = Math.min(last, this.selected + 1);
 		else if (kb.matches(key, "tui.select.pageUp")) this.selected = Math.max(0, this.selected - this.capacity);
 		else if (kb.matches(key, "tui.select.pageDown")) this.selected = Math.min(last, this.selected + this.capacity);
-		else if (!this.input && matchesKey(key, "home")) this.selected = 0;
-		else if (!this.input && matchesKey(key, "end")) this.selected = last;
+		else if (!this.input && matchesParsedKey(key, HOME)) this.selected = 0;
+		else if (!this.input && matchesParsedKey(key, END)) this.selected = last;
 		else if (this.tab >= 0 && kb.matches(key, "tui.input.tab")) {
 			if (!isKeyRepeat(key)) this.finish(this.options[this.tab]);
-		} else if (this.refresh >= 0 && matchesKey(key, "r")) {
+		} else if (this.refresh >= 0 && (key === "R" || matchesParsedKey(key, REFRESH) || matchesParsedKey(key, SHIFT_REFRESH))) {
 			if (!isKeyRepeat(key)) this.finish(this.options[this.refresh]);
 		} else if (kb.matches(key, "tui.select.confirm")) {
 			const index = this.indices[this.selected];
-			if (index !== undefined && !isKeyRepeat(key)) this.finish(this.options[index]);
+			if (index !== undefined && this.painted === this.selected && !isKeyRepeat(key)) this.finish(this.options[index]);
 		} else if (this.input) {
 			const before = this.input.getValue();
 			this.input.handleInput(key);
@@ -293,8 +315,10 @@ export class MenuPanel {
 
 	private filter(value: string): void {
 		const query = value.toLowerCase();
-		this.indices.length = 0;
-		for (let i = 0; i < this.search.length; i++) if (this.search[i]!.includes(query)) this.indices.push(i);
+		let used = 0;
+		for (let i = 0; i < this.search.length; i++) if (this.search[i]!.includes(query)) this.indices[used++] = i;
+		this.indices.length = used;
+		this.painted = -1;
 		this.selected = this.top = 0;
 	}
 

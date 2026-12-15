@@ -521,8 +521,11 @@ export default function mcpBridgeExtension(pi) {
       if (managerOperation || authOperation) { ctx.ui.notify("An MCP manager or authorization operation is already open.", "info"); return; }
       const controller = new AbortController(); managerController = controller;
       const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
-      const config = configInfo;
-      const operation = chooseMcpAction(config, lifecycle.current, configError, ctx, signal);
+      let config = configInfo;
+      const operation = chooseMcpAction(config, lifecycle.current, configError, ctx, signal, () => {
+        if (config === null) config = configInfo;
+        return { config: configInfo, runtime: lifecycle.current, configError };
+      });
       managerOperation = operation;
       let selection;
       try { selection = await operation; }

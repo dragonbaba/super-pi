@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripVTControlCharacters as strip } from "node:util";
 import { Container, getKeybindings, Input, setKeybindings, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@super-pi/tui";
-import { MenuPanel } from "../packages/coding-agent/src/modes/interactive/components/menu-panel.ts";
+import { createRequire } from "node:module";
+import { MenuPanel, panelRow } from "../packages/coding-agent/src/modes/interactive/components/menu-panel.ts";
 import { InteractiveMode } from "../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { TuiAltScreen } from "../packages/tui/src/tui-alt-screen.ts";
@@ -87,6 +88,9 @@ test("the interactive host restores the draft, aborts stale menus and keeps appr
 		assert.ok(mode.extensionSelector instanceof MenuPanel);
 		assert.equal((ui as any).resolvedOverlayRow, 18);
 		input("\x1b[B");
+		input("\r");
+		assert.ok(mode.extensionSelector instanceof MenuPanel, "unpainted navigation must not settle");
+		ui.renderNow();
 		input("\r");
 		assert.equal(await pending, "b");
 		assert.equal(mode.editor.focused, true);
@@ -297,4 +301,68 @@ test("MCP TUI uses snapshot rows, restores search and distinguishes refresh from
 		await pending;
 		await ui.stop();
 	}
+});
+
+test("selected background covers ellipsis, status, metadata and padding and ends at the next cell", async () => {
+	const { Terminal } = createRequire(import.meta.url)("@xterm/headless");
+	const term = new Terminal({ cols: 64, rows: 4, allowProposedApi: true });
+	try {
+		const line = panelRow("long label ".repeat(15), true, 46, "已连接", "47 个工具");
+		assert.match(strip(line), /\.\.\..*已连接.*47/);
+		await new Promise<void>(resolve => term.write(line + "x", resolve));
+		const row = term.buffer.active.getLine(0);
+		const first = row.getCell(0);
+		assert.ok(!first.isBgDefault());
+		for (let col = 0; col < 46; col++) assert.equal(row.getCell(col).getBgColor(), first.getBgColor(), "column " + col);
+		assert.ok(row.getCell(46).isBgDefault());
+	} finally { term.dispose(); }
+});
+
+test("narrow menu supports Shift+R, Kitty navigation, invalid tones and status-aware details", () => {
+	const result: unknown[] = [];
+	const menu = new MenuPanel("Title", ["label ending HIDDEN_END", "b", "refresh"],
+		{ rows: [{ label: "label ending HIDDEN_END", status: "connected", meta: "47 tools", tone: "wrong" as never }],
+			footer: [{ key: "r", index: 2, label: "刷新" }] }, new FakeTerminal(100, 18), v => result.push(v));
+	menu.render(40);
+	menu.handleInput("\x1b[C");
+	assert.match(menu.render(40).map(strip).join(""), /HIDDEN_END/);
+	menu.handleInput("\x1b[D");
+	menu.handleInput("\x1b[106u");
+	assert.match(menu.render(40).map(strip).join(""), /› b/);
+	menu.handleInput("\x1b[107u");
+	assert.match(menu.render(40).map(strip).join(""), /› label/);
+	menu.handleInput("R");
+	assert.deepEqual(result, ["refresh"]);
+});
+
+test("refresh re-reads published MCP state and searches beyond the one-line description preview", async () => {
+	const bridge = "../packages/mcp-bridge/src/";
+	const { chooseMcpAction } = await import(bridge + "manager.js");
+	const { sanitizeText } = await import(bridge + "security.js");
+	assert.ok(!sanitizeText("1234😀abc", 6).includes("\ud83d"));
+	const config = { servers: [{ id: "demo", enabled: true }] };
+	const runtime = { states: new Map([["demo", { status: "connected", tools: new Map([
+		["first", { description: "unrelated" }], ["target", { description: "中文\n\t".repeat(60)+"ENDWORD" }],
+	]) }]]) };
+	let step = 0;
+	await chooseMcpAction(null, null, null, { mode: "tui", ui: {
+		select: async (title: string, options: string[], presentation: any) => {
+			switch (++step) {
+				case 1: return "刷新状态";
+				case 2: assert.match(options[0]!, /connected; 2 tools/); return options[0];
+				case 3: return "View tools";
+				case 4: {
+					const menu = new MenuPanel(title, options, presentation.menu, new FakeTerminal(80, 12), () => {});
+					menu.render(80);
+					menu.acceptPaste("endword");
+					const frame = menu.render(80).map(strip).join("");
+					assert.match(frame, /› target.*中文/);
+					assert.doesNotMatch(frame, /\\n|\\t|unrelated/);
+					menu.dispose(); return;
+				}
+				default: return;
+			}
+		},
+	} }, new AbortController().signal, () => step ? { config, runtime } : {});
+	assert.equal(step, 6);
 });
