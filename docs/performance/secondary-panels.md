@@ -33,10 +33,10 @@ Windows, Node 26.13.0, 200 warmup movements and 1,000 measured movements per tim
 
 | Servers | Row | p50 / p95 / max µs without sampling | CPU ms | Bytes per move | Sampled B per move | Sample run peak / post-GC heap B |
 | --- | --- | --- | --- | --- | --- | --- |
-| 2 | 8 | 66.4 / 123.8 / 2533.3 | 124 | 270 | 51,904 | 81,352,704 / 47,739,568 |
-| 17 | 1 | 237.3 / 307.3 / 9271.3 | 281 | 268 | 183,736 | 80,909,608 / 47,770,832 |
+| 2 | 8 | 66.1 / 122.0 / 2194.6 | 78 | 270 | 52,788 | 81,295,544 / 47,926,376 |
+| 17 | 1 | 227.4 / 304.5 / 9336.4 | 282 | 268 | 183,018 | 80,855,672 / 47,985,640 |
 
-The leading sampled sites were `sliceColumns` and `truncateToWidth` respectively. The sampled 17-server run reached 10,395 µs. Both timed cases changed two text rows. Navigation failed at 18 and 10,000 servers on 80×24, two on 40×8, 100 on 120×40 and 1,000 on 160×48. Both runs released 7/7 selectors. The two-server screen began at row 8 and used ten rows.
+The leading sampled sites were `sliceColumns` and `truncateToWidth` respectively. The sampled 17-server run reached 9,561 µs. Both timed cases changed two text rows. Navigation failed at 18 and 10,000 servers on 80×24, two on 40×8, 100 on 120×40 and 1,000 on 160×48. Both runs released 7/7 selectors while the mode, UI, terminal and abort controller remained reachable. A negative control retaining the selector on the mode through teardown failed all seven release checks. The two-server screen began at row 8 and used ten rows.
 
 ```text
 MCP servers

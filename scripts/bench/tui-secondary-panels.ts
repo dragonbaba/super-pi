@@ -114,6 +114,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 			snapshot: n === 2 && columns === 80 ? first.map(s => s.trimEnd()).filter(s => s && !/^\s*(history|footer)$/.test(s)) : undefined,
 			metrics: profile ? await measure(ui, terminal, view) : undefined,
 			ref: new WeakRef(view),
+			owners: { mode, ui, terminal, controller },
 		};
 	} finally {
 		controller.abort();
@@ -124,11 +125,17 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 
 const results = [];
 for (const [n, cols, rows] of [[2, 80, 24], [17, 80, 24], [18, 80, 24], [2, 40, 8], [100, 120, 40], [1000, 160, 48], [10000, 80, 24]]) {
-	const { ref, ...data } = await scenario(n, cols, rows, cols === 80 && n <= 17);
+	const { ref, owners, ...data } = await scenario(n, cols, rows, cols === 80 && n <= 17);
 	await setImmediate();
 	globalThis.gc();
 	await setImmediate();
 	globalThis.gc();
-	results.push({ ...data, released: !ref.deref(), heapAfterGc: process.memoryUsage().heapUsed });
+	const released = !ref.deref();
+	// Keep the owner graph reachable through the observation, excluding it from JSON.
+	assert.equal(owners.mode.ui, owners.ui);
+	assert.equal(owners.ui.terminal, owners.terminal);
+	assert.ok(owners.controller.signal.aborted);
+	results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
 }
 console.log(JSON.stringify({ commit: currentCommit(), node: process.version, timingOnly, runs, results }, null, 2));
+assert.ok(results.every(result => result.released), "selector retained by a live owner");
