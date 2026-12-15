@@ -1,6 +1,10 @@
-import { DialogPages, type Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
+import { DialogPages, type Input, matchesParsedKey, parseKeyId, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
 import { MENU_BINDINGS } from "./contracts.ts";
 import type { MenuScreenComponent, RenderHost, MenuBinding, MenuKeybindings, MenuScreenComponentOptions } from "./contracts.ts";
+
+const ALT_ARROWS = { up: parseKeyId("alt+up")!, down: parseKeyId("alt+down")!, label: "Alt+↑↓ 详情   " };
+const ALT_PAGES = { up: parseKeyId("alt+pageUp")!, down: parseKeyId("alt+pageDown")!, label: "Alt+PgUp/PgDn 详情   " };
+const CTRL_PAGES = { up: parseKeyId("ctrl+pageUp")!, down: parseKeyId("ctrl+pageDown")!, label: "Ctrl+PgUp/PgDn 详情   " };
 
 const WHITESPACE_PATTERN = /\s+/gu;
 
@@ -47,15 +51,18 @@ export class MenuWindow {
 	private note = "";
 	private details?: readonly string[];
 	private disposeRequested = false;
-	private readonly canPage: boolean;
+	private readonly paging?: typeof ALT_ARROWS;
 
 	constructor(host: RenderHost, keybindings: MenuKeybindings, lines?: readonly string[]) {
 		this.host = host;
-		this.canPage = true;
+		let arrows = true, altPages = true, ctrlPages = true;
 		for (const binding of MENU_BINDINGS) for (const key of keybindings.getKeys(binding)) {
 			const normalized = key.toLowerCase();
-			if (normalized === "alt+up" || normalized === "alt+down" || normalized === "alt+p" || normalized === "alt+n") this.canPage = false;
+			if (normalized === "alt+up" || normalized === "alt+down" || normalized === "alt+p" || normalized === "alt+n") arrows = false;
+			if (normalized === "alt+pageup" || normalized === "alt+pagedown") altPages = false;
+			if (normalized === "ctrl+pageup" || normalized === "ctrl+pagedown") ctrlPages = false;
 		}
+		this.paging = arrows ? ALT_ARROWS : altPages ? ALT_PAGES : ctrlPages ? CTRL_PAGES : undefined;
 		if (lines) for (const line of lines) this.base += (this.base ? "\n" : "") + safeMenuText(line);
 		this.pages.reset(this.base);
 	}
@@ -66,9 +73,8 @@ export class MenuWindow {
 		component.selectionPaging = true;
 		component.handleInput = data => {
 			if (this.disposeRequested) return;
-			if (this.pages.overflowing && (this.canPage ? matchesKey(data, "alt+up") || matchesKey(data, "alt+down")
-				: matchesKey(data, "alt+pageUp") || matchesKey(data, "alt+pageDown"))) {
-				this.pages.move(matchesKey(data, this.canPage ? "alt+down" : "alt+pageDown"));
+			if (this.pages.overflowing && this.paging && (matchesParsedKey(data, this.paging.up) || matchesParsedKey(data, this.paging.down))) {
+				this.pages.move(matchesParsedKey(data, this.paging.down));
 				this.host.requestRender();
 				return;
 			}
@@ -133,7 +139,7 @@ export class MenuWindow {
 			const cancel = bindingText(keybindings, "tui.select.cancel", "ctrl+c") || "ctrl+c";
 			const verb = action === "submit" ? "提交" : action === "change" ? "更改" : action === "toggle" ? "勾选" : "选择";
 			const keys = (action && enter ? enter + " " + verb + "  " : "") + cancel + (destination === "back" ? " 返回" : " 关闭");
-			const page = paged ? (this.canPage ? "Alt+↑↓ 详情   " : "Alt+PgUp/PgDn 详情   ") : "";
+			const page = paged && this.paging ? this.paging.label : "";
 			lines.push(theme.fg("dim", truncateToWidth(" " + page + keys, cols)));
 		}
 		return truncateOwnedLines(lines, width);

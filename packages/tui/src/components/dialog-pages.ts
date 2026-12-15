@@ -3,10 +3,24 @@ import { wrapTextWithAnsi, getGraphemeSegmenter } from "../utils.ts";
 // Resolve both sides of a page from the same bounded source neighborhood.
 export const DETAIL_WINDOW_STRIDE = 4095;
 
+function regionalIndicator(value: string, pos: number): boolean {
+	const point = value.codePointAt(pos);
+	return point !== undefined && point >= 0x1f1e6 && point <= 0x1f1ff;
+}
+
 export function detailWindowBoundary(value: string, page: number): number {
 	const offset = Math.min(value.length, page * DETAIL_WINDOW_STRIDE);
 	if (offset <= 0 || offset === value.length) return offset;
-	const start = Math.max(0, offset - DETAIL_WINDOW_STRIDE);
+	let start = Math.max(0, offset - DETAIL_WINDOW_STRIDE);
+	const first = value.charCodeAt(start);
+	if (start && first >= 0xdc00 && first <= 0xdfff) start--;
+	// A run of regional indicators pairs from its original beginning. Restore
+	// its parity without materializing any preceding text or segment array.
+	if (start >= 2 && regionalIndicator(value, start)) {
+		let run = start;
+		while (run >= 2 && regionalIndicator(value, run - 2)) run -= 2;
+		if ((start - run) % 4 !== 0) start -= 2;
+	}
 	const context = value.slice(start, offset + DETAIL_WINDOW_STRIDE);
 	const cluster = getGraphemeSegmenter().segment(context).containing(offset - start);
 	return cluster ? start + cluster.index : offset;

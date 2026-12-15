@@ -224,3 +224,14 @@ test("page boundaries preserve clusters and repeated moves cannot skip the last 
 	pages.layout(4096,2);
 	assert.equal(pages.lines.at(-1)?.at(-1), "Z");
 });
+
+test("page cuts retain flag pairing across long odd and even regional-indicator prefixes", () => {
+	const segmenter = new Intl.Segmenter();
+	for (const prefix of ["", "a", "ab", "abc"]) {
+		const text = prefix + "🇦".repeat(9500);
+		const segments = segmenter.segment(text);
+		for (let page = 1; page <= 4; page++) {
+			assert.equal(detailWindowBoundary(text, page), segments.containing(4095 * page)?.index);
+		}
+	}
+});

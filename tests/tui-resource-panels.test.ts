@@ -128,3 +128,21 @@ test("plain hosts keep the input even at two rows and offer alternative paging o
 		view.dispose();
 	}
 });
+
+test("configured confirmation beats fallback detail paging", async () => {
+	const events: unknown[] = [];
+	const options = menuOptions({kind: "choice", title: "Pick", lines: ["x".repeat(1000)],
+		items: [{id: "a", label: "one", action: "next"}]}, 8, events);
+	options.keybindings.getKeys = (binding: string) => binding === "tui.select.down" ? ["Alt+Down"]
+		: binding === "tui.select.confirm" ? ["alt+pageDown"] : [];
+	options.keybindings.matches = (data: string, binding: string) => binding === "tui.select.confirm" && data === "\x1b[6;3~";
+	const view = createMenuScreenComponent(options);
+	const before = view.render(60);
+	assert.match(strip(before.join("")), /Ctrl\+PgUp/);
+	view.handleInput("\x1b[6;5~");
+	assert.notDeepEqual(view.render(60), before);
+	view.handleInput("\x1b[6;3~");
+	await view.waitForPending();
+	assert.equal(events.length, 1);
+	view.dispose();
+});
