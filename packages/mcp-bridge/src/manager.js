@@ -83,6 +83,7 @@ export async function chooseMcpAction(config, runtime, configError, ctx, signal)
         ] },
       });
       if (signal.aborted) return;
+      selectedId = servers[root.index]?.id;
       if (choice === "Actions") {
         choice = await ctx.ui.select("MCP  /  操作", ["Refresh status", "Reload configuration"], {
           signal, menu: { rows: [{ label: "刷新状态" }, { label: "重新加载配置" }], cancelLabel: "返回" },
@@ -100,7 +101,6 @@ export async function chooseMcpAction(config, runtime, configError, ctx, signal)
       choice = await ctx.ui.select("MCP servers", [...labels, "Refresh status", "Reload configuration"], { signal, details });
     }
     if (signal.aborted || choice === undefined) return;
-    selectedId = servers[root.index]?.id;
     if (choice === "Refresh status") continue;
     if (choice === "Reload configuration") return { action: "reload" };
     const server = servers[labels.indexOf(choice)];

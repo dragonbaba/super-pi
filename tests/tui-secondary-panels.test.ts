@@ -150,8 +150,11 @@ test("MCP TUI uses snapshot rows, restores search and distinguishes refresh from
 		assert.match(restored, /› tool_40/);
 		assert.match(await screen("\x1b"), /浏览工具/);
 		assert.match(await screen("\x1b"), /› sv15.*0 个工具/);
+		assert.match(await screen("\x1b[A"), /› sv14/);
 		assert.match(await screen("\t"), /重新加载配置/);
-		assert.match(await screen("\x1b"), /› sv15/);
+		assert.match(await screen("\x1b"), /› sv14/);
+		assert.match(await screen("\r"), /MCP.*sv14/);
+		assert.match(await screen("\x1b"), /› sv14/);
 		await screen("\t");
 		await screen("\x1b[B");
 		mode.extensionSelector.handleInput("\r");
