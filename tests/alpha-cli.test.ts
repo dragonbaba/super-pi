@@ -49,7 +49,9 @@ for (const scenario of [...lifecycleScenarios, ...configurationScenarios]) {
         permissionStep = -1; child.stdin.write('\x1b[B\x1b[B\x1b[B\x1b[B');
       } else if (kind === 'active-tool' && permissionStep === -1 && stdout.includes('› 5 · 宿主机完全权限')) {
         permissionStep = 2; child.stdin.write('\r');
-      } else if (kind === 'active-tool' && permissionStep === 2 && stdout.includes('切换到宿主机完全权限')) {
+      } else if (kind === 'active-tool' && permissionStep === 2 && stdout.includes('切换到宿主机完全权限') && stdout.includes('› 否')) {
+        permissionStep = -2; child.stdin.write('\x1b[A');
+      } else if (kind === 'active-tool' && permissionStep === -2 && stdout.includes('› 是')) {
         permissionStep = 3; child.stdin.write('\r');
       } else if (kind === 'active-tool' && permissionStep === 3 && stdout.includes('当前权限：宿主机完全权限')) {
         permissionStep = 4; child.stdin.write('fixture\r');

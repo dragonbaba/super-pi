@@ -55,16 +55,26 @@ test("the actual /trust entry opens a conflict selector and saves an explicit de
 	t.mock.method(ProjectTrustStore.prototype, "getEntry", () => { throw new ProjectTrustConflictError(f.cwd); });
 	let opened = 0, closed = 0, status = "";
 	const mode = Object.assign(Object.create(InteractiveMode.prototype), {
+		ui: { requestRender() {} },
 		runtimeHost: { services: { agentDir: f.agentDir }, session: { sessionManager: { getCwd: () => f.cwd }, settingsManager: { isProjectTrusted: () => false } } },
 		showSelector: (build: (done: () => void) => { component: { render: (width: number) => string[]; handleInput: (key: string) => void } }) => {
 			opened++; const { component } = build(() => { closed++; });
 			assert.match(component.render(160).join("\n"), /Conflicting trust decisions/);
+			assert.match(component.render(160).join("\n"), /› 不更改/);
+			if (opened === 2) {
+				for (let n = 0; n < 4; n++) component.handleInput("\x1b[A");
+				assert.match(component.render(160).join("\n"), /› Trust/);
+			}
 			component.handleInput("\n");
 		},
 		showStatus: (message: string) => { status = message; },
 	});
 	mode.showTrustSelector();
-	assert.equal(opened, 1); assert.equal(closed, 1); assert.match(status, /Saved trust decision: trusted/);
+	assert.equal(opened, 1); assert.equal(closed, 1);
+	assert.equal(status, "");
+	assert.equal(originalGet.call(f.store, f.cwd), null);
+	mode.showTrustSelector();
+	assert.equal(opened, 2); assert.equal(closed, 2); assert.match(status, /Saved trust decision: trusted/);
 	assert.equal(originalGet.call(f.store, f.cwd)?.decision, true);
 });
 

@@ -53,7 +53,14 @@ test('selector deletion checks activation after confirmation in default and expl
       // A different session activates after the user opened confirmation.
       lease = createSessionLease(root, file, info.id);
       const beforeLoads = loads, beforeTrash = trashCalls, beforeUnlinks = unlinks;
-      selector.handleInput('\r'); assert.ok(deleting); await deleting;
+      selector.handleInput('y'); assert.equal(deleting, undefined, 'unpainted deletion');
+      selector.terminal = { rows: 4 };
+      selector.render(80); selector.handleInput('y'); assert.equal(deleting, undefined, 'hidden target');
+      selector.terminal = { rows: 24 };
+      assert.ok(selector.render(100).join('').includes('删除此会话'));
+      selector.handleInput('\x1b[200~'); selector.handleInput('y'); selector.handleInput('\x1b[201~');
+      selector.handleInput('\x1b[121;1:2u'); assert.equal(deleting, undefined);
+      selector.handleInput('\x1b[121u'); assert.ok(deleting); await deleting;
       assert.equal(trashCalls, beforeTrash); assert.equal(unlinks, beforeUnlinks);
       assert.equal(fs.readFileSync(file, 'utf8'), 'synthetic session content\n');
       assert.equal(loads, beforeLoads, 'refusal does not refresh or remove a listed session');
@@ -61,7 +68,9 @@ test('selector deletion checks activation after confirmation in default and expl
       assert.equal(state.header.statusMessage.type, 'error'); assert.match(state.header.statusMessage.message, /占用/);
       assert.equal(fs.existsSync(lock), false);
       lease.stop(); lease = undefined;
-      selector.handleInput('\u0004'); selector.handleInput('\r'); await deleting;
+      selector.handleInput('\u0004'); selector.render(100); selector.handleInput('\r');
+      assert.equal(list.confirmingDeletePath, null); assert.equal(trashCalls, beforeTrash);
+      selector.handleInput('\u0004'); selector.render(100); selector.handleInput('y'); await deleting;
       assert.equal(trashCalls, beforeTrash + 1); assert.equal(unlinks, beforeUnlinks + 1);
       assert.equal(fs.existsSync(file), false); assert.equal(fs.existsSync(lock), false);
       assert.equal(state.currentSessions.length, 0); assert.equal(state.allSessions.length, 0);

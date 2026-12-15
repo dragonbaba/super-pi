@@ -158,6 +158,7 @@ export type {
 	ExtensionUIContext,
 	QuestionPage,
 	QuestionPageResult,
+	ExtensionUIConfirmOptions,
 	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
 	FindToolCallEvent,

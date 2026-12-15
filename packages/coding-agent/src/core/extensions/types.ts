@@ -112,8 +112,15 @@ export interface ExtensionUIDialogOptions {
 	timeout?: number;
 }
 
+export interface ExtensionUIConfirmOptions extends ExtensionUIDialogOptions {
+	/** Focus No initially when confirmation would grant additional access. */
+	defaultNo?: boolean;
+}
+
 /** Options only for selectors; input/confirm do not advertise hidden details. */
 export interface ExtensionUISelectOptions extends ExtensionUIDialogOptions {
+	/** Initially focused option. Does not change the displayed order or the return value. */
+	initialIndex?: number;
 	/** Full inspectable request details in a height-bounded selector viewport. */
 	details?: string;
 	/** Presentation only; authorization remains owned by the caller. */
@@ -181,7 +188,7 @@ export interface ExtensionUIContext {
 	select(title: string, options: string[], opts?: ExtensionUISelectOptions): Promise<string | undefined>;
 
 	/** Show a confirmation dialog. */
-	confirm(title: string, message: string, opts?: ExtensionUIDialogOptions): Promise<boolean>;
+	confirm(title: string, message: string, opts?: ExtensionUIConfirmOptions): Promise<boolean>;
 
 	/** Show a text input dialog. */
 	input(title: string, placeholder?: string, opts?: ExtensionUIDialogOptions): Promise<string | undefined>;

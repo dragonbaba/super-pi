@@ -101,7 +101,9 @@ test("skill deletion requires a visible current confirmation and excludes stale 
 	picker.handleInput("y");
 	assert.deepEqual(deleted, []);
 	picker.render(80);
-	picker.handleInput("y");
+	for (const key of ["\x1b[200~", "y", "\x1b[201~", "\x1b[121;1:2u", "\x1b[121;1:3u"]) picker.handleInput(key);
+	assert.deepEqual(deleted, []);
+	picker.handleInput("\x1b[121u");
 	assert.deepEqual(deleted, [["0"]]);
 	picker.dispose();
 });

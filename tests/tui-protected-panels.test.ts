@@ -105,3 +105,73 @@ test("questions separate choice paste from free text and guard a stale viewport"
 	panel.dispose();
 	assert.deepEqual(panel.render(38), []);
 });
+
+test("protected dialogs settle only once and five choices scroll in an eight-row terminal", () => {
+	const events: string[] = [];
+	const terminal = new FakeTerminal(40, 8);
+	const panel = new ExtensionSelectorComponent("信任", ["Trust", "parent", "once", "deny", "no change"],
+		v => events.push(v), () => events.push("cancel"), { tui: { terminal } as never, details: "project\nimpact", initialIndex: 4 });
+	const frame = panel.render(40);
+	assert.ok(frame.length <= 8);
+	assert.match(frame.map(strip).join(""), /› no change/);
+	panel.handleInput("\x1b");
+	panel.handleInput("\r");
+	panel.handleInput("\x1b");
+	assert.deepEqual(events, ["cancel"]);
+	const empty = new ExtensionSelectorComponent("test", ["\u200b"], v => events.push(v), assert.fail,
+		{ tui: { terminal } as never, details: "test" });
+	empty.render(40);
+	empty.handleInput("\r");
+	assert.deepEqual(events, ["cancel"]);
+	empty.dispose();
+});
+
+test("question decisions require a fully visible, unchanged choice and settle once", () => {
+	const terminal = new FakeTerminal(30, 6);
+	const events: unknown[] = [];
+	const panel = new InteractionPanel("Question?", ["x".repeat(200)+"END", "short"], terminal, result => events.push(result));
+	for (const width of [3, 30]) {
+		panel.render(width);
+		panel.handleInput("\r");
+	}
+	panel.handleInput("\x1b[B");
+	panel.render(30);
+	panel.handleInput("\x1b[5~");
+	panel.render(30);
+	panel.handleInput("\x1b[6~");
+	panel.handleInput("\r");
+	assert.deepEqual(events, []);
+	panel.render(30);
+	panel.handleInput("\r");
+	panel.handleInput("\r");
+	assert.deepEqual(events, [1]);
+});
+
+test("custom input cannot submit without its question or immediately after paste", () => {
+	const terminal = new FakeTerminal(40, 2);
+	const events: unknown[] = [];
+	const panel = InteractionPanel.forQuestion({ title: "draft", index: 0, count: 2, selected: 0, options: [], text: "a" },
+		terminal, result => events.push(result));
+	panel.render(40); panel.handleInput("\r");
+	terminal.rows = 8;
+	assert.match(panel.render(40).map(strip).join(""), /取消/);
+	panel.acceptPaste("b"); panel.handleInput("\r");
+	assert.deepEqual(events, []);
+	panel.render(40); panel.handleInput("\r"); panel.handleInput("\r");
+	assert.deepEqual(events, [{ back: false, selected: 0, text: "ab" }]);
+});
+
+test("question cache never arms choices outside the resized terminal", () => {
+	const terminal = new FakeTerminal(40, 8);
+	const events: unknown[] = [];
+	const panel = new InteractionPanel("Question", ["only option"], terminal, result => events.push(result));
+	panel.render(40);
+	terminal.columns = 3;
+	panel.render(40);
+	panel.handleInput("\r");
+	assert.deepEqual(events, []);
+	terminal.columns = 40;
+	panel.render(40);
+	panel.handleInput("\r");
+	assert.deepEqual(events, [0]);
+});

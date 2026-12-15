@@ -15,7 +15,7 @@ export function createProjectTrustContext(options: {
 		mode: options.mode === "interactive" ? "tui" : options.mode,
 		hasUI: options.hasUI,
 		ui: {
-			select: async (title, selectOptions) => {
+			select: async (title, selectOptions, presentation) => {
 				if (!options.hasUI) {
 					return undefined;
 				}
@@ -26,6 +26,7 @@ export function createProjectTrustContext(options: {
 					options.settingsManager,
 					title,
 					selectOptions.map((option) => ({ label: option, value: option })),
+					presentation?.initialIndex,
 				);
 			},
 			confirm: async (title, message) => {

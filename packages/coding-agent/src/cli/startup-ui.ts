@@ -156,6 +156,7 @@ export async function showStartupSelector<T>(
 	settingsManager: SettingsManager,
 	title: string,
 	options: Array<{ label: string; value: T }>,
+	initialIndex?: number,
 ): Promise<T | undefined> {
 	const ui = await createStartupTui(settingsManager);
 	return new Promise((resolve, reject) => {
@@ -174,7 +175,7 @@ export async function showStartupSelector<T>(
 			options.map((option) => option.label),
 			(option) => observeStartupLifecycle(finish(options.find((entry) => entry.label === option)?.value), reject),
 			() => observeStartupLifecycle(finish(undefined), reject),
-			{ tui: ui, details: title },
+			{ tui: ui, details: title, initialIndex },
 		);
 		ui.showOverlay(selector, { anchor: "bottom-left", width: "100%", maxHeight: "100%" });
 		startStartupTui(ui, settingsManager);

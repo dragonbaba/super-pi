@@ -89,6 +89,7 @@ export type {
 	ExtensionRuntime,
 	ExtensionShortcut,
 	ExtensionUIContext,
+	ExtensionUIConfirmOptions,
 	ExtensionUIDialogOptions,
 	ExtensionUISelectOptions,
 	QuestionPage,

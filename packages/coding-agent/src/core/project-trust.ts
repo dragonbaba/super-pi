@@ -37,6 +37,7 @@ async function selectProjectTrustOption(
 	const selected = await ctx.ui.select(
 		conflict ? `${conflict.message}\n\n${formatProjectTrustPrompt(cwd)}` : formatProjectTrustPrompt(cwd),
 		options.map((option) => option.label),
+		{ kind: "permission", initialIndex: options.findIndex(option => !option.trusted && !option.updates.length) },
 	);
 	return options.find((option) => option.label === selected);
 }

@@ -16,7 +16,7 @@ import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
 
 const MIN_DIALOG_COLUMNS = 24;
-const DETAIL_ROWS = 5; // Rule, title, two detail lines and controls.
+const MIN_DETAIL_ROWS = 6; // Title, two detail lines, active choice, controls and wrapping room.
 
 export interface ExtensionSelectorOptions {
 	tui?: TUI;
@@ -80,9 +80,9 @@ export class ExtensionSelectorComponent extends Container {
 		}
 
 		if (this.details === undefined) {
-			this.menu = new MenuPanel(title, options, {}, this.terminal ?? this.fallback, value => {
-				if (value === undefined) this.onCancelCallback();
-				else this.onSelectCallback(value);
+			this.menu = new MenuPanel(title, options, { initialIndex: opts?.initialIndex }, this.terminal ?? this.fallback, value => {
+				if (value === undefined) this.cancel();
+				else this.select(value);
 			});
 		}
 
@@ -90,7 +90,7 @@ export class ExtensionSelectorComponent extends Container {
 			this.countdown = new CountdownTimer(opts.timeout, opts.tui, seconds => {
 				this.countdownSeconds = seconds;
 				this.menu?.setTitle(this.baseTitle + " (" + seconds + "s)");
-			}, () => this.onCancelCallback());
+			}, () => this.cancel());
 		}
 	}
 
@@ -110,7 +110,7 @@ export class ExtensionSelectorComponent extends Container {
 		this.painted = -1;
 		this.paintedRows = rows;
 		this.paintedColumns = this.terminal?.columns ?? width;
-		if (rows < this.options.length + DETAIL_ROWS || width < MIN_DIALOG_COLUMNS || width > this.paintedColumns) {
+		if (rows < MIN_DETAIL_ROWS || width < MIN_DIALOG_COLUMNS || width > this.paintedColumns) {
 			this.viewportRows = 0;
 			return [truncateToWidth("放大窗口 · " + keyDisplayText("tui.select.cancel") + " 取消", Math.max(1, width))];
 		}
@@ -122,14 +122,16 @@ export class ExtensionSelectorComponent extends Container {
 			this.detailCachePage = this.detailPage;
 		}
 		const label = this.detailChoices[this.selectedIndex] ?? "";
-		const choiceSpace = rows - this.options.length - 3;
+		const compact = rows < this.options.length + 5;
+		const chrome = compact ? 2 : 3;
+		const choiceSpace = compact ? rows - chrome - 2 : rows - this.options.length - chrome;
 		if (this.expandedIndex !== this.selectedIndex || this.expandedWidth !== width || this.expandedSpace !== choiceSpace) {
 			this.expandedSpace = choiceSpace;
 			this.expandedIndex = this.selectedIndex;
 			this.expandedWidth = width;
 			const labelWidth = visibleWidth(label);
 			const room = width - 3;
-			this.expanded = !label.trim() || labelWidth > room * choiceSpace ? []
+			this.expanded = !label.trim() || labelWidth === 0 || labelWidth > room * choiceSpace ? []
 				: labelWidth <= room ? [label] : wrapTextWithAnsi(label, room);
 			for (let i = 0; i < this.expanded.length; i++) {
 				if (visibleWidth(this.expanded[i]!) > room) {
@@ -140,7 +142,9 @@ export class ExtensionSelectorComponent extends Container {
 		}
 		const fits = this.expanded.length > 0 && this.expanded.length <= choiceSpace;
 		const extra = fits ? this.expanded.length - 1 : 0;
-		this.viewportRows = Math.max(1, rows - this.options.length - 3 - extra);
+		const count = Math.min(this.options.length, Math.max(1, rows - chrome - 2 - extra));
+		const first = Math.max(0, Math.min(this.selectedIndex - Math.floor(count / 2), this.options.length - count));
+		this.viewportRows = Math.max(1, rows - count - chrome - extra);
 		this.detailOffset = Math.max(0, Math.min(this.detailOffset, this.detailLines.length - this.viewportRows));
 		const last = Math.min(this.detailLines.length, this.detailOffset + this.viewportRows);
 		const pages = Math.ceil(this.details.length / DETAIL_WINDOW_STRIDE);
@@ -153,9 +157,12 @@ export class ExtensionSelectorComponent extends Container {
 			const full = section + range + (timer ? "  " + timer : "");
 			position = visibleWidth(full) + 9 <= width ? full : timer || section || range;
 		}
-		const lines = [panelRule(width), panelTitle(this.detailHeader, position, width)];
+		if (count < this.options.length) position = (this.selectedIndex + 1) + "/" + this.options.length + " " + position;
+		const lines: string[] = [];
+		if (!compact) lines.push(panelRule(width));
+		lines.push(panelTitle(this.detailHeader, position, width));
 		for (let i = this.detailOffset; i < last; i++) lines.push(" " + this.detailLines[i]!);
-		for (let i = 0; i < this.detailChoices.length; i++) {
+		for (let i = first; i < first + count; i++) {
 			if (i === this.selectedIndex && fits) {
 				lines.push(panelRow(this.expanded[0]!, true, width));
 				for (let j = 1; j < this.expanded.length; j++) {
@@ -204,8 +211,8 @@ export class ExtensionSelectorComponent extends Container {
 				}
 				return;
 			}
-			if (this.viewportRows === 0 || (this.terminal?.rows ?? 24) < this.options.length + DETAIL_ROWS || (this.terminal?.columns ?? 80) < MIN_DIALOG_COLUMNS) {
-				if (getKeybindings().matches(keyData, "tui.select.cancel")) this.onCancelCallback();
+			if (this.viewportRows === 0 || (this.terminal?.rows ?? 24) < MIN_DETAIL_ROWS || (this.terminal?.columns ?? 80) < MIN_DIALOG_COLUMNS) {
+				if (getKeybindings().matches(keyData, "tui.select.cancel")) this.cancel();
 				return;
 			}
 		}
@@ -213,8 +220,10 @@ export class ExtensionSelectorComponent extends Container {
 		if (kb.matches(keyData, "app.tools.expand")) {
 			this.onToggleToolsExpanded?.();
 		} else if (kb.matches(keyData, "tui.select.up") || keyData === "k") {
+			if (this.selectedIndex > 0) this.painted = -1;
 			this.selectedIndex = Math.max(0, this.selectedIndex - 1);
 		} else if (kb.matches(keyData, "tui.select.down") || keyData === "j") {
+			if (this.selectedIndex + 1 < this.options.length) this.painted = -1;
 			this.selectedIndex = Math.min(this.options.length - 1, this.selectedIndex + 1);
 		} else if (kb.matches(keyData, "tui.select.confirm")) {
 			if (this.details !== undefined) {
@@ -223,10 +232,16 @@ export class ExtensionSelectorComponent extends Container {
 				this.detailSubmitted = true;
 			}
 			const selected = this.options[this.selectedIndex];
-			if (selected) this.onSelectCallback(selected);
+			if (selected) this.select(selected);
 		} else if (kb.matches(keyData, "tui.select.cancel")) {
-			this.onCancelCallback();
+			this.cancel();
 		}
+	}
+
+	private select(value: string): void {
+		const select = this.onSelectCallback;
+		this.dispose();
+		select(value);
 	}
 
 	dispose(): void {

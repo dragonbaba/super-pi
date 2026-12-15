@@ -35,18 +35,20 @@ export class TrustSelectorComponent extends ExtensionSelectorComponent {
 		const choices = getProjectTrustOptions(options.cwd);
 		const saved = options.savedDecision;
 		const labels: string[] = [];
-		let initialIndex = 0;
+		let initialIndex = choices.length;
 		for (let i = 0; i < choices.length; i++) {
 			const item = choices[i]!;
 			const current = item.savedPath !== undefined && saved?.decision === item.trusted && saved.path === item.savedPath;
-			if (current) initialIndex = i;
+			if (current && !options.conflict) initialIndex = i;
 			labels.push((current ? "✓ " : "") + item.label);
 		}
+		labels.push("不更改");
 		const decision = options.conflict?.message ?? "已保存 · " + formatDecision(choices[0]?.savedPath, saved);
 		const details = options.cwd + "\n" + decision + "\n当前会话 · " + (options.projectTrusted ? "已信任" : "未信任");
 		super("项目信任", labels, label => {
 			const selected = choices[labels.indexOf(label)];
 			if (selected) options.onSelect({ trusted: selected.trusted, updates: selected.updates });
+			else options.onCancel();
 		}, options.onCancel, { tui: options.tui, details, initialIndex });
 	}
 }
