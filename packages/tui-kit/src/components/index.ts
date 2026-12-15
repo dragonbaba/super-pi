@@ -24,7 +24,7 @@ import type {
 import { DynamicBorder } from "./dynamic-border.ts";
 import { createInputComponent, type InputOptions } from "./input.ts";
 import { createMultiSelectComponent } from "./multi-select.ts";
-import { appendMutedLines, findItem, findValueIndex, getSearchLabel, handleSearchInput, menuHint, renderFrame, safeMenuText, truncateOwnedLines } from "./rendering.ts";
+import { appendMutedLines, findItem, findValueIndex, focusRow, getSearchLabel, handleSearchInput, menuHint, renderFrame, safeMenuText, truncateOwnedLines } from "./rendering.ts";
 import { createReviewComponent, type ReviewOptions } from "./review.ts";
 
 export { browseDialogLabel, browseDialogPages } from "./browse.ts";
@@ -439,7 +439,7 @@ function renderSettingsRows<ScreenId extends string, ActionId extends string>(
 		if (!candidate) continue;
 		const { item, label } = candidate;
 		const selected = index === selectedIndex;
-		const prefix = selected ? options.theme.fg("accent", "→ ") : "  ";
+		const prefix = selected ? options.theme.bg ? "› " : options.theme.fg("accent", "→ ") : "  ";
 		const labelPadded = label + " ".repeat(Math.max(0, maxLabelWidth - visibleWidth(label)));
 		const currentValue = safeMenuText(displayed.get(item.id) ?? item.currentValue);
 		const value = item.disabled ? `(unavailable) ${currentValue}` : currentValue;
@@ -455,7 +455,8 @@ function renderSettingsRows<ScreenId extends string, ActionId extends string>(
 		} else {
 			valueText = options.theme.fg("muted", valueText);
 		}
-		lines.push(truncateToWidth(`${prefix}${labelText}  ${valueText}`, width, ""));
+		const line = truncateToWidth(`${prefix}${labelText}  ${valueText}`, width, "");
+		lines.push(selected && options.theme.bg ? focusRow(options.theme, line, width) : line);
 	}
 	if (startIndex > 0 || endIndex < filteredItems.length) {
 		lines.push(options.theme.fg("dim", `  (${selectedIndex + 1}/${filteredItems.length})`));
@@ -571,10 +572,10 @@ function commonListComponent<ScreenId extends string, ActionId extends string>(
 	};
 }
 
-function selectTheme(theme: Pick<Theme, "fg">) {
+function selectTheme(theme: Pick<Theme, "fg"> & Partial<Pick<Theme, "bg">>) {
 	return {
 		selectedPrefix: (text: string) => theme.fg("accent", text),
-		selectedText: (text: string) => theme.fg("accent", text),
+		selectedText: (text: string) => focusRow(theme, text),
 		description: (text: string) => theme.fg("muted", text),
 		scrollInfo: (text: string) => theme.fg("dim", text),
 		noMatch: (text: string) => theme.fg("warning", text),

@@ -18,6 +18,8 @@ const runs = readIntegerOption("--runs", 1000);
 assert.ok(runs >= 2);
 const timingOnly = process.argv.includes("--timing-only");
 const menuFixture = process.argv.includes("--menu");
+const plain = process.argv.includes("--plain");
+assert.ok(!plain || !menuFixture, "choose one control");
 initTheme("dark", false);
 
 function countSites(node, totals: Map<string, number>) {
@@ -97,7 +99,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	ui.start();
 	const select = mode.showExtensionSelector.bind(mode);
 	// Explicit control for the generic list. Never benchmark a blocked manager as a success.
-	const pending = menuFixture
+	const pending = plain ? select("MCP", servers.map(server => server.id), { signal: controller.signal }) : menuFixture
 		? select("MCP", servers.map(server => server.id), { signal: controller.signal, menu: {
 			rows: servers.map((server, i) => ({ label: server.id, status: i ? "已连接" : "已缓存", meta: i ? "47 个工具" : "26 个工具" })),
 		} })
@@ -144,5 +146,5 @@ for (const [n, cols, rows] of [[2, 80, 24], [MAX_SERVERS, 60, 16], [MAX_SERVERS,
 	assert.ok(owners.controller.signal.aborted);
 	results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
 }
-console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, timingOnly, runs, results }, null, 2));
+console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, plain, timingOnly, runs, results }, null, 2));
 assert.ok(results.every(result => result.released), "selector retained by a live owner");

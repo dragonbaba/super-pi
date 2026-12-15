@@ -3,15 +3,13 @@
  * Displays a list of string options with keyboard navigation.
  */
 
-import { Container, getKeybindings, isKeyRepeat, matchesKey, RELEASE_COMPONENT_RENDER_CACHE, Spacer, Text, type TUI, wrapTextWithAnsi, truncateToWidth } from "@super-pi/tui";
-import { theme } from "../theme/theme.ts";
+import { Container, getKeybindings, isKeyRepeat, matchesKey, RELEASE_COMPONENT_RENDER_CACHE, type TUI, wrapTextWithAnsi, truncateToWidth } from "@super-pi/tui";
+import { MenuPanel } from "./menu-panel.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
 import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
-import { keyHint, rawKeyHint } from "./keybinding-hints.ts";
+import { keyHint } from "./keybinding-hints.ts";
 
-// Leave one code unit of room for an adjusted surrogate-pair boundary.
-const DETAIL_WINDOW_STRIDE = 4095;
+import { DETAIL_WINDOW_STRIDE, detailWindowBoundary } from "./dialog-pages.ts";
 
 export interface ExtensionSelectorOptions {
 	tui?: TUI;
@@ -36,10 +34,10 @@ export class ExtensionSelectorComponent extends Container {
 	private disposed = false;
 	private detailSubmitted = false;
 	private selectedIndex = 0;
-	private listContainer: Container;
+	private menu?: MenuPanel;
+	private readonly fallback = { rows: 24, columns: 80 };
 	private onSelectCallback: (option: string) => void;
 	private onCancelCallback: () => void;
-	private titleText: Text;
 	private baseTitle: string;
 	private countdown: CountdownTimer | undefined;
 	private onToggleToolsExpanded: (() => void) | undefined;
@@ -65,47 +63,32 @@ export class ExtensionSelectorComponent extends Container {
 			this.detailChoices = options.map(sanitizeDialogChoice);
 		}
 
-		this.addChild(new DynamicBorder());
-		this.addChild(new Spacer(1));
-
-		this.titleText = new Text(theme.fg("accent", theme.bold(title)), 1, 0);
-		this.addChild(this.titleText);
-		this.addChild(new Spacer(1));
-
-		if (opts?.timeout && opts.timeout > 0 && opts.tui) {
-			this.countdown = new CountdownTimer(
-				opts.timeout,
-				opts.tui,
-				(s) => {
-     this.countdownSeconds = s;
-     this.titleText.setText(theme.fg("accent", theme.bold(`${this.baseTitle} (${s}s)`)));
-    },
-				() => this.onCancelCallback(),
-			);
+		if (this.details === undefined) {
+			this.menu = new MenuPanel(title, options, {}, this.terminal ?? this.fallback, value => {
+				if (value === undefined) this.onCancelCallback();
+				else this.onSelectCallback(value);
+			});
 		}
 
-		this.listContainer = new Container();
-		this.addChild(this.listContainer);
-		this.addChild(new Spacer(1));
-		this.addChild(
-			new Text(
-				rawKeyHint("↑↓", "navigate") +
-					"  " +
-					keyHint("tui.select.confirm", "select") +
-					"  " +
-					keyHint("tui.select.cancel", "cancel"),
-				1,
-				0,
-			),
-		);
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder());
+		if (opts?.timeout && opts.timeout > 0 && opts.tui) {
+			this.countdown = new CountdownTimer(opts.timeout, opts.tui, seconds => {
+				this.countdownSeconds = seconds;
+				this.menu?.setTitle(this.baseTitle + " (" + seconds + "s)");
+			}, () => this.onCancelCallback());
+		}
+	}
 
-		this.updateList();
+	invalidate(): void {
+		this.menu?.invalidate();
 	}
 
 	render(width: number): string[] {
-		if (this.details === undefined) return super.render(width);
+		if (this.disposed) return [];
+		if (this.menu) {
+			this.fallback.columns = width;
+			return this.menu.render(width);
+		}
+		if (this.details === undefined) return [];
 		const rows = Math.max(1, this.terminal?.rows ?? 24);
 		if (rows < this.options.length + 5 || width < 24) {
 			this.viewportRows = 0;
@@ -133,19 +116,13 @@ export class ExtensionSelectorComponent extends Container {
 		return lines;
 	}
 
-	private updateList(): void {
-		this.listContainer.clear();
-		for (let i = 0; i < this.options.length; i++) {
-			const isSelected = i === this.selectedIndex;
-			const text = isSelected
-				? theme.fg("accent", "→ ") + theme.fg("accent", this.options[i])
-				: `  ${theme.fg("text", this.options[i])}`;
-			this.listContainer.addChild(new Text(text, 1, 0));
-		}
-	}
-
 	handleInput(keyData: string): void {
 		if (this.disposed) return;
+		if (this.menu) {
+			if (this.onToggleToolsExpanded && getKeybindings().matches(keyData, "app.tools.expand")) this.onToggleToolsExpanded();
+			else this.menu.handleInput(keyData);
+			return;
+		}
 		if (this.details !== undefined) {
 			const kb = getKeybindings();
    const pageUp = matchesKey(keyData, "left") || kb.matches(keyData, "tui.select.pageUp");
@@ -170,10 +147,8 @@ export class ExtensionSelectorComponent extends Container {
 			this.onToggleToolsExpanded?.();
 		} else if (kb.matches(keyData, "tui.select.up") || keyData === "k") {
 			this.selectedIndex = Math.max(0, this.selectedIndex - 1);
-			if (this.details === undefined) this.updateList();
 		} else if (kb.matches(keyData, "tui.select.down") || keyData === "j") {
 			this.selectedIndex = Math.min(this.options.length - 1, this.selectedIndex + 1);
-			if (this.details === undefined) this.updateList();
 		} else if (kb.matches(keyData, "tui.select.confirm")) {
 			if (this.details !== undefined) {
 				if (this.detailSubmitted || isKeyRepeat(keyData)) return;
@@ -191,7 +166,8 @@ export class ExtensionSelectorComponent extends Container {
 		this.countdown = undefined;
 		this.onSelectCallback = ignoreClosedDialog;
 		this.onCancelCallback = ignoreClosedDialog;
-		this.titleText.setText("");
+		this.menu?.dispose();
+		this.menu = undefined;
 		this.baseTitle = "";
 		this.disposed = true;
 		this.details = undefined;
@@ -220,13 +196,3 @@ export class ExtensionSelectorComponent extends Container {
 }
 
 function ignoreClosedDialog(): void {}
-
-function detailWindowBoundary(value: string, page: number): number {
- let offset = Math.min(value.length, page * DETAIL_WINDOW_STRIDE);
- if (offset > 0 && offset < value.length) {
-  const current = value.charCodeAt(offset);
-  const previous = value.charCodeAt(offset - 1);
-  if (current >= 0xdc00 && current <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff) offset--;
- }
- return offset;
-}

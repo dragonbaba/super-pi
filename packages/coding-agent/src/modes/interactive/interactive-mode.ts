@@ -776,6 +776,7 @@ export class InteractiveMode {
 	private extensionSelectorOverlay: OverlayHandle | undefined;
  private extensionSelectorCancel: (() => void) | undefined;
 	private extensionInputCancel: (() => void) | undefined;
+	private extensionInputOverlay?: OverlayHandle;
 	private extensionSelector: ExtensionSelectorComponent | InteractionPanel | MenuPanel | undefined = undefined;
 	private extensionInput: ExtensionInputComponent | undefined = undefined;
 	private extensionEditor: ExtensionEditorComponent | undefined = undefined;
@@ -3069,7 +3070,7 @@ export class InteractiveMode {
 		return this.openExtensionSelector<string>(opts, blockedKind, statusTitle, (finish, onAbort) => {
 			if (opts?.kind === "question") {
 				let body = theme.bold(sanitizeDialogText(title));
-				if (opts.details) body += "\n" + theme.fg("muted", sanitizeDialogText(opts.details));
+				if (opts?.details) body += "\n" + theme.fg("muted", sanitizeDialogText(opts.details));
 				return new InteractionPanel(body, options.map(sanitizeDialogChoice), this.ui.terminal,
 					index => finish(index === undefined ? undefined : options[index]));
 			}
@@ -3112,21 +3113,14 @@ export class InteractiveMode {
 				this.extensionSelector = component;
 				this.extensionSelectorCancel = onAbort;
 				this.programStatus?.setBlocked("extension-dialog", blockedKind, statusTitle);
-    if (component instanceof MenuPanel) {
-     this.extensionSelectorOverlay = this.ui.showOverlay(component, MENU_OVERLAY);
-    } else if (opts?.kind === "question") {
-     this.extensionSelectorOverlay = this.ui.showOverlay(component, { width: 88, maxHeight: "100%", anchor: "bottom-center" });
-    } else if (opts?.details !== undefined) {
-     // A full-terminal overlay is outside the shrinkable fullscreen editor dock.
-     // Its actual allocation equals the terminal dimensions used by the selector.
-     this.extensionSelectorOverlay = this.ui.showOverlay(component, { width: "100%", maxHeight: "100%", margin: 0 });
-    } else {
-     this.disposeActiveSelector();
-     this.editorContainer.clear();
-     this.editorContainer.addChild(component);
-     this.ui.setFocus(component);
-     this.ui.requestRender();
-    }
+				// Keep protected details outside the shrinkable editor dock. Their controls
+				// use the full terminal height. Ordinary menus reserve the status row.
+				const placement = component instanceof InteractionPanel
+					? { width: 88, maxHeight: "100%" as const, anchor: "bottom-left" as const }
+					: opts?.details !== undefined
+						? { width: "100%" as const, maxHeight: "100%" as const, anchor: "bottom-left" as const }
+						: MENU_OVERLAY;
+				this.extensionSelectorOverlay = this.ui.showOverlay(component, placement);
 			} catch (error) {
 				opts?.signal?.removeEventListener("abort", onAbort);
 				if (this.extensionSelector === component) {
@@ -3169,8 +3163,9 @@ export class InteractiveMode {
 		message: string,
 		opts?: ExtensionUIDialogOptions,
 	): Promise<boolean> {
-		const result = await this.showExtensionSelector(`${title}\n${message}`, ["Yes", "No"], opts, "permission", title);
-		return result === "Yes";
+		const result = await this.showExtensionSelector(title, ["是", "否"],
+			{ signal: opts?.signal, kind: "permission", details: title + "\n" + message }, "permission", title);
+		return result === "是";
 	}
 
 	private async promptForMissingSessionCwd(error: MissingSessionCwdError): Promise<string | undefined> {
@@ -3215,11 +3210,7 @@ export class InteractiveMode {
 				this.extensionInput = component;
 				this.extensionInputCancel = onAbort;
 				this.programStatus?.setBlocked("extension-dialog", "question", title);
-			this.disposeActiveSelector();
-			this.editorContainer.clear();
-				this.editorContainer.addChild(component);
-				this.ui.setFocus(component);
-			this.ui.requestRender();
+				this.extensionInputOverlay = this.ui.showOverlay(component, MENU_OVERLAY);
 			} catch (error) {
 				opts?.signal?.removeEventListener("abort", onAbort);
 				if (this.extensionInput === component) {
@@ -3241,12 +3232,11 @@ export class InteractiveMode {
 		const cancel = this.extensionInputCancel;
 		this.extensionInputCancel = undefined;
 		this.extensionInput?.dispose();
-		this.editorContainer.clear();
-		this.editorContainer.addChild(this.editor);
+		const overlay = this.extensionInputOverlay;
+		this.extensionInputOverlay = undefined;
 		this.extensionInput = undefined;
 		cancel?.();
-		this.ui.setFocus(this.editor);
-		this.ui.requestRender();
+		overlay?.hide();
 	}
 
 	private cancelExtensionDialogs(): void {
