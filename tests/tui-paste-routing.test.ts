@@ -102,6 +102,20 @@ test("ProcessTerminal and default Alt screen deliver pages once and pin paste to
 		assert.equal(field.getValue(), "");
 		input.write(start + "fresh" + end);
 		assert.equal(field.getValue(), "fresh");
+		const intercepted: string[] = [];
+		const remove = ui.addInputListener(data => {
+			intercepted.push(data);
+			if (data.includes("blocked")) return { consume: true };
+			if (data.includes("redirect")) ui.setFocus(new Input());
+			return { data: data.replace("original", "transformed") };
+		});
+		input.write(start + "blocked" + end);
+		input.write(start + "orig");
+		input.write("inal" + end);
+		input.write(start + "redirect" + end);
+		remove();
+		assert.deepEqual(intercepted, [start + "blocked" + end, start + "original" + end, start + "redirect" + end]);
+		assert.equal(field.getValue(), "freshtransformed");
 		const legacy: string[] = [];
 		ui.setFocus({ render: () => [], invalidate: ignore, handleInput: key => legacy.push(key) } as Component);
 		input.write(start + "legacy" + end);
@@ -155,5 +169,30 @@ test("a coalesced Kitty cancel press recovers even with repeat and release event
 		buffer.process("z");
 		assert.deepEqual(events, ["overflow", "cancel", "cancel", "z"]);
 		buffer.destroy();
+	}
+});
+
+test("recovery keeps partial key reports and paste markers across every read boundary", () => {
+	const down = "\x1b[99;5:1u", up = "\x1b[99;5:3u";
+	for (const marker of [up, start, end]) {
+		for (let split = 1; split < marker.length; split++) {
+			const buffer = new StdinBuffer();
+			const legacy = new PasteBuffer();
+			const events: string[] = [];
+			const target = { acceptPaste: () => assert.fail() };
+			buffer.on("data", key => events.push(key));
+			buffer.on("paste", () => assert.fail());
+			buffer.on("pasteIssue", reason => events.push(reason));
+			const chunks = [start + "text", "\x03", down + marker.slice(0, split), ...marker.slice(split)];
+			if (marker === start) chunks.push("y", "\r", end);
+			for (const chunk of chunks) {
+				buffer.process(chunk);
+				assert.equal(legacy.key(chunk, target), "");
+			}
+			buffer.process("z");
+			assert.equal(legacy.key("z", target), "z");
+			assert.deepEqual(events, ["cancel", "cancel", "z"]);
+			buffer.destroy();
+		}
 	}
 });

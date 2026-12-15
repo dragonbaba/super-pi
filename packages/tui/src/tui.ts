@@ -676,16 +676,29 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 		const target = this.pasteFocus;
-		this.pasteFocus = null;
 		if (event !== "text") {
+			this.pasteFocus = null;
 			this.onPasteIssue?.(event);
 			return;
 		}
-		if (!target || target !== this.focusedComponent || !this.focusIsVisible()) return;
-		if (target.acceptPaste) {
-			target.acceptPaste(text);
+		try {
+			if (!target || target !== this.focusedComponent || !this.focusIsVisible()) return;
+			const wrapped = PASTE_START + text + PASTE_END;
+			const data = this.interceptInput(wrapped);
+			// Listeners can consume, transform or move focus. A rewrite remains a
+			// paste even when the listener returns plain text or a control key.
+			if (data === undefined || target !== this.pasteFocus || !this.focusIsVisible()) return;
+			const bracketed = data.startsWith(PASTE_START) && data.endsWith(PASTE_END);
+			if (target.acceptPaste) {
+				target.acceptPaste(data === wrapped ? text : bracketed ? data.slice(PASTE_START.length, -PASTE_END.length) : data);
+			} else {
+				target.handleInput?.(bracketed ? data : PASTE_START + data + PASTE_END);
+			}
+			if (this.stopping || this.stopped) return;
 			this.requestRender();
-		} else this.handleTerminalInput(PASTE_START + text + PASTE_END);
+		} finally {
+			this.pasteFocus = null;
+		}
 	};
 
 	protected focusIsVisible(): boolean {
@@ -1631,17 +1644,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.renderInstrumentation?.recordTerminalFrameWriteError();
 	}
 
-	private handleTerminalInput(data: string): void {
-		if (this.consumeOsc11BackgroundResponse(data)) {
-			return;
-		}
-		if (this.consumeTerminalColorSchemeReport(data)) {
-			return;
-		}
-		if (this.stopping || this.stopped) {
-			return;
-		}
-
+	private interceptInput(data: string): string | undefined {
 		if (this.inputListeners.size > 0) {
 			let current = data;
 			for (const listener of this.inputListeners) {
@@ -1664,6 +1667,23 @@ export abstract class TuiBase extends Container implements TUI {
 		if (this.stopping || this.stopped) {
 			return;
 		}
+		return data;
+	}
+
+	private handleTerminalInput(data: string): void {
+		if (this.consumeOsc11BackgroundResponse(data)) {
+			return;
+		}
+		if (this.consumeTerminalColorSchemeReport(data)) {
+			return;
+		}
+		if (this.stopping || this.stopped) {
+			return;
+		}
+
+		const intercepted = this.interceptInput(data);
+		if (intercepted === undefined) return;
+		data = intercepted;
 
 		// Consume terminal cell size responses without blocking unrelated input.
 		if (this.consumeCellSizeResponse(data)) {

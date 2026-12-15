@@ -318,7 +318,13 @@ test("stop-pending terminal input admission is an ordered primitive-only branch"
 		}
 		ts.forEachChild(node, findListenerLoop);
 	}
-	findListenerLoop(method);
+	const intercept = methodNamed(source, "TuiBase", "interceptInput");
+	assert.equal(statements[3]?.getText(source), "const intercepted = this.interceptInput(data);");
+	assert.equal(statements[4]?.getText(source), "if (intercepted === undefined) return;");
+	assert.equal(statements[5]?.getText(source), "data = intercepted;");
+	visit(intercept);
+	assert.deepEqual(forbidden, []);
+	findListenerLoop(intercept);
 	assert.ok(listenerLoop);
 	assert.ok(ts.isBlock(listenerLoop.statement));
 	const listenerStatements = listenerLoop.statement.statements;
@@ -335,7 +341,7 @@ test("stop-pending terminal input admission is an ordered primitive-only branch"
 	assert.deepEqual(forbidden, []);
 
 	const body = method.getText(source);
-	assert.match(body, /data = current;\s*}\s*if \(this\.stopping \|\| this\.stopped\) \{\s*return;\s*}/);
+	assert.match(intercept.getText(source), /data = current;\s*}\s*if \(this\.stopping \|\| this\.stopped\) \{\s*return;\s*}/);
 	assert.match(
 		body,
 		/focusedComponent\.handleInput\(data\);\s*if \(this\.stopping \|\| this\.stopped\) \{\s*return;\s*}\s*\/\/ Keyboard input/,

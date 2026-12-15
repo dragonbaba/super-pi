@@ -31,6 +31,10 @@ export class CustomEditor extends Editor {
 		}
 		return result;
 	}
+	override acceptPaste(text: string): void {
+		this.selectAttachment(undefined);
+		super.acceptPaste(text);
+	}
 	override setText(text: string): void {
 		this.selectAttachment(undefined);
 		super.setText(text);

@@ -28,8 +28,7 @@ function partialControl(data: string): number {
 
 // Recovery requires a bare press. Kitty may coalesce its repeat and release
 // reports with the press in either order, including a previous key-up.
-function recoveryPress(data: string, stop: number): boolean {
-	let pressed = false;
+function recoveryPress(data: string, stop: number, pressed: boolean): boolean {
 	for (let pos = 0; pos < stop;) {
 		if (data.charCodeAt(pos) === 3) {
 			if (pressed) return false;
@@ -52,7 +51,6 @@ function recoveryPress(data: string, stop: number): boolean {
 	}
 	return pressed;
 }
-
 
 function cancellation(data: string, stop: number): boolean {
 	const raw = data.indexOf("\x03");
@@ -78,6 +76,7 @@ function cancellation(data: string, stop: number): boolean {
 export class PasteBuffer {
 	active = false;
 	private discard = false;
+	private recovering = false;
 	private text = "";
 	private tail = "";
 	private prefix = "";
@@ -88,7 +87,7 @@ export class PasteBuffer {
 	}
 
 	clear(): void {
-		this.active = this.discard = false;
+		this.active = this.discard = this.recovering = false;
 		this.text = this.tail = this.prefix = "";
 	}
 
@@ -100,12 +99,16 @@ export class PasteBuffer {
 		const stop = end < 0 ? partialControl(data) : end;
 		this.tail = end < 0 ? data.slice(stop) : "";
 		const cancel = cancellation(data, stop);
-		if (cancel || (!this.discard && this.text.length + stop > MAX_PASTE_UNITS)) {
-			const reset = this.discard && cancel && recoveryPress(data, stop);
+		if (this.recovering || cancel || (!this.discard && this.text.length + stop > MAX_PASTE_UNITS)) {
+			// Defer recovery across an incomplete CSI. A split release belongs to
+			// the press, while a new paste marker or mixed input stays quarantined.
+			const pending = this.recovering;
+			const reset = this.discard && recoveryPress(data, stop, pending);
 			this.text = "";
 			this.discard = true;
-			if (end >= 0 || reset) this.clear();
-			onIssue?.(cancel ? "cancel" : "overflow");
+			this.recovering = reset && this.tail.length > 0;
+			if (end >= 0 || (reset && !this.recovering)) this.clear();
+			if (cancel || !pending) onIssue?.(cancel ? "cancel" : "overflow");
 			return "";
 		}
 		if (!this.discard) this.text += data.slice(0, stop);
