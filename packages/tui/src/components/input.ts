@@ -1,3 +1,4 @@
+import { PasteBuffer } from "../paste.ts";
 import { getKeybindings } from "../keybindings.ts";
 import { decodeTextInput } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
@@ -26,9 +27,7 @@ export class Input implements Component, Focusable {
 	/** Focusable interface - set by TUI when focus changes */
 	focused: boolean = false;
 
-	// Bracketed paste mode buffering
-	private pasteBuffer: string = "";
-	private isInPaste: boolean = false;
+	private readonly paste = new PasteBuffer();
 
 	// Kill ring for Emacs-style kill/yank operations
 	private killRing = new KillRing();
@@ -46,8 +45,7 @@ export class Input implements Component, Focusable {
 		this.undoStack.clear();
 		this.killRing.clear();
 		this.lastAction = null;
-		this.isInPaste = false;
-		this.pasteBuffer = "";
+		this.paste.clear();
 		this.value = value;
 		this.cursor = Math.max(0, Math.min(cursor, value.length));
 	}
@@ -55,8 +53,7 @@ export class Input implements Component, Focusable {
 	/** Clear the current field as a user edit, allowing a single undo. */
 	clear(): void {
 		if (this.value) this.pushUndo();
-		this.isInPaste = false;
-		this.pasteBuffer = "";
+		this.paste.clear();
 		this.value = "";
 		this.cursor = 0;
 		this.lastAction = null;
@@ -69,43 +66,8 @@ export class Input implements Component, Focusable {
 	}
 
 	handleInput(data: string): void {
-		// Handle bracketed paste mode
-		// Start of paste: \x1b[200~
-		// End of paste: \x1b[201~
-
-		// Check if we're starting a bracketed paste
-		if (data.includes("\x1b[200~")) {
-			this.isInPaste = true;
-			this.pasteBuffer = "";
-			data = data.replace("\x1b[200~", "");
-		}
-
-		// If we're in a paste, buffer the data
-		if (this.isInPaste) {
-			// Check if this chunk contains the end marker
-			this.pasteBuffer += data;
-
-			const endIndex = this.pasteBuffer.indexOf("\x1b[201~");
-			if (endIndex !== -1) {
-				// Extract the pasted content
-				const pasteContent = this.pasteBuffer.substring(0, endIndex);
-
-				// Process the complete paste
-				this.handlePaste(pasteContent);
-
-				// Reset paste state
-				this.isInPaste = false;
-
-				// Handle any remaining input after the paste marker
-				const remaining = this.pasteBuffer.substring(endIndex + 6); // 6 = length of \x1b[201~
-				this.pasteBuffer = "";
-				if (remaining) {
-					this.handleInput(remaining);
-				}
-			}
-			return;
-		}
-
+		data = this.paste.key(data, this);
+		if (!data) return;
 		const kb = getKeybindings();
 
 		// Escape/Cancel
@@ -363,7 +325,8 @@ export class Input implements Component, Focusable {
 		this.cursor = findWordForward(this.value, this.cursor);
 	}
 
-	private handlePaste(pastedText: string): void {
+	acceptPaste(pastedText: string): void {
+		if (!pastedText) return;
 		this.lastAction = null;
 		this.pushUndo();
 

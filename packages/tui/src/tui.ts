@@ -13,6 +13,7 @@ import {
 import { isKeyRelease, matchesKey } from "./keys.ts";
 import { FOCUSED_FAKE_CURSOR_PATTERN } from "./regex.ts";
 import type { TuiRenderInstrumentation } from "./render-instrumentation.ts";
+import { PASTE_START, PASTE_END, type PasteEvent } from "./paste.ts";
 import type { Terminal } from "./terminal.ts";
 import { TerminalFrameQueue, type TerminalFrameQueueSnapshot } from "./terminal-frame-queue.ts";
 import {
@@ -68,6 +69,12 @@ export interface Component {
 	 * Optional handler for keyboard input when component has focus
 	 */
 	handleInput?(data: string): void;
+	/** Text only. Legacy components receive one bracketed input instead. */
+	acceptPaste?(text: string): void;
+	/** Suppress ambiguous actions in compound terminal reads. */
+	guardPasteKeys?: boolean;
+	/** Opt in only when the focused control implements the selection paging bindings. */
+	selectionPaging?: boolean;
 
 	/**
 	 * If true, component receives key release events (Kitty protocol).
@@ -660,7 +667,51 @@ export abstract class TuiBase extends Container implements TUI {
 	private readonly handleTerminalFrameQueueIdle = (): void => this.onTerminalFrameQueueIdle();
 	private readonly handleTerminalFrameQueueError = (error: Error): void => this.onTerminalFrameWriteError(error);
 	private readonly ignoreTerminalLifecycleRejection = (): void => {};
-	private readonly onTerminalInput = (data: string): void => this.handleTerminalInput(data);
+	private pasteFocus: Component | null = null;
+	public onPasteIssue?: (reason: "cancel" | "overflow") => void;
+	private readonly onTerminalPaste = (event: PasteEvent, text = ""): void => {
+		if (this.stopped || this.stopping) return;
+		if (event === "start") {
+			this.pasteFocus = this.focusedComponent;
+			return;
+		}
+		const target = this.pasteFocus;
+		if (event !== "text") {
+			this.pasteFocus = null;
+			this.onPasteIssue?.(event);
+			return;
+		}
+		try {
+			if (!target || target !== this.focusedComponent || !this.focusIsVisible()) return;
+			const wrapped = PASTE_START + text + PASTE_END;
+			const data = this.interceptInput(wrapped);
+			// Listeners can consume, transform or move focus. A rewrite remains a
+			// paste even when the listener returns plain text or a control key.
+			if (data === undefined || target !== this.pasteFocus || !this.focusIsVisible()) return;
+			const bracketed = data.startsWith(PASTE_START) && data.endsWith(PASTE_END);
+			if (target.acceptPaste) {
+				target.acceptPaste(data === wrapped ? text : bracketed ? data.slice(PASTE_START.length, -PASTE_END.length) : data);
+			} else {
+				target.handleInput?.(bracketed ? data : PASTE_START + data + PASTE_END);
+			}
+			if (this.stopping || this.stopped) return;
+			this.requestRender();
+		} finally {
+			this.pasteFocus = null;
+		}
+	};
+
+	protected focusIsVisible(): boolean {
+		for (const entry of this.overlayStack) {
+			if (entry.component === this.focusedComponent) return this.isOverlayVisible(entry);
+		}
+		return true;
+	}
+
+	private readonly onTerminalInput = (data: string, compound?: boolean): void => {
+		if (compound && this.focusedComponent?.guardPasteKeys) return;
+		this.handleTerminalInput(data);
+	};
 	private readonly onTerminalResize = (): void => this.requestRender();
 	private readonly scheduleRequestedRender = (): void => this.scheduleRender();
 	private readonly runImmediateRender = (): void => {
@@ -931,6 +982,7 @@ export abstract class TuiBase extends Container implements TUI {
 			this.focusedComponent.focused = false;
 		}
 
+		if (previousFocus !== nextFocus) this.pasteFocus = null;
 		this.focusedComponent = nextFocus;
 
 		if (isFocusable(nextFocus)) {
@@ -1236,7 +1288,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.stopped = false;
 		this.stopPromise = undefined;
 		this.beforeTerminalStart();
-		this.terminal.start(this.onTerminalInput, this.onTerminalResize);
+		this.terminal.start(this.onTerminalInput, this.onTerminalResize, this.onTerminalPaste);
 		this.afterTerminalStart();
 		this.terminal.hideCursor();
 		if (this.terminalColorSchemeNotificationsEnabled) {
@@ -1288,6 +1340,7 @@ export abstract class TuiBase extends Container implements TUI {
 		if (this.stopPromise) return this.stopPromise;
 		if (this.stopped) return Promise.resolve();
 		this.stopping = true;
+		this.pasteFocus = null;
 		this.cancelRenderTimer();
 		if (this.renderRequested) this.terminalFrameQueue.discardPending();
 		if (this.terminalFrameQueue.canSubmitImmediately && this.renderRequested) {
@@ -1361,6 +1414,7 @@ export abstract class TuiBase extends Container implements TUI {
 					disposeError = error;
 				}
 			}
+			this.pasteFocus = null;
 			this.focusedComponent = null;
 			this.inputListeners.clear();
 			this.terminalColorSchemeListeners.clear();
@@ -1590,17 +1644,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.renderInstrumentation?.recordTerminalFrameWriteError();
 	}
 
-	private handleTerminalInput(data: string): void {
-		if (this.consumeOsc11BackgroundResponse(data)) {
-			return;
-		}
-		if (this.consumeTerminalColorSchemeReport(data)) {
-			return;
-		}
-		if (this.stopping || this.stopped) {
-			return;
-		}
-
+	private interceptInput(data: string): string | undefined {
 		if (this.inputListeners.size > 0) {
 			let current = data;
 			for (const listener of this.inputListeners) {
@@ -1623,6 +1667,23 @@ export abstract class TuiBase extends Container implements TUI {
 		if (this.stopping || this.stopped) {
 			return;
 		}
+		return data;
+	}
+
+	private handleTerminalInput(data: string): void {
+		if (this.consumeOsc11BackgroundResponse(data)) {
+			return;
+		}
+		if (this.consumeTerminalColorSchemeReport(data)) {
+			return;
+		}
+		if (this.stopping || this.stopped) {
+			return;
+		}
+
+		const intercepted = this.interceptInput(data);
+		if (intercepted === undefined) return;
+		data = intercepted;
 
 		// Consume terminal cell size responses without blocking unrelated input.
 		if (this.consumeCellSizeResponse(data)) {

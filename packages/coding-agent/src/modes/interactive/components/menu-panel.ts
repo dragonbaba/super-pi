@@ -1,3 +1,4 @@
+import { PasteBuffer } from "@super-pi/tui";
 import {
 	getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesKey, RELEASE_COMPONENT_RENDER_CACHE,
 	truncateToWidth, visibleWidth, type OverlayOptions, type TUI,
@@ -227,7 +228,22 @@ export class MenuPanel {
 		return this.frame = frame;
 	}
 
+	readonly selectionPaging = true;
+	readonly guardPasteKeys = true;
+	private readonly paste = new PasteBuffer();
+
+	acceptPaste(text: string): void {
+		if (!this.input || !this.done) return;
+		this.input.acceptPaste(text);
+		const value = sanitizeDialogChoice(this.input.getValue());
+		this.input.normalizeValue(value);
+		this.filter(value);
+		this.invalidate();
+	}
+
 	handleInput(key: string): void {
+		key = this.paste.key(key, this);
+		if (!key) return;
 		if (!this.done || !this.terminal || isKeyRelease(key)) return;
 		const kb = getKeybindings();
 		if (this.inspecting) {
@@ -296,6 +312,7 @@ export class MenuPanel {
 	cancel(): void { this.finish(); }
 
 	dispose(): void {
+		this.paste.clear();
 		this.done = this.terminal = this.input = this.frame = undefined;
 		this.resume = undefined;
 		this.shortcuts = "";

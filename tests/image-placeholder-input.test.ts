@@ -284,6 +284,23 @@ for (const format of ["PNG", "image/png"] as const) for (const valid of [true, f
 	});
 }
 
+test("pasting text restores the editor caret before Backspace can remove a selected attachment", async () => {
+	const f = await mounted();
+	try {
+		const path = join(f.root, "fixture.png"); writeFileSync(path, pngFixture(8, 8));
+		f.input.write(`\x1b[200~"${path}"\x1b[201~`); await settled(f);
+		const id = f.internal.imageDraft.items[0].id;
+		f.input.write("\x1b[D");
+		assert.equal(f.internal.defaultEditor.selectedAttachmentId, id);
+		f.input.write("\x1b[200~text\x1b[201~");
+		await settled(f);
+		assert.equal(f.internal.defaultEditor.selectedAttachmentId, undefined);
+		f.input.write("\x7f");
+		assert.equal(f.internal.editor.getText(), "tex");
+		assert.equal(f.internal.imageDraft.items[0].id, id);
+	} finally { await f.release(); }
+});
+
 test("custom deletion bindings and extension shortcuts retain precedence", async () => {
 	const f = await mounted();
 	try {

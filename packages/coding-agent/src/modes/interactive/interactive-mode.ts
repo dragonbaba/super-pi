@@ -3814,6 +3814,9 @@ export class InteractiveMode {
 
 		// Global debug handler on TUI (works regardless of focus)
 		this.ui.onDebug = () => this.handleDebugCommand();
+		this.renderer.onPasteIssue = reason => this.showWarning(reason === "overflow"
+			? "粘贴过大，已丢弃。若终端未结束粘贴，按 Ctrl+C 恢复输入。"
+			: "已中止粘贴。若终端未结束粘贴，再按 Ctrl+C 恢复输入。");
 		this.defaultEditor.onAction("app.model.select", () => this.showModelSelector());
 		this.defaultEditor.onAction("app.tools.expand", () => this.toggleToolOutputExpansion());
 		this.defaultEditor.onAction("app.thinking.toggle", () => this.toggleThinkingBlockVisibility());
@@ -3855,7 +3858,8 @@ export class InteractiveMode {
 		try {
 			const text = await readClipboardText();
 			if (!text || this.renderer.getFocusedComponent() !== target) return;
-			handleInput.call(target, `\x1b[200~${text}\x1b[201~`);
+			if (target.acceptPaste) target.acceptPaste(text);
+			else handleInput.call(target, `\x1b[200~${text}\x1b[201~`);
 			this.ui.requestRender();
 		} catch {
 			// Silently ignore clipboard errors (may not have permission, etc.)

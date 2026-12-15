@@ -1,10 +1,11 @@
+import { PasteBuffer } from "@super-pi/tui";
 import { getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type TUI } from "@super-pi/tui";
 import type { QuestionPage, QuestionPageResult } from "../../../core/extensions/types.ts";
 import { MAX_QUESTION_ANSWER_LENGTH } from "../../../core/tools/question-dialogs.ts";
 import { sanitizeDialogChoice, sanitizeDialogText } from "./selector-text.ts";
 import { theme } from "../theme/theme.ts";
 import { panelRule } from "./menu-panel.ts";
-import { DialogPaste } from "./dialog-paste.ts";
+
 import { keyHint, rawKeyHint } from "./keybinding-hints.ts";
 
 /** A temporary, keyboard-focused overlay. Content is prepared by its caller at open time. */
@@ -15,7 +16,6 @@ export class InteractionPanel {
 	private height = -1;
 	private painted = -1;
 	private columns = -1;
-	private readonly paste = new DialogPaste();
 	private revealChoice = false;
 	private page?: QuestionPage;
 	private finishPage?: (result?: QuestionPageResult) => void;
@@ -129,12 +129,22 @@ export class InteractionPanel {
 		return frame;
 	}
 
-	handleInput(data: string): void {
-		if (!this.done || isKeyRelease(data)) return;
-		if (this.paste.consume(data, this.editing ? this.input : undefined)) {
-			if (this.editing) this.frame = undefined;
-			return;
+	readonly selectionPaging = true;
+	readonly guardPasteKeys = true;
+	private readonly paste = new PasteBuffer();
+
+	acceptPaste(text: string): void {
+		if (this.done && this.editing) {
+			this.input!.acceptPaste(text);
+			this.painted = -1;
+			this.frame = undefined;
 		}
+	}
+
+	handleInput(data: string): void {
+		data = this.paste.key(data, this);
+		if (!data) return;
+		if (!this.done || isKeyRelease(data)) return;
 		const kb = getKeybindings();
 		const multi = this.page !== undefined && this.page.count > 1;
 		if (multi && (matchesKey(data, "escape") || matchesKey(data, "shift+tab"))) {
@@ -172,6 +182,7 @@ export class InteractionPanel {
 	cancel(): void { this.done?.(); }
 
 	dispose(): void {
+		this.paste.clear();
 		this.done = undefined;
 		this.page = undefined;
 		this.finishPage = undefined;

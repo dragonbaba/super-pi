@@ -1,3 +1,4 @@
+import { PasteBuffer } from "@super-pi/tui";
 import { isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
 import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { Theme } from "../theme/theme.ts";
@@ -49,8 +50,6 @@ export class BoundedMemorySelector<T> {
   private detailWrapCount = 0;
   private detailOffset = 0;
   private detailsExpanded = true;
-  private pasteActive = false;
-  private pastePrefix = "";
   private visible = 1;
   private actionVisible = 1;
   private detailRows = 1;
@@ -167,8 +166,7 @@ export class BoundedMemorySelector<T> {
     this.detailWidth = 0;
     this.borderWidth = 0;
     this.borderLine = "";
-    this.pasteActive = false;
-    this.pastePrefix = "";
+    this.paste.clear();
     this.items.length = 0;
     this.browse.length = 0;
     this.actions.length = 0;
@@ -266,9 +264,20 @@ export class BoundedMemorySelector<T> {
     return lines;
   }
 
+  readonly selectionPaging = true;
+  readonly guardPasteKeys = true;
+  private readonly paste = new PasteBuffer();
+
+  acceptPaste(_text: string): void {
+    this.resetAction();
+    this.inputReadyAt = performance.now() + 250;
+  }
+
   handleInput(data: string): void {
+    data = this.paste.key(data, this);
+    if (!data) return;
     if (this.settled || !this.hasFocus) return;
-    if (this.consumePaste(data) || isKeyRelease(data)) return;
+    if (isKeyRelease(data)) return;
     const repeated = isKeyRepeat(data);
     if (this.keybindings.matches(data, "tui.select.cancel")) { this.finish(undefined); return; }
     const rows = Math.max(0, Math.floor(this.getAvailableRows?.() ?? 0));
@@ -325,35 +334,6 @@ export class BoundedMemorySelector<T> {
       const item = this.items[this.actions[this.actionIndex]!];
       if (item) this.finish(item.value);
     }
-  }
-
-  // Input buffering normally assembles paste markers. Keep a bounded local
-  // boundary too, so fragmented extension input cannot approve an action.
-  private consumePaste(data: string): boolean {
-    const input = this.pastePrefix ? this.pastePrefix + data : data;
-    this.pastePrefix = "";
-    const marker = this.pasteActive ? "\x1b[201~" : "\x1b[200~";
-    const start = input.indexOf(marker);
-    if (start >= 0) {
-      if (!this.pasteActive) {
-        this.pasteActive = true;
-        this.consumePaste(input.slice(start + marker.length));
-      } else {
-        this.pasteActive = false;
-      }
-      this.resetAction();
-      this.inputReadyAt = performance.now() + 250;
-      return true;
-    }
-    // A standalone Esc remains cancellation. Longer incomplete marker prefixes
-    // retain at most five characters, never the pasted content.
-    for (let length = Math.min(marker.length - 1, input.length); length >= 4; length--) {
-      if (input.endsWith(marker.slice(0, length))) {
-        this.pastePrefix = marker.slice(0, length);
-        return true;
-      }
-    }
-    return this.pasteActive;
   }
 
   private finish(value: T | undefined): void {

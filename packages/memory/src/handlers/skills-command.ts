@@ -1,3 +1,4 @@
+import { PasteBuffer } from "@super-pi/tui";
 /**
  * Skills command — /memory > 管理技能 opens an interactive skills manager.
  */
@@ -850,6 +851,7 @@ export class SkillsManagerModal implements Focusable {
   }
 
   dispose(): void {
+    this.paste.clear();
     this.closed = true;
     this.notes.reset();
     this.info = this.notesText = "";
@@ -983,7 +985,20 @@ export class SkillsManagerModal implements Focusable {
     return data.length === 1 && data >= " " && data !== "\x7f";
   }
 
+  readonly selectionPaging = true;
+  readonly guardPasteKeys = true;
+  private readonly paste = new PasteBuffer();
+
+  acceptPaste(text: string): void {
+    if (this.closed || this.busy || this.pendingDeleteConfirm || this.focusArea !== "search") return;
+    this.searchInput.acceptPaste(text);
+    this.syncQueryFromInput();
+    this.tui.requestRender();
+  }
+
   handleInput(data: string): void {
+    data = this.paste.key(data, this);
+    if (!data) return;
     if (this.closed) return;
 
     if (this.busy) {

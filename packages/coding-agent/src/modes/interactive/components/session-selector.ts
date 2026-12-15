@@ -1,3 +1,4 @@
+import { PasteBuffer } from "@super-pi/tui";
 import * as os from "node:os";
 import {
 	type Component,
@@ -346,6 +347,7 @@ class SessionList implements Component, Focusable {
 
 	dispose(): void {
 		this.currentSessionPaths.clear();
+		this.paste.clear();
 	}
 
 	private filterSessions(query: string): void {
@@ -511,7 +513,20 @@ class SessionList implements Component, Focusable {
 		return prefix + (node.isLast ? "└─ " : "├─ ");
 	}
 
+	readonly selectionPaging = true;
+	readonly guardPasteKeys = true;
+	private readonly paste = new PasteBuffer();
+
+	acceptPaste(text: string): void {
+		if (this.confirmingDeletePath === null) {
+			this.searchInput.acceptPaste(text);
+			this.filterSessions(this.searchInput.getValue());
+		}
+	}
+
 	handleInput(keyData: string): void {
+		keyData = this.paste.key(keyData, this);
+		if (!keyData) return;
 		const kb = getKeybindings();
 
 		// Handle delete confirmation state first - intercept all keys
@@ -625,6 +640,12 @@ type SessionsLoader = (onProgress?: SessionListProgress) => Promise<SessionInfo[
  * Component that renders a session selector
  */
 export class SessionSelectorComponent extends PickerPanel implements Focusable {
+	readonly selectionPaging = true;
+	readonly guardPasteKeys = true;
+	acceptPaste(text: string): void {
+		if (this.mode === "rename") this.renameInput.acceptPaste(text);
+		else this.sessionList.acceptPaste(text);
+	}
 	handleInput(data: string): void {
 		if (this.mode === "rename") {
 			const kb = getKeybindings();
