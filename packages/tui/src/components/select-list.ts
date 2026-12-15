@@ -48,6 +48,7 @@ export interface SelectItem {
 export interface SelectListTheme {
 	selectedPrefix: (text: string) => string;
 	selectedText: (text: string) => string;
+	selectedRow?: (text: string, width: number) => string;
 	description: (text: string) => string;
 	scrollInfo: (text: string) => string;
 	noMatch: (text: string) => string;
@@ -132,23 +133,24 @@ export class SelectList implements Component {
 		// No cached state to invalidate currently
 	}
 
-	render(width: number): string[] {
+	render(width: number, height = Infinity): string[] {
 		const lines: string[] = [];
 
 		// If no items match filter, show message
 		if (this.filteredItems.length === 0) {
-			lines.push(this.theme.noMatch("  No matching commands"));
+			lines.push(truncateToWidth(this.theme.noMatch("  No matching commands"), width));
 			return lines;
 		}
 
-		const primaryColumnWidth = this.getPrimaryColumnWidth();
+		const limit = Math.max(1, Math.min(this.maxVisible, height - Number(this.filteredItems.length > height)));
 
 		// Calculate visible range with scrolling
 		const startIndex = Math.max(
 			0,
-			Math.min(this.selectedIndex - Math.floor(this.maxVisible / 2), this.filteredItems.length - this.maxVisible),
+			Math.min(this.selectedIndex - Math.floor(limit / 2), this.filteredItems.length - limit),
 		);
-		const endIndex = Math.min(startIndex + this.maxVisible, this.filteredItems.length);
+		const endIndex = Math.min(startIndex + limit, this.filteredItems.length);
+		const primaryColumnWidth = this.theme.selectedRow ? this.getPrimaryColumnWidth(startIndex, endIndex) : this.getPrimaryColumnWidth(0, this.filteredItems.length);
 
 		// Render visible items
 		for (let i = startIndex; i < endIndex; i++) {
@@ -157,11 +159,12 @@ export class SelectList implements Component {
 
 			const isSelected = i === this.selectedIndex;
 			const descriptionSingleLine = item.description ? normalizeToSingleLine(item.description) : undefined;
-			lines.push(this.renderItem(item, isSelected, width, descriptionSingleLine, primaryColumnWidth));
+			const row = this.renderItem(item, isSelected, width, descriptionSingleLine, primaryColumnWidth);
+			lines.push(isSelected && this.theme.selectedRow ? this.theme.selectedRow(row, width) : row);
 		}
 
 		// Add scroll indicators if needed
-		if (startIndex > 0 || endIndex < this.filteredItems.length) {
+		if (lines.length < height && (startIndex > 0 || endIndex < this.filteredItems.length)) {
 			const scrollText = `  (${this.selectedIndex + 1}/${this.filteredItems.length})`;
 			// Truncate if too long for terminal
 			lines.push(this.theme.scrollInfo(truncateToWidth(scrollText, width - 2, "")));
@@ -206,7 +209,7 @@ export class SelectList implements Component {
 		descriptionSingleLine: string | undefined,
 		primaryColumnWidth: number,
 	): string {
-		const prefix = isSelected ? "→ " : "  ";
+		const prefix = isSelected ? (this.theme.selectedRow ? "› " : "→ ") : "  ";
 		const prefixWidth = visibleWidth(prefix);
 
 		if (descriptionSingleLine && width > 40) {
@@ -238,9 +241,10 @@ export class SelectList implements Component {
 		return prefix + truncatedValue;
 	}
 
-	private getPrimaryColumnWidth(): number {
+	private getPrimaryColumnWidth(start: number, end: number): number {
 		let widestPrimary = 0;
-		for (const item of this.filteredItems) {
+		for (let index = start; index < end; index++) {
+			const item = this.filteredItems[index]!;
 			widestPrimary = Math.max(widestPrimary, visibleWidth(this.getDisplayValue(item)) + PRIMARY_COLUMN_GAP);
 		}
 		return clamp(widestPrimary, this.minPrimaryColumnWidth, this.maxPrimaryColumnWidth);

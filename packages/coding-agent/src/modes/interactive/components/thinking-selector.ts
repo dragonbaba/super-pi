@@ -1,6 +1,5 @@
 import type { ThinkingLevel } from "@super-pi/agent-core";
 import {
-	Container,
 	type Focusable,
 	fuzzyFilter,
 	getKeybindings,
@@ -9,11 +8,8 @@ import {
 	type SelectItem,
 	SelectList,
 	type SelectListLayoutOptions,
-	Spacer,
-	Text,
 } from "@super-pi/tui";
-import { getSelectListTheme, theme } from "../theme/theme.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
+import { PickerPanel, pickerTheme, renderChoices } from "./picker-panel.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
 
 const THINKING_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
@@ -34,10 +30,10 @@ const LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 };
 
 function getThinkingItemSearchText(item: SelectItem): string {
-	return `${item.label} ${item.description ?? ""}`;
+	return `${item.label} ${item.description ?? ""}${item.label.endsWith(" · 默认") ? " default" : ""}`;
 }
 
-export class ThinkingSelectorComponent extends Container implements Focusable {
+export class ThinkingSelectorComponent extends PickerPanel implements Focusable {
 	private searchInput: Input;
 	private selectList: SelectList;
 	private allItems: SelectItem[];
@@ -73,28 +69,19 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 			const level = availableLevels[index]!;
 			this.allItems[index] = {
 				value: level,
-				label: level,
-				description:
-					level === defaultThinkingLevel ? `${LEVEL_DESCRIPTIONS[level]} · default` : LEVEL_DESCRIPTIONS[level],
+				label: (level === currentLevel ? "✓ " : "") + level + (level === defaultThinkingLevel ? " · 默认" : ""),
+				description: LEVEL_DESCRIPTIONS[level],
 			};
 		}
-
-		this.addChild(new DynamicBorder());
-		this.addChild(new Spacer(1));
-		this.addChild(new Text("Thinking Level", 0, 0));
-		this.addChild(new Spacer(1));
-		this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
-		this.addChild(new Spacer(1));
 
 		this.searchInput = new Input();
 		this.searchInput.onSubmit = () => this.selectList.handleInput("\r");
 		this.addChild(this.searchInput);
-		this.addChild(new Spacer(1));
 
 		this.selectList = new SelectList(
 			this.allItems,
 			Math.max(1, this.allItems.length),
-			getSelectListTheme(),
+			pickerTheme(),
 			THINKING_SELECT_LIST_LAYOUT,
 		);
 		for (let index = 0; index < this.allItems.length; index++) {
@@ -105,9 +92,12 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		this.selectList.onSelect = (item) => this.onSelect(item.value as ThinkingLevel);
 		this.selectList.onCancel = () => this.onCancel();
 		this.addChild(this.selectList);
-		this.addChild(new Spacer(1));
-		this.addChild(new Text(theme.fg("dim", "  Enter to select · Ctrl+S to set as default · Esc to cancel"), 0, 0));
-		this.addChild(new DynamicBorder());
+	}
+
+	override render(width: number): string[] {
+		const extra = (this.onSelectAsDefault ? "Ctrl+S 设为默认" : "") +
+			(width >= 65 ? "  " + keyDisplayText("app.thinking.cycle") + " 轮换" : "");
+		return renderChoices(width, this.available, "思考等级", this.selectList, this.searchInput, extra);
 	}
 
 	private applyFilter(query: string): void {

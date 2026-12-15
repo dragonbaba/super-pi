@@ -19,8 +19,9 @@ import type {
 	MermaidRenderingMode,
 	WarningSettings,
 } from "../../../core/settings-manager.ts";
-import { getSettingsListTheme, parseAutoThemeSetting, type TerminalTheme, theme } from "../theme/theme.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
+import { parseAutoThemeSetting, type TerminalTheme, theme } from "../theme/theme.ts";
+import { CONTENT_COLUMNS, panelRule, panelTitle } from "./menu-panel.ts";
+import { PickerPanel, settingsTheme } from "./picker-panel.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
 import { SelectSubmenu, SteppedSubmenu, type SteppedSubmenuStep } from "./settings-submenu.ts";
 
@@ -174,7 +175,7 @@ class WarningSettingsSubmenu extends Container {
 		this.settingsList = new SettingsList(
 			items,
 			Math.min(items.length, 10),
-			getSettingsListTheme(),
+			settingsTheme(),
 			(id, newValue) => {
 				switch (id) {
 					case "anthropic-extra-usage":
@@ -306,6 +307,10 @@ class ThemeSubmenu extends Container {
 		this.inputComponent?.handleInput?.(data);
 	}
 
+	renderWithin(width: number, height: number): string[] {
+		return this.inputComponent instanceof SelectSubmenu ? this.inputComponent.renderWithin(width, height) : this.render(width);
+	}
+
 	private setContent(renderComponent: Component, inputComponent: Component = renderComponent): void {
 		this.clear();
 		this.addChild(renderComponent);
@@ -403,7 +408,7 @@ class ThemeSubmenu extends Container {
 		const settingsList = new SettingsList(
 			items,
 			Math.min(items.length, 10),
-			getSettingsListTheme(),
+			settingsTheme(),
 			(id) => {
 				switch (id) {
 					case "single-mode":
@@ -469,7 +474,7 @@ class ThemeSubmenu extends Container {
 /**
  * Main settings selector component.
  */
-export class SettingsSelectorComponent extends Container {
+export class SettingsSelectorComponent extends PickerPanel {
 	private settingsList: SettingsList;
 
 	constructor(config: SettingsConfig, callbacks: SettingsCallbacks) {
@@ -839,13 +844,10 @@ export class SettingsSelectorComponent extends Container {
 			values: ["true", "false"],
 		});
 
-		// Add borders
-		this.addChild(new DynamicBorder());
-
 		this.settingsList = new SettingsList(
 			items,
 			10,
-			getSettingsListTheme(),
+			settingsTheme(),
 			(id, newValue) => {
 				switch (id) {
 					case "autocompact-percentage":
@@ -949,7 +951,19 @@ export class SettingsSelectorComponent extends Container {
 		);
 
 		this.addChild(this.settingsList);
-		this.addChild(new DynamicBorder());
+	}
+
+	override render(width: number): string[] {
+		const height = this.available;
+		const cols = Math.min(width, CONTENT_COLUMNS);
+		const lines: string[] = [];
+		if (!this.settingsList.hasSubmenu()) {
+			if (height >= 6) lines.push(panelRule(width));
+			if (height >= 4) lines.push(panelTitle("设置", "", cols));
+		}
+		const rows = this.settingsList.render(cols, height - lines.length);
+		for (const row of rows) lines.push(row);
+		return lines;
 	}
 
 	getSettingsList(): SettingsList {

@@ -1,21 +1,13 @@
 import { type Model, modelsAreEqual } from "@super-pi/ai";
-import {
-	Container,
-	type Focusable,
-	fuzzyFilter,
-	getKeybindings,
-	Input,
-	matchesKey,
-	Spacer,
-	Text,
-	type TUI,
-} from "@super-pi/tui";
+import { fuzzyFilter, getKeybindings, type Input, matchesKey, type TUI } from "@super-pi/tui";
 import type { ModelRuntime } from "../../../core/model-runtime.ts";
 import { refreshModelCatalogs } from "../../../utils/abort.ts";
 import { getModelSelectorSearchText } from "../model-search.ts";
 import { theme } from "../theme/theme.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
-import { keyHint } from "./keybinding-hints.ts";
+import { panelHint, panelRow } from "./menu-panel.ts";
+import { SearchPicker } from "./picker-panel.ts";
+import { sanitizeDialogChoice as clean } from "./selector-text.ts";
+import { keyDisplayText } from "./keybinding-hints.ts";
 
 interface ModelItem {
 	provider: string;
@@ -42,38 +34,23 @@ type ModelScope = "all" | "scoped";
 /**
  * Component that renders a model selector with search
  */
-export class ModelSelectorComponent extends Container implements Focusable {
-	private searchInput: Input;
-
-	// Focusable implementation - propagate to searchInput for IME cursor positioning
-	private _focused = false;
-	get focused(): boolean {
-		return this._focused;
-	}
-	set focused(value: boolean) {
-		this._focused = value;
-		this.searchInput.focused = value;
-	}
-	private listContainer: Container;
+export class ModelSelectorComponent extends SearchPicker {
 	private allModels: ModelItem[] = [];
 	private scopedModelItems: ModelItem[] = [];
 	private activeModels: ModelItem[] = [];
 	private filteredModels: ModelItem[] = [];
-	private selectedIndex: number = 0;
 	private currentModel?: Model<any>;
 	private modelRuntime: ModelRuntime;
 	private onSelectCallback: (model: Model<any>) => void;
 	private onSelectAsDefaultCallback?: (model: Model<any>) => void;
 	private onCancelCallback: () => void;
 	private errorMessage?: string;
-	private refreshStatusMessage = "Refreshing model catalogs…";
+	private refreshStatusMessage = "正在刷新模型目录…";
 	private refreshStatusSuccess = false;
 	private tui: TUI;
 	private scopedModels: ReadonlyArray<ScopedModelItem>;
 	private defaultModel?: DefaultModelReference;
 	private scope: ModelScope = "all";
-	private scopeText?: Text;
-	private scopeHintText?: Text;
 	private readonly refreshAbortController = new AbortController();
 	private refreshTimeout?: ReturnType<typeof setTimeout>;
 	private closed = false;
@@ -101,24 +78,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		this.onCancelCallback = onCancel;
 		this.defaultModel = defaultModel;
 
-		// Add top border
-		this.addChild(new DynamicBorder());
-		this.addChild(new Spacer(1));
-
-		// Add hint about model filtering
-		if (scopedModels.length > 0) {
-			this.scopeText = new Text(this.getScopeText(), 0, 0);
-			this.addChild(this.scopeText);
-			this.scopeHintText = new Text(this.getScopeHintText(), 0, 0);
-			this.addChild(this.scopeHintText);
-		} else {
-			const hintText = "Only showing models from configured providers. Use /login to add providers.";
-			this.addChild(new Text(theme.fg("warning", hintText), 0, 0));
-		}
-		this.addChild(new Spacer(1));
-
-		// Create search input
-		this.searchInput = new Input();
+		this.terminal = tui.terminal;
 		if (initialSearchInput) {
 			this.searchInput.setValue(initialSearchInput);
 		}
@@ -128,24 +88,10 @@ export class ModelSelectorComponent extends Container implements Focusable {
 				this.handleSelect(this.filteredModels[this.selectedIndex].model);
 			}
 		};
-		this.addChild(this.searchInput);
-
-		this.addChild(new Spacer(1));
-
-		// Create list container
-		this.listContainer = new Container();
-		this.addChild(this.listContainer);
-
-		this.addChild(new Spacer(1));
-		this.addChild(new Text(theme.fg("dim", "  Enter to select · Ctrl+S to set as default · Esc to cancel"), 0, 0));
-
-		// Add bottom border
-		this.addChild(new DynamicBorder());
-
 		// Render the current snapshot immediately, then refresh in the background.
 		this.loadModelsFromSnapshot();
 		if (initialSearchInput) this.filterModels(initialSearchInput);
-		else this.updateList();
+		this.refreshStatus();
 		this.tui.requestRender();
 		void this.refreshModels();
 	}
@@ -198,24 +144,31 @@ export class ModelSelectorComponent extends Container implements Focusable {
 			this.refreshStatusMessage = "";
 			if ((result.aborted && timedOut) || result.errors.size > 0) {
 				this.errorMessage = undefined;
-				this.refreshStatusMessage = "Using cached models; background refresh unavailable.";
+				this.refreshStatusMessage = "刷新失败，使用缓存目录";
 				this.refreshStatusSuccess = false;
 			} else {
 				this.errorMessage = this.modelRuntime.getError();
 				if (!this.errorMessage) {
-					this.refreshStatusMessage = "Model catalogs refreshed.";
+					this.refreshStatusMessage = "模型目录已刷新";
 					this.refreshStatusSuccess = true;
 				}
 			}
+			const focused = this.filteredModels[this.selectedIndex];
 			this.loadModelsFromSnapshot();
 			this.filterModels(this.searchInput.getValue());
+			if (focused) for (let i = 0; i < this.filteredModels.length; i++) {
+				if (!modelsAreEqual(focused.model, this.filteredModels[i]!.model)) continue;
+				this.selectedIndex = i;
+				break;
+			}
+			this.refreshStatus();
 			this.tui.requestRender();
 		} catch (_error) {
 			if (this.closed) return;
 			this.errorMessage = undefined;
-			this.refreshStatusMessage = "Using cached models; background refresh unavailable.";
+			this.refreshStatusMessage = "刷新失败，使用缓存目录";
 			this.refreshStatusSuccess = false;
-			this.updateList();
+			this.refreshStatus();
 			this.tui.requestRender();
 		} finally {
 			if (this.refreshTimeout) clearTimeout(this.refreshTimeout);
@@ -245,14 +198,20 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		return this.defaultModel?.provider === model.provider && this.defaultModel.id === model.id;
 	}
 
-	private getScopeText(): string {
-		const allText = this.scope === "all" ? theme.fg("accent", "all") : theme.fg("muted", "all");
-		const scopedText = this.scope === "scoped" ? theme.fg("accent", "scoped") : theme.fg("muted", "scoped");
-		return `${theme.fg("muted", "Scope: ")}${allText}${theme.fg("muted", " | ")}${scopedText}`;
+	protected title(): string {
+		return this.scopedModels.length
+			? "切换模型 · " + (this.scope === "all" ? "全部" : "已选范围") + "  " + keyDisplayText("tui.input.tab") + " 切换范围"
+			: "切换模型 · 已配置  /login 添加";
 	}
 
-	private getScopeHintText(): string {
-		return keyHint("tui.input.tab", "scope") + theme.fg("muted", " (all/scoped)");
+	protected hint(width: number): string {
+		return panelHint(width, "切换", "取消", this.onSelectAsDefaultCallback ? "Ctrl+S 设为默认" : "");
+	}
+
+	private refreshStatus(): void {
+		this.status = this.errorMessage ? theme.fg("error", clean(this.errorMessage))
+			: theme.fg(this.refreshStatusSuccess ? "success" : "muted", this.refreshStatusMessage);
+		this.invalidate();
 	}
 
 	private setScope(scope: ModelScope): void {
@@ -265,9 +224,6 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		}
 		this.selectedIndex = currentIndex >= 0 ? currentIndex : 0;
 		this.filterModels(this.searchInput.getValue());
-		if (this.scopeText) {
-			this.scopeText.setText(this.getScopeText());
-		}
 	}
 
 	private filterModels(query: string): void {
@@ -278,71 +234,21 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		// match is highlighted. When the query is cleared, keep the current position
 		// clamped to the (restored) list length.
 		this.selectedIndex = query ? 0 : Math.min(this.selectedIndex, Math.max(0, this.filteredModels.length - 1));
-		this.updateList();
+		this.invalidate();
 	}
 
-	private updateList(): void {
-		this.listContainer.clear();
+	protected count(): number { return this.filteredModels.length; }
 
-		const maxVisible = 10;
-		const startIndex = Math.max(
-			0,
-			Math.min(this.selectedIndex - Math.floor(maxVisible / 2), this.filteredModels.length - maxVisible),
-		);
-		const endIndex = Math.min(startIndex + maxVisible, this.filteredModels.length);
+	protected row(index: number, active: boolean, width: number): string {
+		const item = this.filteredModels[index]!;
+		const badges = (modelsAreEqual(this.currentModel, item.model) ? "✓ " : "") +
+			(this.isDefaultModel(item.model) ? "默认 " : "");
+		return panelRow(badges + clean(item.id), active, width, clean(item.provider));
+	}
 
-		// Show visible slice of filtered models
-		for (let i = startIndex; i < endIndex; i++) {
-			const item = this.filteredModels[i];
-			if (!item) continue;
-
-			const isSelected = i === this.selectedIndex;
-			const isCurrent = modelsAreEqual(this.currentModel, item.model);
-			const defaultBadge = this.isDefaultModel(item.model) ? theme.fg("muted", " · default") : "";
-
-			let line = "";
-			if (isSelected) {
-				const prefix = theme.fg("accent", "→ ");
-				const modelText = `${item.id}`;
-				const providerBadge = theme.fg("muted", `[${item.provider}]`);
-				const checkmark = isCurrent ? theme.fg("success", " ✓") : "";
-				line = `${prefix + theme.fg("accent", modelText)} ${providerBadge}${defaultBadge}${checkmark}`;
-			} else {
-				const modelText = `  ${item.id}`;
-				const providerBadge = theme.fg("muted", `[${item.provider}]`);
-				const checkmark = isCurrent ? theme.fg("success", " ✓") : "";
-				line = `${modelText} ${providerBadge}${defaultBadge}${checkmark}`;
-			}
-
-			this.listContainer.addChild(new Text(line, 0, 0));
-		}
-
-		// Add scroll indicator if needed
-		if (startIndex > 0 || endIndex < this.filteredModels.length) {
-			const scrollInfo = theme.fg("muted", `  (${this.selectedIndex + 1}/${this.filteredModels.length})`);
-			this.listContainer.addChild(new Text(scrollInfo, 0, 0));
-		}
-
-		// Show error message or "no results" if empty
-		if (this.errorMessage) {
-			// Show error in red
-			const errorLines = this.errorMessage.split("\n");
-			for (const line of errorLines) {
-				this.listContainer.addChild(new Text(theme.fg("error", line), 0, 0));
-			}
-		} else if (this.filteredModels.length === 0) {
-			this.listContainer.addChild(new Text(theme.fg("muted", "  No matching models"), 0, 0));
-		} else {
-			const selected = this.filteredModels[this.selectedIndex];
-			this.listContainer.addChild(new Spacer(1));
-			this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name: ${selected.model.name}`), 0, 0));
-		}
-		if (this.refreshStatusMessage) {
-			this.listContainer.addChild(new Spacer(1));
-			this.listContainer.addChild(
-				new Text(theme.fg(this.refreshStatusSuccess ? "success" : "muted", `  ${this.refreshStatusMessage}`), 0, 0),
-			);
-		}
+	protected detail(): string {
+		const item = this.filteredModels[this.selectedIndex];
+		return item ? clean(item.provider + " · " + item.model.name) : "";
 	}
 
 	handleInput(keyData: string): void {
@@ -351,9 +257,6 @@ export class ModelSelectorComponent extends Container implements Focusable {
 			if (this.scopedModelItems.length > 0) {
 				const nextScope: ModelScope = this.scope === "all" ? "scoped" : "all";
 				this.setScope(nextScope);
-				if (this.scopeHintText) {
-					this.scopeHintText.setText(this.getScopeHintText());
-				}
 			}
 			return;
 		}
@@ -361,13 +264,11 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		if (kb.matches(keyData, "tui.select.up")) {
 			if (this.filteredModels.length === 0) return;
 			this.selectedIndex = this.selectedIndex === 0 ? this.filteredModels.length - 1 : this.selectedIndex - 1;
-			this.updateList();
 		}
 		// Down arrow - wrap to top when at bottom
 		else if (kb.matches(keyData, "tui.select.down")) {
 			if (this.filteredModels.length === 0) return;
 			this.selectedIndex = this.selectedIndex === this.filteredModels.length - 1 ? 0 : this.selectedIndex + 1;
-			this.updateList();
 		}
 		// Enter
 		else if (kb.matches(keyData, "tui.select.confirm")) {

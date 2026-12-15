@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { stripVTControlCharacters as strip } from "node:util";
+import { setKeybindings, SettingsList, visibleWidth } from "@super-pi/tui";
+import { KeybindingsManager } from "../packages/coding-agent/src/core/keybindings.ts";
+import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { ModelSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/model-selector.ts";
+import { OAuthSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/oauth-selector.ts";
+import { ScopedModelsSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts";
+import { settingsTheme } from "../packages/coding-agent/src/modes/interactive/components/picker-panel.ts";
+import { SelectSubmenu } from "../packages/coding-agent/src/modes/interactive/components/settings-submenu.ts";
+import { ThinkingSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/thinking-selector.ts";
+
+initTheme("dark", false);
+setKeybindings(new KeybindingsManager());
+
+const down = "\x1b[B";
+const first = { id: "astra", name: "Astra", provider: "a" } as any;
+const second = { ...first, provider: "c" };
+const third = { ...first, provider: "b" };
+
+test("a refreshed catalog keeps the focused provider, not just the model id", async () => {
+	let models = [first, second];
+	const runtime = { getAvailableSnapshot: () => models, refresh: async () => ({ errors: new Map() }), getError() {} };
+	let selected;
+	const selector = new ModelSelectorComponent({ terminal: { rows: 16 }, requestRender() {} } as any,
+		first, runtime as any, [], () => assert.fail(), assert.fail, undefined, item => selected = item, second);
+	selector.handleInput(down);
+	assert.match(strip(selector.render(60).join("\n")), /› 默认 astra +c/);
+	models = [first, third, second];
+	await setImmediate();
+	const lines = strip(selector.render(60).join("\n"));
+	assert.match(lines, /✓ astra +a/);
+	assert.match(lines, /› 默认 astra +c/);
+	assert.match(lines, /已刷新/);
+	selector.handleInput("\x13");
+	assert.equal(selected, second);
+});
+
+test("login keeps method identity, scrolls into view and drops a stale frame on resize or filter", () => {
+	const providers = Array.from({ length: 10000 }, (_, i) => ({
+		id: String(i), name: "服务 e\u0301 " + i, authType: i ? "api_key" as const : "oauth" as const,
+	}));
+	let result;
+	const menu = new OAuthSelectorComponent("login", providers, (id, type) => result = [id, type], assert.fail);
+	menu.terminal = { rows: 24 };
+	const frame = menu.render(80);
+	assert.equal(menu.render(80), frame);
+	menu.handleInput(down);
+	const moved = menu.render(80);
+	assert.equal(moved.filter((row, i) => frame[i] !== row).length, 2);
+	menu.terminal = { rows: 8 };
+	for (let i = 0; i < 9; i++) menu.handleInput(down);
+	const small = menu.render(40);
+	assert.equal(small.length, 5);
+	assert.ok(small.every(row => visibleWidth(row) <= 40));
+	assert.match(strip(small.join("\n")), /› \[API key\] 服务 é 10 /);
+	menu.handleInput("9");
+	menu.handleInput("9");
+	assert.doesNotMatch(strip(menu.render(40).join("\n")), /服务 é 10 /);
+	menu.handleInput("\r");
+	assert.equal(result![1], "api_key");
+});
+
+test("model scope reflects unsaved session changes and status updates after a refresh", () => {
+	let changed;
+	const picker = new ScopedModelsSelectorComponent({ allModels: [first, second], enabledModelIds: null },
+		{ onChange: ids => { changed = ids; }, onPersist() {}, onCancel: assert.fail });
+	picker.handleInput(down);
+	picker.updateModels([first, third, second]);
+	assert.match(strip(picker.render(96).join("\n")), /› ✓ astra +c/);
+	picker.handleInput("\r");
+	assert.deepEqual(changed, ["c/astra"]);
+	picker.setRefreshStatus("refreshed", "success");
+	assert.match(strip(picker.render(96).join("\n")), /未保存[\s\S]*refreshed/);
+	picker.handleInput("\x13");
+	assert.doesNotMatch(strip(picker.render(96).join("\n")), /未保存/);
+});
+
+test("thinking retains current and default indicators and searchable descriptions", () => {
+	let level;
+	const picker = new ThinkingSelectorComponent("high", ["high", "ultra", "persistent"], assert.fail, assert.fail,
+		item => level = item, "ultra");
+	picker.terminal = { rows: 8 };
+	picker.handleInput(down);
+	const rows = picker.render(40);
+	assert.ok(rows.length <= 5);
+	assert.match(strip(rows.join("\n")), /› ultra · 默认/);
+	for (const key of "renewable") picker.handleInput(key);
+	picker.handleInput("\x13");
+	assert.equal(level, "persistent");
+});
+
+test("narrow settings keep values visible and preview cancellation returns to the same row", () => {
+	let preview = "dark";
+	const list = new SettingsList([{ id: "theme", label: "主题".repeat(15), currentValue: "dark",
+		submenu: (value, done) => new SelectSubmenu("Theme", "Choose theme",
+			["dark", "light"].map(name => ({ label: name, value: name })), value, done,
+			() => { preview = value; done(); }, name => preview = name),
+	}], 10, settingsTheme(), assert.fail, assert.fail, { enableSearch: true });
+	assert.match(strip(list.render(40, 3).join("\n")), /› .*dark/);
+	list.handleInput("\r");
+	list.handleInput(down);
+	assert.equal(preview, "light");
+	assert.match(strip(list.render(40, 5).join("\n")), /› light/);
+	list.handleInput("\x1b");
+	assert.equal(preview, "dark");
+	assert.match(strip(list.render(40, 3).join("\n")), /› .*dark/);
+});

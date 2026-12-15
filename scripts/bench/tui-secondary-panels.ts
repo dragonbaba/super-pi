@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters as strip } from "node:util";
 import { Container, Text, VStack } from "@super-pi/tui";
 import { ExtensionSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
+import { OAuthSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/oauth-selector.ts";
 import { InteractiveMode } from "../../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { chooseMcpAction } from "../../packages/mcp-bridge/src/manager.js";
@@ -19,7 +20,8 @@ assert.ok(runs >= 2);
 const timingOnly = process.argv.includes("--timing-only");
 const menuFixture = process.argv.includes("--menu");
 const plain = process.argv.includes("--plain");
-assert.ok(!plain || !menuFixture, "choose one control");
+const auth = process.argv.includes("--auth");
+assert.ok(Number(auth) + Number(plain) + Number(menuFixture) <= 1, "choose one control");
 initTheme("dark", false);
 
 function countSites(node, totals: Map<string, number>) {
@@ -29,7 +31,7 @@ function countSites(node, totals: Map<string, number>) {
 	for (const child of node.children ?? []) countSites(child, totals);
 }
 
-async function measure(ui: TuiAltScreen, terminal: FakeTerminal, view: ExtensionSelectorComponent) {
+async function measure(ui: TuiAltScreen, terminal: FakeTerminal, view: ExtensionSelectorComponent | OAuthSelectorComponent) {
 	const durations = new Float64Array(runs);
 	const inspector = new Session();
 	const sites = new Map<string, number>();
@@ -91,7 +93,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	mode.editor = new Container();
 	mode.editorContainer = new Container();
 	ui.setLayoutRoot(new VStack([
-		{ component: new Text("history\n".repeat(rows)), shrink: 1, minSize: 1 },
+		{ component: new Text("history\n".repeat(rows)), basis: auth ? 0 : "auto", grow: auth ? 1 : 0, shrink: 1, minSize: 1 },
 		{ component: mode.editorContainer, minSize: 3, shrink: 1 },
 		{ component: new Text("footer"), minSize: 1, shrink: 0 },
 	]));
@@ -99,7 +101,11 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	ui.start();
 	const select = mode.showExtensionSelector.bind(mode);
 	// Explicit control for the generic list. Never benchmark a blocked manager as a success.
-	const pending = plain ? select("MCP", servers.map(server => server.id), { signal: controller.signal }) : menuFixture
+	if (auth) mode.showSelector((done: () => void) => {
+		const picker = new OAuthSelectorComponent("login", servers.map(({ id }) => ({ id, name: id, authType: "oauth" })), done, done);
+		return { component: picker, focus: picker };
+	});
+	const pending = auth ? undefined : plain ? select("MCP", servers.map(server => server.id), { signal: controller.signal }) : menuFixture
 		? select("MCP", servers.map(server => server.id), { signal: controller.signal, menu: {
 			rows: servers.map((server, i) => ({ label: server.id, status: i ? "已连接" : "已缓存", meta: i ? "47 个工具" : "26 个工具" })),
 		} })
@@ -107,17 +113,17 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	try {
 		ui.renderNow(true);
 		await ui.flushTerminalFrames();
-		const view = mode.extensionSelector;
+		const view = auth ? mode.editorContainer.children[0] : mode.extensionSelector;
 		const screen = ui as unknown as { previousScreen: string[] };
 		const first = screen.previousScreen.map(strip);
-		const firstRow = first.findIndex(s => s.includes("MCP") || s.includes("Enlarge"));
+		const firstRow = first.findIndex(s => s.includes("MCP") || s.includes("Enlarge") || (auth && (s.includes("登录") || s.includes("Select provider"))));
 		view.handleInput("\x1b[B");
 		ui.renderNow();
 		const changedRows = screen.previousScreen.filter((s, i) => strip(s) !== first[i]).length;
 		const moved = screen.previousScreen.some(s => strip(s).includes("godot-ai") && /[→›]/u.test(strip(s)));
 		view.handleInput("\x1b[A");
 		ui.renderNow();
-		assert.ok(moved, "every fixture must support navigation");
+		assert.ok(moved, `navigation failed at ${n} ${columns}x${rows}: ${screen.previousScreen.map(strip).join("\n")}`);
 		return {
 			n, columns, rows, exceedsServerLimit: n > MAX_SERVERS, firstRow: firstRow + 1, moved, changedRows,
 			snapshot: n === 2 && columns === 80 ? first.map(s => s.trimEnd()).filter(s => s && !/^\s*(history|footer)$/.test(s)) : undefined,
@@ -126,6 +132,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 			owners: { mode, ui, terminal, controller },
 		};
 	} finally {
+		if (auth) mode.editorContainer.children[0].handleInput("\x1b");
 		controller.abort();
 		await pending;
 		await ui.stop();
@@ -146,5 +153,5 @@ for (const [n, cols, rows] of [[2, 80, 24], [MAX_SERVERS, 60, 16], [MAX_SERVERS,
 	assert.ok(owners.controller.signal.aborted);
 	results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
 }
-console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, plain, timingOnly, runs, results }, null, 2));
+console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, plain, auth, timingOnly, runs, results }, null, 2));
 assert.ok(results.every(result => result.released), "selector retained by a live owner");

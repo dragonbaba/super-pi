@@ -13,7 +13,7 @@ const FOOTER_ROWS = 1;
 export const MENU_OVERLAY: OverlayOptions = {
 	anchor: "bottom-left", width: "100%", maxHeight: "100%", margin: { bottom: FOOTER_ROWS },
 };
-const CONTENT_COLUMNS = 96;
+export const CONTENT_COLUMNS = 96;
 type Presentation = NonNullable<ExtensionUISelectOptions["menu"]>;
 type Row = NonNullable<Presentation["rows"]>[number];
 

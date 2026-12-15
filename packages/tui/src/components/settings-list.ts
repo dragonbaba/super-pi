@@ -25,6 +25,8 @@ export interface SettingsListTheme {
 	value: (text: string, selected: boolean) => string;
 	description: (text: string) => string;
 	cursor: string;
+	selectedRow?: (text: string, width: number) => string;
+	panelHint?: (width: number) => string;
 	hint: (text: string) => string;
 }
 
@@ -71,6 +73,8 @@ export class SettingsList implements Component {
 		}
 	}
 
+	hasSubmenu(): boolean { return this.submenuComponent !== null; }
+
 	/** Update an item's currentValue */
 	updateValue(id: string, newValue: string): void {
 		const item = this.items.find((i) => i.id === id);
@@ -87,27 +91,29 @@ export class SettingsList implements Component {
 		return this.submenuComponent ?? undefined;
 	}
 
-	render(width: number): string[] {
+	render(width: number, height = Infinity): string[] {
 		// If submenu is active, render it instead
 		if (this.submenuComponent) {
-			return this.submenuComponent.render(width);
+			const child = this.submenuComponent;
+			if ("renderWithin" in child && typeof child.renderWithin === "function") return child.renderWithin(width, height);
+			return child.render(width);
 		}
 
-		return this.renderMainList(width);
+		return this.renderMainList(width, height);
 	}
 
-	private renderMainList(width: number): string[] {
+	private renderMainList(width: number, height: number): string[] {
 		const lines: string[] = [];
 
-		if (this.searchEnabled && this.searchInput) {
+		if (this.searchEnabled && this.searchInput && height >= 2) {
 			lines.push(...this.searchInput.render(width));
-			lines.push("");
+			if (!this.theme.panelHint) lines.push("");
 		}
 
 		if (this.items.length === 0) {
 			lines.push(this.theme.hint("  No settings available"));
 			if (this.searchEnabled) {
-				this.addHintLine(lines, width);
+				if (lines.length < height) this.addHintLine(lines, width);
 			}
 			return lines;
 		}
@@ -115,21 +121,22 @@ export class SettingsList implements Component {
 		const displayItems = this.searchEnabled ? this.filteredItems : this.items;
 		if (displayItems.length === 0) {
 			lines.push(truncateToWidth(this.theme.hint("  No matching settings"), width));
-			this.addHintLine(lines, width);
+			if (lines.length < height) this.addHintLine(lines, width);
 			return lines;
 		}
 
-		// Calculate visible range with scrolling
+		// Leave space for the hint, position and selected description where possible.
+		const limit = Math.max(1, Math.min(this.maxVisible, height - lines.length - (height >= 7 ? 4 : 2)));
 		const startIndex = Math.max(
 			0,
-			Math.min(this.selectedIndex - Math.floor(this.maxVisible / 2), displayItems.length - this.maxVisible),
+			Math.min(this.selectedIndex - Math.floor(limit / 2), displayItems.length - limit),
 		);
-		const endIndex = Math.min(startIndex + this.maxVisible, displayItems.length);
+		const endIndex = Math.min(startIndex + limit, displayItems.length);
 
 		// Calculate max label width for alignment
 		let maxLabelWidth = 0;
-		for (const item of this.items) maxLabelWidth = Math.max(maxLabelWidth, visibleWidth(item.label));
-		maxLabelWidth = Math.min(30, maxLabelWidth);
+		for (let i = startIndex; i < endIndex; i++) maxLabelWidth = Math.max(maxLabelWidth, visibleWidth(displayItems[i]!.label));
+		maxLabelWidth = Math.min(30, maxLabelWidth, Math.max(1, Math.floor(width * 0.6)));
 
 		// Render visible items
 		for (let i = startIndex; i < endIndex; i++) {
@@ -141,7 +148,8 @@ export class SettingsList implements Component {
 			const prefixWidth = visibleWidth(prefix);
 
 			// Pad label to align values
-			const labelPadded = item.label + " ".repeat(Math.max(0, maxLabelWidth - visibleWidth(item.label)));
+			const label = truncateToWidth(item.label, maxLabelWidth);
+			const labelPadded = label + " ".repeat(Math.max(0, maxLabelWidth - visibleWidth(label)));
 			const labelText = this.theme.label(labelPadded, isSelected);
 
 			// Calculate space for value
@@ -151,27 +159,29 @@ export class SettingsList implements Component {
 
 			const valueText = this.theme.value(truncateToWidth(item.currentValue, valueMaxWidth, ""), isSelected);
 
-			lines.push(truncateToWidth(prefix + labelText + separator + valueText, width));
+			const row = truncateToWidth(prefix + labelText + separator + valueText, width);
+			lines.push(isSelected && this.theme.selectedRow ? this.theme.selectedRow(row, width) : row);
 		}
 
 		// Add scroll indicator if needed
-		if (startIndex > 0 || endIndex < displayItems.length) {
+		if (lines.length + 1 < height && (startIndex > 0 || endIndex < displayItems.length)) {
 			const scrollText = `  (${this.selectedIndex + 1}/${displayItems.length})`;
 			lines.push(this.theme.hint(truncateToWidth(scrollText, width - 2, "")));
 		}
 
 		// Add description for selected item
 		const selectedItem = displayItems[this.selectedIndex];
-		if (selectedItem?.description) {
-			lines.push("");
-			const wrappedDesc = wrapTextWithAnsi(selectedItem.description, width - 4);
+		if (selectedItem?.description && lines.length + 1 < height) {
+			if (!this.theme.panelHint) lines.push("");
+			const wrappedDesc = wrapTextWithAnsi(selectedItem.description, Math.max(1, width - 4));
 			for (const line of wrappedDesc) {
+				if (lines.length + 1 >= height) break;
 				lines.push(this.theme.description(`  ${line}`));
 			}
 		}
 
 		// Add hint
-		this.addHintLine(lines, width);
+		if (lines.length < height) this.addHintLine(lines, width);
 
 		return lines;
 	}
@@ -245,6 +255,10 @@ export class SettingsList implements Component {
 	}
 
 	private addHintLine(lines: string[], width: number): void {
+		if (this.theme.panelHint) {
+			lines.push(this.theme.panelHint(width));
+			return;
+		}
 		lines.push("");
 		lines.push(
 			truncateToWidth(
