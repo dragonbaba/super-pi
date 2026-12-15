@@ -1,0 +1,52 @@
+# Secondary panels
+
+## Surface inventory and target behavior
+
+This is the migration checklist. The baseline describes main at `d5ec468cd6`. A target here does not imply that a surface has already migrated.
+
+| Entry points | Current owner | Acceptance |
+| --- | --- | --- |
+| MCP servers, server actions, tools, authorization | [manager.js](../../packages/mcp-bridge/src/manager.js) | Separate refresh and reload from server rows. Preserve snapshot identity across drill-down, support search and real visible ranges. Never run a tool by browsing. Keep cancellation owned by the auth operation. |
+| Ordinary extension choices, details, confirmation, input and editor | [interactive host](../../packages/coding-agent/src/modes/interactive/interactive-mode.ts) | Respect the caller's return values, abort, timeout, focus and draft. Existing RPC and custom components keep their contracts. |
+| Model, model scope, thinking, settings, theme, image policy, OAuth, configuration | [built-in selectors](../../packages/coding-agent/src/modes/interactive/components/) | Separate focus from current/default badges. Keep search, preview rollback, provider refresh, multi-selection and provider-specific actions. |
+| Goal, Plan and DevTools | [declarative menus](../../packages/tui-kit/src/runtime.ts) | Preserve screen stack, search, selected IDs, review pages, multi-select and RPC fallback. |
+| Memory, skills, extension resources and task commands | [bounded selector](../../packages/coding-agent/src/modes/interactive/components/bounded-selector.ts) and extension UI | Preserve read-only and destructive action separation. Never load resource bodies solely to paint a row. |
+| Session picker, tree, message history, session info and file changes | Interactive host and specialized browsers | Retain tree depth, matching, copy, rename and delete semantics. Give large content the available viewport. |
+| Trust, permissions, questions, review and text entry | [approval selector](../../packages/coding-agent/src/modes/interactive/components/extension-selector.ts) and [interaction panel](../../packages/coding-agent/src/modes/interactive/components/interaction-panel.ts) | Keep full request access, visible default confirmation, paste and repeat defenses, multi-page answers and single settlement. A clipped or stale choice cannot authorize an action. |
+
+Ordinary panels should open near the composer with a muted top rule, accent title, aligned metadata and a compact binding-aware footer. Use a pointer and selected background together. Reserve a distinct mark for the current value. Keep names readable in narrow terminals by dropping optional metadata first. Show overflow ranges only when needed. Escape returns one level or closes the root. Preserve search, selection and draft across transitions. Dedicated safety dialogs must own enough space for their controls.
+
+Check both screen modes at 40×8, 60×16, 80×24, 120×40 and ultrawide sizes. Exercise light, dark and custom colors, wide and combining characters, pasted text, remapped keys, resize, streaming, reconnect, close, abort and reopen. Run source invariants and [allocation gates](hot-path-allocation-contract.md) for each hot-path change. Navigation should operate on visible rows, avoid network or disk discovery and release menu-owned references on exit.
+
+## Reproduce the original MCP layout
+
+After the offline build, run each command separately from the repository root.
+
+```sh
+node --expose-gc scripts/bench/tui-secondary-panels.ts --timing-only
+node --expose-gc scripts/bench/tui-secondary-panels.ts
+```
+
+The fixture drives a synthetic server snapshot through the manager, interactive selector, Alt layout and synchronous fake terminal. It checks movement before timing and requires one write per move and zero bytes on an idle render. It calls the component input handler directly, excluding terminal key decoding, scheduling, real device latency and live discovery. It reports the first screen, changed text rows, bytes, elapsed times, process CPU, heap sampled every 32 moves, inspector samples including collected objects and a weak reference after cancellation, stop and two GC turns. Peak and post-GC heaps include the process and harness. Sampling changes timing. Compare the same mode, machine and coverage. Blocked cases have no timing result.
+
+Windows, Node 26.13.0, 200 warmup movements and 1,000 measured movements per timed case at 80×24. Values below are historical observations, not CI thresholds.
+
+| Servers | Row | p50 / p95 / max µs without sampling | CPU ms | Bytes per move | Sampled B per move | Sample run peak / post-GC heap B |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 8 | 66.1 / 122.0 / 2194.6 | 78 | 270 | 52,788 | 81,295,544 / 47,926,376 |
+| 17 | 1 | 227.4 / 304.5 / 9336.4 | 282 | 268 | 183,018 | 80,855,672 / 47,985,640 |
+
+The leading sampled sites were `sliceColumns` and `truncateToWidth` respectively. The sampled 17-server run reached 9,561 µs. Both timed cases changed two text rows. Navigation failed at 18 and 10,000 servers on 80×24, two on 40×8, 100 on 120×40 and 1,000 on 160×48. Both runs released 7/7 selectors while the mode, UI, terminal and abort controller remained reachable. A negative control retaining the selector on the mode through teardown failed all seven release checks. The two-server screen began at row 8 and used ten rows.
+
+```text
+MCP servers
+ Select a server to inspect tools or manage authorization.
+ Refresh status updates this snapshot. Escape closes the manager.
+←/→ details | window 1/1
+→ blender — cached; 26 tools
+  godot-ai — connected; 47 tools
+  Refresh status
+  Reload configuration
+enter select | ↑↓ navigate
+escape/ctrl+c cancel
+```

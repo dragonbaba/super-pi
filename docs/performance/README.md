@@ -1,5 +1,7 @@
 # Performance benchmarks
 
+The [secondary panel inventory and acceptance checks](secondary-panels.md) include an offline MCP picker benchmark and the original blocked-navigation cases.
+
 Phase 0 benchmarks are offline, deterministic, and write JSON only to standard output. They never require provider credentials and do not modify source files.
 
 The permanent [hot-path allocation contract](hot-path-allocation-contract.md) defines the production call chains, closure/Promise/object/array/string limits, lifecycle evidence, and object-pool admission gates for Phase 4C and all later hot-path work in Phases 5–8. Its source invariants and allocation fixtures are regression baselines, not one-time Phase 4C evidence.
