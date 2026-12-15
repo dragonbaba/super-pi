@@ -131,6 +131,7 @@ interface ToolCallInfo {
 }
 
 class TreeList implements Component {
+	readonly selectionPaging = true;
 	private flatNodes: FlatNode[] = [];
 	private filteredNodes: FlatNode[] = [];
 	private selectedIndex = 0;
@@ -1189,6 +1190,7 @@ class LabelInput implements Component, Focusable {
  * Component that renders a session tree selector for navigation
  */
 export class TreeSelectorComponent extends PickerPanel implements Focusable {
+	readonly selectionPaging = true;
 	private treeList: TreeList;
 	private labelInput: LabelInput | null = null;
 	private readonly help = new TreeHelp();

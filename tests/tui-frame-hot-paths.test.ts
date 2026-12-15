@@ -118,6 +118,8 @@ test("ProcessTerminal input setup and keyboard fragment scheduling use stable ca
 	assert.equal(inlineTimerCallbacks, 0);
 	assert.equal(stableTimerCallbacks, 1);
 	assert.match(setup.getText(source), /this\.stdinBuffer\.on\("data", this\.onStdinBufferData\)/);
+	assert.match(setup.getText(source), /this\.stdinBuffer\.on\("pasteStart", this\.onPasteStart\)/);
+	assert.match(setup.getText(source), /this\.stdinBuffer\.on\("pasteIssue", this\.onPasteIssue\)/);
 	assert.match(setup.getText(source), /this\.stdinBuffer\.on\("paste", this\.onStdinBufferPaste\)/);
 	assert.doesNotMatch(text, /private writeLogPath\s*=\s*\(\(\)\s*=>/);
 	assert.match(text, /private writeLogPath\s*=\s*resolveTerminalWriteLogPath\(\)/);
@@ -138,7 +140,7 @@ test("terminal lifecycle installs stable input and resize forwarding callbacks",
 	inspect(processStart);
 	inspect(tuiStart);
 	assert.equal(inlineClosures, 0);
-	assert.match(tuiStart.getText(tuiSource), /this\.terminal\.start\(this\.onTerminalInput, this\.onTerminalResize\)/);
+	assert.match(tuiStart.getText(tuiSource), /this\.terminal\.start\(this\.onTerminalInput, this\.onTerminalResize, this\.onTerminalPaste\)/);
 	assert.doesNotMatch(tuiStart.getText(tuiSource), /this\.terminal\.start\(\s*\(/);
 });
 

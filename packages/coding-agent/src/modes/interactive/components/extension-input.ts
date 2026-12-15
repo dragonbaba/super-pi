@@ -1,3 +1,4 @@
+import { PasteBuffer } from "@super-pi/tui";
 /**
  * Simple text input component for extensions.
  */
@@ -95,7 +96,17 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		return frame;
 	}
 
+	readonly selectionPaging = true;
+	readonly guardPasteKeys = true;
+	private readonly paste = new PasteBuffer();
+
+	acceptPaste(text: string): void {
+		if (!this.closed) this.input.acceptPaste(text);
+	}
+
 	handleInput(keyData: string): void {
+		keyData = this.paste.key(keyData, this);
+		if (!keyData) return;
 		if (this.closed || isKeyRelease(keyData)) return;
 		const kb = getKeybindings();
 		if (kb.matches(keyData, "tui.select.confirm") || keyData === "\n") {
@@ -112,6 +123,7 @@ export class ExtensionInputComponent extends Container implements Focusable {
 	}
 
 	dispose(): void {
+		this.paste.clear();
 		this.countdown?.dispose();
 		this.countdown = undefined;
 		this.onSubmitCallback = ignoreClosedDialog;

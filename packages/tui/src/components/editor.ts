@@ -1,3 +1,4 @@
+import { PasteBuffer } from "../paste.ts";
 import type { AutocompleteProvider, AutocompleteSuggestions } from "../autocomplete.ts";
 import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey, matchesKey } from "../keys.ts";
@@ -348,9 +349,7 @@ export class Editor implements Component, Focusable {
 	private pasteCounter: number = 0;
 	private pasteLayoutGeneration: number = 0;
 
-	// Bracketed paste mode buffering
-	private pasteBuffer: string = "";
-	private isInPaste: boolean = false;
+	private readonly paste = new PasteBuffer();
 
 	// Prompt history for up/down navigation
 	private history: string[] = [];
@@ -539,6 +538,7 @@ export class Editor implements Component, Focusable {
 	}
 
 	[RELEASE_COMPONENT_RENDER_CACHE](): void {
+		this.paste.clear();
 		this.cancelAutocomplete();
 		this.autocompleteRequestTask = SETTLED_AUTOCOMPLETE_REQUEST_TASK;
 		this.releaseLayoutCacheStorage();
@@ -675,6 +675,8 @@ export class Editor implements Component, Focusable {
 	}
 
 	handleInput(data: string): void {
+		data = this.paste.key(data, this);
+		if (!data) return;
 		const kb = getKeybindings();
 
 		// Handle character jump mode (awaiting next character to jump to)
@@ -696,34 +698,6 @@ export class Editor implements Component, Focusable {
 
 			// Control character - cancel and fall through to normal handling
 			this.jumpMode = null;
-		}
-
-		// Handle bracketed paste mode
-		if (data.includes("\x1b[200~")) {
-			this.isInPaste = true;
-			this.pasteBuffer = "";
-			data = data.replace("\x1b[200~", "");
-		}
-
-		if (this.isInPaste) {
-			this.pasteBuffer += data;
-			const endIndex = this.pasteBuffer.indexOf("\x1b[201~");
-			if (endIndex !== -1) {
-				const pasteContent = this.pasteBuffer.substring(0, endIndex);
-				if (pasteContent.length > 0) {
-					this.handlePaste(pasteContent);
-				} else {
-					this.onEmptyPaste?.();
-				}
-				this.isInPaste = false;
-				const remaining = this.pasteBuffer.substring(endIndex + 6);
-				this.pasteBuffer = "";
-				if (remaining.length > 0) {
-					this.handleInput(remaining);
-				}
-				return;
-			}
-			return;
 		}
 
 		// Ctrl+C - let parent handle (exit/clear)
@@ -1367,7 +1341,8 @@ export class Editor implements Component, Focusable {
 		}
 	}
 
-	private handlePaste(pastedText: string): void {
+	acceptPaste(pastedText: string): void {
+		if (!pastedText) { this.onEmptyPaste?.(); return; }
 		if (this.onPaste?.(pastedText)) return;
 		this.cancelAutocomplete();
 		this.exitHistoryBrowsing();

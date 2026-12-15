@@ -1,3 +1,4 @@
+import { PasteBuffer } from "@super-pi/tui";
 /**
  * Generic selector component for extensions.
  * Displays a list of string options with keyboard navigation.
@@ -7,7 +8,7 @@ import {
 	Container, DETAIL_WINDOW_STRIDE, detailWindowBoundary, getKeybindings, isKeyRelease, isKeyRepeat, matchesKey,
 	RELEASE_COMPONENT_RENDER_CACHE, truncateToWidth, type TUI, visibleWidth, wrapTextWithAnsi,
 } from "@super-pi/tui";
-import { DialogPaste } from "./dialog-paste.ts";
+
 import { MenuPanel, panelRule, panelTitle, panelRow, panelHint } from "./menu-panel.ts";
 import { theme } from "../theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
@@ -44,7 +45,6 @@ export class ExtensionSelectorComponent extends Container {
 	private painted = -1;
 	private paintedRows = -1;
 	private paintedColumns = -1;
-	private readonly paste = new DialogPaste();
 	private expandedIndex = -1;
 	private expandedWidth = -1;
 	private expandedSpace = -1;
@@ -172,8 +172,18 @@ export class ExtensionSelectorComponent extends Container {
 		return lines;
 	}
 
+	readonly selectionPaging = true;
+	readonly guardPasteKeys = true;
+	private readonly paste = new PasteBuffer();
+
+	acceptPaste(_text: string): void {
+		/* A choice never accepts pasted decisions. */
+	}
+
 	handleInput(keyData: string): void {
-		if (this.disposed || isKeyRelease(keyData) || this.paste.consume(keyData)) return;
+		keyData = this.paste.key(keyData, this);
+		if (!keyData) return;
+		if (this.disposed || isKeyRelease(keyData)) return;
 		if (this.menu) {
 			if (this.onToggleToolsExpanded && getKeybindings().matches(keyData, "app.tools.expand")) this.onToggleToolsExpanded();
 			else this.menu.handleInput(keyData);
@@ -220,6 +230,7 @@ export class ExtensionSelectorComponent extends Container {
 	}
 
 	dispose(): void {
+		this.paste.clear();
 		this.countdown?.dispose();
 		this.countdown = undefined;
 		this.onSelectCallback = ignoreClosedDialog;

@@ -23,8 +23,7 @@ import { SGR_MOUSE_PAYLOAD_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN } from ".
 const ESC = "\x1b";
 const DEFAULT_SEQUENCE_TIMEOUT_MS = 50;
 const DEFAULT_ESCAPE_TIMEOUT_MS = 10;
-const BRACKETED_PASTE_START = "\x1b[200~";
-const BRACKETED_PASTE_END = "\x1b[201~";
+import { PasteBuffer, PASTE_START, type PasteIssue } from "./paste.ts";
 
 /**
  * Check if a string is a complete escape sequence or needs more data
@@ -255,6 +254,8 @@ export type StdinBufferOptions = {
 export type StdinBufferEventMap = {
 	data: [string];
 	paste: [string];
+	pasteStart: [];
+	pasteIssue: [PasteIssue];
 };
 
 /**
@@ -266,9 +267,22 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	private timeout: ReturnType<typeof setTimeout> | null = null;
 	private readonly timeoutMs: number;
 	private readonly escapeTimeoutMs: number;
-	private pasteMode: boolean = false;
-	private pasteBuffer: string = "";
-	private pasteTail = "";
+	private readonly paste = new PasteBuffer();
+	/** True during synchronous dispatch of ambiguous compound reads. */
+	compound = false;
+	private readonly onPasteIssue = (reason: PasteIssue): void => { this.emit("pasteIssue", reason); };
+	private expiredMarker = "";
+	private readonly flushPending = (): void => {
+		// A lone Escape still cancels on time. If a delayed continuation completes
+		// a paste start, discard that paste: its original focus may already be gone.
+		this.expiredMarker = PASTE_START.startsWith(this.buffer) ? this.buffer : "";
+		for (const sequence of this.flush()) this.emitDataSequence(sequence);
+	};
+
+	acceptPaste(value: string): void {
+		this.pendingKittyPrintableCodepoint = undefined;
+		this.emit("paste", value);
+	}
 	private pendingKittyPrintableCodepoint: number | undefined;
 
 	constructor(options: StdinBufferOptions = {}) {
@@ -303,68 +317,44 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			return;
 		}
 
-		this.buffer += str;
-
-		if (this.pasteMode) {
-			this.consumePaste();
-			return;
-		}
-
-		const startIndex = this.buffer.indexOf(BRACKETED_PASTE_START);
-		if (startIndex !== -1) {
-			if (startIndex > 0) {
-				const beforePaste = this.buffer.slice(0, startIndex);
-				const result = extractCompleteSequences(beforePaste);
-				for (const sequence of result.sequences) {
-					this.emitDataSequence(sequence);
-				}
+		if (this.expiredMarker) {
+			const suffix = PASTE_START.slice(this.expiredMarker.length);
+			if (str.startsWith(suffix)) {
+				this.paste.ignore();
+				str = str.slice(suffix.length);
+			} else if (suffix.startsWith(str)) {
+				this.expiredMarker += str;
+				return;
 			}
-
-			this.pendingKittyPrintableCodepoint = undefined;
-			this.buffer = this.buffer.slice(startIndex + BRACKETED_PASTE_START.length);
-			this.pasteMode = true;
-			this.consumePaste();
-			return;
+			this.expiredMarker = "";
 		}
-
-		const result = extractCompleteSequences(this.buffer);
-		this.buffer = result.remainder;
-
-		for (const sequence of result.sequences) {
-			this.emitDataSequence(sequence);
-		}
-
-		if (this.buffer.length > 0) {
-			const timeoutMs = this.buffer === ESC ? this.escapeTimeoutMs : this.timeoutMs;
-			this.timeout = setTimeout(() => {
-				const flushed = this.flush();
-
-				for (const sequence of flushed) {
-					this.emitDataSequence(sequence);
-				}
-			}, timeoutMs);
-		}
-	}
-
-	private consumePaste(): void {
-		const text = this.pasteTail + this.buffer;
+		let rest = this.buffer ? this.buffer + str : str;
 		this.buffer = "";
-		const end = text.indexOf(BRACKETED_PASTE_END);
-		if (end === -1) {
-			// A marker spanning the next read can start only in these last five characters.
-			const tailStart = Math.max(0, text.length - (BRACKETED_PASTE_END.length - 1));
-			this.pasteBuffer += text.slice(0, tailStart);
-			this.pasteTail = text.slice(tailStart);
-			return;
+		try {
+			while (rest) {
+				if (this.paste.active) {
+					this.compound = true;
+					rest = this.paste.append(rest, this, this.onPasteIssue);
+					continue;
+				}
+				const start = rest.indexOf(PASTE_START);
+				const result = extractCompleteSequences(start < 0 ? rest : rest.slice(0, start));
+				this.compound ||= start >= 0 || (result.sequences.length > 1 &&
+					(rest.includes("\r") || rest.includes("\n") || rest.includes("\t") || rest.includes("\x1b[13;") || rest.includes("\x1b[13u")));
+				for (const sequence of result.sequences) this.emitDataSequence(sequence);
+				if (start < 0) {
+					this.buffer = result.remainder;
+					break;
+				}
+				this.pendingKittyPrintableCodepoint = undefined;
+				this.paste.active = true;
+				this.emit("pasteStart");
+				rest = rest.slice(start + PASTE_START.length);
+			}
+		} finally {
+			this.compound = false;
 		}
-		const content = this.pasteBuffer + text.slice(0, end);
-		const remaining = text.slice(end + BRACKETED_PASTE_END.length);
-		this.pasteMode = false;
-		this.pasteBuffer = "";
-		this.pasteTail = "";
-		this.pendingKittyPrintableCodepoint = undefined;
-		this.emit("paste", content);
-		if (remaining.length > 0) this.process(remaining);
+		if (this.buffer) this.timeout = setTimeout(this.flushPending, this.buffer === ESC ? this.escapeTimeoutMs : this.timeoutMs);
 	}
 
 	private emitDataSequence(sequence: string): void {
@@ -400,9 +390,8 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			this.timeout = null;
 		}
 		this.buffer = "";
-		this.pasteMode = false;
-		this.pasteBuffer = "";
-		this.pasteTail = "";
+		this.paste.clear();
+		this.expiredMarker = "";
 		this.pendingKittyPrintableCodepoint = undefined;
 	}
 

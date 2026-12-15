@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { PassThrough, Writable } from "node:stream";
+import test from "node:test";
+import { Input, MAX_PASTE_UNITS, ProcessTerminal, StdinBuffer, TuiAltScreen, type Component } from "@super-pi/tui";
+import { ExtensionSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
+import { ExtensionInputComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-input.ts";
+import { MenuPanel } from "../packages/coding-agent/src/modes/interactive/components/menu-panel.ts";
+import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+
+initTheme("dark", false);
+const start = "\x1b[200~", end = "\x1b[201~";
+const ignore = () => {};
+
+test("paste bounds include all split markers, abort discards tails and explicit recovery works", () => {
+	const buffer = new StdinBuffer();
+	const events: string[] = [];
+	buffer.on("paste", text => events.push("paste " + text.length));
+	buffer.on("data", text => events.push(text));
+	buffer.on("pasteIssue", reason => events.push(reason));
+	for (const ch of start) buffer.process(ch);
+	buffer.process("a".repeat(MAX_PASTE_UNITS));
+	for (const ch of end) buffer.process(ch);
+	buffer.process(start + "x".repeat(MAX_PASTE_UNITS));
+	buffer.process("x");
+	buffer.process("y\r" + end);
+	buffer.process(start + "abort");
+	buffer.process("\x03");
+	buffer.process("y\r");
+	buffer.process("\x03");
+	buffer.process("z");
+	buffer.process(start + "ok" + end);
+	assert.deepEqual(events, ["paste " + MAX_PASTE_UNITS, "overflow", "cancel", "cancel", "z", "paste 2"]);
+	buffer.destroy();
+});
+
+test("late start marker after an Escape timeout cannot send decisions to a new focus", async () => {
+	const buffer = new StdinBuffer({ escapeTimeout: 1 });
+	const events: string[] = [];
+	buffer.on("data", key => events.push(key));
+	buffer.on("paste", text => events.push(text));
+	buffer.process("\x1b");
+	await new Promise(resolve => setTimeout(resolve, 20));
+	buffer.process("[20");
+	buffer.process("0~yes\r" + end);
+	buffer.process("z");
+	assert.deepEqual(events, ["\x1b", "z"]);
+	buffer.destroy();
+});
+
+test("legacy inputs preserve CSI fragments and never submit trailing paste controls", () => {
+	const input = new Input();
+	input.onSubmit = () => assert.fail();
+	for (const chunk of ["a\x1b", "[200~foo\x1b", "[201~bar\x1b[200~baz", end + "\r"]) input.handleInput(chunk);
+	assert.equal(input.getValue(), "afoobarbaz");
+	input.handleInput("\x1b[");
+	input.handleInput("D");
+	input.handleInput("x");
+	assert.equal(input.getValue(), "afoobarbaxz");
+	const panel = new ExtensionInputComponent("prompt", "", () => assert.fail(), ignore);
+	for (const chunk of [start + "line1", "\n", "line2" + end + "\r"]) panel.handleInput(chunk);
+	assert.match(panel.render(40).join(""), /line1line2/);
+	panel.dispose();
+});
+
+test("legacy searchable and action menus ignore pasted decisions, including split start and end", () => {
+	for (const searchable of [true, false]) {
+		const choices: string[] = [];
+		const panel = new MenuPanel("actions", ["one", "two"], { searchable }, { columns: 50, rows: 12 } as never,
+			value => { if (value) choices.push(value); });
+		panel.render(50);
+		for (const chunk of ["a\x1b", "[200~", "\x1b[B", "\r", "\x1b", "[201~"]) panel.handleInput(chunk);
+		assert.deepEqual(choices, []);
+		panel.dispose();
+	}
+});
+
+test("ProcessTerminal and default Alt screen deliver pages once and pin paste to the original focus", async () => {
+	const input = new PassThrough();
+	const sink = Object.assign(new Writable({ write(_d, _e, done) { done(); } }), { rows: 12, columns: 60 });
+	const terminal = new ProcessTerminal(sink as never, { input, resizeSource: sink } as never);
+	const ui = new TuiAltScreen(terminal);
+	const decisions: string[] = [];
+	const panel = new ExtensionSelectorComponent("title", ["yes", "no"], value => decisions.push(value), ignore,
+		{ details: "first\n" + "next\n".repeat(48), tui: ui });
+	const field = new Input();
+	ui.start();
+	try {
+		const overlay = ui.showOverlay(panel, { anchor: "bottom-left", width: "100%" });
+		ui.renderNow();
+		assert.match(panel.render(60).join(""), /first/);
+		input.write("\x1b[6~");
+		assert.doesNotMatch(panel.render(60).join(""), /first/);
+		input.write("\x1b[5~");
+		assert.match(panel.render(60).join(""), /first/);
+		input.write("foo\rbar");
+		input.write(start + "a" + end + "\r" + end);
+		assert.deepEqual(decisions, []);
+		input.write(start + "stale");
+		overlay.hide();
+		ui.setFocus(field);
+		input.write(end);
+		assert.equal(field.getValue(), "");
+		input.write(start + "fresh" + end);
+		assert.equal(field.getValue(), "fresh");
+		const legacy: string[] = [];
+		ui.setFocus({ render: () => [], invalidate: ignore, handleInput: key => legacy.push(key) } as Component);
+		input.write(start + "legacy" + end);
+		assert.deepEqual(legacy, [start + "legacy" + end]);
+	} finally {
+		await ui.stop({ preserveScreen: true });
+		terminal.dispose();
+	}
+	assert.equal(input.listenerCount("data"), 0);
+});

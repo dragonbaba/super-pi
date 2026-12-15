@@ -101,6 +101,7 @@ export {
 // LaTeX rendering
 export { type RenderLatexOptions, renderLatex } from "./latex.ts";
 // Input buffering for batch splitting
+export { PasteBuffer, MAX_PASTE_UNITS, type PasteEvent } from "./paste.ts";
 export { StdinBuffer, type StdinBufferEventMap, type StdinBufferOptions } from "./stdin-buffer.ts";
 // Terminal interface and implementations
 export { ProcessTerminal, type Terminal, type TerminalFrameWriteCompletion } from "./terminal.ts";

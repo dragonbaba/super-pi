@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { setKittyProtocolActive } from "./keys.ts";
 import { enableNativeWindowsVirtualTerminalInput, isNativeModifierPressed } from "./native-modifiers.ts";
 import { DEVICE_ATTRIBUTES_PATTERN, DEVICE_ATTRIBUTES_PREFIX_PATTERN, KITTY_FLAGS_PATTERN } from "./regex.ts";
+import { PASTE_START, PASTE_END, type PasteEvent, type PasteIssue } from "./paste.ts";
 import { StdinBuffer } from "./stdin-buffer.ts";
 import { DEFAULT_PROGRAM_STATUS_CAPABILITIES, formatProgramStatus, isProgramStatusReply, parseProgramStatusCapabilities, PROGRAM_STATUS_QUERY, sanitizeProgramStatusMessage, supportedProgramStatusKind, supportedProgramStatusState, type ProgramStatusKind, type ProgramStatusState } from "./program-status.ts";
 
@@ -89,7 +90,7 @@ export type TerminalFrameWriteStarted = (generation: number) => void;
 
 export interface Terminal {
 	// Start the terminal with input and resize handlers
-	start(onInput: (data: string) => void, onResize: () => void): void;
+	start(onInput: (data: string, compound?: boolean) => void, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void;
 
 	// Stop the terminal and restore state
 	stop(): void;
@@ -295,7 +296,8 @@ export class ProcessTerminal implements Terminal {
 	};
 	private started = false;
 	private wasRaw = false;
-	private inputHandler?: (data: string) => void;
+	private inputHandler?: (data: string, compound?: boolean) => void;
+	private pasteHandler?: (event: PasteEvent, text?: string) => void;
 	private resizeHandler?: () => void;
 	private _kittyProtocolActive = false;
 	private _modifyOtherKeysActive = false;
@@ -325,8 +327,12 @@ export class ProcessTerminal implements Terminal {
 		if (this.handleKeyboardProtocolNegotiationSequence(negotiationSequence)) return;
 		this.forwardInputSequence(sequence);
 	};
+	private readonly onPasteStart = (): void => { if (this.inputHandler) this.pasteHandler?.("start"); };
+	private readonly onPasteIssue = (reason: PasteIssue): void => { if (this.inputHandler) this.pasteHandler?.(reason); };
 	private readonly onStdinBufferPaste = (content: string): void => {
-		this.inputHandler?.(`\x1b[200~${content}\x1b[201~`);
+		if (!this.inputHandler) return;
+		if (this.pasteHandler) this.pasteHandler("text", content);
+		else this.inputHandler(PASTE_START + content + PASTE_END);
 	};
 	private readonly onStdinData = (data: string): void => {
 		this.stdinBuffer?.process(data);
@@ -388,11 +394,12 @@ export class ProcessTerminal implements Terminal {
 		return this._modifyOtherKeysActive;
 	}
 
-	start(onInput: (data: string) => void, onResize: () => void): void {
+	start(onInput: (data: string, compound?: boolean) => void, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void {
 		if (this.disposed) throw new Error("Cannot start a disposed ProcessTerminal");
 		if (this.started) return;
 		this.started = true;
 		this.inputHandler = onInput;
+		this.pasteHandler = onPaste;
 		this.resizeHandler = onResize;
 		try {
 			// Save previous state and enable raw mode
@@ -449,7 +456,9 @@ export class ProcessTerminal implements Terminal {
 		// Forward individual sequences to the input handler
 		this.stdinBuffer.on("data", this.onStdinBufferData);
 
-		// Re-wrap paste content with bracketed paste markers for existing editor handling
+		// Keep the paste boundary distinct through focus routing. Only legacy clients need markers.
+		this.stdinBuffer.on("pasteStart", this.onPasteStart);
+		this.stdinBuffer.on("pasteIssue", this.onPasteIssue);
 		this.stdinBuffer.on("paste", this.onStdinBufferPaste);
 	}
 
@@ -577,7 +586,7 @@ export class ProcessTerminal implements Terminal {
 			shouldDetectNativeShiftEnter,
 			shouldDetectNativeShiftEnter && isNativeModifierPressed("shift"),
 		);
-		this.inputHandler(input);
+		this.inputHandler(input, this.stdinBuffer?.compound);
 	}
 
 	private enableModifyOtherKeys(): void {
@@ -731,6 +740,7 @@ export class ProcessTerminal implements Terminal {
 		// Remove event handlers
 		this.inputSource.removeListener("data", this.onStdinData);
 		this.inputHandler = undefined;
+		this.pasteHandler = undefined;
 		if (this.resizeHandler) {
 			this.resizeSource.removeListener("resize", this.resizeHandler);
 			this.resizeHandler = undefined;

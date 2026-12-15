@@ -222,6 +222,7 @@ class ConfigSelectorHeader implements Component {
 }
 
 class ResourceList implements Component, Focusable {
+	readonly selectionPaging = true;
 	private groupsByScope: Record<ConfigWriteScope, ResourceGroup[]>;
 	private flatItems: FlatEntry[] = [];
 	private filteredItems: FlatEntry[] = [];
@@ -872,6 +873,7 @@ class ResourceList implements Component, Focusable {
 }
 
 export class ConfigSelectorComponent extends Container implements Focusable {
+	readonly selectionPaging = true;
 	private header: ConfigSelectorHeader;
 	private resourceList: ResourceList;
 	private writeScope: ConfigWriteScope;

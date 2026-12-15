@@ -24,6 +24,7 @@ const HOT_REGEX_FREE_FILES = [
 	"packages/tui/src/keys.ts",
 	"packages/tui/src/latex.ts",
 	"packages/tui/src/stdin-buffer.ts",
+	"packages/tui/src/paste.ts",
 	"packages/tui/src/terminal.ts",
 	"packages/tui/src/terminal-image.ts",
 	"packages/tui/src/tui-alt-screen.ts",
@@ -218,12 +219,16 @@ test("selected hot runtime modules keep regular-expression literals in dedicated
 });
 
 test("session selector hot methods keep callbacks and I/O outside rendering", () => {
-	const file = "packages/coding-agent/src/modes/interactive/components/bounded-selector.ts";
+	checkMethods("packages/coding-agent/src/modes/interactive/components/bounded-selector.ts",
+		["render", "line", "separator", "hint", "resetAction", "invalidate", "handleInput", "acceptPaste"]);
+	checkMethods("packages/tui/src/paste.ts", ["append", "key", "clear", "ignore"]);
+	checkMethods("packages/tui/src/stdin-buffer.ts", ["process", "acceptPaste", "emitDataSequence"]);
+});
+
+function checkMethods(file: string, names: string[]): void {
 	const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
 	const owner = source.statements.find(node => ts.isClassDeclaration(node)) as ts.ClassDeclaration;
-	// Constructor, enableMultiSelect and the explicit selection/deletion callback
-	// in handleInput are cold boundaries; ordinary render helpers remain synchronous.
-	for (const name of ["render", "line", "separator", "hint", "resetAction", "invalidate", "handleInput", "consumePaste"]) {
+	for (const name of names) {
 		const method = owner.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(source) === name) as ts.MethodDeclaration;
 		assert.ok(method?.body, name);
 		function inspect(node: ts.Node): void {
@@ -234,7 +239,7 @@ test("session selector hot methods keep callbacks and I/O outside rendering", ()
 		}
 		inspect(method.body!);
 	}
-});
+}
 
 test("image and permission pattern modules initialize regexes only as module constants", () => {
 	for (const file of ["packages/coding-agent/src/utils/image-input-regex.ts", "packages/coding-agent/src/utils/shell-regex.ts", "packages/coding-agent/src/core/tools/bash-regex.ts", "packages/coding-agent/src/core/shell-policy/regex.ts", "packages/extensions/session-memory-manager/regex.ts", "packages/ai/src/api/anthropic-messages-regex.ts", "packages/extensions/mutation-guard-write/regex.ts", "packages/extensions/mutation-guard-write/native-file-regex.mjs", "packages/extensions/false-success-guard/regex.ts"]) {
