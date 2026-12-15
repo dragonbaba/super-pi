@@ -155,6 +155,7 @@ import { FooterComponent, formatTokens } from "./components/footer.ts";
 import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
+import { PickerPanel } from "./components/picker-panel.ts";
 import { ModelSelectorComponent } from "./components/model-selector.ts";
 import {
 	type AuthSelectorProvider,
@@ -6454,6 +6455,7 @@ export class InteractiveMode {
 			this.ui.setFocus(this.editor);
 		};
 		const created = create(done);
+		if (created.component instanceof PickerPanel) created.component.terminal = this.ui.terminal;
 		dispose = created.dispose;
 		this.disposeActiveSelector();
 		this.activeSelectorToken = token;

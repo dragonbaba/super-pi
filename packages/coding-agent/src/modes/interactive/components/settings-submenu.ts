@@ -1,5 +1,6 @@
 import {
 	type Component,
+	Text,
 	Container,
 	fuzzyFilter,
 	getKeybindings,
@@ -7,10 +8,8 @@ import {
 	type SelectItem,
 	SelectList,
 	type SelectListLayoutOptions,
-	Spacer,
-	Text,
 } from "@super-pi/tui";
-import { getSelectListTheme, theme } from "../theme/theme.ts";
+import { pickerTheme, renderChoices } from "./picker-panel.ts";
 
 const SUBMENU_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
 	minPrimaryColumnWidth: 12,
@@ -32,6 +31,8 @@ export class SelectSubmenu extends Container {
 	private readonly searchInput: Input | undefined;
 	private readonly selectList: SelectList;
 	private filterQuery = "";
+	private readonly title: string;
+	private readonly description?: Text;
 
 	constructor(
 		title: string,
@@ -45,23 +46,20 @@ export class SelectSubmenu extends Container {
 	) {
 		super();
 		this.allOptions = options;
-		this.addChild(new Text(theme.bold(theme.fg("accent", title)), 0, 0));
+		this.title = title;
 		if (description) {
-			this.addChild(new Spacer(1));
-			this.addChild(new Text(theme.fg("muted", description), 0, 0));
+			this.description = new Text(description, 1, 0);
+			this.addChild(this.description);
 		}
-
 		if (submenuOptions?.searchable) {
-			this.addChild(new Spacer(1));
 			this.searchInput = new Input();
 			this.addChild(this.searchInput);
 		}
-		this.addChild(new Spacer(1));
 
 		this.selectList = new SelectList(
 			options,
 			Math.min(options.length, 10),
-			getSelectListTheme(),
+			pickerTheme(),
 			submenuOptions?.layout ?? SUBMENU_SELECT_LIST_LAYOUT,
 		);
 		for (let index = 0; index < options.length; index++) {
@@ -76,19 +74,12 @@ export class SelectSubmenu extends Container {
 		}
 		if (this.searchInput) this.searchInput.onSubmit = () => this.selectList.handleInput("\r");
 		this.addChild(this.selectList);
-		this.addChild(new Spacer(1));
-		this.addChild(
-			new Text(
-				theme.fg(
-					"dim",
-					submenuOptions?.searchable
-						? "  Type to filter · Enter to select · Esc to go back"
-						: "  Enter to select · Esc to go back",
-				),
-				0,
-				0,
-			),
-		);
+	}
+
+	override render(width: number): string[] { return this.renderWithin(width, Infinity); }
+
+	renderWithin(width: number, height: number): string[] {
+		return renderChoices(width, height, this.title, this.selectList, this.searchInput, "", this.description);
 	}
 
 	private applyFilter(query: string): void {
@@ -165,7 +156,7 @@ export class SteppedSubmenu extends Container {
 		this.children[0] = component;
 	}
 
-	private buildStep(stepIndex: number): Component {
+	private buildStep(stepIndex: number): SelectSubmenu {
 		const step = this.steps[stepIndex]!;
 		const title = typeof step.title === "function" ? step.title(this.context) : step.title;
 		const description =
@@ -212,6 +203,11 @@ export class SteppedSubmenu extends Container {
 
 	render(width: number): string[] {
 		return this.activeComponent.render(width);
+	}
+
+	renderWithin(width: number, height: number): string[] {
+		return this.activeComponent instanceof SelectSubmenu
+			? this.activeComponent.renderWithin(width, height) : this.activeComponent.render(width);
 	}
 
 	handleInput(data: string): void {

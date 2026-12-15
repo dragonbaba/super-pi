@@ -1,18 +1,10 @@
 import type { Model } from "@super-pi/ai";
-import {
-	Container,
-	type Focusable,
-	fuzzyFilter,
-	getKeybindings,
-	Input,
-	Key,
-	matchesKey,
-	Spacer,
-	Text,
-} from "@super-pi/tui";
+import { fuzzyFilter, getKeybindings, type Input, Key, matchesKey } from "@super-pi/tui";
 import { getModelSearchText } from "../model-search.ts";
 import { theme } from "../theme/theme.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
+import { panelHint, panelRow } from "./menu-panel.ts";
+import { SearchPicker } from "./picker-panel.ts";
+import { sanitizeDialogChoice as clean } from "./selector-text.ts";
 import { keyText } from "./keybinding-hints.ts";
 
 // EnabledIds: null = all enabled (no filter), string[] = explicit ordered list
@@ -108,29 +100,14 @@ export interface ModelsCallbacks {
  * Component for enabling/disabling models for Ctrl+P cycling.
  * Changes are session-only until explicitly persisted with Ctrl+S.
  */
-export class ScopedModelsSelectorComponent extends Container implements Focusable {
+export class ScopedModelsSelectorComponent extends SearchPicker {
 	private modelsById: Map<string, Model<any>> = new Map();
 	private allIds: string[] = [];
 	private enabledIds: EnabledIds = null;
 	private filteredItems: ModelItem[] = [];
-	private selectedIndex = 0;
-	private searchInput: Input;
-
-	// Focusable implementation - propagate to searchInput for IME cursor positioning
-	private _focused = false;
-	get focused(): boolean {
-		return this._focused;
-	}
-	set focused(value: boolean) {
-		this._focused = value;
-		this.searchInput.focused = value;
-	}
-	private listContainer: Container;
-	private footerText: Text;
 	private callbacks: ModelsCallbacks;
-	private maxVisible = 8;
 	private isDirty = false;
-	private refreshStatusText?: Text;
+	private summary = "";
 
 	constructor(config: ModelsConfig, callbacks: ModelsCallbacks) {
 		super();
@@ -145,35 +122,8 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 		this.enabledIds = config.enabledModelIds === null ? null : [...config.enabledModelIds];
 		this.filteredItems = this.buildItems();
 
-		// Header
-		this.addChild(new DynamicBorder());
-		this.addChild(new Spacer(1));
-		this.addChild(new Text(theme.fg("accent", theme.bold("Model Configuration")), 0, 0));
-		this.addChild(
-			new Text(theme.fg("muted", `Session-only. ${keyText("app.models.save")} to save to settings.`), 0, 0),
-		);
-		this.addChild(new Spacer(1));
-
-		// Search input
-		this.searchInput = new Input();
-		this.addChild(this.searchInput);
-		this.addChild(new Spacer(1));
-
-		// List container
-		this.listContainer = new Container();
-		this.addChild(this.listContainer);
-
-		// Footer hint
-		this.addChild(new Spacer(1));
-		if (config.refreshStatus) {
-			this.refreshStatusText = new Text(theme.fg("muted", `  ${config.refreshStatus}`), 0, 0);
-			this.addChild(this.refreshStatusText);
-		}
-		this.footerText = new Text(this.getFooterText(), 0, 0);
-		this.addChild(this.footerText);
-
-		this.addChild(new DynamicBorder());
-		this.updateList();
+		if (config.refreshStatus) this.setRefreshStatus(config.refreshStatus, "muted");
+		this.summary = this.getFooterText();
 	}
 
 	updateModels(models: readonly Model<any>[], enabledModelIds?: string[] | null): void {
@@ -193,12 +143,12 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 		}
 		if (refreshedIndex >= 0) {
 			this.selectedIndex = refreshedIndex;
-			this.updateList();
 		}
 	}
 
 	setRefreshStatus(message: string, kind: "muted" | "success" | "warning"): void {
-		this.refreshStatusText?.setText(theme.fg(kind, `  ${message}`));
+		this.status = theme.fg(kind, clean(message));
+		this.invalidate();
 	}
 
 	private buildItems(): ModelItem[] {
@@ -214,22 +164,9 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 			if (this.modelsById.has(id)) enabledCount++;
 			else unavailableCount++;
 		}
-		const allEnabled = this.enabledIds === null;
-		const countText = allEnabled
-			? "all enabled"
-			: `${enabledCount}/${this.allIds.length} enabled${unavailableCount ? ` · ${unavailableCount} unavailable` : ""}`;
-		const parts = [
-			`${keyText("tui.select.confirm")} toggle`,
-			`${keyText("app.models.enableAll")} all`,
-			`${keyText("app.models.clearAll")} clear`,
-			`${keyText("app.models.toggleProvider")} provider`,
-			`${keyText("app.models.reorderUp")}/${keyText("app.models.reorderDown")} reorder`,
-			`${keyText("app.models.save")} save`,
-			countText,
-		];
-		return this.isDirty
-			? theme.fg("dim", `  ${parts.join(" · ")} `) + theme.fg("warning", "(unsaved)")
-			: theme.fg("dim", `  ${parts.join(" · ")}`);
+		const countText = this.enabledIds === null ? "全部启用"
+			: `${enabledCount}/${this.allIds.length} 启用${unavailableCount ? ` · ${unavailableCount} 不可用` : ""}`;
+		return (this.isDirty ? "未保存 · " : "") + countText;
 	}
 
 	private refresh(): void {
@@ -238,65 +175,35 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 		this.filteredItems = query
 			? fuzzyFilter(items, query, getItemSearchText)
 			: items;
-		this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, this.filteredItems.length - 1));
-		this.updateList();
-		this.footerText.setText(this.getFooterText());
+		this.selectedIndex = Math.max(0, Math.min(this.selectedIndex, this.filteredItems.length - 1));
+		this.summary = this.getFooterText();
+		this.invalidate();
 	}
 
 	private notifyChange(): void {
 		this.callbacks.onChange(this.enabledIds === null ? null : [...this.enabledIds]);
 	}
 
-	private updateList(): void {
-		this.listContainer.clear();
+	protected title(): string { return "模型范围 · " + this.summary + " · 仅本次会话"; }
+	protected count(): number { return this.filteredItems.length; }
 
-		if (this.filteredItems.length === 0) {
-			this.listContainer.addChild(new Text(theme.fg("muted", "  No matching models"), 0, 0));
-			return;
-		}
+	protected row(index: number, active: boolean, width: number): string {
+		const item = this.filteredItems[index]!;
+		const mark = !item.model ? "不可用 " : item.enabled ? "✓ " : "○ ";
+		return panelRow(mark + clean(item.model?.id ?? item.fullId), active, width, clean(item.model?.provider ?? ""));
+	}
 
-		const startIndex = Math.max(
-			0,
-			Math.min(this.selectedIndex - Math.floor(this.maxVisible / 2), this.filteredItems.length - this.maxVisible),
-		);
-		const endIndex = Math.min(startIndex + this.maxVisible, this.filteredItems.length);
-		const allEnabled = this.enabledIds === null;
+	protected detail(): string {
+		const item = this.filteredItems[this.selectedIndex];
+		return item?.model ? clean(item.model.provider + " · " + item.model.name) : item ? "模型不可用" : "";
+	}
 
-		for (let i = startIndex; i < endIndex; i++) {
-			const item = this.filteredItems[i]!;
-			const isSelected = i === this.selectedIndex;
-			const prefix = isSelected ? theme.fg("accent", "→ ") : "  ";
-			const id = item.model?.id ?? item.fullId;
-			const modelText = isSelected ? theme.fg("accent", id) : id;
-			const providerBadge = theme.fg("muted", item.model ? ` [${item.model.provider}]` : " [unavailable]");
-			const status = item.model
-				? allEnabled
-					? ""
-					: item.enabled
-						? theme.fg("success", " ✓")
-						: theme.fg("dim", " ✗")
-				: theme.fg("dim", " ✗");
-			this.listContainer.addChild(new Text(`${prefix}${modelText}${providerBadge}${status}`, 0, 0));
-		}
-
-		// Add scroll indicator if needed
-		if (startIndex > 0 || endIndex < this.filteredItems.length) {
-			this.listContainer.addChild(
-				new Text(theme.fg("muted", `  (${this.selectedIndex + 1}/${this.filteredItems.length})`), 0, 0),
-			);
-		}
-
-		if (this.filteredItems.length > 0) {
-			const selected = this.filteredItems[this.selectedIndex];
-			this.listContainer.addChild(new Spacer(1));
-			this.listContainer.addChild(
-				new Text(
-					theme.fg("muted", `  ${selected.model ? `Model Name: ${selected.model.name}` : "Model unavailable"}`),
-					0,
-					0,
-				),
-			);
-		}
+	protected hint(width: number): string {
+		let extra = keyText("app.models.save") + " 保存";
+		if (width >= 60) extra += "  " + keyText("app.models.enableAll") + " 全选  " + keyText("app.models.clearAll") + " 清空";
+		if (width >= 80) extra += "  " + keyText("app.models.toggleProvider") + " 提供商";
+		if (width >= 90) extra += "  " + keyText("app.models.reorderUp") + "/" + keyText("app.models.reorderDown") + " 排序";
+		return panelHint(width, "切换", "返回", extra);
 	}
 
 	handleInput(data: string): void {
@@ -306,13 +213,11 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 		if (kb.matches(data, "tui.select.up")) {
 			if (this.filteredItems.length === 0) return;
 			this.selectedIndex = this.selectedIndex === 0 ? this.filteredItems.length - 1 : this.selectedIndex - 1;
-			this.updateList();
 			return;
 		}
 		if (kb.matches(data, "tui.select.down")) {
 			if (this.filteredItems.length === 0) return;
 			this.selectedIndex = this.selectedIndex === this.filteredItems.length - 1 ? 0 : this.selectedIndex + 1;
-			this.updateList();
 			return;
 		}
 
@@ -330,8 +235,12 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 				if (newIndex >= 0 && newIndex < this.enabledIds.length) {
 					this.enabledIds = move(this.enabledIds, item.fullId, delta);
 					this.isDirty = true;
-					this.selectedIndex += delta;
 					this.refresh();
+					for (let i = 0; i < this.filteredItems.length; i++) {
+						if (this.filteredItems[i]!.fullId !== item.fullId) continue;
+						this.selectedIndex = i;
+						break;
+					}
 					this.notifyChange();
 				}
 			}
@@ -396,7 +305,8 @@ export class ScopedModelsSelectorComponent extends Container implements Focusabl
 		if (kb.matches(data, "app.models.save")) {
 			this.callbacks.onPersist(this.enabledIds === null ? null : [...this.enabledIds]);
 			this.isDirty = false;
-			this.footerText.setText(this.getFooterText());
+			this.summary = this.getFooterText();
+			this.invalidate();
 			return;
 		}
 

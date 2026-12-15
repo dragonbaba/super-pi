@@ -1,6 +1,6 @@
-import { Container, type SelectItem, SelectList, type SelectListLayoutOptions } from "@super-pi/tui";
-import { getAvailableThemes, getSelectListTheme } from "../theme/theme.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
+import { type SelectItem, SelectList, type SelectListLayoutOptions } from "@super-pi/tui";
+import { getAvailableThemes } from "../theme/theme.ts";
+import { PickerPanel, pickerTheme, renderChoices } from "./picker-panel.ts";
 
 const THEME_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
 	minPrimaryColumnWidth: 12,
@@ -10,7 +10,7 @@ const THEME_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
 /**
  * Component that renders a theme selector
  */
-export class ThemeSelectorComponent extends Container {
+export class ThemeSelectorComponent extends PickerPanel {
 	private selectList: SelectList;
 	private onPreview: (themeName: string) => void;
 
@@ -27,15 +27,11 @@ export class ThemeSelectorComponent extends Container {
 		const themes = getAvailableThemes();
 		const themeItems: SelectItem[] = themes.map((name) => ({
 			value: name,
-			label: name,
-			description: name === currentTheme ? "(current)" : undefined,
+			label: name === currentTheme ? "✓ " + name : name,
 		}));
 
-		// Add top border
-		this.addChild(new DynamicBorder());
-
 		// Create selector
-		this.selectList = new SelectList(themeItems, 10, getSelectListTheme(), THEME_SELECT_LIST_LAYOUT);
+		this.selectList = new SelectList(themeItems, 10, pickerTheme(), THEME_SELECT_LIST_LAYOUT);
 
 		// Preselect current theme
 		const currentIndex = themes.indexOf(currentTheme);
@@ -56,9 +52,10 @@ export class ThemeSelectorComponent extends Container {
 		};
 
 		this.addChild(this.selectList);
+	}
 
-		// Add bottom border
-		this.addChild(new DynamicBorder());
+	override render(width: number): string[] {
+		return renderChoices(width, this.available, "主题", this.selectList);
 	}
 
 	getSelectList(): SelectList {
