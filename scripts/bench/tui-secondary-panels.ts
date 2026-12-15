@@ -16,6 +16,7 @@ if (!globalThis.gc) throw new Error("Run with --expose-gc");
 const runs = readIntegerOption("--runs", 1000);
 assert.ok(runs >= 2);
 const timingOnly = process.argv.includes("--timing-only");
+const menuFixture = process.argv.includes("--menu");
 initTheme("dark", false);
 
 function countSites(node, totals: Map<string, number>) {
@@ -93,8 +94,13 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	]));
 	const controller = new AbortController();
 	ui.start();
-	const pending = chooseMcpAction({ servers }, { states }, undefined,
-		{ hasUI: true, mode: "tui", ui: { select: mode.showExtensionSelector.bind(mode) } }, controller.signal);
+	const select = mode.showExtensionSelector.bind(mode);
+	// Explicit control for the generic list. Never benchmark a blocked manager as a success.
+	const pending = menuFixture
+		? select("MCP", servers.map(server => server.id), { signal: controller.signal, menu: {
+			rows: servers.map((server, i) => ({ label: server.id, status: i ? "已连接" : "已缓存", meta: i ? "47 个工具" : "26 个工具" })),
+		} })
+		: chooseMcpAction({ servers }, { states }, undefined, { hasUI: true, mode: "tui", ui: { select } }, controller.signal);
 	try {
 		ui.renderNow(true);
 		await ui.flushTerminalFrames();
@@ -108,7 +114,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 		const moved = screen.previousScreen.some(s => strip(s).includes("godot-ai") && /[→›]/u.test(strip(s)));
 		view.handleInput("\x1b[A");
 		ui.renderNow();
-		if (profile) assert.ok(moved, "refuse to time a blocked selection");
+		if (profile || menuFixture) assert.ok(moved, "refuse to time a blocked selection");
 		return {
 			n, columns, rows, firstRow: firstRow + 1, moved, changedRows,
 			snapshot: n === 2 && columns === 80 ? first.map(s => s.trimEnd()).filter(s => s && !/^\s*(history|footer)$/.test(s)) : undefined,
@@ -125,7 +131,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 
 const results = [];
 for (const [n, cols, rows] of [[2, 80, 24], [17, 80, 24], [18, 80, 24], [2, 40, 8], [100, 120, 40], [1000, 160, 48], [10000, 80, 24]]) {
-	const { ref, owners, ...data } = await scenario(n, cols, rows, cols === 80 && n <= 17);
+	const { ref, owners, ...data } = await scenario(n, cols, rows, cols === 80 && (menuFixture || n <= 17));
 	await setImmediate();
 	globalThis.gc();
 	await setImmediate();
@@ -137,5 +143,5 @@ for (const [n, cols, rows] of [[2, 80, 24], [17, 80, 24], [18, 80, 24], [2, 40, 
 	assert.ok(owners.controller.signal.aborted);
 	results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
 }
-console.log(JSON.stringify({ commit: currentCommit(), node: process.version, timingOnly, runs, results }, null, 2));
+console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, timingOnly, runs, results }, null, 2));
 assert.ok(results.every(result => result.released), "selector retained by a live owner");

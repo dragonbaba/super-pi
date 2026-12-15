@@ -118,6 +118,14 @@ export interface ExtensionUISelectOptions extends ExtensionUIDialogOptions {
 	details?: string;
 	/** Presentation only; authorization remains owned by the caller. */
 	kind?: "question" | "permission";
+	/** Optional TUI presentation for ordinary single-line menus. The original options remain the return values and RPC fallback. */
+	menu?: {
+		rows?: readonly { label: string; status?: string; meta?: string; tone?: "success" | "error" | "warning" | "muted" }[];
+		initialIndex?: number;
+		searchable?: boolean;
+		confirmLabel?: string;
+		cancelLabel?: string;
+	};
 }
 
 /** Placement for extension widgets. */
