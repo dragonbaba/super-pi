@@ -138,3 +138,22 @@ test("legacy and terminal pastes quarantine decisions until the terminator or a 
 		buffer.destroy();
 	}
 });
+
+test("a coalesced Kitty cancel press recovers even with repeat and release events but never with decision text", () => {
+	const down = "\x1b[99;5:1u", held = "\x1b[99;5:2u", up = "\x1b[99;5:3u";
+	for (const press of [down + up, up + down, down + held + up]) {
+		const buffer = new StdinBuffer();
+		const events: string[] = [];
+		buffer.on("data", key => events.push(key));
+		buffer.on("pasteIssue", reason => events.push(reason));
+		buffer.process(start + "x".repeat(MAX_PASTE_UNITS + 1));
+		buffer.process(press + "y");
+		buffer.process("\r");
+		buffer.process(held + up);
+		buffer.process("y");
+		buffer.process(press);
+		buffer.process("z");
+		assert.deepEqual(events, ["overflow", "cancel", "cancel", "z"]);
+		buffer.destroy();
+	}
+});

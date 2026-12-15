@@ -26,10 +26,37 @@ function partialControl(data: string): number {
 	return pos;
 }
 
-// 0 = ordinary text, 1 = cancel, 2 = isolated key press eligible for explicit recovery.
-function cancellation(data: string, stop: number): number {
+// Recovery requires a bare press. Kitty may coalesce its repeat and release
+// reports with the press in either order, including a previous key-up.
+function recoveryPress(data: string, stop: number): boolean {
+	let pressed = false;
+	for (let pos = 0; pos < stop;) {
+		if (data.charCodeAt(pos) === 3) {
+			if (pressed) return false;
+			pressed = true;
+			pos++;
+			continue;
+		}
+		if (!data.startsWith("\x1b[", pos)) return false;
+		let end = pos + 2;
+		const limit = Math.min(stop, pos + CSI_LIMIT);
+		while (end < limit && data.charCodeAt(end) >= 48 && data.charCodeAt(end) <= 59) end++;
+		if (end === limit) return false;
+		const key = data.slice(pos, ++end);
+		if (!matchesParsedKey(key, CANCEL)) return false;
+		if (!isKeyRelease(key) && !isKeyRepeat(key)) {
+			if (pressed) return false;
+			pressed = true;
+		}
+		pos = end;
+	}
+	return pressed;
+}
+
+
+function cancellation(data: string, stop: number): boolean {
 	const raw = data.indexOf("\x03");
-	if (raw >= 0 && raw < stop) return data.length === 1 ? 2 : 1;
+	if (raw >= 0 && raw < stop) return true;
 	for (let pos = data.indexOf("\x1b["); pos >= 0 && pos < stop; pos = data.indexOf("\x1b[", pos + 2)) {
 		const limit = Math.min(pos + CSI_LIMIT, stop);
 		for (let i = pos + 2; i < limit; i++) {
@@ -38,13 +65,13 @@ function cancellation(data: string, stop: number): number {
 			if (code === 117 || code === 126) {
 				const key = data.slice(pos, i + 1);
 				if (!isKeyRelease(key) && !isKeyRepeat(key) && matchesParsedKey(key, CANCEL)) {
-					return key.length === data.length ? 2 : 1;
+					return true;
 				}
 			}
 			break;
 		}
 	}
-	return 0;
+	return false;
 }
 
 /** One pending paste per input owner. Never replay an interrupted prefix or a discarded tail as keys. */
@@ -74,7 +101,7 @@ export class PasteBuffer {
 		this.tail = end < 0 ? data.slice(stop) : "";
 		const cancel = cancellation(data, stop);
 		if (cancel || (!this.discard && this.text.length + stop > MAX_PASTE_UNITS)) {
-			const reset = this.discard && cancel === 2;
+			const reset = this.discard && cancel && recoveryPress(data, stop);
 			this.text = "";
 			this.discard = true;
 			if (end >= 0 || reset) this.clear();
