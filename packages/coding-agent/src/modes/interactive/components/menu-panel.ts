@@ -1,11 +1,12 @@
 import {
 	getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesKey, RELEASE_COMPONENT_RENDER_CACHE,
-	truncateToWidth, visibleWidth, wrapTextWithAnsi, type OverlayOptions, type TUI,
+	truncateToWidth, visibleWidth, type OverlayOptions, type TUI,
 } from "@super-pi/tui";
 import type { ExtensionUISelectOptions } from "../../../core/extensions/types.ts";
 import { theme } from "../theme/theme.ts";
+import { DialogPages } from "./dialog-pages.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
-import { sanitizeDialogChoice } from "./selector-text.ts";
+import { sanitizeDialogChoice, sanitizeDialogText } from "./selector-text.ts";
 
 // Cover the old composer across the whole screen. Cap only the readable content.
 const FOOTER_ROWS = 1;
@@ -88,12 +89,13 @@ export class MenuPanel {
 	private first = -1;
 	private hasFocus = false;
 	private inspecting = false;
-	private offset = 0;
-	private inspectRows: string[] = [];
+	private readonly preview = new DialogPages();
+	private readonly prompt = new DialogPages();
 	private inspectable = false;
 
 	constructor(title: string, values: string[], menu: Presentation, terminal: Pick<TUI["terminal"], "rows" | "columns">, done: (value?: string) => void) {
-		this.title = sanitizeDialogChoice(title);
+		this.title = sanitizeDialogText(title);
+		this.prompt.reset(this.title);
 		this.terminal = terminal;
 		this.done = done;
 		this.options = values.slice();
@@ -138,7 +140,8 @@ export class MenuPanel {
 	}
 
 	setTitle(title: string): void {
-		this.title = sanitizeDialogChoice(title);
+		this.title = sanitizeDialogText(title);
+		this.prompt.reset(this.title);
 		this.invalidate();
 	}
 
@@ -153,23 +156,24 @@ export class MenuPanel {
 		this.height = height;
 		const content = Math.min(width, CONTENT_COLUMNS);
 		if (this.inspecting) {
-			if (!sameSize || !this.inspectRows.length) {
-				const row = this.rows[this.indices[this.selected]!]!;
-				this.inspectRows = wrapTextWithAnsi(this.title + "\n" + row.label, Math.max(1, content - 2));
-			}
-			this.capacity = Math.max(1, height - 1);
-			this.offset = Math.min(this.offset, Math.max(0, this.inspectRows.length - this.capacity));
+			this.preview.layout(content - 2, height - 1);
 			const detail: string[] = [];
-			const end = Math.min(this.inspectRows.length, this.offset + this.capacity);
-			for (let i = this.offset; i < end; i++) detail.push(truncateToWidth(" " + this.inspectRows[i]!, width));
-			if (height > 1) detail.push(truncateToWidth(theme.fg("dim", " ← 返回  " + end + "/" + this.inspectRows.length), width));
+			for (let i = this.preview.offset; i < this.preview.end; i++) {
+				detail.push(truncateToWidth(" " + this.preview.lines[i]!, width));
+			}
+			if (height > 1) detail.push(truncateToWidth(theme.fg("dim", " ← 返回  " + this.preview.position), width));
 			return detail;
 		}
 		const header = height >= 4;
 		const rule = height >= 6;
 		const footer = height >= 2;
 		const search = !!this.input;
-		const available = height - Number(header) - Number(rule) - Number(footer) - Number(search);
+		let promptRows = 0;
+		if (header) {
+			this.prompt.layout(content - 2, Math.max(1, Math.min(4, height - 4)));
+			promptRows = Math.max(1, this.prompt.end);
+		}
+		const available = height - promptRows - Number(rule) - Number(footer) - Number(search);
 		if (available < 1 || width < 8) {
 			this.invalidate();
 			this.capacity = 0;
@@ -183,8 +187,11 @@ export class MenuPanel {
 		const previous = sameSize && this.first === this.top ? this.frame : undefined;
 		const frame: string[] = [];
 		if (rule) frame.push(previous?.[frame.length] ?? panelRule(width));
-		if (header) frame.push(previous?.[frame.length] ?? panelTitle(this.title,
+		if (header) frame.push(previous?.[frame.length] ?? panelTitle(this.prompt.lines[0] ?? "",
 			count > this.capacity ? (this.top + 1) + "–" + end + " / " + count : String(count), content));
+		for (let line = 1; line < promptRows; line++) {
+			frame.push(previous?.[frame.length] ?? theme.fg("muted", truncateToWidth(" " + this.prompt.lines[line]!, content)));
+		}
 		if (this.input) frame.push(previous?.[frame.length] ?? this.input.render(content)[0]!);
 		if (!count) frame.push(theme.fg("muted", "  无匹配"));
 		for (let i = this.top; i < end; i++) {
@@ -197,7 +204,7 @@ export class MenuPanel {
 		}
 		const current = this.rows[this.indices[this.selected]!];
 		const inspectable = !this.input && !!current && !this.shortcuts &&
-			(visibleWidth(current.label) > content - 3 || visibleWidth(this.title) + 6 > content);
+			(visibleWidth(current.label) > content - 3 || this.prompt.overflowing || visibleWidth(this.prompt.lines[0] ?? "") + 6 > content);
 		if (footer) frame.push(previous && inspectable === this.inspectable ? previous[frame.length]!
 			: panelHint(content, this.confirm, this.back, inspectable ? "→ 详情" : this.shortcuts));
 		this.inspectable = inspectable;
@@ -212,19 +219,19 @@ export class MenuPanel {
 		if (this.inspecting) {
 			if (matchesKey(key, "left") || kb.matches(key, "tui.select.cancel")) {
 				this.inspecting = false;
-				this.inspectRows = [];
+				this.preview.reset();
 				this.invalidate();
-			} else if (kb.matches(key, "tui.select.pageUp")) this.offset = Math.max(0, this.offset - this.capacity);
-			else if (kb.matches(key, "tui.select.pageDown")) this.offset += this.capacity;
-			else if (kb.matches(key, "tui.select.up")) this.offset = Math.max(0, this.offset - 1);
-			else if (kb.matches(key, "tui.select.down")) this.offset++;
+			} else if (kb.matches(key, "tui.select.pageUp")) this.preview.move(false);
+			else if (kb.matches(key, "tui.select.pageDown")) this.preview.move(true);
+			else if (kb.matches(key, "tui.select.up")) this.preview.move(false, true);
+			else if (kb.matches(key, "tui.select.down")) this.preview.move(true, true);
 			return;
 		}
 		if (kb.matches(key, "tui.select.cancel")) return this.cancel();
 		if (!this.capacity || this.terminal.columns !== this.width || menuHeight(this.terminal.rows) !== this.height) return;
 		if (this.inspectable && matchesKey(key, "right")) {
 			this.inspecting = true;
-			this.offset = 0;
+			this.preview.reset(this.title + "\n" + this.rows[this.indices[this.selected]!]!.label);
 			this.invalidate();
 			return;
 		}
@@ -282,7 +289,8 @@ export class MenuPanel {
 		this.indices = [];
 		this.rows = [];
 		this.search = [];
-		this.inspectRows = [];
+		this.preview.reset();
+		this.prompt.reset();
 		this.title = this.confirm = this.back = "";
 	}
 

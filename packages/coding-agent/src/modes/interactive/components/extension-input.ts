@@ -10,12 +10,12 @@ import {
 	RELEASE_COMPONENT_RENDER_CACHE,
 	isKeyRelease,
 	isKeyRepeat,
-	wrapTextWithAnsi,
 	truncateToWidth,
 	type TUI,
 } from "@super-pi/tui";
 import { theme } from "../theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
+import { DialogPages } from "./dialog-pages.ts";
 import { menuHeight, panelRule } from "./menu-panel.ts";
 import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
 import { keyHint } from "./keybinding-hints.ts";
@@ -30,10 +30,7 @@ export class ExtensionInputComponent extends Container implements Focusable {
 	private onSubmitCallback: (value: string) => void;
 	private onCancelCallback: () => void;
 	private terminal?: TUI["terminal"];
-	private lines: string[] = [];
-	private offset = 0;
-	private width = -1;
-	private titleRows = 1;
+	private readonly pages = new DialogPages();
 	private placeholder: string;
 	private closed = false;
 	private baseTitle: string;
@@ -62,6 +59,7 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		this.onCancelCallback = onCancel;
 		this.terminal = opts?.tui?.terminal;
 		this.baseTitle = sanitizeDialogText(title);
+		this.pages.reset(this.baseTitle);
 		this.placeholder = sanitizeDialogChoice(placeholder ?? "");
 		this.input = new Input();
 		if (opts?.timeout && opts.timeout > 0 && opts.tui) {
@@ -73,7 +71,7 @@ export class ExtensionInputComponent extends Container implements Focusable {
 	}
 
 	invalidate(): void {
-		this.width = -1;
+		this.pages.reset(this.baseTitle);
 		this.input.invalidate();
 	}
 
@@ -82,19 +80,16 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		const height = menuHeight(this.terminal?.rows ?? 24);
 		const frame: string[] = [];
 		if (height >= 5) frame.push(panelRule(width));
-		if (width !== this.width) {
-			this.width = width;
-			this.lines = wrapTextWithAnsi(this.baseTitle, Math.max(1, width - 2));
+		const titleRows = Math.max(0, height - frame.length - 1 - Number(height >= 3));
+		this.pages.layout(width - 2, titleRows);
+		for (let i = this.pages.offset; titleRows && i < this.pages.end; i++) {
+			frame.push(truncateToWidth(" " + theme.fg("accent", theme.bold(this.pages.lines[i]!)), width));
 		}
-		this.titleRows = Math.max(0, height - frame.length - 1 - Number(height >= 3));
-		this.offset = Math.min(this.offset, Math.max(0, this.lines.length - this.titleRows));
-		const end = Math.min(this.lines.length, this.offset + this.titleRows);
-		for (let i = this.offset; i < end; i++) frame.push(truncateToWidth(" " + theme.fg("accent", theme.bold(this.lines[i]!)), width));
 		const prompt = this.input.render(width)[0]!;
 		const hint = this.input.getValue() || !this.placeholder ? "" : theme.fg("dim", this.placeholder);
 		frame.push(hint ? truncateToWidth(prompt.trimEnd() + hint, width) : truncateToWidth(prompt, width));
 		if (height >= 3) {
-			const more = this.lines.length > this.titleRows ? "  " + keyHint("tui.select.pageDown", "翻页") : "";
+			const more = this.pages.overflowing ? "  " + keyHint("tui.select.pageDown", "翻页") : "";
 			frame.push(truncateToWidth(" " + keyHint("tui.select.confirm", "提交") + "  " + keyHint("tui.select.cancel", "取消") + more, width));
 		}
 		return frame;
@@ -108,9 +103,9 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		} else if (kb.matches(keyData, "tui.select.cancel")) {
 			this.onCancelCallback();
 		} else if (kb.matches(keyData, "tui.select.pageUp")) {
-			this.offset = Math.max(0, this.offset - this.titleRows);
+			this.pages.move(false);
 		} else if (kb.matches(keyData, "tui.select.pageDown")) {
-			this.offset = Math.min(this.lines.length, this.offset + this.titleRows);
+			this.pages.move(true);
 		} else {
 			this.input.handleInput(keyData);
 		}
@@ -123,7 +118,7 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		this.onCancelCallback = ignoreClosedDialog;
 		this.closed = true;
 		this.input.setValue("");
-		this.lines = [];
+		this.pages.reset();
 		this.terminal = undefined;
 		this.placeholder = "";
 		this.baseTitle = "";

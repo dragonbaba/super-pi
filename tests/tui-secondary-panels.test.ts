@@ -107,6 +107,58 @@ test("the interactive host restores the draft, aborts stale menus and keeps appr
 	}
 });
 
+test("inspection bounds a MiB label, preserves crossing surrogates, resizes and releases the window", () => {
+	const terminal = new FakeTerminal(80, 24);
+	const menu = new MenuPanel("T", ["x".repeat(4092) + "😀" + "y".repeat(1048576)], {}, terminal, () => {});
+	menu.render(80);
+	menu.handleInput("\x1b[C");
+	const pages = (menu as any).preview;
+	assert.equal(menu.render(80).length, 23);
+	assert.ok(pages.lines.length < 60);
+	assert.ok(pages.lines.join("").isWellFormed());
+	for (let i = 0; i < 3; i++) {
+		menu.handleInput("\x1b[6~");
+		menu.render(80);
+	}
+	assert.match(pages.lines[0], /^😀/);
+	terminal.columns = 40;
+	menu.render(40);
+	assert.ok(pages.lines.length < 120);
+	menu.handleInput("\x1b[5~");
+	menu.render(40);
+	assert.equal(pages.lines[0], "T");
+	assert.equal(pages.lines.slice(1).join(""), "x".repeat(4092));
+	menu.handleInput("\x1b[D");
+	assert.deepEqual(pages.lines, []);
+	assert.equal(pages.source, "");
+	menu.dispose();
+});
+
+test("a confirmation title remains inspectable after shrinking an open terminal", async () => {
+	const terminal = new FakeTerminal(80, 8);
+	const ui = new TuiAltScreen(terminal);
+	const mode = Object.assign(Object.create(InteractiveMode.prototype), { ui });
+	ui.start();
+	try {
+		const pending = mode.showExtensionConfirm("x".repeat(65) + "TITLE-END", "message");
+		const view = mode.extensionSelector;
+		assert.match(view.render(80).map(strip).join("\n"), /TITLE-END/);
+		terminal.columns = 40;
+		let all = view.render(40).map(strip).join("\n");
+		for (let i = 0; i < 3; i++) {
+			view.handleInput("\x1b[6~");
+			all += view.render(40).map(strip).join("\n");
+		}
+		assert.match(all, /TITLE-END/);
+		assert.match(all, /message/);
+		view.cancel();
+		assert.equal(await pending, false);
+	} finally {
+		mode.cancelExtensionDialogs();
+		await ui.stop();
+	}
+});
+
 test("plain extension selection keeps the complete original value without building offscreen Text children", async () => {
 	const { ExtensionSelectorComponent } = await import("../packages/coding-agent/src/modes/interactive/components/extension-selector.ts");
 	const values = Array.from({ length: 1000 }, (_, i) => "value " + i);

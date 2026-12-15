@@ -3068,8 +3068,7 @@ export class InteractiveMode {
 		statusTitle = title,
 	): Promise<string | undefined> {
 		return this.openExtensionSelector<string>(opts, blockedKind, statusTitle, (finish, onAbort) => {
-			if (opts?.kind === "question" || (!opts?.kind && opts?.details === undefined && !opts?.menu &&
-				(title.includes("\n") || visibleWidth(title) + 6 > Math.min(this.ui.terminal.columns, 96)))) {
+			if (opts?.kind === "question") {
 				let body = theme.bold(sanitizeDialogText(title));
 				if (opts?.details) body += "\n" + theme.fg("muted", sanitizeDialogText(opts.details));
 				return new InteractionPanel(body, options.map(sanitizeDialogChoice), this.ui.terminal,
@@ -3165,8 +3164,7 @@ export class InteractiveMode {
 		opts?: ExtensionUIDialogOptions,
 	): Promise<boolean> {
 		const result = await this.showExtensionSelector(title, ["是", "否"],
-			{ signal: opts?.signal, kind: "permission", details: title.includes("\n") || visibleWidth(title) > this.ui.terminal.columns
-				? title + "\n" + message : message }, "permission", title);
+			{ signal: opts?.signal, kind: "permission", details: title + "\n" + message }, "permission", title);
 		return result === "是";
 	}
 

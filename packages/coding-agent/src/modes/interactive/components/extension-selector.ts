@@ -9,8 +9,7 @@ import { CountdownTimer } from "./countdown-timer.ts";
 import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
 import { keyHint } from "./keybinding-hints.ts";
 
-// Leave one code unit of room for an adjusted surrogate-pair boundary.
-const DETAIL_WINDOW_STRIDE = 4095;
+import { DETAIL_WINDOW_STRIDE, detailWindowBoundary } from "./dialog-pages.ts";
 
 export interface ExtensionSelectorOptions {
 	tui?: TUI;
@@ -197,13 +196,3 @@ export class ExtensionSelectorComponent extends Container {
 }
 
 function ignoreClosedDialog(): void {}
-
-function detailWindowBoundary(value: string, page: number): number {
- let offset = Math.min(value.length, page * DETAIL_WINDOW_STRIDE);
- if (offset > 0 && offset < value.length) {
-  const current = value.charCodeAt(offset);
-  const previous = value.charCodeAt(offset - 1);
-  if (current >= 0xdc00 && current <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff) offset--;
- }
- return offset;
-}
