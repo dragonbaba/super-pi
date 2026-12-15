@@ -1,8 +1,8 @@
 # Secondary panels
 
-## Surface inventory and target behavior
+## Surface inventory and acceptance checks
 
-This is the migration checklist. The baseline describes main at `d5ec468cd6`. A target here does not imply that a surface has already migrated.
+The baseline describes main at `d5ec468cd6`. The following sections track the migrated surfaces and the checks specific to each. Third-party custom components keep their own layout. Editors, trees and long reviews keep specialized content areas.
 
 | Entry points | Current owner | Acceptance |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ This is the migration checklist. The baseline describes main at `d5ec468cd6`. A 
 
 Ordinary panels should open near the composer with a muted top rule, accent title, aligned metadata and a compact binding-aware footer. Use a pointer and selected background together. Reserve a distinct mark for the current value. Keep names readable in narrow terminals by dropping optional metadata first. Show overflow ranges only when needed. Escape returns one level or closes the root. Preserve search, selection and draft across transitions. Dedicated safety dialogs must own enough space for their controls.
 
-Check both screen modes at 40×8, 60×16, 80×24, 120×40 and ultrawide sizes. Exercise light, dark and custom colors, wide and combining characters, pasted text, remapped keys, resize, streaming, reconnect, close, abort and reopen. Run source invariants and [allocation gates](hot-path-allocation-contract.md) for each hot-path change. Navigation should operate on visible rows, avoid network or disk discovery and release menu-owned references on exit.
+Check interactive and startup layouts at 40×8, 60×16, 80×24, 120×40 and ultrawide sizes. Exercise light, dark and custom colors, wide and combining characters, pasted text, remapped keys, resize, streaming, reconnect, close, abort and reopen. Run source invariants and [allocation gates](hot-path-allocation-contract.md) for each hot-path change. Navigation should operate on visible rows, avoid network or disk discovery and release menu-owned references on exit.
 
 ## Historical MCP layout
 
@@ -94,3 +94,20 @@ Run `node --expose-gc scripts/bench/tui-secondary-panels.ts --skills` and repeat
 The session picker, tree and fork list now calculate available rows on resize. The fork picker previews a bounded prefix and returns the original entry ID. History text and paths used by the underlying operations are unchanged. Refreshing the list clears any pending delete target. Session information anchors at bottom left. File changes use the existing extension selection host, including its long-label inspection. The tree fixture now checks both the updated panel and independent **pre-change** body hashes for five filters, seven queries and three widths. Narrow windows omit expanded shortcut help.
 
 Run `node --expose-gc scripts/bench/tui-secondary-panels.ts --fork` with and without `--timing-only`. Nine synthetic scenarios navigated and released all nine list owners. At 80×24 with 10,000 entries the Alt fixture changed three rows (including the position) and wrote 493 bytes per move. For 1,000 moves p95 was 112.5 µs, max 3.52 ms, CPU 94 ms and sampled allocation 38,313 B/move, led by truncation. Peak sampled heap was 129.2 MB including fixture setup data and timing-run heap after GC was 48.1 MB. At 16 entries p95 was 108.9 µs and CPU 62 ms. These are candidate-only results. The fixture includes synthetic server snapshots for consistency across modes. Frame and queue gates reported zero copies, promises, abort controllers or wrappers.
+
+## Permissions, trust and questions
+
+The protected bottom overlay uses the available height, including the status row. A detailed choice can settle only after the selector renders its current focus at the current terminal dimensions. Long selected labels wrap. When the selection cannot fit, resize or move to a shorter choice. Escape still cancels. This guard concerns the rendered component frame. It cannot attest to physical display timing. Left/right and the configured paging keys move through bounded request windows. Startup confirmation and project trust share the selector, including the saved trust choice. Question pages use full-row focus, retain editable drafts and distinguish fragmented bracketed paste from selection input.
+
+Run `node --expose-gc scripts/bench/permission-interaction.ts --include-collected`. The same harness was used with the selector and interactive host from 90660b7a0 and with the candidate. It submits no writes. A 1 MiB request plus a Unicode suffix goes through the permission hook, real overlay, forced renders, resize, paging and approval in a fake terminal. The harness now renders the final focus before Enter and measures the actual panel height. The original harness used one fewer render per approval. Its 645 ms and 253,760 sampled bytes excluded collected allocations and are not comparable with this table.
+
+Windows, Node 26.13.0, 10 warmups and 100 measured prompts. Sampling includes collected objects. CPU is process time, peak RSS includes startup, and retained heap is the process delta after two GCs.
+
+| Variant | Elapsed ms | CPU ms | Peak RSS KiB | Sampled B per approval | Post-GC heap delta B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 90660b7a0 components | 681 | 718 | 293,856 | 6,256,709 | 1,146,232 |
+| Protected panels | 706 | 798 | 297,408 | 6,431,852 | 1,228,608 |
+
+The changed layout cost more in this run. The largest sampled sites were `authorizeToolCall` and `charCodeAt`. Column slicing increased from 72.9 to 101.5 MB across the sample. Both runs rendered 2,310 times including warmups, rebuilt 220 wrapping windows, used at most 16 rows and 4,080 cached detail code units, and released all tracked contexts and selectors with no pending timers. Frame and queue gates reported zero full frame copies and zero per-frame promises, abort controllers or wrappers.
+
+A Windows ConPTY smoke test used the interactive renderer, process terminal and a synthetic MCP snapshot with two servers and 26/47 tools. In both dark and light themes a headless terminal read rows 19–23 at 80×24 and two changed text rows on movement. Selection survived 40×8 and restoration to 80×24. Search, drilling into tool 40, returning to the filtered list, closing the manager, declining a mock choice and answering a question restored the editor draft and focus. A separate startup prompt returned the selected second value. These checks exclude actual MCP connections, model calls, font rendering and physical display latency.

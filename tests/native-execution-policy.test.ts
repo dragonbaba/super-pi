@@ -409,7 +409,12 @@ for (const action of ["allow", "explain", "cancel", "abort"] as const) test(`nat
     else {
         selector.render(80);
         if (action === "allow") selector.handleInput("\x1b[A");
-        else { selector.handleInput("\x1b[B"); selector.handleInput("\x1b[B"); }
+        else {
+            selector.handleInput("\x1b[B"); selector.handleInput("\x1b[B");
+            selector.handleInput("\r");
+            assert.equal(mode.extensionSelector, selector, "stale focus cannot settle approval");
+            assert.match(selector.render(80).join("\n"), /› 拒绝并说明原因/);
+        }
         selector.handleInput("\r");
         if (action === "explain") {
             await inputVisible;

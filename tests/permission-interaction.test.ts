@@ -786,7 +786,10 @@ test("fullscreen dock cannot clip permission controls", { timeout: 5000 }, async
  const pending = mode.showExtensionSelector("permission", ["Approve", "Deny"], { details: "LONG\n".repeat(2000) });
  try {
   ui.renderNow(true); await ui.flushTerminalFrames();
-  assert.match(terminal.writes.join("").replace(/\x1b\[[0-9;]*m/g, ""), /enter select/);
+  const frame = terminal.writes.join("").replace(/\x1b\[[0-9;]*m/g, "");
+  assert.match(frame, /Enter 确认/);
+  assert.match(frame, /› Approve/);
+  assert.doesNotMatch(frame, /window 1\/1/);
   input("\x1b[C");
   assert.ok(mode.extensionSelector.detailOffset > 0, "actual fullscreen input must reach the approval pager");
  } finally { mode.hideExtensionSelector(); await pending; await ui.stop(); }

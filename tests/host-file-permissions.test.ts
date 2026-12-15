@@ -225,10 +225,11 @@ test("production selector allows and refuses external deletes and renders sensit
   f.ctx.ui = { ...productionUI, select(...args: Parameters<typeof productionUI.select>) {
     const pending = productionUI.select(...args); opened?.(); return pending;
   } };
-  let promptFrames = 0, noticeFrames = 0;
+  let promptFrames = 0, noticeFrames = 0, refusalFrames = 0;
   ui.sink.physicalMarker = text => {
     const plain = stripVTControlCharacters(text);
     if (plain.includes("允许这次操作")) promptFrames++;
+    if (plain.includes("› 拒绝")) refusalFrames++;
     // Long task-owned Windows paths can wrap the operation onto the next row.
     if (/禁止\s+delete/u.test(plain)) noticeFrames++;
   };
@@ -242,7 +243,14 @@ test("production selector allows and refuses external deletes and renders sensit
       await Promise.race([visible, pending]); opened = undefined;
       const selector = ui.internal.extensionSelector; assert.ok(selector); assert.equal(selector.countdown, undefined);
       ui.internal.ui.renderNow(true); await ui.internal.ui.flushTerminalFrames();
-      if (!allow) selector.handleInput("\x1b[B");
+      if (!allow) {
+        const previous = refusalFrames;
+        selector.handleInput("\x1b[B");
+        selector.handleInput("\r");
+        assert.equal(ui.internal.extensionSelector, selector, "the new focus has not been rendered");
+        ui.internal.ui.renderNow(true); await ui.internal.ui.flushTerminalFrames();
+        assert.ok(refusalFrames > previous, "the focused refusal must reach the terminal before confirmation");
+      }
       selector.handleInput("\r");
       if (refused) { await refused; assert.equal(await fs.readFile(target, "utf8"), "owned"); }
       else { assert.equal((await pending).isError, false); await assert.rejects(fs.stat(target), { code: "ENOENT" }); }
@@ -253,6 +261,6 @@ test("production selector allows and refuses external deletes and renders sensit
     await assert.rejects(f.owner.authorize(f.event("delete", { path: f.workspace }), f.ctx), /workspace_root/);
     ui.internal.ui.renderNow(true); await ui.internal.ui.flushTerminalFrames();
     assert.ok(promptFrames >= 2); assert.ok(noticeFrames > 0); assert.equal(f.owner.listRefusals(f.ctx).length, 1);
-    t.diagnostic(JSON.stringify({ promptFrames, noticeFrames, allowed: 1, refused: 1, sensitive: 1, realCriticalEffects: 0 }));
+    t.diagnostic(JSON.stringify({ promptFrames, noticeFrames, refusalFrames, allowed: 1, refused: 1, sensitive: 1, realCriticalEffects: 0 }));
   } finally { ui.sink.physicalMarker = undefined; await ui.release(); }
 });

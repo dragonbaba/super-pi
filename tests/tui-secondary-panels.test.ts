@@ -229,6 +229,9 @@ test("extension input shows its hint, pages the title and restores draft and foc
 		assert.match(view.render(40).map(strip).join("\n"), /末尾/);
 		view.handleInput("\x1b[B");
 		view.handleInput("\r");
+		assert.equal(mode.extensionSelector, view, "unpainted focus cannot settle a confirmation");
+		assert.match(view.render(40).map(strip).join("\n"), /› 否/);
+		view.handleInput("\r");
 		assert.equal(await confirm, false);
 	} finally {
 		mode.cancelExtensionDialogs();

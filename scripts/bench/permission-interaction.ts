@@ -88,12 +88,17 @@ runner.setUIContext({ ...runner.getUIContext(), select: async (title, choices, o
  const pending = mode.showExtensionSelector(title, choices, opts);
  const selector: any = mode.extensionSelector;
  references.push(new WeakRef(selector));
+ const render = selector.render.bind(selector);
+ selector.render = (width: number) => {
+  const frame = render(width);
+  renders++; maxRows = Math.max(maxRows, frame.length);
+  return frame;
+ };
  let cached: unknown;
  for (let i = 0; i < 20; i++) {
   terminalInput(i % 2 ? "j" : "k");
   terminal.columns = i < 10 ? 64 : 48;
   ui.renderNow(true); await ui.flushTerminalFrames();
-  renders++; maxRows = Math.max(maxRows, selector.viewportRows + 5);
   terminal.writes.length = 0;
   if (selector.detailLines !== cached) {
    cacheBuilds++; cached = selector.detailLines;
@@ -105,7 +110,10 @@ runner.setUIContext({ ...runner.getUIContext(), select: async (title, choices, o
  scheduler.advanceBy(60_000);
  terminalInput("\x1b[C");
  assert.ok(selector.detailOffset > 0);
- terminalInput("k"); terminalInput("\n");
+ terminalInput("k");
+ ui.renderNow(true); await ui.flushTerminalFrames();
+ terminal.writes.length = 0;
+ terminalInput("\n");
  const result = await pending;
  assert.equal(selector.details, undefined); assert.equal(selector.detailLines.length, 0);
  assert.equal(mode.extensionSelector, undefined); assert.equal(mode.extensionSelectorOverlay, undefined);
@@ -185,13 +193,24 @@ await nextTask(); global.gc();
 const before = process.memoryUsage().heapUsed;
 const inspector = new Session(); inspector.connect();
 const post = promisify(inspector.post.bind(inspector)) as (name: string, args?: object) => Promise<any>;
-await post("HeapProfiler.startSampling", { samplingInterval: 32768 });
+const includeCollected = process.argv.includes("--include-collected");
+await post("HeapProfiler.startSampling", { samplingInterval: 32768,
+ includeObjectsCollectedByMajorGC: includeCollected, includeObjectsCollectedByMinorGC: includeCollected });
+const cpuStart = process.cpuUsage();
 const started = performance.now();
 await batch(100); // fixed workload; no repeated sampling
 const elapsedMs = performance.now() - started;
+const cpu = process.cpuUsage(cpuStart);
+const peakRssKiB = process.resourceUsage().maxRSS;
 const sample = await post("HeapProfiler.stopSampling"); inspector.disconnect();
 let sampledBytes = 0;
-function count(node: any): void { sampledBytes += node.selfSize; for (const child of node.children) count(child); }
+const sites = new Map<string, number>();
+function count(node: any): void {
+ sampledBytes += node.selfSize;
+ const name = node.callFrame.functionName || "<anonymous>";
+ sites.set(name, (sites.get(name) ?? 0) + node.selfSize);
+ for (const child of node.children) count(child);
+}
 count(sample.profile.head);
 await ui.stop(); terminal.writes.length = 0;
 await nextTask(); global.gc(); await nextTask(); global.gc();
@@ -204,6 +223,6 @@ assert.equal(runner.hookDeliveryStats.timeouts, 0);
 assert.equal(cacheBuilds, prompts * 2); assert.ok(maxRows <= 16);
 assert.ok(maxCacheLines <= 4096); assert.ok(maxCacheCodeUnits <= 24 * 1024);
 console.log(JSON.stringify({ source, node: process.version, platform: process.platform, warmup: 10, measuredApprovals: 100,
- elapsedMs, sampledBytes, sampledBytesPerApproval: sampledBytes / 100, postGcHeapDelta: process.memoryUsage().heapUsed - before,
+ elapsedMs, includeCollected, cpu, peakRssKiB, topSites: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5), sampledBytes, sampledBytesPerApproval: sampledBytes / 100, postGcHeapDelta: process.memoryUsage().heapUsed - before,
  prompts, renders, cacheBuilds, maxRows, maxCacheLines, maxCacheCodeUnits, payloadCodeUnits: input.content.length, timerHighWaterMark: scheduler.highWaterMark.maximum,
  pendingTimers: scheduler.highWaterMark.current, liveReferences, activePromptOwners: 0, timeouts: 0 }));
