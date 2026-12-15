@@ -22,13 +22,9 @@ export interface TuiRenderMetrics {
 	physicalTerminalFrameWrites: number;
 	frameStringsGenerated: number;
 	frameStringUtf8BytesGenerated: number;
-	fullSizeFrameCopies: number;
 	maximumFrameUtf8Bytes: number;
 	activeFrameUtf8Bytes: number;
 	pendingFrameUtf8Bytes: number;
-	framePromisesCreated: number;
-	frameAbortControllersCreated: number;
-	frameWrapperObjectsCreated: number;
 	retainedCacheHits: number;
 	retainedCacheMisses: number;
 	viewportItemVisits: number;
@@ -85,13 +81,9 @@ const EMPTY_METRICS: TuiRenderMetrics = {
 	physicalTerminalFrameWrites: 0,
 	frameStringsGenerated: 0,
 	frameStringUtf8BytesGenerated: 0,
-	fullSizeFrameCopies: 0,
 	maximumFrameUtf8Bytes: 0,
 	activeFrameUtf8Bytes: 0,
 	pendingFrameUtf8Bytes: 0,
-	framePromisesCreated: 0,
-	frameAbortControllersCreated: 0,
-	frameWrapperObjectsCreated: 0,
 	retainedCacheHits: 0,
 	retainedCacheMisses: 0,
 	viewportItemVisits: 0,

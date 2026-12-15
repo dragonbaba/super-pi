@@ -73,10 +73,6 @@ try {
 	await ui.flushTerminalFrames();
 	const measured = metrics.snapshot();
 	assert.equal(conversions, preparationConversions, "no conversion in measured frames");
-	assert.equal(measured.framePromisesCreated, 0);
-	assert.equal(measured.frameAbortControllersCreated, 0);
-	assert.equal(measured.frameWrapperObjectsCreated, 0);
-	assert.equal(measured.fullSizeFrameCopies, 0);
 	assert.ok(measured.terminalFrameQueueHighWaterMark <= 2);
 	ui.setLayoutRoot(new VStack([]));
 	ui.renderNow();

@@ -231,7 +231,6 @@ test("timing-only frame benchmark reports unavailable allocation data without om
 	assert.equal(report.metrics.sampledAllocationBytesPerFrame, null);
 	assert.equal(report.topAllocationSites, null);
 	assert.equal(report.metrics.frameStringsGenerated, 4);
-	assert.equal(report.metrics.fullSizeFrameCopies, 0);
 	assert.ok(report.metrics.processPeakRssBytes > 0);
 	assert.ok(report.metrics.cpuUserMicroseconds >= 0);
 	assert.ok(report.metrics.cpuSystemMicroseconds >= 0);

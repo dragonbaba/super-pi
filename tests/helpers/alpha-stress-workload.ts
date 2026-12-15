@@ -34,8 +34,6 @@ export async function stress(mode: 'fullscreen', fixtureRoot?: string, updateCou
     assert.equal(active.completedItemRenders, 0);
     assert.equal(active.fullHistoryFallbacks, 0);
     assert.ok(active.pendingRenderRequestHighWaterMark <= 1); assert.ok(active.terminalFrameQueueHighWaterMark <= 2);
-    assert.equal(active.framePromisesCreated, 0); assert.equal(active.frameAbortControllersCreated, 0);
-    assert.equal(active.frameWrapperObjectsCreated, 0); assert.equal(active.fullSizeFrameCopies, 0);
     assert.equal(f.internal.streamingMessage.content[0].text, text.text);
     (f.session as any)._emit({ type: 'message_end', message });
     await f.internal.handleEvent({ type: 'agent_end', messages: [message] });

@@ -18,7 +18,7 @@ import { panelHint, panelRule, panelTitle } from "./menu-panel.ts";
 import { PickerPanel } from "./picker-panel.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN } from "./session-selector-search-regex.ts";
-import { filterAndSortSessions, hasSessionName, type NameFilter, type SortMode } from "./session-selector-search.ts";
+import { filterAndSortSessions, type NameFilter, type SortMode } from "./session-selector-search.ts";
 
 type SessionScope = "current" | "all";
 
@@ -29,8 +29,7 @@ function displayPrefix(text: string, limit: number): string {
 	return text.slice(0, unit >= 0xd800 && unit <= 0xdbff ? limit - 1 : limit).replace(SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN, " ");
 }
 
-function shortenPath(path: string): string {
-	const home = os.homedir();
+function shortenPath(path: string, home: string): string {
 	if (!path) return path;
 	if (path.startsWith(home)) {
 		return `~${path.slice(home.length)}`;
@@ -38,9 +37,8 @@ function shortenPath(path: string): string {
 	return path;
 }
 
-function formatSessionDate(date: Date): string {
-	const now = new Date();
-	const diffMs = now.getTime() - date.getTime();
+function formatSessionDate(date: Date, now: number): string {
+	const diffMs = now - date.getTime();
 	const diffMins = Math.floor(diffMs / 60000);
 	const diffHours = Math.floor(diffMs / 3600000);
 	const diffDays = Math.floor(diffMs / 86400000);
@@ -262,6 +260,8 @@ class SessionList implements Component, Focusable {
 	}
 	private allSessions: SessionInfo[] = [];
 	private filteredSessions: FlatSessionNode[] = [];
+	private flat = false;
+	private readonly home = os.homedir();
 	private selectedIndex: number = 0;
 	private searchInput: Input;
 	private showCwd = false;
@@ -364,22 +364,20 @@ class SessionList implements Component, Focusable {
 	private filterSessions(query: string): void {
 		if (this.confirmingDeletePath !== null) this.setConfirmingDeletePath(null);
 		const trimmed = query.trim();
-		const nameFiltered =
-			this.nameFilter === "all" ? this.allSessions : this.allSessions.filter((session) => hasSessionName(session));
-
+		const filtered = filterAndSortSessions(this.allSessions, query, this.sortMode, this.nameFilter);
 		if (this.sortMode === "threaded" && !trimmed) {
-			// Threaded mode without search: show tree structure
-			const roots = buildSessionTree(nameFiltered);
-			this.filteredSessions = flattenSessionTree(roots);
+			this.filteredSessions = flattenSessionTree(buildSessionTree(filtered));
+			this.flat = false;
 		} else {
-			// Other modes or with search: flat list
-			const filtered = filterAndSortSessions(nameFiltered, query, this.sortMode, "all");
-			this.filteredSessions = filtered.map((session) => ({
-				session,
-				depth: 0,
-				isLast: true,
-				ancestorContinues: [],
-			}));
+			// Only flat display nodes are reusable. Never mutate the session objects.
+			if (!this.flat) this.filteredSessions = [];
+			this.flat = true;
+			for (let i = 0; i < filtered.length; i++) {
+				const node = this.filteredSessions[i];
+				if (node) node.session = filtered[i]!;
+				else this.filteredSessions.push({ session: filtered[i]!, depth: 0, isLast: true, ancestorContinues: [] });
+			}
+			this.filteredSessions.length = filtered.length;
 		}
 		this.selectedIndex = Math.min(this.selectedIndex, Math.max(0, this.filteredSessions.length - 1));
 	}
@@ -468,6 +466,7 @@ class SessionList implements Component, Focusable {
 		);
 		const endIndex = Math.min(startIndex + this.maxVisible, this.filteredSessions.length);
 
+		const now = Date.now();
 		// Render visible sessions (one line each with tree structure)
 		for (let i = startIndex; i < endIndex; i++) {
 			const node = this.filteredSessions[i]!;
@@ -485,14 +484,14 @@ class SessionList implements Component, Focusable {
 			const normalizedMessage = displayPrefix(displayText, width * 4).trim();
 
 			// Right side: message count and age
-			const age = formatSessionDate(session.modified);
+			const age = formatSessionDate(session.modified, now);
 			const msgCount = String(session.messageCount);
 			let rightPart = `${msgCount} ${age}`;
 			if (this.showCwd && session.cwd) {
-				rightPart = `${shortenPath(session.cwd)} ${rightPart}`;
+				rightPart = `${shortenPath(session.cwd, this.home)} ${rightPart}`;
 			}
 			if (this.showPath) {
-				rightPart = `${shortenPath(session.path)} ${rightPart}`;
+				rightPart = `${shortenPath(session.path, this.home)} ${rightPart}`;
 			}
 
 			// Cursor
@@ -669,8 +668,9 @@ class SessionList implements Component, Focusable {
 		}
 		// Pass everything else to search input
 		else {
+			const before = this.searchInput.getValue();
 			this.searchInput.handleInput(keyData);
-			this.filterSessions(this.searchInput.getValue());
+			if (before !== this.searchInput.getValue()) this.filterSessions(this.searchInput.getValue());
 		}
 	}
 }

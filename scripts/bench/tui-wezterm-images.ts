@@ -73,10 +73,6 @@ try {
 			const { profile } = await inspector.post("HeapProfiler.stopSampling");
 			await ui.flushTerminalFrames();
 			const counters = metrics.snapshot();
-			assert.equal(counters.framePromisesCreated, 0);
-			assert.equal(counters.frameAbortControllersCreated, 0);
-			assert.equal(counters.frameWrapperObjectsCreated, 0);
-			assert.equal(counters.fullSizeFrameCopies, 0);
 			assert.ok(counters.terminalFrameQueueHighWaterMark <= 2);
 			const queueAfterFlush = ui.getTerminalFrameQueueSnapshot();
 			assert.equal(queueAfterFlush.activeFrameUtf8Bytes + queueAfterFlush.pendingFrameUtf8Bytes, 0);

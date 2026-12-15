@@ -97,6 +97,12 @@ function percentile(sorted: readonly number[], ratio: number): number {
 	return sorted[index] ?? 0;
 }
 
+/** A HEAD alone cannot identify modified local benchmark candidates. */
+export function benchmarkInputsModified(): boolean | null {
+	const result = spawnSync("git", ["status", "--porcelain", "--", "packages", "scripts/bench", "tests"], { encoding: "utf8" });
+	return result.status === 0 ? result.stdout.length > 0 : null;
+}
+
 export function currentCommit(): string {
 	const result = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" });
 	return result.status === 0 ? result.stdout.trim() : "unknown";

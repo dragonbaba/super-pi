@@ -366,3 +366,22 @@ test("refresh re-reads published MCP state and searches beyond the one-line desc
 	} }, new AbortController().signal, () => step ? { config, runtime } : {});
 	assert.equal(step, 6);
 });
+
+test("rolling and filtered menu frames agree with uncached rendering and never expose inactive indices", () => {
+	const terminal = { columns: 55, rows: 12 };
+	const values = Array.from({length: 60}, (_, i) => "row-" + i);
+	const results: unknown[] = [];
+	const menu = new MenuPanel("Menu", values, {searchable: true}, terminal, value => results.push(value));
+	menu.render(55);
+	for (const key of [...Array(17).fill("\x1b[B"), ...Array(8).fill("\x1b[A"), "\x1b[6~", "\x1b[5~", "9", "\x7f", "x"]) {
+		menu.handleInput(key);
+		const actual = menu.render(55);
+		menu.invalidate();
+		assert.deepEqual(actual, menu.render(55));
+	}
+	menu.handleInput("\r");
+	assert.deepEqual(results, []);
+	menu.handleInput("\x7f"); menu.render(55); menu.handleInput("\r");
+	assert.deepEqual(results, ["row-0"]);
+	assert.equal((menu as any).indices.length, 0);
+});

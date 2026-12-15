@@ -1,6 +1,6 @@
 # Performance benchmarks
 
-The [secondary panel inventory and acceptance checks](secondary-panels.md) include an offline MCP picker benchmark and the original blocked-navigation cases.
+The [secondary panel inventory and acceptance checks](secondary-panels.md) cover isolated MCP, menu, skill, login and fork benchmarks, the Windows ConPTY harness and corrections to historical measurements.
 
 Phase 0 benchmarks are offline, deterministic, and write JSON only to standard output. They never require provider credentials and do not modify source files.
 

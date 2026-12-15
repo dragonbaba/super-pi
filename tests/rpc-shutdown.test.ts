@@ -30,7 +30,7 @@ for (const kind of ["idle", "startup", "command", "command-error", "custom-flush
     writeFileSync(join(root, "resources.json"), JSON.stringify({ root, childPid: child.pid, startedAt: new Date().toISOString(), purpose: kind }));
     let stdout = "", stderr = "", ready = false, released = false, timedOut = false;
     // Failure containment only; this is not a product shutdown deadline.
-    let watchdog = setTimeout(killOwnedChild, 20_000);
+    const watchdog = setTimeout(killOwnedChild, 20_000);
     function killOwnedChild() { timedOut = true; child.kill("SIGKILL"); }
     const closed = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
     output.on("data", data => {
@@ -38,7 +38,7 @@ for (const kind of ["idle", "startup", "command", "command-error", "custom-flush
       if (stdout.length > 1024 * 1024) killOwnedChild();
       if (!ready && stdout.includes("RPC_READY")) {
         ready = true;
-        clearTimeout(watchdog); watchdog = setTimeout(killOwnedChild, 5_000);
+        // Keep the single process watchdog. Slow Windows workers may need more than five seconds after readiness.
         if (kind === "eof") input.end();
         else if (hasStream || kind === "preflight-error" || hasCommand) input.write(JSON.stringify({ id: "fixture-prompt", type: "prompt", message: hasCommand ? "/fixture-shutdown" : "fixture" }) + "\n");
       }

@@ -225,16 +225,32 @@ test("session selector hot methods keep callbacks and I/O outside rendering", ()
 	checkMethods("packages/tui/src/stdin-buffer.ts", ["process", "acceptPaste", "emitDataSequence"]);
 });
 
-function checkMethods(file: string, names: string[]): void {
+test("secondary panel input, rendering and paging avoid transient callbacks, wrappers and regular expressions", () => {
+	const dir = "packages/coding-agent/src/modes/interactive/components/";
+	checkMethods(dir + "menu-panel.ts", ["render", "filter", "handleInput", "acceptPaste"]);
+	checkMethods(dir + "picker-panel.ts", ["render"], "SearchPicker");
+	checkMethods(dir + "interaction-panel.ts", ["render", "handleInput", "acceptPaste"]);
+	checkMethods(dir + "extension-selector.ts", ["render", "handleInput"]);
+	checkMethods(dir + "extension-input.ts", ["render", "handleInput"]);
+	checkMethods(dir + "oauth-selector.ts", ["row", "handleInput"]);
+	checkMethods(dir + "user-message-selector.ts", ["render", "handleInput"]);
+	checkMethods(dir + "session-selector.ts", ["render", "handleInput"], "SessionList");
+	checkMethods("packages/tui/src/components/dialog-pages.ts", ["layout", "move", "update"]);
+	checkMethods("packages/tui-kit/src/components/rendering.ts", ["render", "limit"], "MenuWindow");
+	checkMethods("packages/memory/src/handlers/skills-command.ts", ["render", "handleInput", "row", "addNotes", "syncQueryFromInput"], "SkillsManagerModal");
+});
+
+function checkMethods(file: string, names: string[], ownerName?: string): void {
 	const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
-	const owner = source.statements.find(node => ts.isClassDeclaration(node)) as ts.ClassDeclaration;
+	const owner = source.statements.find(node => ts.isClassDeclaration(node) && (!ownerName || node.name?.text === ownerName)) as ts.ClassDeclaration;
+	assert.ok(owner, ownerName ?? file);
 	for (const name of names) {
 		const method = owner.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(source) === name) as ts.MethodDeclaration;
 		assert.ok(method?.body, name);
 		function inspect(node: ts.Node): void {
 			assert.ok(!ts.isArrowFunction(node) && !ts.isFunctionExpression(node) && !ts.isNewExpression(node)
-				&& !ts.isObjectLiteralExpression(node) && !ts.isAwaitExpression(node), `${name}: ${node.getText(source)}`);
-			if (ts.isCallExpression(node)) assert.doesNotMatch(node.expression.getText(source), /(?:\.map|\.filter|\.then|\.catch|\.finally|\.bind|readSessionOccupancy|occupiedSessionPaths|readdirSync|lstatSync)$/);
+				&& !ts.isRegularExpressionLiteral(node) && !ts.isObjectLiteralExpression(node) && !ts.isAwaitExpression(node), `${name}: ${node.getText(source)}`);
+			if (ts.isCallExpression(node) && node.expression.getText(source) !== "this.filter") assert.doesNotMatch(node.expression.getText(source), /(?:\.map|\.filter|\.then|\.catch|\.finally|\.bind|readSessionOccupancy|occupiedSessionPaths|readdirSync|lstatSync)$/);
 			ts.forEachChild(node, inspect);
 		}
 		inspect(method.body!);
