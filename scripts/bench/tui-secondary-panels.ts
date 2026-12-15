@@ -8,6 +8,7 @@ import { ExtensionSelectorComponent } from "../../packages/coding-agent/src/mode
 import { InteractiveMode } from "../../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { chooseMcpAction } from "../../packages/mcp-bridge/src/manager.js";
+import { MAX_SERVERS } from "../../packages/mcp-bridge/src/security.js";
 import { TuiAltScreen } from "../../packages/tui/src/tui-alt-screen.ts";
 import { FakeTerminal } from "../../tests/helpers/runtime-instrumentation.ts";
 import { currentCommit, readIntegerOption } from "./benchmark.ts";
@@ -114,9 +115,9 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 		const moved = screen.previousScreen.some(s => strip(s).includes("godot-ai") && /[→›]/u.test(strip(s)));
 		view.handleInput("\x1b[A");
 		ui.renderNow();
-		if (profile || menuFixture) assert.ok(moved, "refuse to time a blocked selection");
+		assert.ok(moved, "every fixture must support navigation");
 		return {
-			n, columns, rows, firstRow: firstRow + 1, moved, changedRows,
+			n, columns, rows, exceedsServerLimit: n > MAX_SERVERS, firstRow: firstRow + 1, moved, changedRows,
 			snapshot: n === 2 && columns === 80 ? first.map(s => s.trimEnd()).filter(s => s && !/^\s*(history|footer)$/.test(s)) : undefined,
 			metrics: profile ? await measure(ui, terminal, view) : undefined,
 			ref: new WeakRef(view),
@@ -130,8 +131,8 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 }
 
 const results = [];
-for (const [n, cols, rows] of [[2, 80, 24], [17, 80, 24], [18, 80, 24], [2, 40, 8], [100, 120, 40], [1000, 160, 48], [10000, 80, 24]]) {
-	const { ref, owners, ...data } = await scenario(n, cols, rows, cols === 80 && (menuFixture || n <= 17));
+for (const [n, cols, rows] of [[2, 80, 24], [MAX_SERVERS, 60, 16], [MAX_SERVERS, 80, 24], [17, 80, 24], [18, 80, 24], [2, 40, 8], [100, 120, 40], [1000, 160, 48], [10000, 80, 24]]) {
+	const { ref, owners, ...data } = await scenario(n, cols, rows, cols === 80);
 	await setImmediate();
 	globalThis.gc();
 	await setImmediate();

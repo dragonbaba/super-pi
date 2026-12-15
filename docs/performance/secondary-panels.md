@@ -18,9 +18,9 @@ Ordinary panels should open near the composer with a muted top rule, accent titl
 
 Check both screen modes at 40×8, 60×16, 80×24, 120×40 and ultrawide sizes. Exercise light, dark and custom colors, wide and combining characters, pasted text, remapped keys, resize, streaming, reconnect, close, abort and reopen. Run source invariants and [allocation gates](hot-path-allocation-contract.md) for each hot-path change. Navigation should operate on visible rows, avoid network or disk discovery and release menu-owned references on exit.
 
-## Reproduce the original MCP layout
+## Historical MCP layout
 
-After the offline build, run each command separately from the repository root.
+For the original layout run the benchmark from revision `71ad1159d` after an offline build. The same commands on the current tree exercise the new manager. These fixtures inject a snapshot directly. The [configuration loader](../../packages/mcp-bridge/src/config.js) accepts up to **16 servers**, so 17 and larger are synthetic UI stress cases only. The old navigation failure at 40×8 with two servers is reachable in production. Current results include 16 servers on 60×16 and 80×24 and flag cases above the configuration limit.
 
 ```sh
 node --expose-gc scripts/bench/tui-secondary-panels.ts --timing-only
@@ -58,3 +58,11 @@ A TUI extension can pass `{ menu: { rows, initialIndex, searchable, confirmLabel
 Run the same two commands with `--menu` for a separate generic list control. This selects directly through the host and excludes MCP actions and help. Do not use it as an MCP speed comparison. The panel owns a choice snapshot and search indices until disposal. The last immutable visible frame is invalidated by navigation, filtering, size, focus or theme changes. Ordinary moves build a viewport array and repaint the old and new selection. There is no per-move callback, Promise or controller in the panel. The host owns cancellation and focus restoration.
 
 The 2 / 17 / 18 / 10,000 row controls at 80×24 wrote 342 B per move and two changed rows. Sampled allocation was 42,392 / 91,292 / 92,051 / 92,793 B per move, led by overlay column slicing. Peak sampled process heap reached 129.3 MB with 10,000 rows, then 43.6 MB after GC. Unsampled p95 was 90 / 188 / 175 / 184 µs and process CPU was 94 / 140 / 141 / 188 ms over 1,000 moves. Worst unsampled outlier was 11.14 ms. Both runs released 7/7 panels. This measures navigation after preparation, excluding initial filtering and list construction.
+
+## MCP migration
+
+The TUI manager now uses a compact bottom list for servers and actions. R takes a fresh state snapshot. Tab opens the operations list. Tool browsing uses catalog data only. Returning from a description restores the query, selected source index and visible range of the same snapshot. Server refresh follows the selected server ID. Connection status and authorization remain the bridge's responsibility. See the [MCP command guide](../../packages/mcp-bridge/README.md).
+
+On the same Windows host the manager's 80×24 screen now covers rows 19–23 for two servers, including its rule. The historical ten lines became five. A move changed two rows and wrote 342 B, up from 270 B with the previous styling. Across 1,000 moves, unsampled p95 was 92.6 µs with two servers and 184.1 µs with 16. Process CPU was 78 / 157 ms. The 16-server maximum was 12.49 ms. Sampled allocation was 45,263 / 94,763 B per move, led by overlay column slicing. Sampled heap reached 81.6 MB for 16 and settled at 48.2 MB after GC. Both runs moved and released 9/9 views, including synthetic over-limit cases. These are navigation observations, not a speed guarantee for different layouts, actual terminal hosts or cold discovery.
+
+The TUI regression in `tests/tui-secondary-panels.test.ts` walks 16 servers at 40×8, browses 47 tools, clears the underlying catalog while a filtered snapshot is open and checks the selected description, return path, refresh and explicit reload. The existing MCP lifecycle and background tests cover cancellation and RPC-compatible dialogs.

@@ -17,6 +17,7 @@ If `/mcp-status` reports that the server does not recognize the initialize metho
 ## Commands
 
 - `/mcp` — interactive server status, tool inspection, sign-in/sign-out and reload.
+  In the TUI, select a server with Enter. R refreshes the local snapshot. Tab opens management actions including configuration reload. Type to filter tool names and their visible descriptions. Enter shows the selected catalog description and Esc goes back. Browsing does not call or activate tools. RPC keeps its text dialogs.
 - `/mcp-status` — connection state, transport, server version, and tool count.
 - `/mcp-tools` — Pi tool name → MCP server/tool mapping.
 - `/mcp-reload` — reload Pi resources and reconnect from disk.
