@@ -25,10 +25,17 @@ export function panelRule(width: number): string {
 	return theme.fg("borderMuted", "─".repeat(width));
 }
 
+function titleSpace(position: string, width: number): number {
+	const room = Math.max(0, width - 2);
+	const reserved = visibleWidth(position) + 1;
+	return position && reserved + 5 <= room ? room - reserved : room;
+}
+
 export function panelTitle(title: string, position: string, width: number): string {
 	const room = Math.max(0, width - 2);
-	const right = position && visibleWidth(position) + 6 <= room ? position : "";
-	const left = truncateToWidth(title, Math.max(0, room - visibleWidth(right)));
+	const space = titleSpace(position, width);
+	const right = space === room ? "" : position;
+	const left = truncateToWidth(title, space);
 	return " " + theme.fg("accent", theme.bold(left)) +
 		(right ? " ".repeat(Math.max(0, room - visibleWidth(left) - visibleWidth(right))) + theme.fg("muted", right) : "");
 }
@@ -92,6 +99,7 @@ export class MenuPanel {
 	private readonly preview = new DialogPages();
 	private readonly prompt = new DialogPages();
 	private inspectable = false;
+	private clippedTitle = false;
 
 	constructor(title: string, values: string[], menu: Presentation, terminal: Pick<TUI["terminal"], "rows" | "columns">, done: (value?: string) => void) {
 		this.title = sanitizeDialogText(title);
@@ -187,8 +195,14 @@ export class MenuPanel {
 		const previous = sameSize && this.first === this.top ? this.frame : undefined;
 		const frame: string[] = [];
 		if (rule) frame.push(previous?.[frame.length] ?? panelRule(width));
-		if (header) frame.push(previous?.[frame.length] ?? panelTitle(this.prompt.lines[0] ?? "",
-			count > this.capacity ? (this.top + 1) + "–" + end + " / " + count : String(count), content));
+		if (!header) this.clippedTitle = this.title.length > 0;
+		else if (previous) frame.push(previous[frame.length]!);
+		else {
+			const position = count > this.capacity ? (this.top + 1) + "–" + end + " / " + count : String(count);
+			const title = this.prompt.lines[0] ?? "";
+			this.clippedTitle = this.prompt.overflowing || visibleWidth(title) > titleSpace(position, content);
+			frame.push(panelTitle(title, position, content));
+		}
 		for (let line = 1; line < promptRows; line++) {
 			frame.push(previous?.[frame.length] ?? theme.fg("muted", truncateToWidth(" " + this.prompt.lines[line]!, content)));
 		}
@@ -204,7 +218,7 @@ export class MenuPanel {
 		}
 		const current = this.rows[this.indices[this.selected]!];
 		const inspectable = !this.input && !!current && !this.shortcuts &&
-			(visibleWidth(current.label) > content - 3 || this.prompt.overflowing || visibleWidth(this.prompt.lines[0] ?? "") + 6 > content);
+			(visibleWidth(current.label) > content - 3 || this.clippedTitle);
 		if (footer) frame.push(previous && inspectable === this.inspectable ? previous[frame.length]!
 			: panelHint(content, this.confirm, this.back, inspectable ? "→ 详情" : this.shortcuts));
 		this.inspectable = inspectable;

@@ -107,6 +107,20 @@ test("the interactive host restores the draft, aborts stale menus and keeps appr
 	}
 });
 
+for (const count of [100, 1000]) test("the title shares columns with the range of " + count + " entries", () => {
+	const title = "x".repeat(64) + "SUFFIX";
+	const terminal = new FakeTerminal(80, 24);
+	const menu = new MenuPanel(title, Array.from({ length: count }, (_, i) => "id-" + i), {}, terminal, () => {});
+	assert.ok(menu.render(80).map(strip).join("\n").includes("1–13 / " + count));
+	menu.handleInput("\x1b[C");
+	assert.match(menu.render(80).map(strip).join("\n"), /SUFFIX/);
+	menu.handleInput("\x1b[D");
+	terminal.columns = 120;
+	assert.match(menu.render(120).map(strip).join("\n"), /SUFFIX/);
+	assert.doesNotMatch(menu.render(120).map(strip).join("\n"), /→ 详情/);
+	menu.dispose();
+});
+
 test("inspection bounds a MiB label, preserves crossing surrogates, resizes and releases the window", () => {
 	const terminal = new FakeTerminal(80, 24);
 	const menu = new MenuPanel("T", ["x".repeat(4092) + "😀" + "y".repeat(1048576)], {}, terminal, () => {});
