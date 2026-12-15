@@ -1,6 +1,8 @@
-import { type Component, Container, getKeybindings, Spacer, Text, truncateToWidth } from "@super-pi/tui";
+import { type Component, getKeybindings, truncateToWidth } from "@super-pi/tui";
 import { theme } from "../theme/theme.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
+import { CONTENT_COLUMNS, panelHint, panelRow, panelRule, panelTitle } from "./menu-panel.ts";
+import { PickerPanel } from "./picker-panel.ts";
+import { sanitizeDialogChoice } from "./selector-text.ts";
 import { USER_MESSAGE_LINE_FEED_PATTERN } from "./user-message-selector-regex.ts";
 
 interface UserMessageItem {
@@ -17,7 +19,7 @@ class UserMessageList implements Component {
 	private selectedIndex: number = 0;
 	public onSelect?: (entryId: string) => void;
 	public onCancel?: () => void;
-	private maxVisible: number = 10; // Max messages visible
+
 
 	constructor(messages: UserMessageItem[], initialSelectedId?: string) {
 		// Store messages in chronological order (oldest to newest)
@@ -31,51 +33,25 @@ class UserMessageList implements Component {
 		// No cached state to invalidate currently
 	}
 
-	render(width: number): string[] {
+	render(width: number, height = 21): string[] {
 		const lines: string[] = [];
-
-		if (this.messages.length === 0) {
-			lines.push(theme.fg("muted", "  No user messages found"));
-			return lines;
+		const cols = Math.min(width, CONTENT_COLUMNS);
+		const count = this.messages.length;
+		if (height >= 6) lines.push(panelRule(width));
+		if (height >= 3) lines.push(panelTitle("从消息创建分支", (count ? this.selectedIndex + 1 : 0) + "/" + count, cols));
+		const limit = Math.max(1, Math.min(10, height - lines.length - 1));
+		const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(limit / 2), count - limit));
+		if (!count) lines.push(truncateToWidth(theme.fg("muted", "  暂无用户消息"), cols));
+		for (let i = start; i < Math.min(count, start + limit); i++) {
+			// Bound normalization before touching long prompts. Selection always uses the original entry ID.
+			const text = this.messages[i]!.text;
+			let stop = Math.min(text.length, cols * 4);
+			if (stop && stop < text.length && text.charCodeAt(stop - 1) >= 0xd800 && text.charCodeAt(stop - 1) <= 0xdbff) stop--;
+			const preview = text.slice(0, stop).replace(USER_MESSAGE_LINE_FEED_PATTERN, " ").trim();
+			const label = sanitizeDialogChoice(preview) + (text.length > stop ? "…" : "");
+			lines.push(panelRow(label, i === this.selectedIndex, cols, "#" + (i + 1)));
 		}
-
-		// Calculate visible range with scrolling
-		const startIndex = Math.max(
-			0,
-			Math.min(this.selectedIndex - Math.floor(this.maxVisible / 2), this.messages.length - this.maxVisible),
-		);
-		const endIndex = Math.min(startIndex + this.maxVisible, this.messages.length);
-
-		// Render visible messages (2 lines per message + blank line)
-		for (let i = startIndex; i < endIndex; i++) {
-			const message = this.messages[i];
-			const isSelected = i === this.selectedIndex;
-
-			// Normalize message to single line
-			const normalizedMessage = message.text.replace(USER_MESSAGE_LINE_FEED_PATTERN, " ").trim();
-
-			// First line: cursor + message
-			const cursor = isSelected ? theme.fg("accent", "› ") : "  ";
-			const maxMsgWidth = width - 2; // Account for cursor (2 chars)
-			const truncatedMsg = truncateToWidth(normalizedMessage, maxMsgWidth);
-			const messageLine = cursor + (isSelected ? theme.bold(truncatedMsg) : truncatedMsg);
-
-			lines.push(messageLine);
-
-			// Second line: metadata (position in history)
-			const position = i + 1;
-			const metadata = `  Message ${position} of ${this.messages.length}`;
-			const metadataLine = theme.fg("muted", metadata);
-			lines.push(metadataLine);
-			lines.push(""); // Blank line between messages
-		}
-
-		// Add scroll indicator if needed
-		if (startIndex > 0 || endIndex < this.messages.length) {
-			const scrollInfo = theme.fg("muted", `  (${this.selectedIndex + 1}/${this.messages.length})`);
-			lines.push(scrollInfo);
-		}
-
+		if (height >= 2) lines.push(panelHint(cols, "新建分支", "取消"));
 		return lines;
 	}
 
@@ -108,7 +84,7 @@ class UserMessageList implements Component {
 /**
  * Component that renders a user message selector for branching
  */
-export class UserMessageSelectorComponent extends Container {
+export class UserMessageSelectorComponent extends PickerPanel {
 	private messageList: UserMessageList;
 
 	constructor(
@@ -119,20 +95,6 @@ export class UserMessageSelectorComponent extends Container {
 	) {
 		super();
 
-		// Add header
-		this.addChild(new Spacer(1));
-		this.addChild(new Text(theme.bold("Fork from Message"), 1, 0));
-		this.addChild(
-			new Text(
-				theme.fg("muted", "Select a user message to copy the active path up to that point into a new session"),
-				1,
-				0,
-			),
-		);
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder());
-		this.addChild(new Spacer(1));
-
 		// Create message list
 		this.messageList = new UserMessageList(messages, initialSelectedId);
 		this.messageList.onSelect = onSelect;
@@ -140,15 +102,13 @@ export class UserMessageSelectorComponent extends Container {
 
 		this.addChild(this.messageList);
 
-		// Add bottom border
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder());
-
 		// Auto-cancel if no messages
 		if (messages.length === 0) {
 			setTimeout(() => onCancel(), 100);
 		}
 	}
+
+	override render(width: number): string[] { return this.messageList.render(width, this.available); }
 
 	getMessageList(): UserMessageList {
 		return this.messageList;

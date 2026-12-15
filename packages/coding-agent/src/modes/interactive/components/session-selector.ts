@@ -1,12 +1,9 @@
 import * as os from "node:os";
 import {
 	type Component,
-	Container,
 	type Focusable,
 	getKeybindings,
 	Input,
-	Spacer,
-	Text,
 	truncateToWidth,
 	visibleWidth,
 } from "@super-pi/tui";
@@ -16,7 +13,8 @@ import { deleteSessionFile, type SessionDeletionResult } from "../../../core/ses
 import type { SessionInfo, SessionListProgress } from "../../../core/session-manager.ts";
 import { canonicalizePath as _canonicalizePath } from "../../../utils/paths.ts";
 import { theme } from "../theme/theme.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
+import { panelHint, panelRule, panelTitle } from "./menu-panel.ts";
+import { PickerPanel } from "./picker-panel.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN } from "./session-selector-search-regex.ts";
 import { filterAndSortSessions, hasSessionName, type NameFilter, type SortMode } from "./session-selector-search.ts";
@@ -136,60 +134,24 @@ class SessionSelectorHeader implements Component {
 	invalidate(): void {}
 
 	render(width: number): string[] {
-		const title = this.scope === "current" ? "Resume Session (Current Folder)" : "Resume Session (All)";
-		const leftText = theme.bold(title);
-
-		const sortLabel = this.sortMode === "threaded" ? "Threaded" : this.sortMode === "recent" ? "Recent" : "Fuzzy";
-		const sortText = theme.fg("muted", "Sort: ") + theme.fg("accent", sortLabel);
-
-		const nameLabel = this.nameFilter === "all" ? "All" : "Named";
-		const nameText = theme.fg("muted", "Name: ") + theme.fg("accent", nameLabel);
-
-		let scopeText: string;
-		if (this.loading) {
-			const progressText = this.loadProgress ? `${this.loadProgress.loaded}/${this.loadProgress.total}` : "...";
-			scopeText = `${theme.fg("muted", "○ Current Folder | ")}${theme.fg("accent", `Loading ${progressText}`)}`;
-		} else if (this.scope === "current") {
-			scopeText = `${theme.fg("accent", "◉ Current Folder")}${theme.fg("muted", " | ○ All")}`;
-		} else {
-			scopeText = `${theme.fg("muted", "○ Current Folder | ")}${theme.fg("accent", "◉ All")}`;
-		}
-
-		const rightText = truncateToWidth(`${scopeText}  ${nameText}  ${sortText}`, width, "");
-		const availableLeft = Math.max(0, width - visibleWidth(rightText) - 1);
-		const left = truncateToWidth(leftText, availableLeft, "");
-		const spacing = Math.max(0, width - visibleWidth(left) - visibleWidth(rightText));
-
-		// Build hint lines - changes based on state (all branches truncate to width)
-		let hintLine1: string;
-		let hintLine2: string;
+		const title = this.scope === "current" ? "恢复会话 · 当前目录" : "恢复会话 · 全部";
+		const sort = this.sortMode === "threaded" ? "分支" : this.sortMode === "recent" ? "最近" : "模糊";
+		const scope = this.loading ? "加载中 " + (this.loadProgress ? this.loadProgress.loaded + "/" + this.loadProgress.total : "…")
+			: (this.nameFilter === "all" ? "全部" : "已命名") + " · " + sort;
+		const heading = panelTitle(title, scope, width);
 		if (this.confirmingDeletePath !== null) {
-			const confirmHint = `Delete session? ${keyHint("tui.select.confirm", "confirm")} · ${keyHint("tui.select.cancel", "cancel")}`;
-			hintLine1 = theme.fg("error", truncateToWidth(confirmHint, width, "…"));
-			hintLine2 = "";
-		} else if (this.statusMessage) {
-			const color = this.statusMessage.type === "error" ? "error" : "accent";
-			hintLine1 = theme.fg(color, truncateToWidth(this.statusMessage.message, width, "…"));
-			hintLine2 = "";
-		} else {
-			const pathState = this.showPath ? "(on)" : "(off)";
-			const sep = theme.fg("muted", " · ");
-			const hint1 = keyHint("tui.input.tab", "scope") + sep + theme.fg("muted", '"phrase" exact');
-			const hint2Parts = [
-				keyHint("app.session.toggleSort", "sort"),
-				keyHint("app.session.toggleNamedFilter", "named"),
-				keyHint("app.session.delete", "delete"),
-				keyHint("app.session.togglePath", `path ${pathState}`),
-			];
-			if (this.showRenameHint) {
-				hint2Parts.push(keyHint("app.session.rename", "rename"));
-			}
-			const hint2 = hint2Parts.join(sep);
-			hintLine1 = truncateToWidth(hint1, width, "…");
-			hintLine2 = truncateToWidth(hint2, width, "…");
+			const prompt = " 删除此会话？ " + keyText("tui.select.confirm") + " 确认  " + keyText("tui.select.cancel") + " 取消";
+			return [theme.fg("error", truncateToWidth(prompt, width))];
 		}
-
-		return [`${left}${" ".repeat(spacing)}${rightText}`, hintLine1, hintLine2];
+		if (this.statusMessage) {
+			const color = this.statusMessage.type === "error" ? "error" : "accent";
+			return [theme.fg(color, truncateToWidth(" " + this.statusMessage.message, width))];
+		}
+		const keys = keyHint("app.session.toggleSort", "排序") + "  " + keyHint("app.session.toggleNamedFilter", "已命名") +
+			"  " + keyHint("app.session.togglePath", this.showPath ? "隐藏路径" : "路径") +
+			(this.showRenameHint ? "  " + keyHint("app.session.rename", "重命名") : "") +
+			"  " + keyHint("app.session.delete", "删除") + theme.fg("muted", '  "短语" 精确搜索');
+		return [heading, truncateToWidth(" " + keys, width), panelHint(width, "恢复", "取消", keyText("tui.input.tab") + " 范围")];
 	}
 }
 
@@ -387,6 +349,7 @@ class SessionList implements Component, Focusable {
 	}
 
 	private filterSessions(query: string): void {
+		if (this.confirmingDeletePath !== null) this.setConfirmingDeletePath(null);
 		const trimmed = query.trim();
 		const nameFiltered =
 			this.nameFilter === "all" ? this.allSessions : this.allSessions.filter((session) => hasSessionName(session));
@@ -433,12 +396,11 @@ class SessionList implements Component, Focusable {
 
 	invalidate(): void {}
 
-	render(width: number): string[] {
+	render(width: number, height = 12): string[] {
 		const lines: string[] = [];
-
-		// Render search input
-		lines.push(...this.searchInput.render(width));
-		lines.push(""); // Blank line after search
+		if (height >= 2) lines.push(this.searchInput.render(width)[0]!);
+		const available = height - lines.length;
+		this.maxVisible = Math.max(1, Math.min(10, available - Number(this.filteredSessions.length > available)));
 
 		if (this.filteredSessions.length === 0) {
 			let emptyMessage: string;
@@ -476,12 +438,12 @@ class SessionList implements Component, Focusable {
 			const isCurrent = this.currentSessionPaths.has(session.path);
 
 			// Build tree prefix
-			const prefix = this.buildTreePrefix(node);
+			const prefix = this.buildTreePrefix(node, width);
 
 			// Session display text (name or first message)
 			const hasName = !!session.name;
-			const displayText = session.name ?? session.firstMessage;
-			const normalizedMessage = displayText.replace(SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN, " ").trim();
+			const displayText = session.name ?? session.firstMessage ?? "";
+			const normalizedMessage = displayText.slice(0, width * 4).replace(SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN, " ").trim();
 
 			// Right side: message count and age
 			const age = formatSessionDate(session.modified);
@@ -502,7 +464,7 @@ class SessionList implements Component, Focusable {
 			const rightWidth = visibleWidth(rightPart) + 2; // +2 for spacing
 			const availableForMsg = width - 2 - prefixWidth - rightWidth; // -2 for cursor
 
-			const truncatedMsg = truncateToWidth(normalizedMessage, Math.max(10, availableForMsg), "…");
+			const truncatedMsg = truncateToWidth((isCurrent ? "✓ " : "") + normalizedMessage, Math.max(10, availableForMsg), "…");
 
 			// Style message
 			let messageColor: "error" | "warning" | "accent" | null = null;
@@ -532,7 +494,7 @@ class SessionList implements Component, Focusable {
 		}
 
 		// Add scroll indicator if needed
-		if (startIndex > 0 || endIndex < this.filteredSessions.length) {
+		if (lines.length < height && (startIndex > 0 || endIndex < this.filteredSessions.length)) {
 			const scrollText = `  (${this.selectedIndex + 1}/${this.filteredSessions.length})`;
 			const scrollInfo = theme.fg("muted", truncateToWidth(scrollText, width, ""));
 			lines.push(scrollInfo);
@@ -541,14 +503,12 @@ class SessionList implements Component, Focusable {
 		return lines;
 	}
 
-	private buildTreePrefix(node: FlatSessionNode): string {
-		if (node.depth === 0) {
-			return "";
-		}
-
-		const parts = node.ancestorContinues.map((continues) => (continues ? "│  " : "   "));
-		const branch = node.isLast ? "└─ " : "├─ ";
-		return parts.join("") + branch;
+	private buildTreePrefix(node: FlatSessionNode, width: number): string {
+		if (!node.depth) return "";
+		const start = Math.max(0, node.ancestorContinues.length - Math.floor(width / 9));
+		let prefix = start ? "… " : "";
+		for (let i = start; i < node.ancestorContinues.length; i++) prefix += node.ancestorContinues[i] ? "│  " : "   ";
+		return prefix + (node.isLast ? "└─ " : "├─ ");
 	}
 
 	handleInput(keyData: string): void {
@@ -664,7 +624,7 @@ type SessionsLoader = (onProgress?: SessionListProgress) => Promise<SessionInfo[
 /**
  * Component that renders a session selector
  */
-export class SessionSelectorComponent extends Container implements Focusable {
+export class SessionSelectorComponent extends PickerPanel implements Focusable {
 	handleInput(data: string): void {
 		if (this.mode === "rename") {
 			const kb = getKeybindings();
@@ -717,18 +677,28 @@ export class SessionSelectorComponent extends Container implements Focusable {
 		}
 	}
 
-	private buildBaseLayout(content: Component, options?: { showHeader?: boolean }): void {
-		this.clear();
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder((s) => theme.fg("accent", s)));
-		this.addChild(new Spacer(1));
-		if (options?.showHeader ?? true) {
-			this.addChild(this.header);
-			this.addChild(new Spacer(1));
+	override render(width: number): string[] {
+		const height = this.available;
+		const lines: string[] = [];
+		if (height >= 6) lines.push(panelRule(width));
+		if (this.mode === "rename") {
+			if (height >= 3) lines.push(panelTitle("重命名会话", "", width));
+			lines.push(this.renameInput.render(width)[0]!);
+			if (height >= 2) lines.push(panelHint(width, "保存", "取消"));
+			return lines;
 		}
-		this.addChild(content);
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder((s) => theme.fg("accent", s)));
+		const header = this.header.render(width);
+		if (height >= 2 || header.length === 1) lines.push(header[0]!);
+		const hint = header.length > 1 && height >= 4;
+		const extra = hint && height >= 8;
+		const capacity = height - lines.length - Number(hint) - Number(extra);
+		if (capacity > 0) {
+			const list = this.sessionList.render(width, capacity);
+			for (const line of list) lines.push(line);
+		}
+		if (extra) lines.push(header[1]!);
+		if (hint) lines.push(header[2]!);
+		return lines;
 	}
 
 	constructor(
@@ -770,7 +740,7 @@ export class SessionSelectorComponent extends Container implements Focusable {
 			currentSessionFilePath,
 		);
 
-		this.buildBaseLayout(this.sessionList);
+		this.addChild(this.sessionList);
 
 		this.renameInput.onSubmit = (value) => {
 			void this.confirmRename(value);
@@ -873,20 +843,8 @@ export class SessionSelectorComponent extends Container implements Focusable {
 		this.renameInput.setValue(currentName ?? "");
 		this.renameInput.focused = true;
 
-		const panel = new Container();
-		panel.addChild(new Text(theme.bold("Rename Session"), 1, 0));
-		panel.addChild(new Spacer(1));
-		panel.addChild(this.renameInput);
-		panel.addChild(new Spacer(1));
-		panel.addChild(
-			new Text(
-				theme.fg("muted", `${keyText("tui.select.confirm")} to save · ${keyText("tui.select.cancel")} to cancel`),
-				1,
-				0,
-			),
-		);
-
-		this.buildBaseLayout(panel, { showHeader: false });
+		this.clear();
+		this.addChild(this.renameInput);
 		this.requestRender();
 	}
 
@@ -894,7 +852,8 @@ export class SessionSelectorComponent extends Container implements Focusable {
 		this.mode = "list";
 		this.renameTargetPath = null;
 
-		this.buildBaseLayout(this.sessionList);
+		this.clear();
+		this.addChild(this.sessionList);
 
 		this.requestRender();
 	}

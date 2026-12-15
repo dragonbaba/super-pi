@@ -8430,7 +8430,7 @@ export class InteractiveMode {
 
 		const closed = this.showExtensionCustom<void>((tui, _theme, _bindings, done) =>
 			new InteractionPanel(info.trimEnd(), [], tui.terminal, () => done()),
-		{ overlay: true, overlayOptions: { width: 88, maxHeight: "100%" } });
+		{ overlay: true, overlayOptions: { anchor: "bottom-left", width: 88, maxHeight: "100%" } });
 		const cancel = this.activeExtensionCustomCancel;
 		this.sessionInfoCancel = cancel;
 		try {
