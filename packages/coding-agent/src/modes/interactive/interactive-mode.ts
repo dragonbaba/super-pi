@@ -3070,7 +3070,7 @@ export class InteractiveMode {
 	): Promise<string | undefined> {
 		return this.openExtensionSelector<string>(opts, blockedKind, statusTitle, (finish, onAbort) => {
 			if (opts?.kind === "question") {
-				let body = theme.bold(sanitizeDialogText(title));
+				let body = theme.fg("accent", theme.bold(sanitizeDialogText(title)));
 				if (opts?.details) body += "\n" + theme.fg("muted", sanitizeDialogText(opts.details));
 				return new InteractionPanel(body, options.map(sanitizeDialogChoice), this.ui.terminal,
 					index => finish(index === undefined ? undefined : options[index]));
@@ -3079,7 +3079,7 @@ export class InteractiveMode {
 				return new MenuPanel(title, options, opts.menu, this.ui.terminal, finish);
 			}
 			return new ExtensionSelectorComponent(title, options, finish, onAbort,
-				{ tui: this.ui, details: opts?.details, onToggleToolsExpanded: () => this.toggleToolOutputExpansion() });
+				{ tui: this.ui, details: opts?.details ?? (opts?.kind === "permission" ? title : undefined), onToggleToolsExpanded: () => this.toggleToolOutputExpansion() });
 		});
 	}
 
@@ -3118,7 +3118,7 @@ export class InteractiveMode {
 				// use the full terminal height. Ordinary menus reserve the status row.
 				const placement = component instanceof InteractionPanel
 					? { width: 88, maxHeight: "100%" as const, anchor: "bottom-left" as const }
-					: opts?.details !== undefined
+					: opts?.details !== undefined || opts?.kind === "permission"
 						? { width: "100%" as const, maxHeight: "100%" as const, anchor: "bottom-left" as const }
 						: MENU_OVERLAY;
 				this.extensionSelectorOverlay = this.ui.showOverlay(component, placement);
@@ -6458,6 +6458,16 @@ export class InteractiveMode {
 		if (created.component instanceof PickerPanel) created.component.terminal = this.ui.terminal;
 		dispose = created.dispose;
 		this.disposeActiveSelector();
+		if (created.component instanceof TrustSelectorComponent) {
+			const trust = created.component;
+			const overlay = this.ui.showOverlay(trust, { anchor: "bottom-left", width: "100%", maxHeight: "100%" });
+			this.activeSelectorToken = token;
+			this.activeSelectorDispose = dispose = () => {
+				overlay.hide();
+				trust.dispose();
+			};
+			return;
+		}
 		this.activeSelectorToken = token;
 		this.activeSelectorDispose = dispose;
 		this.editorContainer.clear();
@@ -6876,6 +6886,7 @@ export class InteractiveMode {
 		}
 		this.showSelector((done) => {
 			const selector = new TrustSelectorComponent({
+				tui: this.ui,
 				cwd,
 				savedDecision,
 				conflict,

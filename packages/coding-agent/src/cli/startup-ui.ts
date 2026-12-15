@@ -170,14 +170,13 @@ export async function showStartupSelector<T>(
 		};
 
 		const selector = new ExtensionSelectorComponent(
-			title,
+			"启动确认",
 			options.map((option) => option.label),
 			(option) => observeStartupLifecycle(finish(options.find((entry) => entry.label === option)?.value), reject),
 			() => observeStartupLifecycle(finish(undefined), reject),
-			{ tui: ui },
+			{ tui: ui, details: title },
 		);
-		ui.addChild(selector);
-		ui.setFocus(selector);
+		ui.showOverlay(selector, { anchor: "bottom-left", width: "100%", maxHeight: "100%" });
 		startStartupTui(ui, settingsManager);
 	});
 }

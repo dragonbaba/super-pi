@@ -3,16 +3,23 @@
  * Displays a list of string options with keyboard navigation.
  */
 
-import { Container, getKeybindings, isKeyRepeat, matchesKey, RELEASE_COMPONENT_RENDER_CACHE, type TUI, wrapTextWithAnsi, truncateToWidth } from "@super-pi/tui";
-import { MenuPanel } from "./menu-panel.ts";
+import {
+	Container, DETAIL_WINDOW_STRIDE, detailWindowBoundary, getKeybindings, isKeyRelease, isKeyRepeat, matchesKey,
+	RELEASE_COMPONENT_RENDER_CACHE, truncateToWidth, type TUI, visibleWidth, wrapTextWithAnsi,
+} from "@super-pi/tui";
+import { DialogPaste } from "./dialog-paste.ts";
+import { MenuPanel, panelRule, panelTitle, panelRow, panelHint } from "./menu-panel.ts";
+import { theme } from "../theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
 import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
-import { keyHint } from "./keybinding-hints.ts";
+import { keyDisplayText } from "./keybinding-hints.ts";
 
-import { DETAIL_WINDOW_STRIDE, detailWindowBoundary } from "@super-pi/tui";
+const MIN_DIALOG_COLUMNS = 24;
+const DETAIL_ROWS = 5; // Rule, title, two detail lines and controls.
 
 export interface ExtensionSelectorOptions {
 	tui?: TUI;
+	initialIndex?: number;
 	details?: string;
 	timeout?: number;
 	onToggleToolsExpanded?: () => void;
@@ -22,18 +29,26 @@ export class ExtensionSelectorComponent extends Container {
 	private options: string[];
 	private details: string | undefined;
 	private detailHeader = "";
- private countdownSeconds: number | undefined;
+	private countdownSeconds: number | undefined;
 	private detailChoices: string[] = [];
 	private detailLines: string[] = [];
 	private detailWidth = -1;
- private detailPage = 0;
- private detailCachePage = -1;
+	private detailPage = 0;
+	private detailCachePage = -1;
 	private detailOffset = 0;
 	private viewportRows = 0;
 	private terminal: TUI["terminal"] | undefined;
 	private disposed = false;
 	private detailSubmitted = false;
 	private selectedIndex = 0;
+	private painted = -1;
+	private paintedRows = -1;
+	private paintedColumns = -1;
+	private readonly paste = new DialogPaste();
+	private expandedIndex = -1;
+	private expandedWidth = -1;
+	private expandedSpace = -1;
+	private expanded: string[] = [];
 	private menu?: MenuPanel;
 	private readonly fallback = { rows: 24, columns: 80 };
 	private onSelectCallback: (option: string) => void;
@@ -61,6 +76,7 @@ export class ExtensionSelectorComponent extends Container {
 		if (this.details !== undefined) {
 			this.detailHeader = this.baseTitle.split("\n", 1)[0]!;
 			this.detailChoices = options.map(sanitizeDialogChoice);
+			if (opts?.initialIndex !== undefined && this.detailChoices[opts.initialIndex] !== undefined) this.selectedIndex = opts.initialIndex;
 		}
 
 		if (this.details === undefined) {
@@ -80,6 +96,7 @@ export class ExtensionSelectorComponent extends Container {
 
 	invalidate(): void {
 		this.menu?.invalidate();
+		this.painted = -1;
 	}
 
 	render(width: number): string[] {
@@ -90,34 +107,73 @@ export class ExtensionSelectorComponent extends Container {
 		}
 		if (this.details === undefined) return [];
 		const rows = Math.max(1, this.terminal?.rows ?? 24);
-		if (rows < this.options.length + 5 || width < 24) {
+		this.painted = -1;
+		this.paintedRows = rows;
+		this.paintedColumns = this.terminal?.columns ?? width;
+		if (rows < this.options.length + DETAIL_ROWS || width < MIN_DIALOG_COLUMNS || width > this.paintedColumns) {
 			this.viewportRows = 0;
-			return [truncateToWidth("Enlarge terminal; " + keyHint("tui.select.cancel", "cancel"), Math.max(1, width))];
+			return [truncateToWidth("放大窗口 · " + keyDisplayText("tui.select.cancel") + " 取消", Math.max(1, width))];
 		}
 		if (width !== this.detailWidth || this.detailCachePage !== this.detailPage) {
-   const start = detailWindowBoundary(this.details, this.detailPage);
-   const end = detailWindowBoundary(this.details, this.detailPage + 1);
-   this.detailLines = wrapTextWithAnsi(sanitizeDialogText(this.details.slice(start, end)), Math.max(1, width - 2));
-   this.detailWidth = width;
-   this.detailCachePage = this.detailPage;
-  }
-		this.viewportRows = Math.max(1, rows - this.options.length - 4);
+			const start = detailWindowBoundary(this.details, this.detailPage);
+			const end = detailWindowBoundary(this.details, this.detailPage + 1);
+			this.detailLines = wrapTextWithAnsi(sanitizeDialogText(this.details.slice(start, end)), Math.max(1, width - 2));
+			this.detailWidth = width;
+			this.detailCachePage = this.detailPage;
+		}
+		const label = this.detailChoices[this.selectedIndex] ?? "";
+		const choiceSpace = rows - this.options.length - 3;
+		if (this.expandedIndex !== this.selectedIndex || this.expandedWidth !== width || this.expandedSpace !== choiceSpace) {
+			this.expandedSpace = choiceSpace;
+			this.expandedIndex = this.selectedIndex;
+			this.expandedWidth = width;
+			const labelWidth = visibleWidth(label);
+			const room = width - 3;
+			this.expanded = !label.trim() || labelWidth > room * choiceSpace ? []
+				: labelWidth <= room ? [label] : wrapTextWithAnsi(label, room);
+			for (let i = 0; i < this.expanded.length; i++) {
+				if (visibleWidth(this.expanded[i]!) > room) {
+					this.expanded = [];
+					break;
+				}
+			}
+		}
+		const fits = this.expanded.length > 0 && this.expanded.length <= choiceSpace;
+		const extra = fits ? this.expanded.length - 1 : 0;
+		this.viewportRows = Math.max(1, rows - this.options.length - 3 - extra);
 		this.detailOffset = Math.max(0, Math.min(this.detailOffset, this.detailLines.length - this.viewportRows));
-		const lines = [truncateToWidth(this.countdownSeconds === undefined ? this.detailHeader : `${this.detailHeader} (${this.countdownSeconds}s)`, width)];
-		for (let i = this.detailOffset; i < Math.min(this.detailLines.length, this.detailOffset + this.viewportRows); i++) {
-			lines.push(` ${this.detailLines[i]}`);
+		const last = Math.min(this.detailLines.length, this.detailOffset + this.viewportRows);
+		const pages = Math.ceil(this.details.length / DETAIL_WINDOW_STRIDE);
+		const scroll = pages > 1 || this.detailLines.length > this.viewportRows;
+		const timer = this.countdownSeconds === undefined ? "" : this.countdownSeconds + "s";
+		let position = timer;
+		if (scroll) {
+			const range = (this.detailOffset + 1) + "–" + last + "/" + this.detailLines.length;
+			const section = pages > 1 ? (this.detailPage + 1) + "/" + pages + " " : "";
+			const full = section + range + (timer ? "  " + timer : "");
+			position = visibleWidth(full) + 9 <= width ? full : timer || section || range;
 		}
-		lines.push(truncateToWidth(`←/→ details | window ${this.detailPage + 1}/${Math.max(1, Math.ceil(this.details.length / DETAIL_WINDOW_STRIDE))}`, width));
+		const lines = [panelRule(width), panelTitle(this.detailHeader, position, width)];
+		for (let i = this.detailOffset; i < last; i++) lines.push(" " + this.detailLines[i]!);
 		for (let i = 0; i < this.detailChoices.length; i++) {
-			lines.push(truncateToWidth(`${i === this.selectedIndex ? "→" : " "} ${this.detailChoices[i]}`, width));
+			if (i === this.selectedIndex && fits) {
+				lines.push(panelRow(this.expanded[0]!, true, width));
+				for (let j = 1; j < this.expanded.length; j++) {
+					const text = this.expanded[j]!;
+					lines.push(theme.bg("selectedBg", "  " + text + " ".repeat(Math.max(0, width - 2 - visibleWidth(text)))));
+				}
+				this.painted = i;
+			} else {
+				lines.push(panelRow(this.detailChoices[i]!, i === this.selectedIndex, width));
+			}
 		}
-		lines.push(truncateToWidth(keyHint("tui.select.confirm", "select") + " | ↑↓ navigate", width));
-		lines.push(truncateToWidth(keyHint("tui.select.cancel", "cancel"), width));
+		if (fits) lines.push(panelHint(width, "确认", "取消", scroll ? "←→ 详情" : ""));
+		else lines.push(theme.fg("error", truncateToWidth(" 放大窗口查看完整选项 · " + keyDisplayText("tui.select.cancel") + " 取消", width)));
 		return lines;
 	}
 
 	handleInput(keyData: string): void {
-		if (this.disposed) return;
+		if (this.disposed || isKeyRelease(keyData) || this.paste.consume(keyData)) return;
 		if (this.menu) {
 			if (this.onToggleToolsExpanded && getKeybindings().matches(keyData, "app.tools.expand")) this.onToggleToolsExpanded();
 			else this.menu.handleInput(keyData);
@@ -125,19 +181,20 @@ export class ExtensionSelectorComponent extends Container {
 		}
 		if (this.details !== undefined) {
 			const kb = getKeybindings();
-   const pageUp = matchesKey(keyData, "left") || kb.matches(keyData, "tui.select.pageUp");
-   if (pageUp || matchesKey(keyData, "right") || kb.matches(keyData, "tui.select.pageDown")) {
-    if (pageUp) {
-     if (this.detailOffset > 0) this.detailOffset = Math.max(0, this.detailOffset - Math.max(1, this.viewportRows));
-     else if (this.detailPage > 0) { this.detailPage--; this.detailOffset = Number.MAX_SAFE_INTEGER; }
-    } else if (this.detailOffset + Math.max(1, this.viewportRows) < this.detailLines.length) {
-     this.detailOffset += Math.max(1, this.viewportRows);
-    } else if ((this.detailPage + 1) * DETAIL_WINDOW_STRIDE < this.details.length) {
-     this.detailPage++; this.detailOffset = 0;
-    }
-    return;
+			const pageUp = matchesKey(keyData, "left") || kb.matches(keyData, "tui.select.pageUp");
+			if (pageUp || matchesKey(keyData, "right") || kb.matches(keyData, "tui.select.pageDown")) {
+				this.painted = -1;
+				if (pageUp) {
+					if (this.detailOffset > 0) this.detailOffset = Math.max(0, this.detailOffset - Math.max(1, this.viewportRows));
+					else if (this.detailPage > 0) { this.detailPage--; this.detailOffset = Number.MAX_SAFE_INTEGER; }
+				} else if (this.detailOffset + Math.max(1, this.viewportRows) < this.detailLines.length) {
+					this.detailOffset += Math.max(1, this.viewportRows);
+				} else if ((this.detailPage + 1) * DETAIL_WINDOW_STRIDE < this.details.length) {
+					this.detailPage++; this.detailOffset = 0;
+				}
+				return;
 			}
-			if (this.viewportRows === 0 || (this.terminal?.rows ?? 24) < this.options.length + 5 || (this.terminal?.columns ?? 80) < 24) {
+			if (this.viewportRows === 0 || (this.terminal?.rows ?? 24) < this.options.length + DETAIL_ROWS || (this.terminal?.columns ?? 80) < MIN_DIALOG_COLUMNS) {
 				if (getKeybindings().matches(keyData, "tui.select.cancel")) this.onCancelCallback();
 				return;
 			}
@@ -151,7 +208,8 @@ export class ExtensionSelectorComponent extends Container {
 			this.selectedIndex = Math.min(this.options.length - 1, this.selectedIndex + 1);
 		} else if (kb.matches(keyData, "tui.select.confirm")) {
 			if (this.details !== undefined) {
-				if (this.detailSubmitted || isKeyRepeat(keyData)) return;
+				if (this.detailSubmitted || isKeyRepeat(keyData) || this.selectedIndex !== this.painted) return;
+				if (this.terminal && (this.paintedRows !== this.terminal.rows || this.terminal.columns !== undefined && this.paintedColumns !== this.terminal.columns)) return;
 				this.detailSubmitted = true;
 			}
 			const selected = this.options[this.selectedIndex];
@@ -172,12 +230,13 @@ export class ExtensionSelectorComponent extends Container {
 		this.disposed = true;
 		this.details = undefined;
 		this.detailLines = [];
-  this.detailPage = 0;
-  this.detailCachePage = -1;
-  this.detailWidth = -1;
-  this.detailOffset = 0;
-  this.viewportRows = 0;
+		this.detailPage = 0;
+		this.detailCachePage = -1;
+		this.detailWidth = -1;
+		this.detailOffset = 0;
+		this.viewportRows = 0;
 		this.detailChoices = [];
+		this.expanded = [];
 		this.detailHeader = "";
 		this.options = [];
 		this.terminal = undefined;
