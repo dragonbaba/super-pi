@@ -46,6 +46,7 @@ export async function selectSession(
 			{ showRenameHint: false, keybindings },
 		);
 
+		selector.terminal = ui.terminal;
 		ui.addChild(selector);
 		ui.setFocus(selector.getSessionList());
 		startStartupTui(ui, settingsManager);

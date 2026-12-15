@@ -6,6 +6,7 @@ import { stripVTControlCharacters as strip } from "node:util";
 import { Container, Text, VStack } from "@super-pi/tui";
 import { ExtensionSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
 import { OAuthSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/oauth-selector.ts";
+import { UserMessageSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/user-message-selector.ts";
 import { InteractiveMode } from "../../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
 import { initTheme, theme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { chooseMcpAction } from "../../packages/mcp-bridge/src/manager.js";
@@ -21,7 +22,9 @@ const timingOnly = process.argv.includes("--timing-only");
 const menuFixture = process.argv.includes("--menu");
 const plain = process.argv.includes("--plain");
 const auth = process.argv.includes("--auth");
-assert.ok(Number(auth) + Number(plain) + Number(menuFixture) <= 1, "choose one control");
+const fork = process.argv.includes("--fork");
+const inline = auth || fork;
+assert.ok(Number(auth) + Number(plain) + Number(menuFixture) + Number(fork) + Number(process.argv.includes("--skills")) <= 1, "choose one control");
 initTheme("dark", false);
 
 function countSites(node, totals: Map<string, number>) {
@@ -93,7 +96,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	mode.editor = new Container();
 	mode.editorContainer = new Container();
 	ui.setLayoutRoot(new VStack([
-		{ component: new Text("history\n".repeat(rows)), basis: auth ? 0 : "auto", grow: auth ? 1 : 0, shrink: 1, minSize: 1 },
+		{ component: new Text("history\n".repeat(rows)), basis: inline ? 0 : "auto", grow: inline ? 1 : 0, shrink: 1, minSize: 1 },
 		{ component: mode.editorContainer, minSize: 3, shrink: 1 },
 		{ component: new Text("footer"), minSize: 1, shrink: 0 },
 	]));
@@ -101,11 +104,15 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	ui.start();
 	const select = mode.showExtensionSelector.bind(mode);
 	// Explicit control for the generic list. Never benchmark a blocked manager as a success.
+	if (fork) mode.showSelector((done: () => void) => {
+		const picker = new UserMessageSelectorComponent(servers.map(({ id }) => ({ id, text: id + "\n下一行" })), done, done, "blender");
+		return { component: picker, focus: picker.getMessageList() };
+	});
 	if (auth) mode.showSelector((done: () => void) => {
 		const picker = new OAuthSelectorComponent("login", servers.map(({ id }) => ({ id, name: id, authType: "oauth" })), done, done);
 		return { component: picker, focus: picker };
 	});
-	const pending = auth ? undefined : plain ? select("MCP", servers.map(server => server.id), { signal: controller.signal }) : menuFixture
+	const pending = inline ? undefined : plain ? select("MCP", servers.map(server => server.id), { signal: controller.signal }) : menuFixture
 		? select("MCP", servers.map(server => server.id), { signal: controller.signal, menu: {
 			rows: servers.map((server, i) => ({ label: server.id, status: i ? "已连接" : "已缓存", meta: i ? "47 个工具" : "26 个工具" })),
 		} })
@@ -113,10 +120,10 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	try {
 		ui.renderNow(true);
 		await ui.flushTerminalFrames();
-		const view = auth ? mode.editorContainer.children[0] : mode.extensionSelector;
+		const view = fork ? mode.editorContainer.children[0].getMessageList() : auth ? mode.editorContainer.children[0] : mode.extensionSelector;
 		const screen = ui as unknown as { previousScreen: string[] };
 		const first = screen.previousScreen.map(strip);
-		const firstRow = first.findIndex(s => s.includes("MCP") || s.includes("Enlarge") || (auth && (s.includes("登录") || s.includes("Select provider"))));
+		const firstRow = first.findIndex(s => s.includes("MCP") || (fork && s.includes("创建分支")) || s.includes("Enlarge") || (auth && (s.includes("登录") || s.includes("Select provider"))));
 		view.handleInput("\x1b[B");
 		ui.renderNow();
 		const changedRows = screen.previousScreen.filter((s, i) => strip(s) !== first[i]).length;
@@ -132,6 +139,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 			owners: { mode, ui, terminal, controller },
 		};
 	} finally {
+		if (fork) mode.editorContainer.children[0].getMessageList().handleInput("\x1b");
 		if (auth) mode.editorContainer.children[0].handleInput("\x1b");
 		controller.abort();
 		await pending;
@@ -202,6 +210,6 @@ async function panelFixtures() {
 		assert.ok(owners.controller.signal.aborted);
 		results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
 	}
-	console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, plain, auth, timingOnly, runs, results }, null, 2));
+	console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, plain, auth, fork, timingOnly, runs, results }, null, 2));
 	assert.ok(results.every(result => result.released), "selector retained by a live owner");
 }

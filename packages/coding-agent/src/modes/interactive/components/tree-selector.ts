@@ -1,22 +1,20 @@
 import {
 	type Component,
-	Container,
 	decodeTextInput,
 	type Focusable,
 	getGraphemeSegmenter,
 	getKeybindings,
 	Input,
 	type Keybinding,
-	Spacer,
 	sliceByColumn,
-	Text,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "@super-pi/tui";
 import type { SessionTreeNode } from "../../../core/session-manager.ts";
 import { theme } from "../theme/theme.ts";
-import { DynamicBorder } from "./dynamic-border.ts";
+import { panelHint, panelRule, panelTitle } from "./menu-panel.ts";
+import { PickerPanel } from "./picker-panel.ts";
 import { formatKeyText, keyHint } from "./keybinding-hints.ts";
 
 interface FlatNode {
@@ -137,7 +135,7 @@ class TreeList implements Component {
 	private filteredNodes: FlatNode[] = [];
 	private selectedIndex = 0;
 	private currentLeafId: string | null;
-	private maxVisibleLines: number;
+	maxVisibleLines: number;
 	private filterMode: FilterMode = "default";
 	private searchQuery = "";
 	private toolCallMap: Map<string, ToolCallInfo> = new Map();
@@ -1162,7 +1160,7 @@ class LabelInput implements Component, Focusable {
 	render(width: number): string[] {
 		const lines: string[] = [];
 		const indent = "  ";
-		const availableWidth = width - indent.length;
+		const availableWidth = Math.max(1, width - indent.length);
 		lines.push(truncateToWidth(`${indent}${theme.fg("muted", "Label (empty to remove):")}`, width));
 		for (const line of this.input.render(availableWidth)) lines.push(truncateToWidth(`${indent}${line}`, width));
 		lines.push(
@@ -1190,11 +1188,11 @@ class LabelInput implements Component, Focusable {
 /**
  * Component that renders a session tree selector for navigation
  */
-export class TreeSelectorComponent extends Container implements Focusable {
+export class TreeSelectorComponent extends PickerPanel implements Focusable {
 	private treeList: TreeList;
 	private labelInput: LabelInput | null = null;
-	private labelInputContainer: Container;
-	private treeContainer: Container;
+	private readonly help = new TreeHelp();
+	private readonly search: SearchLine;
 	private onLabelChangeCallback?: (entryId: string, label: string | undefined) => void;
 	public onCopy?: (text: string | undefined) => void;
 
@@ -1232,22 +1230,9 @@ export class TreeSelectorComponent extends Container implements Focusable {
 		this.treeList.onCopy = (text) => this.onCopy?.(text);
 		this.treeList.onLabelEdit = (entryId, currentLabel) => this.showLabelInput(entryId, currentLabel);
 
-		this.treeContainer = new Container();
-		this.treeContainer.addChild(this.treeList);
-
-		this.labelInputContainer = new Container();
-
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder());
-		this.addChild(new Text(theme.bold("  Session Tree"), 1, 0));
-		this.addChild(new TreeHelp());
-		this.addChild(new SearchLine(this.treeList));
-		this.addChild(new DynamicBorder());
-		this.addChild(new Spacer(1));
-		this.addChild(this.treeContainer);
-		this.addChild(this.labelInputContainer);
-		this.addChild(new Spacer(1));
-		this.addChild(new DynamicBorder());
+		this.terminal = { rows: terminalHeight };
+		this.search = new SearchLine(this.treeList);
+		this.addChild(this.treeList);
 
 		if (tree.length === 0) {
 			setTimeout(() => onCancel(), 100);
@@ -1266,16 +1251,37 @@ export class TreeSelectorComponent extends Container implements Focusable {
 		// Propagate current focused state to the new labelInput
 		this.labelInput.focused = this._focused;
 
-		this.treeContainer.clear();
-		this.labelInputContainer.clear();
-		this.labelInputContainer.addChild(this.labelInput);
+		this.clear();
+		this.addChild(this.labelInput);
 	}
 
 	private hideLabelInput(): void {
 		this.labelInput = null;
-		this.labelInputContainer.clear();
-		this.treeContainer.clear();
-		this.treeContainer.addChild(this.treeList);
+		this.clear();
+		this.addChild(this.treeList);
+	}
+
+	override render(width: number): string[] {
+		const height = this.available;
+		const lines: string[] = [];
+		if (height >= 6) lines.push(panelRule(width));
+		if (height >= 4) lines.push(panelTitle("会话树", "", width));
+		if (this.labelInput) {
+			const label = this.labelInput.render(width);
+			if (height < 3) return [label[1]!];
+			for (const row of label) lines.push(row);
+			return lines;
+		}
+		if (height >= 5) lines.push(this.search.render(width)[0]!);
+		const help = height >= 12 && width >= 40 ? this.help.render(width) : undefined;
+		const helpRows = help && help.length <= Math.floor(height / 4) ? help.length : 0;
+		const remaining = height - lines.length - helpRows - Number(height >= 3);
+		this.treeList.maxVisibleLines = Math.max(1, Math.min(Math.floor((height + 3) / 2), remaining - 1));
+		const body = this.treeList.render(width);
+		for (let i = 0; i < Math.min(body.length, remaining); i++) lines.push(body[i]!);
+		if (help) for (let i = 0; i < helpRows; i++) lines.push(help[i]!);
+		if (height >= 3) lines.push(panelHint(width, "切换", "返回"));
+		return lines;
 	}
 
 	handleInput(keyData: string): void {

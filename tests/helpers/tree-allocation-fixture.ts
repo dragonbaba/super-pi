@@ -12,11 +12,15 @@ export function treeGolden(TreeSelector: any) {
   const component = new TreeSelector(tree, "tool", 24, () => {}, () => {}, undefined, "answer", filter);
   const list = component.getTreeList();
   const hash = createHash("sha256");
+  const body = createHash("sha256");
   for (const query of ["", "alpha", "alpha answer", "missing", "  ", "beta", ""]) {
    list.searchQuery = query; list.applyFilter();
-   for (const width of [8, 40, 100]) hash.update(JSON.stringify(component.render(width).map(stripVTControlCharacters)));
+   for (const width of [8, 40, 100]) {
+    hash.update(JSON.stringify(component.render(width).map(stripVTControlCharacters)));
+    body.update(JSON.stringify(list.render(width).map(stripVTControlCharacters)));
+   }
   }
-  values.push({ filter, hash: hash.digest("hex") });
+  values.push({ filter, hash: hash.digest("hex"), body: body.digest("hex") });
  }
  return values;
 }
