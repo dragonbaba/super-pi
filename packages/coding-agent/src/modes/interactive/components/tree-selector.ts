@@ -1,4 +1,4 @@
-import {
+import { RELEASE_COMPONENT_RENDER_CACHE,
 	type Component,
 	decodeTextInput,
 	type Focusable,
@@ -1190,6 +1190,12 @@ class LabelInput implements Component, Focusable {
  * Component that renders a session tree selector for navigation
  */
 export class TreeSelectorComponent extends PickerPanel implements Focusable {
+	private emptyTimer?: ReturnType<typeof setTimeout>;
+	dispose(): void {
+		if (this.emptyTimer) clearTimeout(this.emptyTimer);
+		this.emptyTimer = undefined;
+	}
+	[RELEASE_COMPONENT_RENDER_CACHE](): void { this.dispose(); }
 	readonly selectionPaging = true;
 	private treeList: TreeList;
 	private labelInput: LabelInput | null = null;
@@ -1237,7 +1243,7 @@ export class TreeSelectorComponent extends PickerPanel implements Focusable {
 		this.addChild(this.treeList);
 
 		if (tree.length === 0) {
-			setTimeout(() => onCancel(), 100);
+			this.emptyTimer = setTimeout(onCancel, 100);
 		}
 	}
 

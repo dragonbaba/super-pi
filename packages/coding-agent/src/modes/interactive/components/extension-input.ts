@@ -11,7 +11,7 @@ import {
 	RELEASE_COMPONENT_RENDER_CACHE,
 	isKeyRelease,
 	isKeyRepeat,
-	truncateToWidth,
+	truncateToWidth, visibleWidth, truncatePanelText,
 	type TUI,
 } from "@super-pi/tui";
 import { theme } from "../theme/theme.ts";
@@ -67,12 +67,12 @@ export class ExtensionInputComponent extends Container implements Focusable {
 			this.countdown = new CountdownTimer(opts.timeout, opts.tui, seconds => {
 				this.baseTitle = sanitizeDialogText(title) + " (" + seconds + "s)";
 				this.invalidate();
-			}, () => this.onCancelCallback());
+			}, () => this.cancel());
 		}
 	}
 
 	invalidate(): void {
-		this.pages.reset(this.baseTitle);
+		this.pages.update(this.baseTitle);
 		this.input.invalidate();
 	}
 
@@ -87,8 +87,11 @@ export class ExtensionInputComponent extends Container implements Focusable {
 			frame.push(truncateToWidth(" " + theme.fg("accent", theme.bold(this.pages.lines[i]!)), width));
 		}
 		const prompt = this.input.render(width)[0]!;
-		const hint = this.input.getValue() || !this.placeholder ? "" : theme.fg("dim", this.placeholder);
-		frame.push(hint ? truncateToWidth(prompt.trimEnd() + hint, width) : truncateToWidth(prompt, width));
+		if (!this.input.getValue() && this.placeholder) {
+			const prefix = prompt.trimEnd();
+			const hint = truncatePanelText(this.placeholder, width - visibleWidth(prefix));
+			frame.push(prefix + (hint ? theme.fg("dim", hint) : ""));
+		} else frame.push(truncateToWidth(prompt, width));
 		if (height >= 3) {
 			const more = this.pages.overflowing ? "  " + keyHint("tui.select.pageDown", "翻页") : "";
 			frame.push(truncateToWidth(" " + keyHint("tui.select.confirm", "提交") + "  " + keyHint("tui.select.cancel", "取消") + more, width));
@@ -110,9 +113,13 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		if (this.closed || isKeyRelease(keyData)) return;
 		const kb = getKeybindings();
 		if (kb.matches(keyData, "tui.select.confirm") || keyData === "\n") {
-			if (!isKeyRepeat(keyData)) this.onSubmitCallback(this.input.getValue());
+			if (isKeyRepeat(keyData)) return;
+			const submit = this.onSubmitCallback;
+			const value = this.input.getValue();
+			this.dispose();
+			submit(value);
 		} else if (kb.matches(keyData, "tui.select.cancel")) {
-			this.onCancelCallback();
+			this.cancel();
 		} else if (kb.matches(keyData, "tui.select.pageUp")) {
 			this.pages.move(false);
 		} else if (kb.matches(keyData, "tui.select.pageDown")) {

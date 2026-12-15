@@ -1585,7 +1585,7 @@ test("built-in cache owner contract stays lifecycle-only and complete", async ()
 	assert.match(steppedText, /this\.children\.push\(this\.activeComponent\)/);
 	assert.match(
 		steppedText,
-		/private setActiveComponent\(component: Component\): void \{\s*this\.activeComponent = component;\s*this\.children\[0\] = component;/,
+		/private setActiveComponent\(component: SelectSubmenu\): void \{\s*this\.activeComponent\.focused = false;\s*component\.focused = this\.hasFocus;\s*this\.activeComponent = component;\s*this\.children\[0\] = component;/,
 	);
 	const countdownText = await readFile(
 		"packages/coding-agent/src/modes/interactive/components/countdown-timer.ts",

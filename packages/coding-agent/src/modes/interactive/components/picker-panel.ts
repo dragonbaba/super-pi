@@ -61,6 +61,7 @@ export abstract class SearchPicker extends PickerPanel implements Focusable {
 	private height = -1;
 	private width = -1;
 	private frame?: string[];
+	private hasDetail = false;
 
 	constructor() {
 		super();
@@ -97,7 +98,8 @@ export abstract class SearchPicker extends PickerPanel implements Focusable {
 		const count = this.count();
 		const start = Math.max(0, Math.min(count - size, this.selectedIndex, Math.max(this.top, this.selectedIndex - size + 1)));
 		const end = Math.min(count, start + size);
-		const old = same && start === this.top ? this.frame : undefined;
+		const old = same && start === this.top && this.hasDetail === !!detail ? this.frame : undefined;
+		this.hasDetail = !!detail;
 		const lines: string[] = [];
 		if (rule) lines.push(old?.[0] ?? panelRule(width));
 		if (header) {

@@ -140,19 +140,22 @@ class MenuGoldenRenderer extends TuiAltScreen {
 	}
 }
 
-test("menu navigation/search/layout and syntax colors retain the pre-cleanup production golden", async () => {
+test("menu navigation and search fit bounded overlays and retain syntax colors", async () => {
 	const jiti = createJiti(import.meta.url, {
 		alias: { "@super-pi/tui": fileURLToPath(new URL("../packages/tui/src/index.ts", import.meta.url)) },
 	});
 	const { createMenuScreenComponent } = await jiti.import<any>("../packages/tui-kit/src/components/index.ts");
 	const { highlightCode } = await jiti.import<any>("../packages/tui-kit/src/components/syntax-highlighting.ts");
 	const golden = JSON.parse(readFileSync(new URL("fixtures/hot-menu-golden.json", import.meta.url), "utf8"));
-	assert.equal(golden.baseline, "6ebe643f1dcf6eded74da3b59bb3f177a720dbee");
+	assert.equal(golden.baseline, "bounded-overlay-v1");
+	assert.equal(golden.syntaxBaseline, "6ebe643f1dcf6eded74da3b59bb3f177a720dbee");
+	assert.equal(golden.values.length, 28);
 	// The golden records visible SGR output; raw components now carry deferred cursor markers.
 	const renderer = new MenuGoldenRenderer(new FakeTerminal(), false);
 	try {
 		for (const row of golden.values) {
 			const component = createMenuScreenComponent(menuOptions(menuScenes[row.scene], row.rows));
+			for (const frame of [row.initial, row.down, row.searched]) assert.ok(frame.length < row.rows, "reserve a footer row");
 			try {
 				assert.deepEqual(renderer.resolveCursorLines(component.render(row.width)), row.initial, `initial scene ${row.scene}`);
 				component.handleInput("down");

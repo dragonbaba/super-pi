@@ -180,6 +180,14 @@ export class ModelSelectorComponent extends SearchPicker {
 		this.closed = true;
 		if (this.refreshTimeout) clearTimeout(this.refreshTimeout);
 		this.refreshAbortController.abort();
+		this.refreshTimeout = undefined;
+		this.allModels = [];
+		this.activeModels = [];
+		this.scopedModelItems = [];
+		this.filteredModels = [];
+		this.scopedModels = [];
+		this.searchInput.setValue("");
+		this.invalidate();
 	}
 
 	private sortModels(models: ModelItem[]): ModelItem[] {
@@ -291,8 +299,10 @@ export class ModelSelectorComponent extends SearchPicker {
 		}
 		// Pass everything else to search input
 		else {
+			const before = this.searchInput.getValue();
 			this.searchInput.handleInput(keyData);
-			this.filterModels(this.searchInput.getValue());
+			if (before !== this.searchInput.getValue()) this.filterModels(this.searchInput.getValue());
+			else this.invalidate();
 		}
 	}
 

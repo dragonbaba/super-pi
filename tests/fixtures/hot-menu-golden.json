@@ -1,5 +1,5 @@
 {
-  "baseline": "6ebe643f1dcf6eded74da3b59bb3f177a720dbee",
+  "baseline": "bounded-overlay-v1",
   "values": [
     {
       "scene": 0,
@@ -7,55 +7,30 @@
       "rows": 8,
       "initial": [
         "────────────",
-        "Choose",
-        "Context line",
-        "",
+        " C\u001b[0m...\u001b[0m  1–2/5",
+        " Context",
+        " line",
         "→ First",
         "  [-] Disa\u001b[0m",
-        "",
-        "",
-        "multiline",
-        "next",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Alt+↑↓ \u001b[0m...\u001b[0m"
       ],
       "down": [
         "────────────",
-        "Choose",
-        "Context line",
-        "",
+        " C\u001b[0m...\u001b[0m  1–2/4",
+        " Context",
+        " line",
         "  First",
         "→ [-] Disa\u001b[0m",
-        "",
-        "Unavailable:",
-        "blocked",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Alt+↑↓ \u001b[0m...\u001b[0m"
       ],
       "searched": [
         "────────────",
-        "Choose",
-        "Context line",
-        "",
+        " C\u001b[0m...\u001b[0m  1–2/4",
+        " Context",
+        " line",
         "  First",
         "→ [-] Disa\u001b[0m",
-        "",
-        "Unavailable:",
-        "blocked",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Alt+↑↓ \u001b[0m...\u001b[0m"
       ]
     },
     {
@@ -64,55 +39,37 @@
       "rows": 24,
       "initial": [
         "────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose",
+        " Context",
+        " line",
+        " ",
+        " multiline",
+        " next",
         "→ First",
         "  [-] Disa\u001b[0m",
-        "",
-        "",
-        "multiline",
-        "next",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " enter 选\u001b[0m...\u001b[0m"
       ],
       "down": [
         "────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose",
+        " Context",
+        " line",
+        " Unavailabl",
+        " e: blocked",
         "  First",
         "→ [-] Disa\u001b[0m",
-        "",
-        "Unavailable:",
-        "blocked",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " enter 选\u001b[0m...\u001b[0m"
       ],
       "searched": [
         "────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose",
+        " Context",
+        " line",
+        " Unavailabl",
+        " e: blocked",
         "  First",
         "→ [-] Disa\u001b[0m",
-        "",
-        "Unavailable:",
-        "blocked",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " enter 选\u001b[0m...\u001b[0m"
       ]
     },
     {
@@ -121,43 +78,30 @@
       "rows": 8,
       "initial": [
         "──────────────────────────────────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose  1–2/3",
+        " Context line",
+        " ",
         "→ First",
         "  [-] Disabled",
-        "",
-        "",
-        "multiline next",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " Alt+↑↓ 详情   enter 选择  esc 返回"
       ],
       "down": [
         "──────────────────────────────────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose",
+        " Context line",
+        " Unavailable: blocked",
         "  First",
         "→ [-] Disabled",
-        "",
-        "Unavailable: blocked",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " enter 选择  esc 返回"
       ],
       "searched": [
         "──────────────────────────────────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose",
+        " Context line",
+        " Unavailable: blocked",
         "  First",
         "→ [-] Disabled",
-        "",
-        "Unavailable: blocked",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " enter 选择  esc 返回"
       ]
     },
     {
@@ -166,43 +110,31 @@
       "rows": 24,
       "initial": [
         "──────────────────────────────────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose",
+        " Context line",
+        " ",
+        " multiline next",
         "→ First",
         "  [-] Disabled",
-        "",
-        "",
-        "multiline next",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " enter 选择  esc 返回"
       ],
       "down": [
         "──────────────────────────────────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose",
+        " Context line",
+        " Unavailable: blocked",
         "  First",
         "→ [-] Disabled",
-        "",
-        "Unavailable: blocked",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " enter 选择  esc 返回"
       ],
       "searched": [
         "──────────────────────────────────────────",
-        "Choose",
-        "Context line",
-        "",
+        " Choose",
+        " Context line",
+        " Unavailable: blocked",
         "  First",
         "→ [-] Disabled",
-        "",
-        "Unavailable: blocked",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " enter 选择  esc 返回"
       ]
     },
     {
@@ -211,39 +143,21 @@
       "rows": 8,
       "initial": [
         "────────────",
-        "Empty",
-        "",
-        "  No choices\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选\u001b[0m...\u001b[0m"
       ],
       "down": [
         "────────────",
-        "Empty",
-        "",
-        "  No choices\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选\u001b[0m...\u001b[0m"
       ],
       "searched": [
         "────────────",
-        "Empty",
-        "",
-        "  No choices\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选\u001b[0m...\u001b[0m"
       ]
     },
     {
@@ -252,39 +166,21 @@
       "rows": 24,
       "initial": [
         "────────────",
-        "Empty",
-        "",
-        "  No choices\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选\u001b[0m...\u001b[0m"
       ],
       "down": [
         "────────────",
-        "Empty",
-        "",
-        "  No choices\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选\u001b[0m...\u001b[0m"
       ],
       "searched": [
         "────────────",
-        "Empty",
-        "",
-        "  No choices\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "select • esc",
-        "back •",
-        "ctrl+c close",
-        "────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选\u001b[0m...\u001b[0m"
       ]
     },
     {
@@ -293,30 +189,21 @@
       "rows": 8,
       "initial": [
         "──────────────────────────────────────────",
-        "Empty",
-        "",
-        "  No choices available",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选择  esc 返回"
       ],
       "down": [
         "──────────────────────────────────────────",
-        "Empty",
-        "",
-        "  No choices available",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选择  esc 返回"
       ],
       "searched": [
         "──────────────────────────────────────────",
-        "Empty",
-        "",
-        "  No choices available",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选择  esc 返回"
       ]
     },
     {
@@ -325,30 +212,21 @@
       "rows": 24,
       "initial": [
         "──────────────────────────────────────────",
-        "Empty",
-        "",
-        "  No choices available",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选择  esc 返回"
       ],
       "down": [
         "──────────────────────────────────────────",
-        "Empty",
-        "",
-        "  No choices available",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选择  esc 返回"
       ],
       "searched": [
         "──────────────────────────────────────────",
-        "Empty",
-        "",
-        "  No choices available",
-        "↑/↓ navigate • enter select • esc back •",
-        "ctrl+c close",
-        "──────────────────────────────────────────"
+        " Empty",
+        "  无可选项",
+        " enter 选择  esc 返回"
       ]
     },
     {
@@ -357,59 +235,26 @@
       "rows": 8,
       "initial": [
         "────────────",
-        "Settings",
-        "",
+        " Settings",
         "> \u001b[7m \u001b[27m         ",
-        "",
-        "→ Long label\u001b[0m",
-        "  Short     \u001b[0m",
-        "",
-        "Type to",
-        "search ·",
-        "Enter/Space",
-        "to change ·",
-        "Esc to go",
-        "back ·",
-        "Ctrl+C to",
-        "close",
-        "────────────"
+        "→ Long\u001b[0m...\u001b[0m  y\u001b[0m",
+        "  Short    (\u001b[0m",
+        " enter 更\u001b[0m...\u001b[0m"
       ],
       "down": [
         "────────────",
-        "Settings",
-        "",
+        " Settings",
         "> \u001b[7m \u001b[27m         ",
-        "",
-        "  Long label\u001b[0m",
-        "→ Short     \u001b[0m",
-        "",
-        "Type to",
-        "search ·",
-        "Enter/Space",
-        "to change ·",
-        "Esc to go",
-        "back ·",
-        "Ctrl+C to",
-        "close",
-        "────────────"
+        "  Long\u001b[0m...\u001b[0m  y\u001b[0m",
+        "→ Short    (\u001b[0m",
+        " enter 更\u001b[0m...\u001b[0m"
       ],
       "searched": [
         "────────────",
-        "Settings",
-        "",
+        " Settings",
         "> a\u001b[7m \u001b[27m        ",
-        "",
-        "→ Long label\u001b[0m",
-        "",
-        "Type to",
-        "search ·",
-        "Enter/Space",
-        "to change ·",
-        "Esc to go",
-        "back ·",
-        "Ctrl+C to",
-        "close",
-        "────────────"
+        "→ Long\u001b[0m...\u001b[0m  y\u001b[0m",
+        " enter 更\u001b[0m...\u001b[0m"
       ]
     },
     {
@@ -418,59 +263,26 @@
       "rows": 24,
       "initial": [
         "────────────",
-        "Settings",
-        "",
+        " Settings",
         "> \u001b[7m \u001b[27m         ",
-        "",
-        "→ Long label\u001b[0m",
-        "  Short     \u001b[0m",
-        "",
-        "Type to",
-        "search ·",
-        "Enter/Space",
-        "to change ·",
-        "Esc to go",
-        "back ·",
-        "Ctrl+C to",
-        "close",
-        "────────────"
+        "→ Long\u001b[0m...\u001b[0m  y\u001b[0m",
+        "  Short    (\u001b[0m",
+        " enter 更\u001b[0m...\u001b[0m"
       ],
       "down": [
         "────────────",
-        "Settings",
-        "",
+        " Settings",
         "> \u001b[7m \u001b[27m         ",
-        "",
-        "  Long label\u001b[0m",
-        "→ Short     \u001b[0m",
-        "",
-        "Type to",
-        "search ·",
-        "Enter/Space",
-        "to change ·",
-        "Esc to go",
-        "back ·",
-        "Ctrl+C to",
-        "close",
-        "────────────"
+        "  Long\u001b[0m...\u001b[0m  y\u001b[0m",
+        "→ Short    (\u001b[0m",
+        " enter 更\u001b[0m...\u001b[0m"
       ],
       "searched": [
         "────────────",
-        "Settings",
-        "",
+        " Settings",
         "> a\u001b[7m \u001b[27m        ",
-        "",
-        "→ Long label\u001b[0m",
-        "",
-        "Type to",
-        "search ·",
-        "Enter/Space",
-        "to change ·",
-        "Esc to go",
-        "back ·",
-        "Ctrl+C to",
-        "close",
-        "────────────"
+        "→ Long\u001b[0m...\u001b[0m  y\u001b[0m",
+        " enter 更\u001b[0m...\u001b[0m"
       ]
     },
     {
@@ -479,41 +291,26 @@
       "rows": 8,
       "initial": [
         "──────────────────────────────────────────",
-        "Settings",
-        "",
+        " Settings",
         "> \u001b[7m \u001b[27m                                       ",
-        "",
         "→ Long label  yes",
         "  Short       (unavailable) off",
-        "",
-        "Type to search · Enter/Space to change ·",
-        "Esc to go back · Ctrl+C to close",
-        "──────────────────────────────────────────"
+        " enter 更改  esc 返回"
       ],
       "down": [
         "──────────────────────────────────────────",
-        "Settings",
-        "",
+        " Settings",
         "> \u001b[7m \u001b[27m                                       ",
-        "",
         "  Long label  yes",
         "→ Short       (unavailable) off",
-        "",
-        "Type to search · Enter/Space to change ·",
-        "Esc to go back · Ctrl+C to close",
-        "──────────────────────────────────────────"
+        " enter 更改  esc 返回"
       ],
       "searched": [
         "──────────────────────────────────────────",
-        "Settings",
-        "",
+        " Settings",
         "> a\u001b[7m \u001b[27m                                      ",
-        "",
         "→ Long label  yes",
-        "",
-        "Type to search · Enter/Space to change ·",
-        "Esc to go back · Ctrl+C to close",
-        "──────────────────────────────────────────"
+        " enter 更改  esc 返回"
       ]
     },
     {
@@ -522,41 +319,26 @@
       "rows": 24,
       "initial": [
         "──────────────────────────────────────────",
-        "Settings",
-        "",
+        " Settings",
         "> \u001b[7m \u001b[27m                                       ",
-        "",
         "→ Long label  yes",
         "  Short       (unavailable) off",
-        "",
-        "Type to search · Enter/Space to change ·",
-        "Esc to go back · Ctrl+C to close",
-        "──────────────────────────────────────────"
+        " enter 更改  esc 返回"
       ],
       "down": [
         "──────────────────────────────────────────",
-        "Settings",
-        "",
+        " Settings",
         "> \u001b[7m \u001b[27m                                       ",
-        "",
         "  Long label  yes",
         "→ Short       (unavailable) off",
-        "",
-        "Type to search · Enter/Space to change ·",
-        "Esc to go back · Ctrl+C to close",
-        "──────────────────────────────────────────"
+        " enter 更改  esc 返回"
       ],
       "searched": [
         "──────────────────────────────────────────",
-        "Settings",
-        "",
+        " Settings",
         "> a\u001b[7m \u001b[27m                                      ",
-        "",
         "→ Long label  yes",
-        "",
-        "Type to search · Enter/Space to change ·",
-        "Esc to go back · Ctrl+C to close",
-        "──────────────────────────────────────────"
+        " enter 更改  esc 返回"
       ]
     },
     {
@@ -676,59 +458,31 @@
       "width": 12,
       "rows": 8,
       "initial": [
-        "Multiple",
-        "",
+        "────────────",
+        " Multiple",
+        " desc",
         "> \u001b[7m \u001b[27m         ",
-        "",
         "› [x] Alpha",
-        "  [-] Beta (\u001b[0m",
-        "  Done",
-        "",
-        "  desc",
-        "Type to sear\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "toggle • esc",
-        "back •",
-        "ctrl+c close"
+        "  (1/3)",
+        " enter 勾\u001b[0m...\u001b[0m"
       ],
       "down": [
-        "Multiple",
-        "",
+        "────────────",
+        " M\u001b[0m...\u001b[0m  1–1/2",
+        " Unavailabl",
         "> \u001b[7m \u001b[27m         ",
-        "",
-        "  [x] Alpha",
         "› [-] Beta (\u001b[0m",
-        "  Done",
-        "",
-        "",
-        "Unavailable:",
-        "blocked",
-        "Type to sear\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "toggle • esc",
-        "back •",
-        "ctrl+c close"
+        "  (2/3)",
+        " Alt+↑↓ \u001b[0m...\u001b[0m"
       ],
       "searched": [
-        "Multiple",
-        "",
+        "────────────",
+        " M\u001b[0m...\u001b[0m  1–1/2",
+        " Unavailabl",
         "> a\u001b[7m \u001b[27m        ",
-        "",
-        "  [x] Alpha",
         "› [-] Beta (\u001b[0m",
-        "  Done",
-        "",
-        "",
-        "Unavailable:",
-        "blocked",
-        "Type to sear\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "toggle • esc",
-        "back •",
-        "ctrl+c close"
+        "  (2/3)",
+        " Alt+↑↓ \u001b[0m...\u001b[0m"
       ]
     },
     {
@@ -736,59 +490,36 @@
       "width": 12,
       "rows": 24,
       "initial": [
-        "Multiple",
-        "",
+        "────────────",
+        " Multiple",
+        " desc",
         "> \u001b[7m \u001b[27m         ",
-        "",
         "› [x] Alpha",
         "  [-] Beta (\u001b[0m",
         "  Done",
-        "",
-        "  desc",
-        "Type to sear\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "toggle • esc",
-        "back •",
-        "ctrl+c close"
+        " enter 勾\u001b[0m...\u001b[0m"
       ],
       "down": [
-        "Multiple",
-        "",
+        "────────────",
+        " Multiple",
+        " Unavailabl",
+        " e: blocked",
         "> \u001b[7m \u001b[27m         ",
-        "",
         "  [x] Alpha",
         "› [-] Beta (\u001b[0m",
         "  Done",
-        "",
-        "",
-        "Unavailable:",
-        "blocked",
-        "Type to sear\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "toggle • esc",
-        "back •",
-        "ctrl+c close"
+        " enter 勾\u001b[0m...\u001b[0m"
       ],
       "searched": [
-        "Multiple",
-        "",
+        "────────────",
+        " Multiple",
+        " Unavailabl",
+        " e: blocked",
         "> a\u001b[7m \u001b[27m        ",
-        "",
         "  [x] Alpha",
         "› [-] Beta (\u001b[0m",
         "  Done",
-        "",
-        "",
-        "Unavailable:",
-        "blocked",
-        "Type to sear\u001b[0m",
-        "↑/↓ navigate",
-        "• enter",
-        "toggle • esc",
-        "back •",
-        "ctrl+c close"
+        " enter 勾\u001b[0m...\u001b[0m"
       ]
     },
     {
@@ -796,46 +527,31 @@
       "width": 42,
       "rows": 8,
       "initial": [
-        "Multiple",
-        "",
+        "──────────────────────────────────────────",
+        " Multiple",
+        " desc",
         "> \u001b[7m \u001b[27m                                       ",
-        "",
         "› [x] Alpha",
-        "  [-] Beta (unavailable)",
-        "  Done",
-        "",
-        "  desc",
-        "Type to search",
-        "↑/↓ navigate • enter toggle • esc back •",
-        "ctrl+c close"
+        "  (1/3)",
+        " enter 勾选  esc 返回"
       ],
       "down": [
-        "Multiple",
-        "",
+        "──────────────────────────────────────────",
+        " Multiple",
+        " Unavailable: blocked",
         "> \u001b[7m \u001b[27m                                       ",
-        "",
-        "  [x] Alpha",
         "› [-] Beta (unavailable)",
-        "  Done",
-        "",
-        "  Unavailable: blocked",
-        "Type to search",
-        "↑/↓ navigate • enter toggle • esc back •",
-        "ctrl+c close"
+        "  (2/3)",
+        " enter 勾选  esc 返回"
       ],
       "searched": [
-        "Multiple",
-        "",
+        "──────────────────────────────────────────",
+        " Multiple",
+        " Unavailable: blocked",
         "> a\u001b[7m \u001b[27m                                      ",
-        "",
-        "  [x] Alpha",
         "› [-] Beta (unavailable)",
-        "  Done",
-        "",
-        "  Unavailable: blocked",
-        "Type to search",
-        "↑/↓ navigate • enter toggle • esc back •",
-        "ctrl+c close"
+        "  (2/3)",
+        " enter 勾选  esc 返回"
       ]
     },
     {
@@ -843,46 +559,34 @@
       "width": 42,
       "rows": 24,
       "initial": [
-        "Multiple",
-        "",
+        "──────────────────────────────────────────",
+        " Multiple",
+        " desc",
         "> \u001b[7m \u001b[27m                                       ",
-        "",
         "› [x] Alpha",
         "  [-] Beta (unavailable)",
         "  Done",
-        "",
-        "  desc",
-        "Type to search",
-        "↑/↓ navigate • enter toggle • esc back •",
-        "ctrl+c close"
+        " enter 勾选  esc 返回"
       ],
       "down": [
-        "Multiple",
-        "",
+        "──────────────────────────────────────────",
+        " Multiple",
+        " Unavailable: blocked",
         "> \u001b[7m \u001b[27m                                       ",
-        "",
         "  [x] Alpha",
         "› [-] Beta (unavailable)",
         "  Done",
-        "",
-        "  Unavailable: blocked",
-        "Type to search",
-        "↑/↓ navigate • enter toggle • esc back •",
-        "ctrl+c close"
+        " enter 勾选  esc 返回"
       ],
       "searched": [
-        "Multiple",
-        "",
+        "──────────────────────────────────────────",
+        " Multiple",
+        " Unavailable: blocked",
         "> a\u001b[7m \u001b[27m                                      ",
-        "",
         "  [x] Alpha",
         "› [-] Beta (unavailable)",
         "  Done",
-        "",
-        "  Unavailable: blocked",
-        "Type to search",
-        "↑/↓ navigate • enter toggle • esc back •",
-        "ctrl+c close"
+        " enter 勾选  esc 返回"
       ]
     },
     {
@@ -1164,5 +868,6 @@
       "language": "nonexistent",
       "expected": "<mdCodeBlock><mdCodeBlock>malformed😀</mdCodeBlock></mdCodeBlock>"
     }
-  ]
+  ],
+  "syntaxBaseline": "6ebe643f1dcf6eded74da3b59bb3f177a720dbee"
 }

@@ -2416,19 +2416,25 @@ test("disposed session selector rejects a late deletion continuation", async () 
 	);
 	await Promise.resolve();
 	const state = selector as any;
-	state.currentSessions = [{ path: "fixture-session.jsonl" }];
+	const original = [{ path: "fixture-session.jsonl" }];
+	state.currentSessions = original;
 	state.deleteSessionOperation = () => new Promise((resolve) => { settleDelete = resolve; });
 	const deletion = state.sessionList.onDeleteSession("fixture-session.jsonl");
 	await Promise.resolve();
 	assert.ok(settleDelete);
 	selector.dispose();
+	const released = state.currentSessions;
+	assert.notEqual(released, original);
+	assert.equal(released.length, 0);
 	const rendersAfterDispose = requestRenderCalls;
 	settleDelete?.({ ok: true, method: "trash" });
 	await deletion;
 
 	assert.equal(state.header.statusTimeout, null);
 	assert.equal(requestRenderCalls, rendersAfterDispose);
-	assert.equal(state.currentSessions.length, 1);
+	assert.equal(state.currentSessions, released, "late deletion cannot replace the disposed owner's list");
+	assert.equal(released.length, 0);
+	assert.deepEqual(original, [{ path: "fixture-session.jsonl" }]);
 });
 
 test("final shutdown rejects a late main external-editor completion", async () => {

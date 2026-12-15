@@ -3072,10 +3072,10 @@ export class InteractiveMode {
 		return this.openExtensionSelector<string>(opts, blockedKind, statusTitle, (finish, onAbort) => {
 			const permission = blockedKind === "permission" || opts?.kind === "permission";
 			if (!permission && opts?.kind === "question") {
-				let body = theme.fg("accent", theme.bold(sanitizeDialogText(title)));
-				if (opts?.details) body += "\n" + theme.fg("muted", sanitizeDialogText(opts.details));
-				return new InteractionPanel(body, options.map(sanitizeDialogChoice), this.ui.terminal,
+				const panel = new InteractionPanel("", options.map(sanitizeDialogChoice), this.ui.terminal,
 					index => finish(index === undefined ? undefined : options[index]));
+				panel.setQuestion(title, opts.details);
+				return panel;
 			}
 			if (opts?.menu && !opts.kind && opts.details === undefined && !permission) {
 				return new MenuPanel(title, options, opts.menu, this.ui.terminal, finish);
@@ -6504,6 +6504,7 @@ export class InteractiveMode {
 	private showSettingsSelector(): void {
 		this.showSelector((done) => {
 			let selector: SettingsSelectorComponent | undefined;
+			let previewing = false;
 			const defaultProvider = this.settingsManager.getDefaultProvider();
 			const defaultModelId = this.settingsManager.getDefaultModel();
 			const defaultModel = defaultProvider && defaultModelId ? `${defaultProvider}/${defaultModelId}` : "not set";
@@ -6605,10 +6606,14 @@ export class InteractiveMode {
 						this.settingsManager.removeModelThinkingLevel(provider, modelId);
 					},
 					onThemeChange: (themeSetting) => {
+						previewing = false;
 						this.settingsManager.setTheme(themeSetting);
 						this.observeLifecyclePromise(this.themeController.applyFromSettings());
 					},
-					onThemePreview: (themeName) => this.themeController.preview(themeName),
+					onThemePreview: (themeName) => {
+						previewing = themeName !== (this.settingsManager.getThemeSetting() || "dark");
+						this.themeController.preview(themeName);
+					},
 					onHideThinkingBlockChange: (hidden) => {
 						this.hideThinkingBlock = hidden;
 						this.transcriptRenderContext.expandVersion++;
@@ -6686,7 +6691,10 @@ export class InteractiveMode {
 					},
 				},
 			);
-			return { component: selector, focus: selector.getSettingsList() };
+			return { component: selector, focus: selector.getSettingsList(), dispose: () => {
+				if (previewing) this.themeController.preview(this.settingsManager.getThemeSetting() || "dark");
+				previewing = false;
+			} };
 		});
 	}
 
@@ -7110,7 +7118,7 @@ export class InteractiveMode {
 				},
 				initialSelectedId,
 			);
-			return { component: selector, focus: selector.getMessageList() };
+			return { component: selector, focus: selector.getMessageList(), dispose: () => selector.dispose() };
 		});
 	}
 
@@ -7284,7 +7292,7 @@ export class InteractiveMode {
 					this.showError(error instanceof Error ? error.message : String(error));
 				}
 			};
-			return { component: selector, focus: selector };
+			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
 	}
 
@@ -7509,6 +7517,7 @@ export class InteractiveMode {
 					done();
 					this.ui.requestRender();
 				},
+				{ tui: this.ui },
 			);
 			return { component: selector, focus: selector };
 		});
@@ -7871,6 +7880,7 @@ export class InteractiveMode {
 					else finish(undefined);
 				},
 				() => finish(undefined),
+				{ tui: this.ui },
 			);
 			this.activeAuthSelector = selector;
 			this.editorContainer.clear();

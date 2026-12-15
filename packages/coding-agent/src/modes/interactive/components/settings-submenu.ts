@@ -27,6 +27,8 @@ export interface SelectSubmenuOptions {
 
 /** Single-step settings submenu with optional fuzzy filtering. */
 export class SelectSubmenu extends Container {
+	get focused(): boolean { return this.searchInput?.focused ?? false; }
+	set focused(value: boolean) { if (this.searchInput) this.searchInput.focused = value; }
 	private readonly allOptions: SelectItem[];
 	private readonly searchInput: Input | undefined;
 	private readonly selectList: SelectList;
@@ -132,7 +134,10 @@ export class SteppedSubmenu extends Container {
 	private readonly onComplete: (context: Record<string, string>) => void;
 	private readonly onCancel: () => void;
 	private readonly options: SteppedSubmenuOptions;
-	private activeComponent: Component;
+	private activeComponent: SelectSubmenu;
+	private hasFocus = false;
+	get focused(): boolean { return this.hasFocus; }
+	set focused(value: boolean) { this.hasFocus = this.activeComponent.focused = value; }
 	private context: Record<string, string>;
 
 	constructor(
@@ -151,7 +156,9 @@ export class SteppedSubmenu extends Container {
 		this.children.push(this.activeComponent);
 	}
 
-	private setActiveComponent(component: Component): void {
+	private setActiveComponent(component: SelectSubmenu): void {
+		this.activeComponent.focused = false;
+		component.focused = this.hasFocus;
 		this.activeComponent = component;
 		this.children[0] = component;
 	}
@@ -206,8 +213,7 @@ export class SteppedSubmenu extends Container {
 	}
 
 	renderWithin(width: number, height: number): string[] {
-		return this.activeComponent instanceof SelectSubmenu
-			? this.activeComponent.renderWithin(width, height) : this.activeComponent.render(width);
+		return this.activeComponent.renderWithin(width, height);
 	}
 
 	handleInput(data: string): void {

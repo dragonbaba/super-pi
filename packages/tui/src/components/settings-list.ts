@@ -1,7 +1,7 @@
 import { fuzzyFilter } from "../fuzzy.ts";
 import { getKeybindings } from "../keybindings.ts";
 import { GET_COMPONENT_RENDER_CACHE_CHILD } from "../component-cache.ts";
-import type { Component } from "../tui.ts";
+import { isFocusable, type Component } from "../tui.ts";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
 import { Input } from "./input.ts";
 
@@ -47,6 +47,13 @@ export class SettingsList implements Component {
 	private onChange: (id: string, newValue: string) => void;
 	private onCancel: () => void;
 	private searchInput?: Input;
+	private hasFocus = false;
+	get focused(): boolean { return this.hasFocus; }
+	set focused(value: boolean) {
+		this.hasFocus = value;
+		if (this.searchInput) this.searchInput.focused = value && !this.submenuComponent;
+		if (isFocusable(this.submenuComponent)) this.submenuComponent.focused = value;
+	}
 	private searchEnabled: boolean;
 
 	// Submenu state
@@ -107,13 +114,13 @@ export class SettingsList implements Component {
 
 		if (this.searchEnabled && this.searchInput && height >= 2) {
 			lines.push(...this.searchInput.render(width));
-			if (!this.theme.panelHint) lines.push("");
+			if (!this.theme.panelHint && height >= 4) lines.push("");
 		}
 
 		if (this.items.length === 0) {
 			lines.push(this.theme.hint("  No settings available"));
 			if (this.searchEnabled) {
-				if (lines.length < height) this.addHintLine(lines, width);
+				if (lines.length < height) this.addHintLine(lines, width, height);
 			}
 			return lines;
 		}
@@ -121,7 +128,7 @@ export class SettingsList implements Component {
 		const displayItems = this.searchEnabled ? this.filteredItems : this.items;
 		if (displayItems.length === 0) {
 			lines.push(truncateToWidth(this.theme.hint("  No matching settings"), width));
-			if (lines.length < height) this.addHintLine(lines, width);
+			if (lines.length < height) this.addHintLine(lines, width, height);
 			return lines;
 		}
 
@@ -181,7 +188,7 @@ export class SettingsList implements Component {
 		}
 
 		// Add hint
-		if (lines.length < height) this.addHintLine(lines, width);
+		if (lines.length < height) this.addHintLine(lines, width, height);
 
 		return lines;
 	}
@@ -211,8 +218,9 @@ export class SettingsList implements Component {
 		} else if (kb.matches(data, "tui.select.cancel")) {
 			this.onCancel();
 		} else if (this.searchEnabled && this.searchInput) {
+			const before = this.searchInput.getValue();
 			this.searchInput.handleInput(data);
-			this.applyFilter(this.searchInput.getValue());
+			if (before !== this.searchInput.getValue()) this.applyFilter(this.searchInput.getValue());
 		}
 	}
 
@@ -230,6 +238,7 @@ export class SettingsList implements Component {
 				}
 				this.closeSubmenu();
 			});
+			this.focused = this.hasFocus;
 		} else if (item.values && item.values.length > 0) {
 			// Cycle through values
 			const currentIndex = item.values.indexOf(item.currentValue);
@@ -241,7 +250,9 @@ export class SettingsList implements Component {
 	}
 
 	private closeSubmenu(): void {
+		if (isFocusable(this.submenuComponent)) this.submenuComponent.focused = false;
 		this.submenuComponent = null;
+		this.focused = this.hasFocus;
 		// Restore selection to the item that opened the submenu
 		if (this.submenuItemIndex !== null) {
 			this.selectedIndex = this.submenuItemIndex;
@@ -254,12 +265,12 @@ export class SettingsList implements Component {
 		this.selectedIndex = 0;
 	}
 
-	private addHintLine(lines: string[], width: number): void {
+	private addHintLine(lines: string[], width: number, height: number): void {
 		if (this.theme.panelHint) {
 			lines.push(this.theme.panelHint(width));
 			return;
 		}
-		lines.push("");
+		if (lines.length + 1 < height) lines.push("");
 		lines.push(
 			truncateToWidth(
 				this.theme.hint(
