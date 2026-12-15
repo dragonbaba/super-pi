@@ -44,7 +44,11 @@ for (const scenario of [...lifecycleScenarios, ...configurationScenarios]) {
       stdout += data.toString(); assert.ok(stdout.length <= 1024 * 1024, 'bounded capture');
       // Custom host tools require the same explicit menu choice as a real user.
       if (kind === 'active-tool' && permissionStep === 1 && stdout.includes('选择当前 Session 权限')) {
-        permissionStep = 2; child.stdin.write('\x1b[B\x1b[B\x1b[B\x1b[B\r');
+        // Navigation and confirmation must be separate reads. Wait for the selected
+        // row on the actual terminal before confirming the permission change.
+        permissionStep = -1; child.stdin.write('\x1b[B\x1b[B\x1b[B\x1b[B');
+      } else if (kind === 'active-tool' && permissionStep === -1 && stdout.includes('› 5 · 宿主机完全权限')) {
+        permissionStep = 2; child.stdin.write('\r');
       } else if (kind === 'active-tool' && permissionStep === 2 && stdout.includes('切换到宿主机完全权限')) {
         permissionStep = 3; child.stdin.write('\r');
       } else if (kind === 'active-tool' && permissionStep === 3 && stdout.includes('当前权限：宿主机完全权限')) {
