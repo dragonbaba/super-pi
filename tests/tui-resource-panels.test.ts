@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { stripVTControlCharacters as strip } from "node:util";
+import { createJiti } from "jiti";
+import { visibleWidth } from "@super-pi/tui";
+import { menuOptions } from "./helpers/menu-allocation-fixture.ts";
+import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+
+const { createMenuScreenComponent } = await createJiti(import.meta.url).import<any>("../packages/tui-kit/src/components/index.ts");
+const skillsModule = "../packages/memory/dist/handlers/skills-command.js";
+const { SkillsManagerModal, buildSkillRows } = await import(skillsModule);
+initTheme("light", false);
+
+test("Goal and Plan navigation keeps first and last IDs visible with context, description and wide names", async () => {
+	const items = Array.from({ length: 1000 }, (_, i) => ({ label: "目标 " + i, id: "" + i, currentValue: "on",
+		values: ["on", "off"], description: "description", selected: false, action: "next" }));
+	for (const kind of ["actions", "settings", "multiSelect", "choice"]) {
+		const events: any[] = [];
+		const options = menuOptions({ kind, title: "测试", lines: ["说明".repeat(100)], items, enableSearch: true }, 8, events);
+		options.theme = theme;
+		const menu = createMenuScreenComponent(options);
+		for (const [width, height] of [[40, 8], [60, 16], [80, 24], [120, 40], [220, 40]]) {
+			options.tui.terminal.rows = height;
+			const frame: string[] = menu.render(width);
+			assert.ok(frame.length < height && frame.every(row => visibleWidth(row) <= width), kind);
+			assert.match(strip(frame.join("\n")), /› .*目标 0/, kind);
+			menu.handleInput("up");
+			assert.match(strip(menu.render(width).join("\n")), /› .*目标 999/, kind);
+			menu.handleInput("down");
+		}
+		menu.handleInput("escape");
+		await menu.waitForPending();
+		menu.dispose();
+		assert.deepEqual(events, [{ kind: "back" }]);
+	}
+});
+
+test("long detail pages wrap by source window and clear on disposal", () => {
+	const options = menuOptions({ kind: "detail", title: "Goal", lines: ["x".repeat(5000) + "末尾"] }, 8);
+	options.theme = theme;
+	const menu = createMenuScreenComponent(options);
+	let frame = strip(menu.render(40).join("\n"));
+	assert.match(frame, /Alt\+↑↓/);
+	for (let i = 0; i < 48 && !frame.includes("末尾"); i++) {
+		menu.handleInput("\x1b[1;3B");
+		frame = strip(menu.render(40).join("\n"));
+	}
+	assert.match(frame, /末尾/);
+	menu.dispose();
+	assert.doesNotMatch(strip(menu.render(40).join("\n")), /末尾/);
+});
+
+function skillFixture() {
+	const terminal = { columns: 40, rows: 8 };
+	const managedSkills = Array.from({ length: 1000 }, (_, i) => ({ name: "skill" + String(i).padStart(4, "0"),
+		scope: "global", skillId: String(i), path: "fixture/" + i + "/SKILL.md", description: "A".repeat(500) }));
+	const deleted: string[][] = [];
+	const picker = new SkillsManagerModal({ terminal, requestRender() {} }, theme, buildSkillRows(managedSkills),
+		{ close() {}, projectName: null, deleteSelected: async (ids: string[]) => {
+			deleted.push(ids);
+			return { skills: [], summaryLines: ["complete"], retainSelectedSkillIds: [] };
+		} }, { managedSkills });
+	picker.focused = true;
+	return { terminal, picker, deleted };
+}
+
+test("skill browsing reuses metadata until query, filter or sort changes and respects small terminals", () => {
+	const { picker } = skillFixture();
+	const before = picker.filteredRows;
+	for (let i = 0; i < 20; i++) {
+		const rows: string[] = picker.render(40);
+		assert.ok(rows.length <= 7 && rows.every(row => visibleWidth(row) <= 40));
+		assert.match(strip(rows.join("\n")), new RegExp("› .*skill" + String(i).padStart(4, "0")));
+		picker.handleInput("\x1b[B");
+	}
+	assert.equal(before, picker.filteredRows);
+	picker.handleInput(" ");
+	picker.handleInput("s");
+	assert.notEqual(before, picker.filteredRows);
+	assert.match(strip(picker.render(40).join("\n")), /已选 1/);
+	picker.handleInput("f");
+	assert.match(strip(picker.render(40).join("\n")), /› .*全局/);
+	picker.handleInput(" ");
+	picker.handleInput("\r");
+	assert.equal(picker.filteredRows.length, 0);
+	picker.handleInput("n");
+	assert.equal(picker.selectedCount, 0);
+	picker.dispose();
+	assert.equal(picker.filteredRows.length, 0);
+	assert.deepEqual(picker.render(40), []);
+});
+
+test("skill deletion requires a visible current confirmation and excludes stale or tiny rectangles", () => {
+	const { terminal, picker, deleted } = skillFixture();
+	picker.handleInput(" ");
+	picker.handleInput("d");
+	picker.handleInput("y");
+	assert.deepEqual(deleted, []);
+	assert.match(strip(picker.render(40).join("\n")), /删除 1 项技能.*[\s\S]*Y 删除/);
+	terminal.columns = 80;
+	picker.handleInput("y");
+	assert.deepEqual(deleted, []);
+	picker.render(80);
+	picker.handleInput("y");
+	assert.deepEqual(deleted, [["0"]]);
+	picker.dispose();
+});

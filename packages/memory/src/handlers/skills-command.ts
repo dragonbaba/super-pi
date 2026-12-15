@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, Theme } from "@super-pi/coding-agent";
+import { sanitizeDialogChoice } from "@super-pi/coding-agent/internal/ui/selector-text";
 import { SkillStore } from "../store/skill-store.js";
 import type { SkillIndex, SkillResult, SkillScope } from "../types.js";
 import {
@@ -15,7 +16,7 @@ import {
   matchesKey,
   truncateToWidth,
   visibleWidth,
-  wrapTextWithAnsi,
+  DialogPages,
   type Focusable,
   type TUI,
 } from "@super-pi/tui";
@@ -547,6 +548,12 @@ interface SkillsManagerCallbacks {
   projectName: string | null;
 }
 
+const FILTER_OPTIONS = [
+  { key: "global", label: "全局 [G]" },
+  { key: "project", label: "项目 [P]" },
+  { key: "external", label: "外部 [E] · 只读" },
+] as const;
+
 export class SkillsManagerModal implements Focusable {
   private _focused = false;
 
@@ -555,26 +562,35 @@ export class SkillsManagerModal implements Focusable {
   }
 
   set focused(value: boolean) {
+    this.confirmedWidth = 0;
     this._focused = value;
     this.syncSearchFocus();
   }
 
   private readonly searchInput = new Input();
   private managedSkills: SkillIndex[];
-  private readonly loadedSkills: LoadedSkillRow[];
+  private loadedSkills: LoadedSkillRow[];
   private rows: SkillModalRow[];
   private selectedIndex = 0;
-  private query = "";
+  private filteredRows: SkillModalRow[] = [];
+  private selectedCount = 0;
+  private confirmedWidth = 0;
+  private confirmedHeight = 0;
+  private readonly notes = new DialogPages();
+  private notesText = "";
+  private lastRow?: SkillModalRow;
+  private lastSummary?: string[];
+  private info = "";
   private focusArea: "search" | "list" | "filters" = "list";
   private busy = false;
   private closed = false;
-  private pendingDeleteConfirm: { skillIds: string[] } | null = null;
+  private pendingDeleteConfirm: { skillIds: string[]; summary: string } | null = null;
   private activeFilters: SkillCategoryFilters = { ...DEFAULT_SKILL_FILTERS };
   private pendingFilters: SkillCategoryFilters | null = null;
   private filterCursor = 0;
   private sortMode: SkillSortMode = "updated";
   private summaryLines: string[] = [
-    "Select skills with space, then move with g/p or delete with d. Press s to change sort and f for filters.",
+    "Space 勾选 · a 全选筛选结果 · n 清空 · g/p 移动 · d 删除",
   ];
 
   constructor(
@@ -617,16 +633,13 @@ export class SkillsManagerModal implements Focusable {
         }));
 
     this.rows = buildUnifiedSkillRows(this.managedSkills, this.loadedSkills, selectedSkillIds, this.sortMode);
+    this.syncQueryFromInput();
     this.syncSearchFocus();
   }
 
   invalidate(): void {
+    this.confirmedWidth = 0;
     this.searchInput.invalidate();
-  }
-
-  private get filteredRows(): SkillModalRow[] {
-    const categoryFiltered = this.rows.filter((row) => matchesCategoryFilter(row, this.activeFilters));
-    return filterSkillRows(categoryFiltered, this.query);
   }
 
   private getCurrentRow(): SkillModalRow | null {
@@ -643,20 +656,18 @@ export class SkillsManagerModal implements Focusable {
     return getSelectedSkillIds(this.rows);
   }
 
-  private getFilterOptions(): Array<{ key: keyof SkillCategoryFilters; label: string }> {
-    return [
-      { key: "global", label: "Global [G]" },
-      { key: "project", label: "Project [P]" },
-      { key: "external", label: "External [E] (read-only)" },
-    ];
-  }
-
   private syncSearchFocus(): void {
     this.searchInput.focused = this.focused && this.focusArea === "search";
   }
 
   private syncQueryFromInput(): void {
-    this.query = this.searchInput.getValue();
+    const matches: SkillModalRow[] = [];
+    this.selectedCount = 0;
+    for (const row of this.rows) {
+      if (row.selected) this.selectedCount++;
+      if (matchesCategoryFilter(row, this.activeFilters)) matches.push(row);
+    }
+    this.filteredRows = filterSkillRows(matches, this.searchInput.getValue());
     const rows = this.filteredRows;
     if (rows.length === 0) {
       this.selectedIndex = 0;
@@ -693,16 +704,11 @@ export class SkillsManagerModal implements Focusable {
     this.selectedIndex = Math.min(this.selectedIndex, rows.length - 1);
   }
 
-  private toggleSelected(skillId: string): void {
-    const row = this.rows.find((entry) => entry.skillId === skillId);
-    if (!row) return;
-    row.selected = !row.selected;
-  }
-
   private toggleCurrentSelection(): void {
     const row = this.getCurrentRow();
     if (!row) return;
-    this.toggleSelected(row.skillId);
+    row.selected = !row.selected;
+    this.selectedCount += row.selected ? 1 : -1;
     this.summaryLines = [
       `${row.selected ? "Selected" : "Cleared"} ${row.displayName}.`,
     ];
@@ -712,6 +718,7 @@ export class SkillsManagerModal implements Focusable {
   private selectAllFiltered(): void {
     const rows = this.filteredRows;
     for (const row of rows) {
+      if (!row.selected) this.selectedCount++;
       row.selected = true;
     }
     this.summaryLines = [
@@ -724,6 +731,7 @@ export class SkillsManagerModal implements Focusable {
     for (const row of this.rows) {
       row.selected = false;
     }
+    this.selectedCount = 0;
     this.summaryLines = ["Cleared all selections."];
     this.tui.requestRender();
   }
@@ -820,11 +828,10 @@ export class SkillsManagerModal implements Focusable {
     const selection = this.prepareMutableSelection("delete");
     if (!selection.proceed) return;
 
-    this.pendingDeleteConfirm = { skillIds: selection.mutableIds };
-    const blockedCount = selection.blockedExternalRows.length;
-    this.summaryLines = [
-      `Delete ${selection.mutableIds.length} selected skill${selection.mutableIds.length === 1 ? "" : "s"}? Press y to confirm or n to cancel.${blockedCount > 0 ? ` (${blockedCount} external read-only item${blockedCount === 1 ? "" : "s"} will be skipped)` : ""}`,
-    ];
+    let summary = "跳过外部只读项 " + selection.blockedExternalRows.length;
+    for (const id of selection.mutableIds) summary += "\n" + sanitizeDialogChoice(id);
+    this.pendingDeleteConfirm = { skillIds: selection.mutableIds, summary };
+    this.confirmedWidth = 0;
     this.tui.requestRender();
   }
 
@@ -838,8 +845,20 @@ export class SkillsManagerModal implements Focusable {
 
   private closeModal(): void {
     if (this.closed) return;
-    this.closed = true;
+    this.dispose();
     this.callbacks.close();
+  }
+
+  dispose(): void {
+    this.closed = true;
+    this.notes.reset();
+    this.info = this.notesText = "";
+    this.lastRow = this.lastSummary = undefined;
+    this.pendingDeleteConfirm = null;
+    this.filteredRows = this.rows = [];
+    this.managedSkills = [];
+    this.loadedSkills = [];
+    this.summaryLines = [];
   }
 
   private openFilterPanel(): void {
@@ -877,7 +896,7 @@ export class SkillsManagerModal implements Focusable {
   }
 
   private handleFilterInput(data: string): void {
-    const options = this.getFilterOptions();
+    const options = FILTER_OPTIONS;
     const draft = this.pendingFilters ?? cloneFilters(this.activeFilters);
     this.pendingFilters = draft;
 
@@ -941,12 +960,14 @@ export class SkillsManagerModal implements Focusable {
   }
 
   private pageSelection(delta: number): void {
-    const pageSize = Math.max(5, this.getMaxVisibleRows() - 1);
+    const pageSize = Math.max(1, this.getMaxVisibleRows() - 1);
     this.moveSelection(delta * pageSize);
   }
 
   private getMaxVisibleRows(): number {
-    return Math.max(6, Math.min(14, this.tui.terminal.rows - 22));
+    const height = this.tui.terminal.rows - 1;
+    const reserved = height >= 10 ? 8 : height >= 7 ? 5 : 4;
+    return Math.max(1, Math.min(14, height - reserved));
   }
 
   private focusSearchWithOptionalInput(data?: string): void {
@@ -970,8 +991,18 @@ export class SkillsManagerModal implements Focusable {
       return;
     }
 
+    if (this.tui.terminal.rows < 6 || this.tui.terminal.columns < 24) {
+      if (matchesKey(data, Key.escape)) this.closeModal();
+      return;
+    }
+    if (this.focusArea !== "filters" && (matchesKey(data, "alt+up") || matchesKey(data, "alt+down"))) {
+      this.notes.move(matchesKey(data, "alt+down"));
+      this.tui.requestRender();
+      return;
+    }
     if (this.pendingDeleteConfirm) {
       if (data === "y" || data === "Y") {
+        if (!this.focused || !this.confirmedWidth || this.confirmedWidth !== this.tui.terminal.columns || this.confirmedHeight !== this.tui.terminal.rows - 1) return;
         const pending = this.pendingDeleteConfirm;
         this.pendingDeleteConfirm = null;
         void this.runDeleteConfirmed(pending.skillIds);
@@ -1076,156 +1107,87 @@ export class SkillsManagerModal implements Focusable {
     }
   }
 
-  private renderFramedLine(content: string, width: number): string {
-    const innerWidth = Math.max(10, width - 4);
-    const padded = truncateToWidth(content, innerWidth, "");
-    const spaces = Math.max(0, innerWidth - visibleWidth(padded));
-    return `${this.theme.fg("borderAccent", "│")} ${padded}${" ".repeat(spaces)} ${this.theme.fg("borderAccent", "│")}`;
+  private row(text: string, active: boolean, width: number): string {
+    const line = truncateToWidth((active ? "› " : "  ") + text, width);
+    return active ? this.theme.bg("selectedBg", line + " ".repeat(Math.max(0, width - visibleWidth(line)))) : line;
   }
 
-  private renderWrappedSection(lines: string[], width: number): string[] {
-    const rendered: string[] = [];
-    const innerWidth = Math.max(10, width - 4);
-    for (const line of lines) {
-      const wrapped = wrapTextWithAnsi(line, innerWidth);
-      if (wrapped.length === 0) {
-        rendered.push(this.renderFramedLine("", width));
-        continue;
-      }
-      for (const part of wrapped) {
-        rendered.push(this.renderFramedLine(part, width));
-      }
+  private addNotes(lines: string[], text: string, width: number, available: number): void {
+    if (text !== this.notesText) {
+      this.notesText = text;
+      this.notes.reset(text);
     }
-    return rendered;
-  }
-
-  private renderFilterPanel(width: number): string[] {
-    const panelWidth = Math.max(34, Math.min(width - 10, 58));
-    const top = this.theme.fg("borderAccent", `┌${"─".repeat(Math.max(1, panelWidth - 2))}┐`);
-    const bottom = this.theme.fg("borderAccent", `└${"─".repeat(Math.max(1, panelWidth - 2))}┘`);
-    const lines: string[] = [top];
-
-    lines.push(this.renderFramedLine(this.theme.fg("accent", this.theme.bold("Filters")), panelWidth));
-    lines.push(this.renderFramedLine(this.theme.fg("dim", "Space toggle · Enter apply · Esc cancel"), panelWidth));
-    lines.push(this.renderFramedLine("", panelWidth));
-
-    const draft = this.pendingFilters ?? this.activeFilters;
-    const options = this.getFilterOptions();
-    for (let i = 0; i < options.length; i++) {
-      const option = options[i]!;
-      const checked = draft[option.key] ? "[x]" : "[ ]";
-      const cursor = i === this.filterCursor ? this.theme.fg("accent", "›") : " ";
-      const text = `${cursor} ${checked} ${option.label}`;
-      const rendered = i === this.filterCursor
-        ? this.theme.bg("selectedBg", truncateToWidth(text, Math.max(10, panelWidth - 4), ""))
-        : truncateToWidth(text, Math.max(10, panelWidth - 4), "");
-      lines.push(this.renderFramedLine(rendered, panelWidth));
+    this.notes.layout(width - 2, available);
+    for (let i = this.notes.offset; i < this.notes.end; i++) {
+      lines.push(this.theme.fg("muted", " " + this.notes.lines[i]!));
     }
-
-    lines.push(this.renderFramedLine("", panelWidth));
-    lines.push(this.renderFramedLine(this.theme.fg("dim", `Draft: ${filtersLabel(draft)}`), panelWidth));
-    lines.push(bottom);
-    return lines;
   }
 
   render(width: number): string[] {
-    const safeWidth = Math.max(60, width);
-    const top = this.theme.fg("borderAccent", `┌${"─".repeat(Math.max(1, safeWidth - 2))}┐`);
-    const bottom = this.theme.fg("borderAccent", `└${"─".repeat(Math.max(1, safeWidth - 2))}┘`);
-    const lines: string[] = [top];
-
-    const projectName = this.callbacks.projectName ? ` · project: ${this.callbacks.projectName}` : "";
-    const title = this.theme.fg("accent", this.theme.bold(`🧠 Procedural Skills${projectName}`));
-    lines.push(this.renderFramedLine(title, safeWidth));
-
-    const searchHint = this.focusArea === "search"
-      ? this.theme.fg("accent", "search")
-      : this.theme.fg("dim", "search");
-    const searchLine = this.searchInput.render(Math.max(10, safeWidth - 17))[0] ?? "";
-    lines.push(this.renderFramedLine(`${searchHint}: ${searchLine}`, safeWidth));
-
-    const filteredRows = this.filteredRows;
-    const selectedCount = this.getSelectedIds().length;
-    lines.push(this.renderFramedLine(
-      this.theme.fg(
-        "dim",
-        `${filteredRows.length} visible · ${this.rows.length} total · ${selectedCount} selected · sort: ${sortModeLabel(this.sortMode)}${this.busy ? " · working…" : ""}`,
-      ),
-      safeWidth,
-    ));
-
-    lines.push(this.renderFramedLine(this.theme.fg("dim", `Legend: [G] global · [P] project · [E] external (read-only) · filters: ${filtersLabel(this.activeFilters)}`), safeWidth));
-    lines.push(this.renderFramedLine("", safeWidth));
-
-    if (filteredRows.length === 0) {
-      const emptyMessage = this.rows.length === 0 ? "No skills found yet." : "No skills match the current filters/search.";
-      lines.push(this.renderFramedLine(this.theme.fg("warning", emptyMessage), safeWidth));
-      lines.push(this.renderFramedLine("", safeWidth));
-    } else {
-      const maxVisible = this.getMaxVisibleRows();
-      const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(maxVisible / 2), filteredRows.length - maxVisible));
-      const end = Math.min(filteredRows.length, start + maxVisible);
-      const visibleRows = filteredRows.slice(start, end);
-
-      for (let i = 0; i < visibleRows.length; i++) {
-        const row = visibleRows[i]!;
-        const absoluteIndex = start + i;
-        const cursor = absoluteIndex === this.selectedIndex ? this.theme.fg("accent", "›") : " ";
-        const check = row.selected ? this.theme.fg("accent", "[x]") : this.theme.fg("dim", "[ ]");
-        const category = row.category === "G"
-          ? this.theme.fg("accent", "[G]")
-          : row.category === "P"
-            ? this.theme.fg("warning", "[P]")
-            : this.theme.fg("dim", "[E]");
-
-        const baseText = `${cursor} ${check} ${category} ${row.displayName} (${row.displayPath})`;
-        const lineText = absoluteIndex === this.selectedIndex
-          ? this.theme.bg("selectedBg", truncateToWidth(baseText, Math.max(10, safeWidth - 4), ""))
-          : truncateToWidth(baseText, Math.max(10, safeWidth - 4), "");
-        lines.push(this.renderFramedLine(lineText, safeWidth));
-      }
-
-      if (start > 0 || end < filteredRows.length) {
-        lines.push(this.renderFramedLine(this.theme.fg("dim", `Showing ${start + 1}-${end} of ${filteredRows.length}`), safeWidth));
-      }
-
-      lines.push(this.renderFramedLine("", safeWidth));
-      const currentRow = this.getCurrentRow();
-      if (currentRow) {
-        const scopeLabel = currentRow.category === "E"
-          ? "external (read-only)"
-          : currentRow.scope === "project"
-            ? "project"
-            : "global";
-        lines.push(this.renderFramedLine(this.theme.fg("accent", `Focused: ${currentRow.displayName} · ${scopeLabel}`), safeWidth));
-        lines.push(...this.renderWrappedSection([
-          currentRow.description || "(no description)",
-          this.theme.fg("dim", currentRow.skillId),
-          this.theme.fg("dim", currentRow.displayPath),
-        ], safeWidth));
-      }
+    if (this.closed) return [];
+    const height = this.tui.terminal.rows - 1;
+    this.confirmedWidth = this.confirmedHeight = 0;
+    if (height < 5 || width < 24) return [truncateToWidth("放大窗口 · Esc 取消", width)];
+    const cols = Math.min(96, width);
+    const lines: string[] = [];
+    if (height >= 7) lines.push(this.theme.fg("borderMuted", "─".repeat(width)));
+    if (this.pendingDeleteConfirm) {
+      const count = this.pendingDeleteConfirm.skillIds.length;
+      lines.push(this.theme.fg("error", this.theme.bold(" 删除 " + count + " 项技能？")));
+      this.addNotes(lines, this.pendingDeleteConfirm.summary, cols, height - lines.length - 1);
+      const more = this.notes.overflowing ? "  Alt+↑↓ 详情" : "";
+      lines.push(this.theme.fg("dim", truncateToWidth(" Y 删除   N/Esc 取消" + more, cols)));
+      this.confirmedWidth = width;
+      this.confirmedHeight = height;
+      return lines;
     }
-
-    lines.push(this.renderFramedLine("", safeWidth));
-    lines.push(this.renderFramedLine(this.theme.fg("accent", "Last action"), safeWidth));
-    lines.push(...this.renderWrappedSection(this.summaryLines, safeWidth));
-    lines.push(this.renderFramedLine("", safeWidth));
-
-    const help = this.pendingDeleteConfirm
-      ? "Confirm delete: y yes · n no · esc cancel"
-      : this.callbacks.projectName
-        ? "↑↓ move · space select · / search · s sort · f filters · tab switch · g global · p project · d delete · a all · n none · esc close"
-        : "↑↓ move · space select · / search · s sort · f filters · tab switch · g global · p project (disabled) · d delete · a all · n none · esc close";
-    lines.push(this.renderFramedLine(this.theme.fg("dim", help), safeWidth));
 
     if (this.focusArea === "filters") {
-      lines.push(this.renderFramedLine("", safeWidth));
-      for (const panelLine of this.renderFilterPanel(Math.min(64, safeWidth - 6))) {
-        lines.push(this.renderFramedLine(panelLine, safeWidth));
+      lines.push(this.theme.fg("accent", this.theme.bold(" 筛选技能")));
+      const filters = this.pendingFilters ?? this.activeFilters;
+      const options = FILTER_OPTIONS;
+      for (let i = 0; i < options.length; i++) {
+        const item = options[i]!;
+        lines.push(this.row((filters[item.key] ? "[x] " : "[ ] ") + item.label, i === this.filterCursor, cols));
       }
+      lines.push(this.theme.fg("dim", truncateToWidth(" Space 切换   Enter 应用   Esc 取消", cols)));
+      return lines;
     }
 
-    lines.push(bottom);
+    const rows = this.filteredRows;
+    const count = this.getMaxVisibleRows();
+    const start = Math.max(0, Math.min(this.selectedIndex - Math.floor(count / 2), rows.length - count));
+    const end = Math.min(rows.length, start + count);
+    const range = rows.length > count ? (start + 1) + "–" + end + "/" : "";
+    const title = " 技能 · 已选 " + this.selectedCount + " · " + range + rows.length + "  " +
+      sortModeLabel(this.sortMode) + " " + filtersLabel(this.activeFilters) +
+      (this.callbacks.projectName ? " · " + sanitizeDialogChoice(this.callbacks.projectName) : "");
+    lines.push(this.theme.fg("accent", this.theme.bold(truncateToWidth(title, cols))));
+    lines.push(this.searchInput.render(cols)[0]!);
+
+    if (!rows.length) lines.push(this.theme.fg("muted", this.rows.length ? "  无匹配" : "  暂无技能"));
+    for (let i = start; i < end; i++) {
+      const row = rows[i]!;
+      const label = (row.selected ? "[x] " : "[ ] ") + "[" + row.category + "] " + sanitizeDialogChoice(row.displayName) +
+        (row.mutable ? "" : " · 只读");
+      lines.push(this.row(label, i === this.selectedIndex, cols));
+    }
+
+    const row = rows[this.selectedIndex];
+    if (this.lastRow !== row || this.lastSummary !== this.summaryLines) {
+      this.lastRow = row;
+      this.lastSummary = this.summaryLines;
+      let info = "";
+      for (const line of this.summaryLines) info += (info ? "\n" : "") + sanitizeDialogChoice(line);
+      if (row) info += "\n" + sanitizeDialogChoice(row.displayPath) + "\n" + sanitizeDialogChoice(row.skillId)
+        + "\n" + sanitizeDialogChoice(row.description || "(no description)");
+      this.info = info;
+    }
+    const extra = height >= 10;
+    this.addNotes(lines, this.info, cols, Math.min(5, height - lines.length - 1 - Number(extra)));
+    if (extra) lines.push(this.theme.fg("dim", truncateToWidth(" G 全局 · P 项目 · E 外部只读   a 全选   n 清空   g 移至全局   p 移至项目   d 删除", cols)));
+    const hint = this.focusArea === "search" ? " Tab 列表  Esc 关闭" : cols < 60 ? " Esc 关闭  / 搜索  f 筛选" : " Esc 关闭  / 搜索  Space 勾选  f 筛选  s 排序";
+    lines.push(this.theme.fg("dim", truncateToWidth((this.notes.overflowing ? " Alt+↑↓ 详情 " : "") + hint, cols)));
     return lines;
   }
 }
@@ -1283,11 +1245,10 @@ export async function runSkillsCommand(
       {
         overlay: true,
         overlayOptions: {
-          anchor: "center",
-          width: "92%",
-          minWidth: 76,
-          maxHeight: "88%",
-          margin: 1,
+          anchor: "bottom-left",
+          width: "100%",
+          maxHeight: "100%",
+          margin: { bottom: 1 },
         },
       },
     );

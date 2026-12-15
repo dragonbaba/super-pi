@@ -17,8 +17,6 @@ const AGENT_DIR = getAgentDir();
 const TRASH_DIR = join(AGENT_DIR, "@super-pi/memory", "session-trash");
 const LEASE_DIR = join(AGENT_DIR, "@super-pi/memory", "session-leases");
 const BYTE_FORMATTER = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
-const SESSION_CLEAN_OVERLAY_MARGIN = 2;
-const SESSION_CLEAN_OVERLAY_MAX_HEIGHT = 24;
 const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
   month: "2-digit",
@@ -57,7 +55,7 @@ export async function selectBounded<T>(
   items: readonly BoundedSelectorItem<T>[],
   initialIndex?: number,
 ): Promise<T | undefined> {
-  const { BoundedMemorySelector } = await loadBoundedSelector();
+  const { BoundedMemorySelector, MEMORY_OVERLAY, memoryPanelRows } = await loadBoundedSelector();
   return ctx.ui.custom<T | undefined>((tui, theme, keybindings, done) => {
     return new BoundedMemorySelector(
       title,
@@ -65,17 +63,10 @@ export async function selectBounded<T>(
       theme,
       keybindings,
       done,
-      () => Math.min(SESSION_CLEAN_OVERLAY_MAX_HEIGHT, Math.max(0, tui.terminal.rows - SESSION_CLEAN_OVERLAY_MARGIN * 2)),
+      () => memoryPanelRows(tui.terminal.rows),
       initialIndex,
     );
-  }, {
-    overlay: true,
-    overlayOptions: {
-      width: 96,
-      maxHeight: SESSION_CLEAN_OVERLAY_MAX_HEIGHT,
-      margin: SESSION_CLEAN_OVERLAY_MARGIN,
-    },
-  });
+  }, MEMORY_OVERLAY);
 }
 
 async function confirmTrashDeletion(
@@ -116,7 +107,7 @@ function deletionSummary(deleted: number, failures: readonly DeletionFailure[]):
 function newestSessionFirst(a: SessionInfo, b: SessionInfo): number { return b.modified.getTime() - a.modified.getTime(); }
 
 async function selectSessions(ctx: ExtensionCommandContext, sessions: SessionInfo[], failures: ReadonlyMap<string, string>, checked: ReadonlySet<string>): Promise<SessionInfo[] | undefined> {
-  const { BoundedMemorySelector } = await loadBoundedSelector();
+  const { BoundedMemorySelector, MEMORY_OVERLAY, memoryPanelRows } = await loadBoundedSelector();
   const occupied = occupiedSessionPaths(sessions, ctx.sessionManager.getSessionFile(), LEASE_DIR);
   const items: BoundedSelectorItem<SessionInfo>[] = [];
   for (const session of sessions) {
@@ -130,13 +121,13 @@ async function selectSessions(ctx: ExtensionCommandContext, sessions: SessionInf
   }
   return ctx.ui.custom<SessionInfo[] | undefined>((tui, theme, keybindings, done) => {
     const selector = new BoundedMemorySelector("勾选要删除的 Session；使用中不可勾选", items, theme, keybindings, undefined,
-      () => Math.min(SESSION_CLEAN_OVERLAY_MAX_HEIGHT, Math.max(0, tui.terminal.rows - SESSION_CLEAN_OVERLAY_MARGIN * 2)));
+      () => memoryPanelRows(tui.terminal.rows));
     selector.enableMultiSelect(done, session => {
       try { return !occupiedSessionPaths([session], ctx.sessionManager.getSessionFile(), LEASE_DIR).has(session.path); }
       catch (error) { ctx.ui.notify(`无法核对占用：${sanitizeSessionText(error, MAX_UI_ERROR)}`, "error"); return false; }
     });
     return selector;
-  }, { overlay: true, overlayOptions: { width: 96, maxHeight: SESSION_CLEAN_OVERLAY_MAX_HEIGHT, margin: SESSION_CLEAN_OVERLAY_MARGIN } });
+  }, MEMORY_OVERLAY);
 }
 
 export default function sessionMemoryManager(pi: ExtensionAPI): void {

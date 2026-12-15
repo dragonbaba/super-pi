@@ -1,5 +1,6 @@
-import { type Input, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
-import type { MenuBinding, MenuKeybindings, MenuScreenComponentOptions } from "./contracts.ts";
+import { DialogPages, type Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
+import { MENU_BINDINGS } from "./contracts.ts";
+import type { MenuScreenComponent, RenderHost, MenuBinding, MenuKeybindings, MenuScreenComponentOptions } from "./contracts.ts";
 
 const WHITESPACE_PATTERN = /\s+/gu;
 
@@ -36,6 +37,104 @@ export function findValueIndex(items: readonly { value: string }[], value: strin
 export function findItem<T extends { id: string }>(items: readonly T[], id: string | undefined): T | undefined {
 	for (const item of items) if (item.id === id) return item;
 	return undefined;
+}
+
+/** Owned by one screen. Keep the controls visible and page only the explanatory text. */
+export class MenuWindow {
+	private readonly host: RenderHost;
+	private readonly pages = new DialogPages();
+	private base = "";
+	private note = "";
+	private details?: readonly string[];
+	private disposeRequested = false;
+	private readonly canPage: boolean;
+
+	constructor(host: RenderHost, keybindings: MenuKeybindings, lines?: readonly string[]) {
+		this.host = host;
+		this.canPage = true;
+		for (const binding of MENU_BINDINGS) for (const key of keybindings.getKeys(binding)) {
+			if (key === "alt+up" || key === "alt+down") this.canPage = false;
+		}
+		if (lines) for (const line of lines) this.base += (this.base ? "\n" : "") + safeMenuText(line);
+		this.pages.reset(this.base);
+	}
+
+	attach(component: MenuScreenComponent): void {
+		const input = component.handleInput;
+		const dispose = component.dispose;
+		component.handleInput = data => {
+			if (this.disposeRequested) return;
+			if (this.canPage && this.pages.overflowing && (matchesKey(data, "alt+up") || matchesKey(data, "alt+down"))) {
+				this.pages.move(matchesKey(data, "alt+down"));
+				this.host.requestRender();
+				return;
+			}
+			input.call(component, data);
+		};
+		component.dispose = () => {
+			this.disposeRequested = true;
+			this.base = this.note = "";
+			this.details = undefined;
+			this.pages.reset();
+			dispose?.call(component);
+		};
+	}
+
+	get rows(): number { return Math.max(1, this.host.terminal.rows - 1); }
+
+	limit(search: boolean): number {
+		const rows = this.rows;
+		return Math.max(1, rows - Number(rows >= 3) - Number(rows >= 4) - Number(rows >= 6) -
+			Number(search && rows >= 2) - (rows >= 8 ? 2 : Number(rows >= 5)));
+	}
+
+	render<ScreenId extends string, ActionId extends string>(
+		options: MenuScreenComponentOptions<ScreenId, ActionId>, width: number, content: readonly string[],
+		destination: "back" | "close", action: string, search?: Input, note = "", details?: readonly string[],
+	): string[] {
+		if (this.disposeRequested) return [];
+		const { theme, screen, keybindings } = options;
+		const rows = this.rows;
+		const cols = Math.min(96, Math.max(1, width));
+		if (note !== this.note || details !== this.details) {
+			this.note = note;
+			this.details = details;
+			let source = this.base;
+			if (note) source += (source ? "\n" : "") + safeMenuText(note);
+			if (details) for (const line of details) source += (source ? "\n" : "") + safeMenuText(line);
+			this.pages.reset(source);
+		}
+		const header = rows >= 4;
+		const footer = rows >= 3;
+		const rule = rows >= 6;
+		const showSearch = search && rows >= 2;
+		const space = rows - Number(header) - Number(rule) - Number(footer) - Number(!!showSearch) - content.length;
+		this.pages.layout(cols - 2, space);
+		const hasText = this.base || note || details?.length;
+		const paged = hasText && space > 0 && this.pages.overflowing;
+		const lines: string[] = [];
+		if (rule) lines.push(theme.fg("borderMuted", "─".repeat(width)));
+		if (header) {
+			const count = paged ? "  " + this.pages.position : "";
+			const name = truncateToWidth(" " + safeMenuText(screen.title), Math.max(1, cols - visibleWidth(count)));
+			lines.push(theme.fg("accent", theme.bold(name)) + theme.fg("muted", count));
+		}
+		if (hasText && space > 0) for (let i = this.pages.offset; i < this.pages.end; i++) {
+			lines.push(theme.fg("muted", " " + this.pages.lines[i]!));
+		}
+		if (showSearch) lines.push(search!.render(cols)[0]!);
+		for (const row of content) lines.push(row);
+		if (footer) {
+			const confirm = action === "submit" ? "tui.input.submit" : "tui.select.confirm";
+			const enter = bindingText(keybindings, confirm);
+			const cancel = bindingText(keybindings, "tui.select.cancel", "ctrl+c") || "ctrl+c";
+			const verb = action === "submit" ? "提交" : action === "change" ? "更改" : action === "toggle" ? "勾选" : "选择";
+			const keys = (action && enter ? enter + " " + verb + "  " : "") + cancel + (destination === "back" ? " 返回" : " 关闭");
+			const page = paged && this.canPage ? "Alt+↑↓ 详情   " : "";
+			lines.push(theme.fg("dim", truncateToWidth(" " + page + keys, cols)));
+		}
+		return truncateOwnedLines(lines, width);
+	}
 }
 
 export function renderFrame<ScreenId extends string, ActionId extends string>(

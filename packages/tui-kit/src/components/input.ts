@@ -68,6 +68,10 @@ export function createInputComponent<ScreenId extends string, ActionId extends s
 			input.focused = value;
 		},
 		render(width) {
+			if (options.window) {
+				return options.window.render(options, width, [], options.screen.hint ?? "back", "submit", input,
+					submitting ? "Saving…" : input.getValue() ? "" : options.screen.placeholder);
+			}
 			const safeWidth = Math.max(1, width);
 			const content = [
 				...input.render(safeWidth),

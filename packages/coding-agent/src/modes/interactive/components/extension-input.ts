@@ -15,7 +15,7 @@ import {
 } from "@super-pi/tui";
 import { theme } from "../theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
-import { DialogPages } from "./dialog-pages.ts";
+import { DialogPages } from "@super-pi/tui";
 import { menuHeight, panelRule } from "./menu-panel.ts";
 import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
 import { keyHint } from "./keybinding-hints.ts";

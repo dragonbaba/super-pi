@@ -1,4 +1,4 @@
-import { isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, wrapTextWithAnsi } from "@super-pi/tui";
+import { isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
 import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { Theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
@@ -18,7 +18,13 @@ export interface BoundedSelectorItem<T> {
 }
 
 type SelectorKeybindings = Pick<KeybindingsManager, "matches" | "getKeys">;
-type SelectorTheme = Pick<Theme, "bold" | "fg">;
+type SelectorTheme = Pick<Theme, "bold" | "fg"> & Partial<Pick<Theme, "bg">>;
+
+const MAX_MEMORY_ROWS = 24;
+export const MEMORY_OVERLAY = {
+  overlay: true, overlayOptions: { width: "100%", maxHeight: MAX_MEMORY_ROWS, anchor: "bottom-left", margin: { bottom: 1 } },
+} as const;
+export function memoryPanelRows(rows: number): number { return Math.max(0, Math.min(MAX_MEMORY_ROWS, rows - 1)); }
 type SelectorFocus = "browse" | "actions";
 type PreparedSelectorItem<T> = BoundedSelectorItem<T> & { display: string };
 
@@ -75,7 +81,7 @@ export class BoundedMemorySelector<T> {
     initialIndex = 0,
   ) {
     this.theme = theme;
-    this.border = new DynamicBorder((value) => this.theme.fg("border", value));
+    this.border = new DynamicBorder((value) => this.theme.fg("borderMuted", value));
     this.keybindings = keybindings;
     this.done = done;
     this.getAvailableRows = getAvailableRows;
@@ -174,6 +180,12 @@ export class BoundedMemorySelector<T> {
     return this.theme.fg(color, truncateToWidth(text, width, "…"));
   }
 
+  private row(text: string, selected: boolean, width: number, color: "dim" | "error" | "text" = "text"): string {
+    if (!selected || !this.theme.bg) return this.line((selected ? "→ " : "  ") + text, width, selected && color === "text" ? "accent" : color);
+    const line = this.line("› " + text, width, color);
+    return this.theme.bg("selectedBg", line + " ".repeat(Math.max(0, width - visibleWidth(line))));
+  }
+
   private separator(width: number): string {
     if (width !== this.borderWidth) {
       this.borderWidth = width;
@@ -208,14 +220,15 @@ export class BoundedMemorySelector<T> {
     remaining -= this.actionVisible;
     this.detailRows = Math.max(1, Math.min(4, remaining));
     const lines: string[] = [];
-    for (const title of this.titleLines) lines.push(this.line(title, width, "accent"));
+    width = Math.min(112, width);
     lines.push(this.separator(width));
+    for (const title of this.titleLines) lines.push(this.theme.bold(this.line(title, width, "accent")));
     if (this.browse.length > 0) {
 		lines.push(this.line("候选文件 " + (this.browseIndex + 1) + "/" + this.browse.length, width, "muted"));
       const start = Math.max(0, Math.min(this.browseIndex - Math.floor(this.visible / 2), this.browse.length - this.visible));
       for (let position = start; position < start + this.visible; position++) {
         const item = this.items[this.browse[position]!]!;
-        lines.push(this.line((this.focus === "browse" && position === this.browseIndex ? "→ " : "  ") + item.display, width));
+        lines.push(this.row(item.display, this.focus === "browse" && position === this.browseIndex, width));
       }
     }
     const actionTotal = this.actions.length;
@@ -230,8 +243,8 @@ export class BoundedMemorySelector<T> {
       const item = this.items[this.actions[position]!]!;
       const selected = this.focus === "actions" && position === this.actionIndex;
       const checkbox = this.submitChecked ? (item.disabled ? "[使用中] " : item.checked ? "[x] " : "[ ] ") : "";
-      lines.push(this.line((selected ? "→ " : "  ") + checkbox + item.display, width,
-        item.disabled ? "dim" : item.dangerous ? "error" : selected ? "accent" : "text"));
+      lines.push(this.row(checkbox + item.display, selected, width,
+        item.disabled ? "dim" : item.dangerous ? "error" : "text"));
     }
     const index = this.browse.length > 0 ? this.browse[this.browseIndex] : this.actions[this.actionIndex];
     const detail = index === undefined ? undefined : this.items[index]!.detail;

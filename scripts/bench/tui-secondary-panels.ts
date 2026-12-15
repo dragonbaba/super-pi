@@ -7,7 +7,7 @@ import { Container, Text, VStack } from "@super-pi/tui";
 import { ExtensionSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
 import { OAuthSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/oauth-selector.ts";
 import { InteractiveMode } from "../../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { initTheme, theme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { chooseMcpAction } from "../../packages/mcp-bridge/src/manager.js";
 import { MAX_SERVERS } from "../../packages/mcp-bridge/src/security.js";
 import { TuiAltScreen } from "../../packages/tui/src/tui-alt-screen.ts";
@@ -31,7 +31,7 @@ function countSites(node, totals: Map<string, number>) {
 	for (const child of node.children ?? []) countSites(child, totals);
 }
 
-async function measure(ui: TuiAltScreen, terminal: FakeTerminal, view: ExtensionSelectorComponent | OAuthSelectorComponent) {
+async function measure(ui: TuiAltScreen, terminal: FakeTerminal, view: Pick<ExtensionSelectorComponent, "handleInput">) {
 	const durations = new Float64Array(runs);
 	const inspector = new Session();
 	const sites = new Map<string, number>();
@@ -139,19 +139,69 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	}
 }
 
-const results = [];
-for (const [n, cols, rows] of [[2, 80, 24], [MAX_SERVERS, 60, 16], [MAX_SERVERS, 80, 24], [17, 80, 24], [18, 80, 24], [2, 40, 8], [100, 120, 40], [1000, 160, 48], [10000, 80, 24]]) {
-	const { ref, owners, ...data } = await scenario(n, cols, rows, cols === 80);
-	await setImmediate();
-	globalThis.gc();
-	await setImmediate();
-	globalThis.gc();
-	const released = !ref.deref();
-	// Keep the owner graph reachable through the observation, excluding it from JSON.
-	assert.equal(owners.mode.ui, owners.ui);
-	assert.equal(owners.ui.terminal, owners.terminal);
-	assert.ok(owners.controller.signal.aborted);
-	results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
+async function skillsFixture(n: number) {
+	const path = "../../packages/memory/dist/handlers/skills-command.js";
+	const { SkillsManagerModal, buildSkillRows } = await import(path);
+	const terminal = new FakeTerminal(80, 24);
+	const ui = new TuiAltScreen(terminal);
+	ui.setLayoutRoot(new Text("history\n".repeat(24)));
+	ui.start();
+	const skills = Array.from({ length: n }, (_, i) => ({
+		name: "skill" + String(i).padStart(6, "0"), skillId: String(i), scope: "global",
+		path: "./fixture/" + i + "/SKILL.md", updated: "", created: "", description: "sample description",
+	}));
+	const picker = new SkillsManagerModal(ui, theme, buildSkillRows(skills), { projectName: null, close() {} }, { managedSkills: skills });
+	const overlay = ui.showOverlay(picker, { anchor: "bottom-left", width: "100%", margin: { bottom: 1 }, maxHeight: "100%" });
+	try {
+		ui.renderNow(true);
+		await ui.flushTerminalFrames();
+		const rows = picker.render(80).length;
+		picker.handleInput("\x1b[B");
+		ui.renderNow();
+		assert.ok(picker.render(80).some((line: string) => strip(line).includes("›") && strip(line).includes("skill000001")));
+		picker.handleInput("\x1b[A");
+		ui.renderNow();
+		return { n, rows, metrics: await measure(ui, terminal, picker), ref: new WeakRef(picker), ui, terminal };
+	} finally {
+		overlay.hide();
+		picker.dispose?.();
+		await ui.stop();
+	}
 }
-console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, plain, auth, timingOnly, runs, results }, null, 2));
-assert.ok(results.every(result => result.released), "selector retained by a live owner");
+
+if (process.argv.includes("--skills")) {
+	const results = [];
+	for (const size of [16, 1000, 10000]) {
+		const { ref, ui, terminal, ...data } = await skillsFixture(size);
+		await setImmediate();
+		globalThis.gc!();
+		await setImmediate();
+		globalThis.gc!();
+		const released = !ref.deref();
+		assert.equal(ui.terminal, terminal);
+		results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
+	}
+	console.log(JSON.stringify({ commit: currentCommit(), node: process.version, timingOnly, runs, results }, null, 2));
+	assert.ok(results.every(row => row.released && row.rows <= 23));
+} else {
+	await panelFixtures();
+}
+
+async function panelFixtures() {
+	const results = [];
+	for (const [n, cols, rows] of [[2, 80, 24], [MAX_SERVERS, 60, 16], [MAX_SERVERS, 80, 24], [17, 80, 24], [18, 80, 24], [2, 40, 8], [100, 120, 40], [1000, 160, 48], [10000, 80, 24]]) {
+		const { ref, owners, ...data } = await scenario(n, cols, rows, cols === 80);
+		await setImmediate();
+		globalThis.gc!();
+		await setImmediate();
+		globalThis.gc!();
+		const released = !ref.deref();
+		// Keep the owner graph reachable through the observation, excluding it from JSON.
+		assert.equal(owners.mode.ui, owners.ui);
+		assert.equal(owners.ui.terminal, owners.terminal);
+		assert.ok(owners.controller.signal.aborted);
+		results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
+	}
+	console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, plain, auth, timingOnly, runs, results }, null, 2));
+	assert.ok(results.every(result => result.released), "selector retained by a live owner");
+}

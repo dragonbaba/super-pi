@@ -1,4 +1,4 @@
-import { wrapTextWithAnsi } from "@super-pi/tui";
+import { wrapTextWithAnsi } from "../utils.ts";
 
 // Leave one code unit for a surrogate pair crossing the boundary.
 export const DETAIL_WINDOW_STRIDE = 4095;

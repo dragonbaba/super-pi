@@ -236,8 +236,8 @@ async function showTuiScreen<
 				});
 				return component;
 			},
-			// Only screens with their own height contract may leave the editor dock.
-			screen.kind === "browse" || (screen.kind === "review" && screen.viewportSize === "adaptive")
+			// Fixed-size reviews retain their own editor layout.
+			screen.kind !== "review" || screen.viewportSize === "adaptive"
 				? { overlay: true, overlayOptions: { anchor: "bottom-left", width: "100%", maxHeight: "100%", margin: { bottom: 1 } } }
 				: undefined,
 		);
