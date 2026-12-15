@@ -1,4 +1,4 @@
-import { PasteBuffer } from "@super-pi/tui";
+import { PasteBuffer, RELEASE_COMPONENT_RENDER_CACHE } from "@super-pi/tui";
 import { getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type TUI } from "@super-pi/tui";
 import type { QuestionPage, QuestionPageResult } from "../../../core/extensions/types.ts";
 import { MAX_QUESTION_ANSWER_LENGTH } from "../../../core/tools/question-dialogs.ts";
@@ -64,7 +64,9 @@ export class InteractionPanel {
 	private submitPage(back: boolean): void {
 		const text = this.input!.getValue();
 		if (!back && this.editing && (!text.trim() || text.length > MAX_QUESTION_ANSWER_LENGTH)) return;
-		this.finishPage?.({ back, selected: this.selected, text });
+		const finish = this.finishPage;
+		this.dispose();
+		finish?.({ back, selected: this.selected, text });
 	}
 
 	invalidate(): void {
@@ -90,9 +92,9 @@ export class InteractionPanel {
 			}
 			this.frame = undefined;
 		}
+		if (this.frame && this.height === height && this.columns === this.terminal.columns) return this.frame;
 		this.columns = this.terminal.columns;
-		if (this.frame && this.height === height) return this.frame;
-		this.painted = this.selected;
+		this.painted = -1;
 		this.height = height;
 		const available = this.contentRows;
 		if (this.revealChoice) {
@@ -107,9 +109,14 @@ export class InteractionPanel {
 		const firstChoice = this.starts[0] ?? this.lines.length;
 		const selectedStart = this.starts[this.selected] ?? this.lines.length;
 		const selectedEnd = this.starts[this.selected + 1] ?? this.lines.length;
+		const choice = this.choices[this.selected];
+		const readable = choice === undefined ? this.editing && this.top < firstChoice
+			: selectedStart >= this.top && selectedEnd <= this.top + available && !!choice.trim() && visibleWidth(choice) > 0;
+		if (width >= 8 && width <= this.columns && available > 0 && readable) this.painted = this.selected;
 		for (let i = this.top; i < Math.min(this.lines.length, this.top + available); i++) {
 			const row = this.lines[i]!;
 			if (i >= selectedStart && i < selectedEnd) {
+				if (visibleWidth(row) + 2 > width) this.painted = -1;
 				const text = truncateToWidth((i === selectedStart ? "› " : "  ") + row, width);
 				frame.push(theme.bg("selectedBg", text + " ".repeat(Math.max(0, width - visibleWidth(text)))));
 			} else frame.push(truncateToWidth((i >= firstChoice ? "  " : " ") + row, width));
@@ -121,12 +128,22 @@ export class InteractionPanel {
 		if (this.choices.length || this.page) help += keyHint("tui.select.confirm", confirm) + "  ";
 		if (this.lines.length > available) help += "PgUp/PgDn 翻页  ";
 		if (!multi) help += keyHint("tui.select.cancel", "关闭");
-		else if (this.page!.index > 0) help += rawKeyHint("Esc", "上一题");
+		else {
+			if (this.page!.index > 0) help += rawKeyHint("Esc", "上一题");
+			else help = rawKeyHint(this.cancelKey(), "取消") + "  " + help;
+		}
 		if (this.editing && !this.input!.getValue().trim()) help = "请输入自定义回答  " + help;
 		if (this.editing && this.input!.getValue().length > MAX_QUESTION_ANSWER_LENGTH) help = `回答最多 ${MAX_QUESTION_ANSWER_LENGTH} 字符  ` + help;
 		frame.push(truncateToWidth(" " + help.trimEnd(), width));
 		this.frame = frame;
 		return frame;
+	}
+
+	private cancelKey(): string {
+		for (const key of getKeybindings().getKeys("tui.select.cancel")) {
+			if (key !== "escape" && key !== "shift+tab") return key;
+		}
+		return "escape";
 	}
 
 	readonly selectionPaging = true;
@@ -148,18 +165,26 @@ export class InteractionPanel {
 		const kb = getKeybindings();
 		const multi = this.page !== undefined && this.page.count > 1;
 		if (multi && (matchesKey(data, "escape") || matchesKey(data, "shift+tab"))) {
-			if (this.page!.index > 0 && !isKeyRepeat(data)) this.submitPage(true);
+			if (isKeyRepeat(data)) return;
+			if (this.page!.index > 0) this.submitPage(true);
+			else if (matchesKey(data, "escape") && this.cancelKey() === "escape") this.cancel();
 			return;
 		}
 		if (kb.matches(data, "tui.select.cancel")) return this.cancel();
 		const down = kb.matches(data, "tui.select.down");
 		const up = kb.matches(data, "tui.select.up");
 		if ((down || up) && this.choices.length) {
+			this.painted = -1;
 			this.selected = Math.max(0, Math.min(this.choices.length - 1, this.selected + (down ? 1 : -1)));
 			this.revealChoice = true;
 			this.frame = undefined;
 		} else if (kb.matches(data, "tui.select.confirm") && (this.choices.length || this.page) && !isKeyRepeat(data)) {
-			if (this.painted !== this.selected || this.height !== this.terminal.rows || this.columns !== this.terminal.columns) return;
+			if (this.height !== this.terminal.rows || this.columns !== this.terminal.columns) return;
+			if (this.painted !== this.selected) {
+				this.revealChoice = true;
+				this.frame = undefined;
+				return;
+			}
 			if (this.editing && this.height >= 2) return this.submitPage(false);
 			const start = this.starts[this.selected];
 			if (start === undefined || this.height < 2) return;
@@ -167,7 +192,7 @@ export class InteractionPanel {
 				this.revealChoice = true;
 				this.frame = undefined;
 			} else if (this.page) this.submitPage(false);
-			else this.done(this.selected);
+			else { const done = this.done; this.dispose(); done(this.selected); }
 		} else {
 			const page = Math.max(1, this.contentRows);
 			if (kb.matches(data, "tui.select.pageUp")) this.top -= page;
@@ -175,11 +200,14 @@ export class InteractionPanel {
 			else if (up || down) this.top += down ? 1 : -1;
 			else if (this.editing) this.input!.handleInput(data);
 			else return;
+			this.painted = -1;
 			this.frame = undefined;
 		}
 	}
 
-	cancel(): void { this.done?.(); }
+	cancel(): void { const done = this.done; this.dispose(); done?.(); }
+
+	[RELEASE_COMPONENT_RENDER_CACHE](): void { this.dispose(); }
 
 	dispose(): void {
 		this.paste.clear();

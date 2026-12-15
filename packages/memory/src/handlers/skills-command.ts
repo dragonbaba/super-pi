@@ -15,6 +15,8 @@ import {
   Key,
   fuzzyFilter,
   matchesKey,
+  isKeyRepeat,
+  isKeyRelease,
   truncateToWidth,
   visibleWidth,
   DialogPages,
@@ -999,7 +1001,7 @@ export class SkillsManagerModal implements Focusable {
   handleInput(data: string): void {
     data = this.paste.key(data, this);
     if (!data) return;
-    if (this.closed) return;
+    if (this.closed || isKeyRelease(data)) return;
 
     if (this.busy) {
       if (matchesKey(data, Key.escape)) this.closeModal();
@@ -1011,12 +1013,14 @@ export class SkillsManagerModal implements Focusable {
       return;
     }
     if (this.focusArea !== "filters" && (matchesKey(data, "alt+up") || matchesKey(data, "alt+down"))) {
+      this.confirmedWidth = 0;
       this.notes.move(matchesKey(data, "alt+down"));
       this.tui.requestRender();
       return;
     }
     if (this.pendingDeleteConfirm) {
-      if (data === "y" || data === "Y") {
+      if (isKeyRepeat(data)) return;
+      if (matchesKey(data, "y") || matchesKey(data, "shift+y")) {
         if (!this.focused || !this.confirmedWidth || this.confirmedWidth !== this.tui.terminal.columns || this.confirmedHeight !== this.tui.terminal.rows - 1) return;
         const pending = this.pendingDeleteConfirm;
         this.pendingDeleteConfirm = null;
@@ -1024,7 +1028,7 @@ export class SkillsManagerModal implements Focusable {
         return;
       }
 
-      if (data === "n" || data === "N" || matchesKey(data, Key.escape)) {
+      if (matchesKey(data, "n") || matchesKey(data, "shift+n") || matchesKey(data, Key.escape) || matchesKey(data, "ctrl+c")) {
         this.pendingDeleteConfirm = null;
         this.summaryLines = ["Delete cancelled."];
         this.tui.requestRender();

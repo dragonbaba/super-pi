@@ -1,4 +1,4 @@
-import { PasteBuffer } from "@super-pi/tui";
+import { PasteBuffer, isKeyRepeat, isKeyRelease, matchesKey, wrapTextWithAnsi, type TUI } from "@super-pi/tui";
 import * as os from "node:os";
 import {
 	type Component,
@@ -23,6 +23,11 @@ import { filterAndSortSessions, hasSessionName, type NameFilter, type SortMode }
 type SessionScope = "current" | "all";
 
 function ignoreSessionSelectorRender(): void {}
+
+function displayPrefix(text: string, limit: number): string {
+	const unit = text.charCodeAt(limit - 1);
+	return text.slice(0, unit >= 0xd800 && unit <= 0xdbff ? limit - 1 : limit).replace(SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN, " ");
+}
 
 function shortenPath(path: string): string {
 	const home = os.homedir();
@@ -141,7 +146,7 @@ class SessionSelectorHeader implements Component {
 			: (this.nameFilter === "all" ? "全部" : "已命名") + " · " + sort;
 		const heading = panelTitle(title, scope, width);
 		if (this.confirmingDeletePath !== null) {
-			const prompt = " 删除此会话？ " + keyText("tui.select.confirm") + " 确认  " + keyText("tui.select.cancel") + " 取消";
+			const prompt = " 删除此会话？ Y 删除  Enter/Esc 取消";
 			return [theme.fg("error", truncateToWidth(prompt, width))];
 		}
 		if (this.statusMessage) {
@@ -347,6 +352,8 @@ class SessionList implements Component, Focusable {
 
 	dispose(): void {
 		this.currentSessionPaths.clear();
+		this.deleteShown = false;
+		this.deleteTerminal = undefined;
 		this.paste.clear();
 	}
 
@@ -375,6 +382,7 @@ class SessionList implements Component, Focusable {
 
 	private setConfirmingDeletePath(path: string | null): void {
 		this.confirmingDeletePath = path;
+		this.deleteShown = false;
 		this.onDeleteConfirmationChange?.(path);
 	}
 
@@ -398,7 +406,32 @@ class SessionList implements Component, Focusable {
 
 	invalidate(): void {}
 
+	private deleteShown = false;
+	private deleteTerminal?: Pick<TUI["terminal"], "rows" | "columns">;
+	private deleteRows = 0;
+	private deleteColumns = 0;
+
+	beginFrame(terminal?: Pick<TUI["terminal"], "rows">): void {
+		this.deleteShown = false;
+		this.deleteTerminal = terminal as typeof this.deleteTerminal;
+	}
+
 	render(width: number, height = 12): string[] {
+		if (this.confirmingDeletePath !== null) {
+			const session = this.filteredSessions[this.selectedIndex]?.session;
+			this.deleteShown = false;
+			if (!session || session.path !== this.confirmingDeletePath || height < 2 || width < 32) return [truncateToWidth(" 放大窗口 · Esc 取消", width)];
+			const name = displayPrefix(session.name || session.firstMessage || session.id, width * 4);
+			const path = session.path.replace(SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN, " ");
+			const rows = wrapTextWithAnsi(path, width - 2);
+			if (rows.length + 1 > height) return [truncateToWidth(" 放大窗口查看待删会话 · Esc 取消", width)];
+			const result = [theme.fg("error", truncateToWidth("› " + name, width))];
+			for (const row of rows) result.push("  " + row);
+			this.deleteRows = this.deleteTerminal?.rows ?? 0;
+			this.deleteColumns = this.deleteTerminal?.columns ?? 0;
+			this.deleteShown = true;
+			return result;
+		}
 		const lines: string[] = [];
 		if (height >= 2) lines.push(this.searchInput.render(width)[0]!);
 		const available = height - lines.length;
@@ -445,7 +478,7 @@ class SessionList implements Component, Focusable {
 			// Session display text (name or first message)
 			const hasName = !!session.name;
 			const displayText = session.name ?? session.firstMessage ?? "";
-			const normalizedMessage = displayText.slice(0, width * 4).replace(SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN, " ").trim();
+			const normalizedMessage = displayPrefix(displayText, width * 4).trim();
 
 			// Right side: message count and age
 			const age = formatSessionDate(session.modified);
@@ -529,15 +562,19 @@ class SessionList implements Component, Focusable {
 		if (!keyData) return;
 		const kb = getKeybindings();
 
+		if (isKeyRelease(keyData)) return;
 		// Handle delete confirmation state first - intercept all keys
 		if (this.confirmingDeletePath !== null) {
-			if (kb.matches(keyData, "tui.select.confirm")) {
+			if (isKeyRepeat(keyData)) return;
+			if (matchesKey(keyData, "y") || matchesKey(keyData, "shift+y")) {
+				if (!this.deleteShown || this.deleteRows !== (this.deleteTerminal?.rows ?? 0) ||
+					this.deleteColumns !== (this.deleteTerminal?.columns ?? 0)) return;
 				const pathToDelete = this.confirmingDeletePath;
 				this.setConfirmingDeletePath(null);
 				void this.onDeleteSession?.(pathToDelete);
 				return;
 			}
-			if (kb.matches(keyData, "tui.select.cancel")) {
+			if (kb.matches(keyData, "tui.select.cancel") || kb.matches(keyData, "tui.select.confirm") || matchesKey(keyData, "n")) {
 				this.setConfirmingDeletePath(null);
 				return;
 			}
@@ -571,7 +608,7 @@ class SessionList implements Component, Focusable {
 
 		// Ctrl+D: initiate delete confirmation (useful on terminals that don't distinguish Ctrl+Backspace from Backspace)
 		if (kb.matches(keyData, "app.session.delete")) {
-			this.startDeleteConfirmationForSelectedSession();
+			if (!isKeyRepeat(keyData)) this.startDeleteConfirmationForSelectedSession();
 			return;
 		}
 
@@ -699,6 +736,7 @@ export class SessionSelectorComponent extends PickerPanel implements Focusable {
 	}
 
 	override render(width: number): string[] {
+		this.sessionList.beginFrame(this.terminal);
 		const height = this.available;
 		const lines: string[] = [];
 		if (height >= 6) lines.push(panelRule(width));

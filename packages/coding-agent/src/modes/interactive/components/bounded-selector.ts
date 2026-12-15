@@ -203,7 +203,9 @@ export class BoundedMemorySelector<T> {
     // are a viewport over the full action index, so a long Session history does
     // not turn the fixed-height overlay into an unusable resize warning.
     const browseOverhead = this.browse.length > 0 ? 1 : 0;
-    const fixedRows = this.titleLines.length + this.hints.length + browseOverhead + 4;
+    const normalRows = this.titleLines.length + this.hints.length + browseOverhead + 4;
+    const compact = rows < normalRows + browseOverhead + 2;
+    const fixedRows = compact ? 3 : normalRows;
     const minimum = fixedRows + (this.browse.length > 0 ? 1 : 0) + 1 + 1;
     if (width < 24 || rows < minimum) {
       this.actionPainted = false;
@@ -219,10 +221,11 @@ export class BoundedMemorySelector<T> {
     this.detailRows = Math.max(1, Math.min(4, remaining));
     const lines: string[] = [];
     width = Math.min(112, width);
-    lines.push(this.separator(width));
-    for (const title of this.titleLines) lines.push(this.theme.bold(this.line(title, width, "accent")));
+    if (compact) lines.push(this.line(this.titleLines[0] ?? "", width, "accent"));
+    else lines.push(this.separator(width));
+    if (!compact) for (const title of this.titleLines) lines.push(this.theme.bold(this.line(title, width, "accent")));
     if (this.browse.length > 0) {
-		lines.push(this.line("候选文件 " + (this.browseIndex + 1) + "/" + this.browse.length, width, "muted"));
+		if (!compact) lines.push(this.line("候选文件 " + (this.browseIndex + 1) + "/" + this.browse.length, width, "muted"));
       const start = Math.max(0, Math.min(this.browseIndex - Math.floor(this.visible / 2), this.browse.length - this.visible));
       for (let position = start; position < start + this.visible; position++) {
         const item = this.items[this.browse[position]!]!;
@@ -256,10 +259,11 @@ export class BoundedMemorySelector<T> {
     }
     const detailCount = detail && index === this.detailIndex && detail === this.detailText ? this.detailLines.length : 0;
     this.detailOffset = Math.max(0, Math.min(this.detailOffset, detailCount - this.detailRows));
-		lines.push(this.separator(width));
-		lines.push(this.line(this.detailLabel + " " + (this.detailsExpanded ? (detailCount ? (this.detailOffset + 1) + "/" + detailCount : "—") : "已折叠"), width, "muted"));
+		if (!compact) lines.push(this.separator(width));
+		if (!compact) lines.push(this.line(this.detailLabel + " " + (this.detailsExpanded ? (detailCount ? (this.detailOffset + 1) + "/" + detailCount : "—") : "已折叠"), width, "muted"));
     for (let row = 0; row < this.detailRows; row++) lines.push(this.line((detailCount ? this.detailLines[this.detailOffset + row] : "") ?? "", width, "muted"));
-    for (const hint of this.hints) lines.push(this.line(hint, width, "dim"));
+    if (compact) lines.push(this.line(this.submitChecked ? "空格 选择  Del 删除  Esc 取消" : "↑↓ 选择  Enter 确认  Esc 取消", width, "dim"));
+    else for (const hint of this.hints) lines.push(this.line(hint, width, "dim"));
     this.actionPainted = true;
     return lines;
   }

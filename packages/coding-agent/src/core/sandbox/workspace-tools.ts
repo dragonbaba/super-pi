@@ -179,7 +179,7 @@ export class WorkspaceSandboxTools {
   /** One dialog per recognized network command while offline; consent lasts for the session. */
   private async requestNetwork(ctx: ExtensionContext, network: string, command: string, signal: AbortSignal): Promise<void> {
     const shown = command.length > MAX_DIALOG_COMMAND ? command.slice(0, MAX_DIALOG_COMMAND) + "…" : command;
-    const selected = await ctx.ui.select("允许本会话的沙箱联网？", NETWORK_CHOICES, { signal, kind: "permission",
+    const selected = await ctx.ui.select("允许本会话的沙箱联网？", NETWORK_CHOICES, { signal, kind: "permission", initialIndex: 1,
       details: "命令：" + shown + "\n识别为联网命令：" + network + "\n沙箱当前禁止联网。允许后，后续进程按联网策略运行，直到本会话结束；全局 sandboxNetwork 设置不变。" });
     signal.throwIfAborted();
     if (selected !== NETWORK_CHOICES[0]) throw new Error("[SANDBOX_NETWORK_DECLINED] 用户没有允许本会话的沙箱联网，命令未执行（" + network

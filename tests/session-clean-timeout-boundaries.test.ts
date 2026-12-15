@@ -213,6 +213,12 @@ test("memory clean selector keeps a fixed detail area and bounds narrow windows"
   assert.ok(selector.render(10).every((line) => stripTerminalSequences(line).length <= 10));
   const tight = new BoundedMemorySelector("再次确认", confirmationItems(), theme, keybindings, () => {}, () => 11, 1);
   assert.ok(tight.render(40).length <= 11);
+  const small = new BoundedMemorySelector("再次确认", confirmationItems(), theme, keybindings, () => {}, () => 7, 1);
+  small.focused = true;
+  const compact = small.render(40);
+  assert.ok(compact.length <= 7);
+  assert.match(compact.join(""), /操作/);
+  assert.doesNotMatch(compact.join(""), /放大窗口/);
 });
 
 test("ordinary Alt child frames stay bounded while toggling a selector", async () => {

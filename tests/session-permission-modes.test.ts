@@ -86,7 +86,7 @@ test("permissions menu exposes exactly five modes and never switches after cance
   let choices: string[] = [], selection = 1, confirms = 0; const switched: string[] = [];
   fixture.internal.createExtensionUIContext = () => ({
     select: async (_title: string, values: string[]) => { choices = values; return selection < 0 ? undefined : values[selection]; },
-    confirm: async () => { confirms++; return false; },
+    confirm: async (_title: string, _message: string, options: { defaultNo?: boolean }) => { assert.equal(options?.defaultNo, true); confirms++; return false; },
   });
   t.mock.method(fixture.runtime, "setPermissionMode", async (mode: string) => { switched.push(mode); return { cancelled: false }; });
   fixture.internal.showExtensionNotify = () => {};

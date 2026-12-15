@@ -87,6 +87,7 @@ import type {
 	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
+	ExtensionUIConfirmOptions,
 	ExtensionUIDialogOptions,
 	ExtensionUISelectOptions,
 	ExtensionWidgetOptions,
@@ -2843,9 +2844,9 @@ export class InteractiveMode {
 		if (!selected || this.session !== session || this.tuiLifecycleGeneration !== generation) return;
 		const mode = modes[choices.indexOf(selected)];
 		if (!mode) return;
-		if (mode === "host-restricted" && !await ui.confirm("切换到宿主机受限", "此模式退出沙箱隔离，工具在本机执行。工作区内的文件操作和只读命令直接执行；其余命令、MCP 调用和工作区外的读写会先询问。是否切换？")) return;
-		if (mode === "host-auto" && !await ui.confirm("切换到宿主机受限 · Auto 审查", "工具在本机执行。工作区内普通读取、查询和常规构建/测试直接执行；文件变更、已识别的危险操作和主模型标记的风险交给当前会话模型审查。批准后执行，拒绝后告知原因。每次审查会产生模型费用；显式 ask 规则、普通工作区外读取及工作区外删除/移动仍由你确认。连续拒绝 3 次或最近 50 次中拒绝 10 次后改为询问你；人工审批持续等待你的答复，审查结果不保存为规则。是否切换？")) return;
-		if (mode === "host-write" && !await ui.confirm("切换到宿主机完全权限", "此模式退出沙箱隔离，工具在本机执行，并可按授权修改本机文件，除敏感目标外不再逐项询问。是否切换？")) return;
+		if (mode === "host-restricted" && !await ui.confirm("切换到宿主机受限", "此模式退出沙箱隔离，工具在本机执行。工作区内的文件操作和只读命令直接执行；其余命令、MCP 调用和工作区外的读写会先询问。是否切换？", { defaultNo: true })) return;
+		if (mode === "host-auto" && !await ui.confirm("切换到宿主机受限 · Auto 审查", "工具在本机执行。工作区内普通读取、查询和常规构建/测试直接执行；文件变更、已识别的危险操作和主模型标记的风险交给当前会话模型审查。批准后执行，拒绝后告知原因。每次审查会产生模型费用；显式 ask 规则、普通工作区外读取及工作区外删除/移动仍由你确认。连续拒绝 3 次或最近 50 次中拒绝 10 次后改为询问你；人工审批持续等待你的答复，审查结果不保存为规则。是否切换？", { defaultNo: true })) return;
+		if (mode === "host-write" && !await ui.confirm("切换到宿主机完全权限", "此模式退出沙箱隔离，工具在本机执行，并可按授权修改本机文件，除敏感目标外不再逐项询问。是否切换？", { defaultNo: true })) return;
 		if (this.session !== session || this.tuiLifecycleGeneration !== generation) return;
 		try {
 			const result = await this.runtimeHost.setPermissionMode(mode);
@@ -3069,17 +3070,18 @@ export class InteractiveMode {
 		statusTitle = title,
 	): Promise<string | undefined> {
 		return this.openExtensionSelector<string>(opts, blockedKind, statusTitle, (finish, onAbort) => {
-			if (opts?.kind === "question") {
+			const permission = blockedKind === "permission" || opts?.kind === "permission";
+			if (!permission && opts?.kind === "question") {
 				let body = theme.fg("accent", theme.bold(sanitizeDialogText(title)));
 				if (opts?.details) body += "\n" + theme.fg("muted", sanitizeDialogText(opts.details));
 				return new InteractionPanel(body, options.map(sanitizeDialogChoice), this.ui.terminal,
 					index => finish(index === undefined ? undefined : options[index]));
 			}
-			if (opts?.menu && !opts.kind && opts.details === undefined && blockedKind !== "permission") {
+			if (opts?.menu && !opts.kind && opts.details === undefined && !permission) {
 				return new MenuPanel(title, options, opts.menu, this.ui.terminal, finish);
 			}
 			return new ExtensionSelectorComponent(title, options, finish, onAbort,
-				{ tui: this.ui, details: opts?.details ?? (opts?.kind === "permission" ? title : undefined), onToggleToolsExpanded: () => this.toggleToolOutputExpansion() });
+				{ tui: this.ui, initialIndex: opts?.initialIndex, details: opts?.details ?? (permission ? title : undefined), onToggleToolsExpanded: () => this.toggleToolOutputExpansion() });
 		});
 	}
 
@@ -3162,10 +3164,10 @@ export class InteractiveMode {
 	private async showExtensionConfirm(
 		title: string,
 		message: string,
-		opts?: ExtensionUIDialogOptions,
+		opts?: ExtensionUIConfirmOptions,
 	): Promise<boolean> {
 		const result = await this.showExtensionSelector(title, ["是", "否"],
-			{ signal: opts?.signal, kind: "permission", details: title + "\n" + message }, "permission", title);
+			{ signal: opts?.signal, kind: "permission", initialIndex: opts?.defaultNo ? 1 : 0, details: title + "\n" + message }, "permission", title);
 		return result === "是";
 	}
 
