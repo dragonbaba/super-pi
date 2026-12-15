@@ -441,18 +441,14 @@ test("fullscreen render-submit methods satisfy the complete frame hot-path contr
 	}
 });
 
-test("frame allocation instrumentation exposes numeric zero-allocation gates", () => {
+test("frame instrumentation exposes byte and capacity measurements", () => {
 	const source = readFileSync("packages/tui/src/render-instrumentation.ts", "utf8");
 	for (const field of [
 		"frameStringsGenerated",
 		"frameStringUtf8BytesGenerated",
-		"fullSizeFrameCopies",
 		"maximumFrameUtf8Bytes",
 		"activeFrameUtf8Bytes",
 		"pendingFrameUtf8Bytes",
-		"framePromisesCreated",
-		"frameAbortControllersCreated",
-		"frameWrapperObjectsCreated",
 	]) {
 		assert.match(source, new RegExp(`\\b${field}: number`), `${field} must be a numeric metric`);
 	}

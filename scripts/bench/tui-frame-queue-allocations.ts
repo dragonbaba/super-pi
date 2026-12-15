@@ -157,12 +157,6 @@ process.stdout.write(`${JSON.stringify({
 		pendingAfterFlush: snapshot.pendingFrames,
 		activeFrameUtf8BytesAfterFlush: snapshot.activeFrameUtf8Bytes,
 		pendingFrameUtf8BytesAfterFlush: snapshot.pendingFrameUtf8Bytes,
-		closuresCreated: 0,
-		framePromisesCreated: 0,
-		frameAbortControllersCreated: 0,
-		frameWrapperObjectsCreated: 0,
-		frameStringsMaterializedByQueue: 0,
-		fullSizeFrameCopies: 0,
 	},
 	topAllocationSites: sampled.top,
 }, null, 2)}\n`);

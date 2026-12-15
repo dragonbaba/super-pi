@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stripVTControlCharacters as strip } from "node:util";
 import { createJiti } from "jiti";
-import { CURSOR_MARKER, visibleWidth } from "@super-pi/tui";
+import { CURSOR_MARKER, RELEASE_COMPONENT_RENDER_CACHE, visibleWidth } from "@super-pi/tui";
 import { menuOptions } from "./helpers/menu-allocation-fixture.ts";
 import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 
@@ -145,4 +145,25 @@ test("configured confirmation beats fallback detail paging", async () => {
 	await view.waitForPending();
 	assert.equal(events.length, 1);
 	view.dispose();
+});
+
+test("skill viewport reuse respects checks, width, invalidation and final release", () => {
+	const {picker, terminal} = skillFixture();
+	assert.equal(picker.filteredRows, picker.rows);
+	terminal.rows = 24;
+	picker.render(40);
+	for (const key of [" ", "\x1b[B", "a", "\x1b[B", "n", "\x1b[6~", "\x1b[5~"]) {
+		picker.handleInput(key);
+		const cached = picker.render(40);
+		picker.invalidate();
+		assert.deepEqual(picker.render(40), cached);
+	}
+	terminal.columns = 80;
+	const large = picker.render(80);
+	picker[RELEASE_COMPONENT_RENDER_CACHE]();
+	assert.equal(picker.lastFrame, undefined);
+	assert.deepEqual(picker.render(80), large);
+	picker.dispose();
+	assert.equal(picker.lastFrame, undefined);
+	assert.equal(picker.rows.length, 0);
 });

@@ -1,19 +1,19 @@
-/** Offline. Drive the actual MCP manager, interactive host, Alt compositor and synchronous test sink. */
+/** Offline. Drive compiled selector methods and the Alt compositor with a synthetic host and synchronous sink. */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { setImmediate } from "node:timers/promises";
 import { stripVTControlCharacters as strip } from "node:util";
 import { Container, Text, VStack } from "@super-pi/tui";
-import { ExtensionSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
-import { OAuthSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/oauth-selector.ts";
-import { UserMessageSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/user-message-selector.ts";
-import { InteractiveMode } from "../../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
-import { initTheme, theme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { ExtensionSelectorComponent } from "../../packages/coding-agent/dist/modes/interactive/components/extension-selector.js";
+import { OAuthSelectorComponent } from "../../packages/coding-agent/dist/modes/interactive/components/oauth-selector.js";
+import { UserMessageSelectorComponent } from "../../packages/coding-agent/dist/modes/interactive/components/user-message-selector.js";
+import { InteractiveMode } from "../../packages/coding-agent/dist/modes/interactive/interactive-mode.js";
+import { initTheme, theme } from "../../packages/coding-agent/dist/modes/interactive/theme/theme.js";
 import { chooseMcpAction } from "../../packages/mcp-bridge/src/manager.js";
 import { MAX_SERVERS } from "../../packages/mcp-bridge/src/security.js";
-import { TuiAltScreen } from "../../packages/tui/src/tui-alt-screen.ts";
+import { TuiAltScreen } from "@super-pi/tui";
 import { FakeTerminal } from "../../tests/helpers/runtime-instrumentation.ts";
-import { currentCommit, readIntegerOption } from "./benchmark.ts";
+import { benchmarkInputsModified, currentCommit, readIntegerOption } from "./benchmark.ts";
 
 if (!globalThis.gc) throw new Error("Run with --expose-gc");
 const runs = readIntegerOption("--runs", 1000);
@@ -24,6 +24,14 @@ const plain = process.argv.includes("--plain");
 const auth = process.argv.includes("--auth");
 const fork = process.argv.includes("--fork");
 const inline = auth || fork;
+const skills = process.argv.includes("--skills");
+const scroll = process.argv.includes("--scroll");
+const filter = process.argv.includes("--filter");
+const fixture = skills ? "skills" : menuFixture ? "menu" : plain ? "plain" : auth ? "auth" : fork ? "fork" : "mcp";
+assert.ok(fixture !== "mcp" || !scroll, "use --menu for unbounded scroll, MCP is capped");
+const workload = scroll ? "scroll" : filter ? "filter" : "toggle";
+assert.ok(!filter || (menuFixture && !scroll), "--filter requires --menu without --scroll");
+if (scroll) assert.ok(runs <= 9700, "leave room for continuous scroll warmup");
 assert.ok(Number(auth) + Number(plain) + Number(menuFixture) + Number(fork) + Number(process.argv.includes("--skills")) <= 1, "choose one control");
 initTheme("dark", false);
 
@@ -38,8 +46,19 @@ async function measure(ui: TuiAltScreen, terminal: FakeTerminal, view: Pick<Exte
 	const durations = new Float64Array(runs);
 	const inspector = new Session();
 	const sites = new Map<string, number>();
+	// Observe each fixture's rendered first row. No strings or snapshots needed per key.
+	const owner = view as any;
+	const top = (): number => {
+		if (skills) {
+			if (owner.rowStart !== undefined) return owner.rowStart;
+			// Baseline before row caching. Recover the first visible index from its layout.
+			const size = owner.getMaxVisibleRows();
+			return Math.max(0, Math.min(owner.selectedIndex - Math.floor(size / 2), owner.filteredRows.length - size));
+		}
+		return fork ? owner.start : plain ? owner.menu.top : owner.top;
+	};
 	const step = (i: number) => {
-		view.handleInput(i % 2 ? "\x1b[A" : "\x1b[B");
+		view.handleInput(filter ? (i % 2 ? "\x7f" : "9") : scroll || i % 2 === 0 ? "\x1b[B" : "\x1b[A");
 		ui.renderNow();
 	};
 	for (let i = 0; i < 200; i++) step(i);
@@ -58,27 +77,37 @@ async function measure(ui: TuiAltScreen, terminal: FakeTerminal, view: Pick<Exte
 			samplingInterval: 8192, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true,
 		});
 	}
-	const cpu = process.cpuUsage();
+	let viewportChanges = 0, previous = top(), filterChanges = 0;
+	const cpu = timingOnly ? process.cpuUsage() : undefined;
 	for (let i = 0; i < runs; i++) {
-		const start = performance.now();
+		const start = timingOnly ? performance.now() : 0;
 		step(i);
-		durations[i] = (performance.now() - start) * 1000;
+		if (timingOnly) durations[i] = (performance.now() - start) * 1000;
+		const first = top();
+		if (first !== previous) viewportChanges++;
+		previous = first;
+		if (filter && owner.input.getValue() === (i % 2 ? "" : "9")) filterChanges++;
 		bytes += terminal.bytesWritten;
 		writes += terminal.writes.length;
 		terminal.writes.length = 0;
 		if (i % 32 === 0 || i + 1 === runs) peakHeap = Math.max(peakHeap, process.memoryUsage().heapUsed);
 	}
-	const used = process.cpuUsage(cpu);
+	const used = cpu && process.cpuUsage(cpu);
 	if (!timingOnly) {
 		const { profile } = await inspector.post("HeapProfiler.stopSampling");
 		inspector.disconnect();
 		countSites(profile.head, sites);
 	}
 	assert.equal(writes, runs, "each movement must reach the sink");
-	durations.sort();
+	if (scroll) assert.equal(viewportChanges, runs, "must shift the viewport on every measured input");
+	if (filter) assert.equal(filterChanges, runs, "every edit must update filter text");
+	if (timingOnly) durations.sort();
 	return {
-		writes, bytes, p50us: durations[Math.floor(runs / 2)], p95us: durations[Math.ceil(runs * 0.95) - 1],
-		maxUs: durations[runs - 1], cpuUs: used.user + used.system, heapBefore, peakHeap,
+		writes, bytes, workload, viewportChanges, filterChanges,
+		p50us: timingOnly ? durations[Math.floor(runs / 2)] : undefined,
+		p95us: timingOnly ? durations[Math.ceil(runs * 0.95) - 1] : undefined,
+		maxUs: timingOnly ? durations[runs - 1] : undefined,
+		cpuUs: used ? used.user + used.system : undefined, heapBefore, peakHeap,
 		sampledBytesPerMove: timingOnly ? null : [...sites.values()].reduce((a, b) => a + b, 0) / runs,
 		topSites: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5),
 	};
@@ -86,7 +115,7 @@ async function measure(ui: TuiAltScreen, terminal: FakeTerminal, view: Pick<Exte
 
 async function scenario(n: number, columns: number, rows: number, profile: boolean) {
 	const servers = Array.from({ length: n }, (_, i) => ({ id: i === 0 ? "blender" : i === 1 ? "godot-ai" : "server-" + i, enabled: true }));
-	const states = new Map(servers.map(({ id }, i) => [id, {
+	const states = inline || plain || menuFixture ? undefined : new Map(servers.map(({ id }, i) => [id, {
 		status: i ? "connected" : "cached", tools: new Map(Array.from({ length: i ? 47 : 26 }, (_, j) => ["tool_" + j, {}])),
 	}]));
 	const terminal = new FakeTerminal(columns, rows);
@@ -114,7 +143,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 	});
 	const pending = inline ? undefined : plain ? select("MCP", servers.map(server => server.id), { signal: controller.signal }) : menuFixture
 		? select("MCP", servers.map(server => server.id), { signal: controller.signal, menu: {
-			rows: servers.map((server, i) => ({ label: server.id, status: i ? "已连接" : "已缓存", meta: i ? "47 个工具" : "26 个工具" })),
+			searchable: filter, rows: servers.map((server, i) => ({ label: server.id, status: i ? "已连接" : "已缓存", meta: i ? "47 个工具" : "26 个工具" })),
 		} })
 		: chooseMcpAction({ servers }, { states }, undefined, { hasUI: true, mode: "tui", ui: { select } }, controller.signal);
 	try {
@@ -149,7 +178,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 
 async function skillsFixture(n: number) {
 	const path = "../../packages/memory/dist/handlers/skills-command.js";
-	const { SkillsManagerModal, buildSkillRows } = await import(path);
+	const { SkillsManagerModal } = await import(path);
 	const terminal = new FakeTerminal(80, 24);
 	const ui = new TuiAltScreen(terminal);
 	ui.setLayoutRoot(new Text("history\n".repeat(24)));
@@ -158,7 +187,7 @@ async function skillsFixture(n: number) {
 		name: "skill" + String(i).padStart(6, "0"), skillId: String(i), scope: "global",
 		path: "./fixture/" + i + "/SKILL.md", updated: "", created: "", description: "sample description",
 	}));
-	const picker = new SkillsManagerModal(ui, theme, buildSkillRows(skills), { projectName: null, close() {} }, { managedSkills: skills });
+	const picker = new SkillsManagerModal(ui, theme, [], { projectName: null, close() {} }, { managedSkills: skills });
 	const overlay = ui.showOverlay(picker, { anchor: "bottom-left", width: "100%", margin: { bottom: 1 }, maxHeight: "100%" });
 	try {
 		ui.renderNow(true);
@@ -179,7 +208,7 @@ async function skillsFixture(n: number) {
 
 if (process.argv.includes("--skills")) {
 	const results = [];
-	for (const size of [16, 1000, 10000]) {
+	for (const size of scroll ? [10000] : [16, 1000, 10000]) {
 		const { ref, ui, terminal, ...data } = await skillsFixture(size);
 		await setImmediate();
 		globalThis.gc!();
@@ -189,7 +218,7 @@ if (process.argv.includes("--skills")) {
 		assert.equal(ui.terminal, terminal);
 		results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
 	}
-	console.log(JSON.stringify({ commit: currentCommit(), node: process.version, timingOnly, runs, results }, null, 2));
+	console.log(JSON.stringify({ commit: currentCommit(), modifiedInputs: benchmarkInputsModified(), workload, fixture, modules: "dist", node: process.version, timingOnly, runs, results }, null, 2));
 	assert.ok(results.every(row => row.released && row.rows <= 23));
 } else {
 	await panelFixtures();
@@ -198,6 +227,8 @@ if (process.argv.includes("--skills")) {
 async function panelFixtures() {
 	const results = [];
 	for (const [n, cols, rows] of [[2, 80, 24], [MAX_SERVERS, 60, 16], [MAX_SERVERS, 80, 24], [17, 80, 24], [18, 80, 24], [2, 40, 8], [100, 120, 40], [1000, 160, 48], [10000, 80, 24]]) {
+		if (fixture === "mcp" && n > MAX_SERVERS) continue;
+		if ((scroll || filter) && n !== 10000) continue;
 		const { ref, owners, ...data } = await scenario(n, cols, rows, cols === 80);
 		await setImmediate();
 		globalThis.gc!();
@@ -210,6 +241,6 @@ async function panelFixtures() {
 		assert.ok(owners.controller.signal.aborted);
 		results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
 	}
-	console.log(JSON.stringify({ commit: currentCommit(), node: process.version, menuFixture, plain, auth, fork, timingOnly, runs, results }, null, 2));
+	console.log(JSON.stringify({ commit: currentCommit(), modifiedInputs: benchmarkInputsModified(), workload, fixture, modules: "dist", node: process.version, menuFixture, plain, auth, fork, timingOnly, runs, results }, null, 2));
 	assert.ok(results.every(result => result.released), "selector retained by a live owner");
 }

@@ -1,4 +1,4 @@
-import { PasteBuffer } from "@super-pi/tui";
+import { PasteBuffer, RELEASE_COMPONENT_RENDER_CACHE } from "@super-pi/tui";
 /**
  * Skills command — /memory > 管理技能 opens an interactive skills manager.
  */
@@ -116,11 +116,10 @@ function ensureValidFilters(filters: SkillCategoryFilters): SkillCategoryFilters
 }
 
 function filtersLabel(filters: SkillCategoryFilters): string {
-  const active: string[] = [];
-  if (filters.global) active.push("[G]");
-  if (filters.project) active.push("[P]");
-  if (filters.external) active.push("[E]");
-  return active.length > 0 ? active.join(" ") : "(none)";
+  let label = filters.global ? "[G]" : "";
+  if (filters.project) label += label ? " [P]" : "[P]";
+  if (filters.external) label += label ? " [E]" : "[E]";
+  return label || "(none)";
 }
 
 function normalizePathForKey(inputPath: string): string {
@@ -557,6 +556,8 @@ const FILTER_OPTIONS = [
   { key: "external", label: "外部 [E] · 只读" },
 ] as const;
 
+const SKILL_ACTION_KEYS = "gpdanfs";
+
 export class SkillsManagerModal implements Focusable {
   private _focused = false;
 
@@ -577,6 +578,12 @@ export class SkillsManagerModal implements Focusable {
   private selectedIndex = 0;
   private filteredRows: SkillModalRow[] = [];
   private selectedCount = 0;
+  private lastFrame?: string[];
+  private rowStart = 0;
+  private rowEnd = 0;
+  private rowOffset = 0;
+  private paintedSelection = -1;
+  private rowWidth = 0;
   private confirmedWidth = 0;
   private confirmedHeight = 0;
   private readonly notes = new DialogPages();
@@ -641,6 +648,7 @@ export class SkillsManagerModal implements Focusable {
   }
 
   invalidate(): void {
+    this.lastFrame = undefined;
     this.confirmedWidth = 0;
     this.searchInput.invalidate();
   }
@@ -664,11 +672,13 @@ export class SkillsManagerModal implements Focusable {
   }
 
   private syncQueryFromInput(): void {
-    const matches: SkillModalRow[] = [];
+    this.lastFrame = undefined;
+    const all = this.activeFilters.global && this.activeFilters.project && this.activeFilters.external;
+    const matches: SkillModalRow[] = all ? this.rows : [];
     this.selectedCount = 0;
     for (const row of this.rows) {
       if (row.selected) this.selectedCount++;
-      if (matchesCategoryFilter(row, this.activeFilters)) matches.push(row);
+      if (!all && matchesCategoryFilter(row, this.activeFilters)) matches.push(row);
     }
     this.filteredRows = filterSkillRows(matches, this.searchInput.getValue());
     const rows = this.filteredRows;
@@ -708,6 +718,7 @@ export class SkillsManagerModal implements Focusable {
   }
 
   private toggleCurrentSelection(): void {
+    this.lastFrame = undefined;
     const row = this.getCurrentRow();
     if (!row) return;
     row.selected = !row.selected;
@@ -719,6 +730,7 @@ export class SkillsManagerModal implements Focusable {
   }
 
   private selectAllFiltered(): void {
+    this.lastFrame = undefined;
     const rows = this.filteredRows;
     for (const row of rows) {
       if (!row.selected) this.selectedCount++;
@@ -731,6 +743,7 @@ export class SkillsManagerModal implements Focusable {
   }
 
   private clearSelection(): void {
+    this.lastFrame = undefined;
     for (const row of this.rows) {
       row.selected = false;
     }
@@ -852,12 +865,19 @@ export class SkillsManagerModal implements Focusable {
     this.callbacks.close();
   }
 
+  [RELEASE_COMPONENT_RENDER_CACHE](): void {
+    this.lastFrame = undefined;
+    this.lastRow = this.lastSummary = undefined;
+    this.info = this.notesText = "";
+    this.notes.reset();
+    this.confirmedWidth = 0;
+  }
+
   dispose(): void {
     this.paste.clear();
     this.closed = true;
-    this.notes.reset();
-    this.info = this.notesText = "";
-    this.lastRow = this.lastSummary = undefined;
+    this[RELEASE_COMPONENT_RENDER_CACHE]();
+    this.searchInput.setValue("");
     this.pendingDeleteConfirm = null;
     this.filteredRows = this.rows = [];
     this.managedSkills = [];
@@ -977,8 +997,9 @@ export class SkillsManagerModal implements Focusable {
   private focusSearchWithOptionalInput(data?: string): void {
     this.setFocusArea("search");
     if (data) {
+      const before = this.searchInput.getValue();
       this.searchInput.handleInput(data);
-      this.syncQueryFromInput();
+      if (this.searchInput.getValue() !== before) this.syncQueryFromInput();
       this.tui.requestRender();
     }
   }
@@ -1052,8 +1073,9 @@ export class SkillsManagerModal implements Focusable {
         return;
       }
 
+      const before = this.searchInput.getValue();
       this.searchInput.handleInput(data);
-      this.syncQueryFromInput();
+      if (this.searchInput.getValue() !== before) this.syncQueryFromInput();
       this.tui.requestRender();
       return;
     }
@@ -1121,7 +1143,7 @@ export class SkillsManagerModal implements Focusable {
       this.promptDelete();
       return;
     }
-    if (this.isPrintableInput(data) && !["g", "p", "d", "a", "n", "f", "s"].includes(data)) {
+    if (this.isPrintableInput(data) && !SKILL_ACTION_KEYS.includes(data)) {
       this.focusSearchWithOptionalInput(data);
     }
   }
@@ -1185,13 +1207,25 @@ export class SkillsManagerModal implements Focusable {
     lines.push(this.searchInput.render(cols)[0]!);
 
     if (!rows.length) lines.push(this.theme.fg("muted", this.rows.length ? "  无匹配" : "  暂无技能"));
+    const offset = lines.length;
+    const previous = this.rowWidth === cols ? this.lastFrame : undefined;
     for (let i = start; i < end; i++) {
+      if (previous && i >= this.rowStart && i < this.rowEnd && i !== this.selectedIndex && i !== this.paintedSelection) {
+        lines.push(previous[this.rowOffset + i - this.rowStart]!);
+        continue;
+      }
       const row = rows[i]!;
       const label = (row.selected ? "[x] " : "[ ] ") + "[" + row.category + "] " + sanitizeDialogChoice(row.displayName) +
         (row.mutable ? "" : " · 只读");
       lines.push(this.row(label, i === this.selectedIndex, cols));
     }
 
+    this.rowWidth = cols;
+    this.rowStart = start;
+    this.rowEnd = end;
+    this.rowOffset = offset;
+    this.paintedSelection = this.selectedIndex;
+    this.lastFrame = lines;
     const row = rows[this.selectedIndex];
     if (this.lastRow !== row || this.lastSummary !== this.summaryLines) {
       this.lastRow = row;
@@ -1236,11 +1270,10 @@ export async function runSkillsCommand(
 
   const managedSkills = await store.loadIndex();
   const loadedSkills = collectLoadedSkillsFromCommands(getSkillCommands());
-  const initialRows = buildUnifiedSkillRows(managedSkills, loadedSkills);
   const projectName = store.getProjectName();
 
   if (!ctx.hasUI || typeof ctx.ui.custom !== "function") {
-    ctx.ui.notify(formatSkillsList(initialRows, projectName), "info");
+    ctx.ui.notify(formatSkillsList(buildUnifiedSkillRows(managedSkills, loadedSkills), projectName), "info");
     return;
   }
 
@@ -1249,7 +1282,7 @@ export async function runSkillsCommand(
       (tui, theme, _keybindings, done) => new SkillsManagerModal(
         tui,
         theme,
-        initialRows,
+        [],
         {
           moveSelected: (scope, skillIds) => moveSelectedSkills(store, skillIds, scope),
           deleteSelected: (skillIds) => deleteSelectedSkills(store, skillIds),

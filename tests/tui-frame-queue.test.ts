@@ -1288,10 +1288,6 @@ test("content and cursor remain one atomic frame while latest render intent repl
 	await tui.flushTerminalFrames();
 	const metrics = instrumentation.snapshot();
 	assert.equal(metrics.frameStringsGenerated, 2);
-	assert.equal(metrics.fullSizeFrameCopies, 0);
-	assert.equal(metrics.framePromisesCreated, 0);
-	assert.equal(metrics.frameAbortControllersCreated, 0);
-	assert.equal(metrics.frameWrapperObjectsCreated, 0);
 });
 
 test("queue byte ownership uses UTF-8 bytes without allocating a copied frame", async () => {
@@ -2374,10 +2370,6 @@ test("production fullscreen reports the real active-plus-cursor frame queue dept
 	assert.equal(metrics.maximumFrameUtf8Bytes, metrics.frameStringUtf8BytesGenerated);
 	assert.ok(metrics.activeFrameUtf8Bytes > 0);
 	assert.equal(metrics.pendingFrameUtf8Bytes, 0);
-	assert.equal(metrics.fullSizeFrameCopies, 0);
-	assert.equal(metrics.framePromisesCreated, 0);
-	assert.equal(metrics.frameAbortControllersCreated, 0);
-	assert.equal(metrics.frameWrapperObjectsCreated, 0);
 	assert.equal(terminal.writer.writes.length, controlWrites + 1);
 
 	terminal.writer.gates[0]!.resolve();
@@ -2558,10 +2550,6 @@ test("frame queue benchmark reports bounded production render and unique final-f
 	assert.equal(result.metrics.pendingRenderIntentHighWaterMark, 1);
 	assert.equal(result.metrics.maximumActiveWrites, 1);
 	assert.equal(result.metrics.instrumentedFrameStringsGenerated, 2);
-	assert.equal(result.metrics.fullSizeFrameCopies, 0);
-	assert.equal(result.metrics.framePromisesCreated, 0);
-	assert.equal(result.metrics.frameAbortControllersCreated, 0);
-	assert.equal(result.metrics.frameWrapperObjectsCreated, 0);
 	assert.equal(result.metrics.activeFrameUtf8BytesAfterFlush, 0);
 	assert.equal(result.metrics.pendingFrameUtf8BytesAfterFlush, 0);
 	assert.equal(result.metrics.finalFrameSentinelMatched, 1);
@@ -2595,11 +2583,9 @@ test("direct frame queue benchmark replaces 9,998 unique large frames without re
 	assert.equal(result.metrics.replacedFrames, 9_998);
 	assert.equal(result.metrics.activeAfterFlush, 0);
 	assert.equal(result.metrics.pendingAfterFlush, 0);
-	assert.equal(result.metrics.frameStringsMaterializedByQueue, 0);
-	assert.equal(result.metrics.fullSizeFrameCopies, 0);
-	assert.equal(result.metrics.framePromisesCreated, 0);
-	assert.equal(result.metrics.frameAbortControllersCreated, 0);
-	assert.equal(result.metrics.frameWrapperObjectsCreated, 0);
+	for (const key of ["fullSizeFrameCopies", "framePromisesCreated", "frameAbortControllersCreated", "frameWrapperObjectsCreated", "closuresCreated", "frameStringsMaterializedByQueue"]) {
+		assert.ok(!Object.hasOwn(result.metrics, key), "unmeasured field " + key);
+	}
 	assert.equal(result.metrics.finalFrameSentinelMatched, 1);
 	assert.equal(result.observations.finalFrameSha256, "b884dbabfd3ff3c5a117714ba25c4e8834ca05509424f0438c365ea03b77d9c6");
 	assert.equal(result.observations.finalFrameSentinel, "frame-9999-of-9999:");
@@ -2624,12 +2610,9 @@ test("queue-only prebuilt-frame allocation benchmark reports zero frame-owned ob
 	assert.equal(result.metrics.writtenFrames, 1000);
 	assert.equal(result.metrics.activeAfterFlush, 0);
 	assert.equal(result.metrics.pendingAfterFlush, 0);
-	assert.equal(result.metrics.closuresCreated, 0);
-	assert.equal(result.metrics.framePromisesCreated, 0);
-	assert.equal(result.metrics.frameAbortControllersCreated, 0);
-	assert.equal(result.metrics.frameWrapperObjectsCreated, 0);
-	assert.equal(result.metrics.frameStringsMaterializedByQueue, 0);
-	assert.equal(result.metrics.fullSizeFrameCopies, 0);
+	for (const key of ["fullSizeFrameCopies", "framePromisesCreated", "frameAbortControllersCreated", "frameWrapperObjectsCreated", "closuresCreated", "frameStringsMaterializedByQueue"]) {
+		assert.ok(!Object.hasOwn(result.metrics, key), "unmeasured field " + key);
+	}
 });
 
 test("Bounded Agent observer and session delivery preserve synchronous UI lanes", () => {
@@ -2750,10 +2733,6 @@ test("production full replay benchmark exposes frame and lifecycle reference own
 	assert.equal(metrics.terminalFrameReferencesAfterAbort, 0);
 	assert.equal(metrics.frameStringsGenerated, 3);
 	assert.equal(metrics.maximumFrameUtf8Bytes > 0, true);
-	assert.equal(metrics.fullSizeFrameCopies, 0);
-	assert.equal(metrics.framePromisesCreated, 0);
-	assert.equal(metrics.frameAbortControllersCreated, 0);
-	assert.equal(metrics.frameWrapperObjectsCreated, 0);
 	assert.equal(metrics.activeFrameUtf8BytesAfterAbort, 0);
 	assert.equal(metrics.pendingFrameUtf8BytesAfterAbort, 0);
 });

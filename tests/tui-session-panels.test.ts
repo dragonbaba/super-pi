@@ -75,3 +75,23 @@ test("resume keeps confirmation visible, drops stale deletion on refresh and res
 		assert.doesNotMatch(frame(picker, 40, 8), /删除此会话/);
 	} finally { picker.dispose(); }
 });
+
+test("session search reuses only flat rows and leaves source sessions untouched", async () => {
+	const items = Array.from({length: 50}, (_, i) => ({ path: "session-" + i, id: "" + i, cwd: "",
+		name: "pick-" + i, firstMessage: "", created: new Date(), modified: new Date(), messageCount: 1 }));
+	const load = async () => items;
+	const picker = new SessionSelectorComponent(load, load, () => {}, assert.fail, assert.fail, () => {}, { keybindings });
+	try {
+		await setImmediate();
+		const list = picker.getSessionList() as any;
+		list.handleInput("p");
+		const node = list.filteredSessions[0];
+		list.handleInput("i");
+		assert.equal(list.filteredSessions[0], node);
+		list.handleInput("9");
+		assert.match(frame(picker, 80, 24), /pick-9/);
+		assert.equal(items[0]!.name, "pick-0");
+		for (let i = 0; i < 3; i++) list.handleInput("\x7f");
+		assert.match(frame(picker, 80, 24), /pick-0/);
+	} finally { picker.dispose(); }
+});

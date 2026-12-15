@@ -2,7 +2,7 @@
 
 ## Surface inventory and acceptance checks
 
-The baseline describes main at `d5ec468cd6`. The following sections track the migrated surfaces and the checks specific to each. Third-party custom components keep their own layout. Editors, trees and long reviews keep specialized content areas.
+The inventory covers the panel migration and its follow-up fixes. Third-party custom components keep their own layout. Editors, trees and long reviews keep specialized content areas.
 
 | Entry points | Current owner | Acceptance |
 | --- | --- | --- |
@@ -20,94 +20,77 @@ Check interactive and startup layouts at 40×8, 60×16, 80×24, 120×40 and ultr
 
 ## Historical MCP layout
 
-For the original layout run the benchmark from revision `71ad1159d` after an offline build. The same commands on the current tree exercise the new manager. These fixtures inject a snapshot directly. The [configuration loader](../../packages/mcp-bridge/src/config.js) accepts up to **16 servers**, so 17 and larger are synthetic UI stress cases only. The old navigation failure at 40×8 with two servers is reachable in production. Current results include 16 servers on 60×16 and 80×24 and flag cases above the configuration limit.
+The old centered picker is preserved at `71ad1159d`. It could block navigation at 40×8. The migration changed layout, available choices per screen and bytes written. Historical PR #476–#483 timings used different scripts, layout sizes and revisions. The final local group was based on a modified `90660b7a0` checkout before #483 merged. Those data cannot establish a speedup on `0225e123b`. A 1,000-step loop moving between the first two options did not exercise scrolling, even with 10,000 entries. The 515 passing tests in that report covered a targeted subset.
+
+The previous queue-only driver submitted a prebuilt string. The frame control painted a static overlay. Neither mounted these panels. Several reported zeros were literals or fields with no increment site. The old claims of measured zero copies, closures, promises, abort controllers and wrappers are withdrawn. The limits in the [allocation contract](hot-path-allocation-contract.md) still apply. Inspect the AST gates, actual queue occupancy and byte counts, lifecycle tests and separate heap samples. Sampling cannot prove absence of an allocation.
+
+Successful final checks can coexist with earlier failures. The [main push after #476](https://github.com/dragonbaba/super-pi/actions/runs/49509165395) had Windows help subprocess timeouts. [The first #478 attempt](https://github.com/dragonbaba/super-pi/actions/runs/49513140544/attempts/1) failed in Windows runner preparation. #482 needed an RPC shutdown rerun and #483 a follow-up commit. RPC tests now retain one 20-second whole-process watchdog and verify shutdown events and cleanup independently of runner speed.
+
+## Shared list host
+
+The popup owns one snapshot. Original options supply return values, while `menu.rows` supplies labels, status, metadata and semantic tones. The filtered index buffer is bounded by the source count. Only its live prefix can be selected. Consecutive frames can reuse overlapping rows after a viewport shift. Filtering, resize, invalidation and disposal clear stale render state. Plain panel labels are clipped before styling. General ANSI truncation keeps its resets.
+
+## MCP migration
+
+The [manager](../../packages/mcp-bridge/README.md) reads the current published snapshot on refresh. R refreshes status and Tab opens actions. Browsing never invokes tools. The list has a 32-column preview and searches up to 1,000 sanitized UTF-16 units per description. The manager fixture uses 2 and 16 servers. The [configuration cap](../../packages/mcp-bridge/src/security.js) is 16. Larger lists below are separate controls.
+
+## Ordinary extension dialogs
+
+Focused paging panels receive page keys. The viewport still owns mouse scrolling and selection. Completed terminal pastes pass through input listeners and stay bound to their original focus. The buffer limit is 4,194,304 UTF-16 units. Ctrl+C cancels a paste. After overflow or cancellation, a separate Ctrl+C can recover if the end marker never arrives. Unbracketed text and input arriving independently after a literal end marker can be indistinguishable from typing. Raw terminal input cannot authenticate intent.
+
+## Built-in selectors
+
+Search cursor movement preserves the selected result. Nested settings propagate IME focus and respect available rows. Leaving a preview restores the saved theme. Page windows preserve grapheme boundaries within a bounded neighborhood. Long regional-indicator runs can require a backward parity scan. Pathological combining sequences longer than the window remain a limitation.
+
+## Goal, Plan and resource screens
+
+The declarative host also bounds plain themes. Details use the first available pair among Alt+arrows, Alt+PageUp/PageDown and Ctrl+PageUp/PageDown. Configured actions take priority if all pairs conflict. Skills build unified rows once on interactive entry, share an unfiltered list and reuse only unchanged visible rows. Skill deletion requires a rendered confirmation and Y. Goal, Plan and DevTools use component tests. The ConPTY driver does not exercise their full workflows.
+
+## Session navigation
+
+Resume shows the target path before accepting Y for deletion. Enter and Escape cancel. Flat search results reuse display nodes, and tree reconstruction remains separate. Session timestamps use one clock read for the viewport. The fork fixture measures a populated list. The CLI smoke test checks the empty-session fork message.
+
+## Permissions, trust and questions
+
+Unspecified tool-call selections default to permission presentation. Initial trust, network permission and host access changes use safe defaults. A visible Allow once remains immediately actionable. Clipped protected choices and stale dimensions cannot confirm. This concerns a rendered component frame and cannot establish physical display timing. Multi-page questions advertise cancellation. Escape goes back on later pages and remains a fallback on the first page when a separate cancel key is unavailable.
+
+## Reproduction
+
+Build with `npm run build:offline` first. Use the same Node version, terminal size, arguments and script on both builds. Never rebuild while benchmark or test processes read dist. The panel driver uses the compiled TUI and coding agent, a synthetic host, Alt compositor and synchronous fake terminal. It calls component handlers directly. It does not measure startup or OS terminal latency. `modifiedInputs` flags changes under packages, tests and benchmark scripts, not stale build products. Record the build revision separately.
 
 ```sh
 node --expose-gc scripts/bench/tui-secondary-panels.ts --timing-only
 node --expose-gc scripts/bench/tui-secondary-panels.ts
+node --expose-gc scripts/bench/tui-secondary-panels.ts --menu --scroll --timing-only
+node --expose-gc scripts/bench/tui-secondary-panels.ts --menu --scroll
+node --expose-gc scripts/bench/tui-secondary-panels.ts --menu --filter --timing-only
+node --expose-gc scripts/bench/tui-secondary-panels.ts --menu --filter
+node --expose-gc scripts/bench/permission-interaction.ts
+node --expose-gc scripts/bench/permission-interaction.ts --include-collected
+node --expose-gc scripts/bench/tui-frame-allocations.ts --fixture production-alt --frames 500 --warmup 50 --lifecycle-cycles 5
+node --expose-gc scripts/bench/tui-frame-queue-allocations.ts --frames 500 --warmup 50 --frame-kib 8
+node --expose-gc --test tests/tui-hot-paths.test.ts tests/tui-frame-hot-paths.test.ts tests/tui-frame-queue.test.ts
+node scripts/bench/tui-secondary-conpty.cjs dark
+node scripts/bench/tui-secondary-conpty.cjs light
 ```
 
-The fixture drives a synthetic server snapshot through the manager, interactive selector, Alt layout and synchronous fake terminal. It checks movement before timing and requires one write per move and zero bytes on an idle render. It calls the component input handler directly, excluding terminal key decoding, scheduling, real device latency and live discovery. It reports the first screen, changed text rows, bytes, elapsed times, process CPU, heap sampled every 32 moves, inspector samples including collected objects and a weak reference after cancellation, stop and two GC turns. Peak and post-GC heaps include the process and harness. Sampling changes timing. Compare the same mode, machine and coverage. Blocked cases have no timing result.
+Replace `--menu` on both scroll commands with `--skills`, `--plain`, `--fork` or `--auth`. Omit both fixture and motion flags for the MCP first-two-row control. The Windows-only ConPTY driver launches the compiled CLI in an isolated offline home. It checks actual selected RGB, page changes, two changed text lines, 40×8 resize, two-page questions, settings, trust, model, resume, tree, empty fork, skills and MCP screens and public exit code. MCP and skills use real UI owners with fixture data. No live provider, OAuth or MCP service is required.
 
-Windows, Node 26.13.0, 200 warmup movements and 1,000 measured movements per timed case at 80×24. Values below are historical observations, not CI thresholds.
+## Candidate measurements
 
-| Servers | Row | p50 / p95 / max µs without sampling | CPU ms | Bytes per move | Sampled B per move | Sample run peak / post-GC heap B |
-| --- | --- | --- | --- | --- | --- | --- |
-| 2 | 8 | 66.1 / 122.0 / 2194.6 | 78 | 270 | 52,788 | 81,295,544 / 47,926,376 |
-| 17 | 1 | 227.4 / 304.5 / 9336.4 | 282 | 268 | 183,018 | 80,855,672 / 47,985,640 |
+Windows x64, Node 26.13.0. Baseline runtime `197a37456` and the subsequent panel-cache candidate built in the same workspace. Both used the corrected driver with 200 warmup actions and 1,000 measured actions at 80×24. Timing and allocation sampling ran separately. The skills fixture stopped constructing redundant setup rows for the candidate. Opening cost was outside timing. Column pairs show baseline → candidate. Peak heap is the largest periodic timing-run observation. Post-GC heap is process-wide after close. These are single runs and include noise.
 
-The leading sampled sites were `sliceColumns` and `truncateToWidth` respectively. The sampled 17-server run reached 9,561 µs. Both timed cases changed two text rows. Navigation failed at 18 and 10,000 servers on 80×24, two on 40×8, 100 on 120×40 and 1,000 on 160×48. Both runs released 7/7 selectors while the mode, UI, terminal and abort controller remained reachable. A negative control retaining the selector on the mode through teardown failed all seven release checks. The two-server screen began at row 8 and used ten rows.
+| Scenario | p95 µs | Max ms | CPU ms | Sampled B/action | Peak MB | Post-GC MB | Total bytes per run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| MCP 2 toggle | 100.0 → 99.8 | 1.18 → 1.32 | 62 → 77 | 47,307 → 46,345 | 80.6 → 80.5 | 47.2 → 47.1 | 342,000 |
+| MCP 16 toggle | 219.5 → 221.6 | 11.10 → 10.43 | 156 → 204 | 99,260 → 98,573 | 80.7 → 80.6 | 47.3 → 47.2 | 342,000 |
+| Menu scroll | 260.6 → 247.7 | 8.11 → 8.85 | 219 → 204 | 143,644 → 135,152 | 84.8 → 85.1 | 47.3 → 47.4 | 2,437,000 |
+| Menu filter | 385.2 → 386.4 | 4.84 → 8.61 | 344 → 312 | 228,790 → 129,600 | 84.2 → 83.6 | 47.4 → 47.4 | 2,572,000 |
+| Skills scroll | 243.2 → 240.0 | 3.80 → 4.33 | 265 → 250 | 145,920 → 141,954 | 88.6 → 89.8 | 47.4 → 47.4 | 2,170,000 |
+| Plain scroll | 153.7 → 141.4 | 3.15 → 2.75 | 156 → 157 | 78,529 → 79,043 | 83.9 → 83.8 | 47.3 → 47.4 | 1,783,000 |
+| Fork scroll | 140.7 → 132.0 | 2.21 → 2.19 | 110 → 141 | 57,444 → 57,175 | 82.4 → 82.4 | 47.1 → 47.1 | 1,677,000 |
+| Login scroll | 114.9 → 115.6 | 1.25 → 1.10 | 110 → 94 | 58,164 → 58,955 | 82.5 → 82.5 | 47.1 → 47.1 | 1,686,000 |
 
-```text
-MCP servers
- Select a server to inspect tools or manage authorization.
- Refresh status updates this snapshot. Escape closes the manager.
-←/→ details | window 1/1
-→ blender — cached; 26 tools
-  godot-ai — connected; 47 tools
-  Refresh status
-  Reload configuration
-enter select | ↑↓ navigate
-escape/ctrl+c cancel
-```
+The 10,000-entry scroll controls each shifted the viewport 1,000 times. Filtering alternated inserting and deleting 9 for 1,000 changes. Each measured action produced a write. Totals were equal within each pair and all observed panel references cleared after disposal and GC. `sliceColumns` remained a major allocation site. Filtering had fewer sampled bytes while its worst observed delay increased. MCP and fork CPU increased. The 16-server spike and higher skill peak remain visible. No general latency improvement is established.
 
-## Shared list host
-
-A TUI extension can pass `{ menu: { rows, initialIndex, searchable, confirmLabel, cancelLabel } }` to `ui.select` for single-line choices. All fields are optional. The original string array is the selection and RPC contract. Optional display rows follow the same index order and contain a label, status, metadata and semantic tone. Keep RPC labels meaningful. Permission, details and question handling take precedence.
-
-Run the same two commands with `--menu` for a separate generic list control. This selects directly through the host and excludes MCP actions and help. Do not use it as an MCP speed comparison. The panel owns a choice snapshot and search indices until disposal. The last immutable visible frame is invalidated by navigation, filtering, size, focus or theme changes. Ordinary moves build a viewport array and repaint the old and new selection. There is no per-move callback, Promise or controller in the panel. The host owns cancellation and focus restoration.
-
-The 2 / 17 / 18 / 10,000 row controls at 80×24 wrote 342 B per move and two changed rows. Sampled allocation was 42,392 / 91,292 / 92,051 / 92,793 B per move, led by overlay column slicing. Peak sampled process heap reached 129.3 MB with 10,000 rows, then 43.6 MB after GC. Unsampled p95 was 90 / 188 / 175 / 184 µs and process CPU was 94 / 140 / 141 / 188 ms over 1,000 moves. Worst unsampled outlier was 11.14 ms. Both runs released 7/7 panels. This measures navigation after preparation, excluding initial filtering and list construction.
-
-## MCP migration
-
-The TUI manager now uses a compact bottom list for servers and actions. R takes a fresh state snapshot. Tab opens the operations list. Tool browsing uses catalog data only. Returning from a description restores the query, selected source index and visible range of the same snapshot. Server refresh follows the selected server ID. Connection status and authorization remain the bridge's responsibility. See the [MCP command guide](../../packages/mcp-bridge/README.md).
-
-On the same Windows host the manager's 80×24 screen now covers rows 19–23 for two servers, including its rule. The historical ten lines became five. A move changed two rows and wrote 342 B, up from 270 B with the previous styling. Across 1,000 moves, unsampled p95 was 92.6 µs with two servers and 184.1 µs with 16. Process CPU was 78 / 157 ms. The 16-server maximum was 12.49 ms. Sampled allocation was 45,263 / 94,763 B per move, led by overlay column slicing. Sampled heap reached 81.6 MB for 16 and settled at 48.2 MB after GC. Both runs moved and released 9/9 views, including synthetic over-limit cases. These are navigation observations, not a speed guarantee for different layouts, actual terminal hosts or cold discovery.
-
-The TUI regression in `tests/tui-secondary-panels.test.ts` walks 16 servers at 40×8, browses 47 tools, clears the underlying catalog while a filtered snapshot is open and checks the selected description, return path, refresh and explicit reload. The existing MCP lifecycle and background tests cover cancellation and RPC-compatible dialogs.
-
-## Ordinary extension dialogs
-
-A plain single-line choice list uses the same bottom host. Right opens an overflowing value and Left returns without submitting. Long or multiline prompts show bounded wrapped context. Inspection and input titles page through 4,095-unit windows with surrogate-safe boundaries. Confirmation bodies use the pageable approval path. Input reserves space for the field, supports paged titles and clears the value on close. The declarative kit applies selected backgrounds when supported, preserving its foreground-only fallback. Browse and adaptive review screens own their height and use bottom overlays. Other kit screens continue in the editor dock.
-
-Add `--plain` to the benchmark commands for the string-only host. The 1,000-option regression verifies zero per-choice child components, bounded output and exact selection after inspection. For 1,000 moves on 2 / 10,000 items, p95 was 72 / 88 µs, process CPU was 78 / 93 ms and sampled allocation was 37,000 / 47,735 B per move, led by overlay slicing. The highest unsampled latency across sizes was 954 µs. At 10,000 items sampled process heap peaked at 129.2 MB and settled at 43.7 MB after GC. Both runs released 9/9 panels. Navigation writes two rows and 282 B at 80 columns. These controls exclude open, detail expansion, text editing and the declarative kit.
-
-## Built-in selectors
-
-Model, scope and login pickers share one viewport cache per open. A catalog refresh preserves the focused provider and ID. Search, resize, focus and theme invalidation drop cached rows. Thinking, theme and settings share the pointer and background, with separate current and default markers. Built-ins stay in the editor dock. Their row budget assumes three rows for other content. Additional widgets can still reduce space. Short terminals omit secondary description and shortcut text first.
-
-Run `node --expose-gc scripts/bench/tui-secondary-panels.ts --auth` and repeat with `--timing-only`. This drives the real login picker through the inline host and Alt layout with synthetic provider names and a growing transcript area. No login takes place. For the previous version substitute the OAuth component from f30b0c4ae, omitting the 40×8 case only for timing because it failed the navigation assertion with neither option visible. The revised picker moved correctly and released 9/9 owners including 40×8.
-
-At 80×24 with 16 entries and 1,000 alternating moves, old/new p95 was 160.4/19.9 µs, max 3,416/119 µs, CPU 109/15 ms, sampled bytes per move 66,313/8,344 and peak heap 80.2/56.7 MB. Timing-run heap after GC was 47.88/47.89 MB. The largest sampled site shifted from truncation to layout. The revised picker changed two rows instead of three because position now shows a visible range. Writes were 541/372 bytes per move. With two entries, CPU was unchanged at 47 ms. CPU is quantized. Layout, labels and coverage changed, so timings describe the whole interaction. No speed claim applies to model refresh, real authentication or settings submenus. The frame and queue probes reported zero frame copies, promises, abort controllers and wrappers.
-
-## Goal, Plan and resource screens
-
-On the TUI host with background colors, actions, choices, settings, multi-select, input and details open above the footer. Alt+↑/↓ pages the explanatory text independently of the selection. Existing remapped navigation takes precedence if it uses these keys. Fixed-size reviews retain the editor dock. RPC and hosts providing only foreground styling retain their list contracts. Memory and session cleanup use a shared bottom overlay and keep the default safe action. Skill filters have their own view and deletion requires a painted confirmation at the current size. Filtering uses loaded metadata on query, scope, sort or data change. Navigation reuses this filtered snapshot until disposal.
-
-Run `node --expose-gc scripts/bench/tui-secondary-panels.ts --skills` and repeat with `--timing-only`. The 80×24 Alt fixture mounts the compiled skills manager with synthetic metadata. No files are read by the simulated skills. The previous component from 603d6dd6c was measured separately with the same bottom placement. It produced 25 lines for 23 slots. The current one fits 23. At 10,000 entries and 1,000 alternating moves, p95 was 826/169 µs, max 4.80/4.41 ms, CPU 766/141 ms and sampled allocation 1,034,763/109,946 bytes per move. The largest sampled site moved from filtering to column slicing. **Peak sampled heap increased** from 62.6 to 86.9 MB. Timing-run heap after GC was 48.63/48.23 MB. All three picker owners released. The 16-item timing maximum was 14.88/4.42 ms. Layout and writes changed (1,056/570 bytes per move), so the measurements cannot isolate CPU savings from filtering alone.
-
-`node --expose-gc scripts/bench/session-clean-timeout-boundaries.ts --sample --lifecycle --runs 3 --warmup 1` recorded four wraps, 12 cleared fields and release of both owners and both initial and resized detail caches. The frame and queue gates recorded no full frame copies, per-frame promises, abort controllers or wrappers.
-
-## Session navigation
-
-The session picker, tree and fork list now calculate available rows on resize. The fork picker previews a bounded prefix and returns the original entry ID. History text and paths used by the underlying operations are unchanged. Refreshing the list clears any pending delete target. Session information anchors at bottom left. File changes use the existing extension selection host, including its long-label inspection. The tree fixture now checks both the updated panel and independent **pre-change** body hashes for five filters, seven queries and three widths. Narrow windows omit expanded shortcut help.
-
-Run `node --expose-gc scripts/bench/tui-secondary-panels.ts --fork` with and without `--timing-only`. Nine synthetic scenarios navigated and released all nine list owners. At 80×24 with 10,000 entries the Alt fixture changed three rows (including the position) and wrote 493 bytes per move. For 1,000 moves p95 was 112.5 µs, max 3.52 ms, CPU 94 ms and sampled allocation 38,313 B/move, led by truncation. Peak sampled heap was 129.2 MB including fixture setup data and timing-run heap after GC was 48.1 MB. At 16 entries p95 was 108.9 µs and CPU 62 ms. These are candidate-only results. The fixture includes synthetic server snapshots for consistency across modes. Frame and queue gates reported zero copies, promises, abort controllers or wrappers.
-
-## Permissions, trust and questions
-
-The protected bottom overlay uses the available height, including the status row. A detailed choice can settle only after the selector renders its current focus at the current terminal dimensions. Long selected labels wrap. When the selection cannot fit, resize or move to a shorter choice. Escape still cancels. This guard concerns the rendered component frame. It cannot attest to physical display timing. Left/right and the configured paging keys move through bounded request windows. Startup confirmation and project trust share the selector, including the saved trust choice. Question pages use full-row focus, retain editable drafts and distinguish fragmented bracketed paste from selection input.
-
-Run `node --expose-gc scripts/bench/permission-interaction.ts --include-collected`. The same harness was used with the selector and interactive host from 90660b7a0 and with the candidate. It submits no writes. A 1 MiB request plus a Unicode suffix goes through the permission hook, real overlay, forced renders, resize, paging and approval in a fake terminal. The harness now renders the final focus before Enter and measures the actual panel height. The original harness used one fewer render per approval. Its 645 ms and 253,760 sampled bytes excluded collected allocations and are not comparable with this table.
-
-Windows, Node 26.13.0, 10 warmups and 100 measured prompts. Sampling includes collected objects. CPU is process time, peak RSS includes startup, and retained heap is the process delta after two GCs.
-
-| Variant | Elapsed ms | CPU ms | Peak RSS KiB | Sampled B per approval | Post-GC heap delta B |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 90660b7a0 components | 681 | 718 | 293,856 | 6,256,709 | 1,146,232 |
-| Protected panels | 706 | 798 | 297,408 | 6,431,852 | 1,228,608 |
-
-The changed layout cost more in this run. The largest sampled sites were `authorizeToolCall` and `charCodeAt`. Column slicing increased from 72.9 to 101.5 MB across the sample. Both runs rendered 2,310 times including warmups, rebuilt 220 wrapping windows, used at most 16 rows and 4,080 cached detail code units, and released all tracked contexts and selectors with no pending timers. Frame and queue gates reported zero full frame copies and zero per-frame promises, abort controllers or wrappers.
-
-A Windows ConPTY smoke test used the interactive renderer, process terminal and a synthetic MCP snapshot with two servers and 26/47 tools. In both dark and light themes a headless terminal read rows 19–23 at 80×24 and two changed text rows on movement. Selection survived 40×8 and restoration to 80×24. Search, drilling into tool 40, returning to the filtered list, closing the manager, declining a mock choice and answering a question restored the editor draft and focus. A separate startup prompt returned the selected second value. These checks exclude actual MCP connections, model calls, font rendering and physical display latency.
+The separate permission fixture exercises a 1 MiB synthetic request through the hook and overlay without executing writes. With 10 warmups and 100 approvals, 2,310 renders and 220 cache builds including warmup, unsampled elapsed time was 670 → 688 ms, CPU 703 → 687 ms and peak RSS 258,536 → 260,804 KiB. Separate collected samples gave 6.47 → 6.52 MB per approval, led by authorization, character scanning and column slicing. Post-GC sampled heap delta was +1.09 → +1.17 MB. No pending timers or live weak references remained. Earlier profiler-on timing comparisons are retired.

@@ -503,10 +503,6 @@ test("Alt production frames report fixed layout work and release scratch on stop
 		assert.equal(metrics.altLayoutFullViewportArrayCopies, 0);
 		assert.ok(metrics.altLayoutFullWidthRowCacheHits > 0);
 		assert.ok(metrics.altLayoutStringRepeatCalls <= 1);
-		assert.equal(metrics.fullSizeFrameCopies, 0);
-		assert.equal(metrics.framePromisesCreated, 0);
-		assert.equal(metrics.frameAbortControllersCreated, 0);
-		assert.equal(metrics.frameWrapperObjectsCreated, 0);
 		assert.ok(tui.getAltLayoutRetainedReferenceCounts().cachedRows > 0);
 	} finally {
 		await tui.stop({ preserveScreen: true });

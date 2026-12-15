@@ -130,7 +130,7 @@ Each normal frame has these hard limits:
 - instrumentation holding a complete frame string: zero;
 - default logging copies of a complete frame string: zero.
 
-`fullSizeFrameCopies === 0` proves only that application code did not deliberately copy the string. It does not prove that V8 will never flatten a cons string. Large-frame changes therefore also require HeapProfiler samples, peak-heap observations, active/pending reference counters, and controlled-GC evidence after flush and abort.
+Check deliberate frame copies structurally in the render and submit paths. V8 may also flatten a cons string. Large-frame changes require HeapProfiler samples, peak-heap observations, active/pending reference counters and controlled-GC evidence after flush and abort. Omit unmeasured fields from benchmark output.
 
 Large tool output follows the same rule: an estimator must not create a second complete result string, and truncation must not split a 10 MiB single line into an unbounded line array.
 
@@ -164,7 +164,7 @@ Overlay composition is a render hot path. It may mutate the caller-owned per-fra
 
 The complete `Agent` latest observer → snapshot → `AgentSession` → built-in `InteractiveMode` event lane is synchronous after coalesced delivery for ordinary message and tool updates. The stable session bridge and built-in listener return `void`; neither may create a Promise, rejection observer, result wrapper, Promise tail, or Promise array per delivery. Snapshot isolation remains `structuredClone` plus deep freeze at actual delivery time. Initialization, `agent_end` final-frame flush, and `agent_settled` shutdown checks are explicit asynchronous boundaries. A third-party listener that actually returns a Promise is observed through the stable rejection observer created once at subscription time.
 
-The portable numeric regression gates are:
+The following limits apply to the inspected paths. Queue depth and outstanding references have runtime measurements. Use the AST checks in `tests/tui-frame-hot-paths.test.ts` for creation and copy constraints, and inspect the sites in separate allocation samples. The limits below are requirements, not runtime observations.
 
 ```text
 activeWrite <= 1

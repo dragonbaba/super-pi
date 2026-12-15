@@ -93,10 +93,6 @@ try {
 			await ui.flushTerminalFrames();
 			const measured = metrics.snapshot();
 			assert.equal(highlightCalls, iterations);
-			assert.equal(measured.framePromisesCreated, 0);
-			assert.equal(measured.frameAbortControllersCreated, 0);
-			assert.equal(measured.frameWrapperObjectsCreated, 0);
-			assert.equal(measured.fullSizeFrameCopies, 0);
 			assert.equal(measured.frameStringsGenerated, iterations);
 			assert.ok(measured.terminalFrameQueueHighWaterMark <= 2);
 			const queue = ui.getTerminalFrameQueueSnapshot();

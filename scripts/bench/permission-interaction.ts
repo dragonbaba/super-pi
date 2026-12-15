@@ -2,20 +2,20 @@ import assert from "node:assert/strict";
 import { Session } from "node:inspector";
 import { promisify } from "node:util";
 import { setImmediate as nextTask } from "node:timers/promises";
-import { execFileSync } from "node:child_process";
-import { createExtensionRuntime, ExtensionRunner, loadExtensionFromFactory } from "../../packages/coding-agent/src/core/extensions/index.ts";
-import { createEventBus } from "../../packages/coding-agent/src/core/event-bus.ts";
-import { SessionExecutionBoundary } from "../../packages/coding-agent/src/core/execution-boundary.ts";
-import { SessionManager } from "../../packages/coding-agent/src/core/session-manager.ts";
-import { ExtensionSelectorComponent } from "../../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
-import { initTheme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
-import { InteractiveMode } from "../../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
+import { currentCommit, benchmarkInputsModified } from "./benchmark.ts";
+import { createExtensionRuntime, ExtensionRunner, loadExtensionFromFactory } from "../../packages/coding-agent/dist/core/extensions/index.js";
+import { createEventBus } from "../../packages/coding-agent/dist/core/event-bus.js";
+import { SessionExecutionBoundary } from "../../packages/coding-agent/dist/core/execution-boundary.js";
+import { SessionManager } from "../../packages/coding-agent/dist/core/session-manager.js";
+import { ExtensionSelectorComponent } from "../../packages/coding-agent/dist/modes/interactive/components/extension-selector.js";
+import { initTheme } from "../../packages/coding-agent/dist/modes/interactive/theme/theme.js";
+import { InteractiveMode } from "../../packages/coding-agent/dist/modes/interactive/interactive-mode.js";
 import { SessionPermissionController } from "../../packages/extensions/resource-lifecycle-guard/permission-controller.ts";
 import { assertBrowserExecAuthorization, consumeBrowserExecAuthorization } from "../../packages/extensions/resource-lifecycle-guard/permission-contract.ts";
 import { consumeDelegatedTaskPolicies } from "../../packages/extensions/subagent/delegation.ts";
 import { consumeFixAuthorization, assertFixAuthorization } from "../../packages/lsp/src/fix-authorization.ts";
 import { resolve } from "node:path";
-import { TuiAltScreen } from "../../packages/tui/src/tui-alt-screen.ts";
+import { TuiAltScreen } from "@super-pi/tui";
 import { Container, VStack, Text } from "@super-pi/tui";
 import { FakeScheduler, FakeTerminal } from "../../tests/helpers/runtime-instrumentation.ts";
 
@@ -58,7 +58,8 @@ if (process.argv.includes("--transition")) {
  process.exit(0);
 }
 initTheme("dark");
-const source = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const source = currentCommit();
+const modifiedInputs = benchmarkInputsModified();
 const scheduler = new FakeScheduler();
 const runtime = createExtensionRuntime();
 const references: WeakRef<object>[] = [];
@@ -175,7 +176,7 @@ if (process.argv.includes("--delegation")) {
  function sum(node: any): void { sampledBytes += node.selfSize; for (const child of node.children) sum(child); }
  sum(allocation.profile.head);
  assert.ok(sampledBytes <= 16 * 1024 * 1024, `Delegation allocation regression: ${sampledBytes}`);
- console.log(JSON.stringify({ source, node: process.version, platform: process.platform, approved: cases.length * 4 + 1, measuredApprovals: cases.length * 4, consumed: cases.length * 4,
+ console.log(JSON.stringify({ source, modifiedInputs, node: process.version, platform: process.platform, approved: cases.length * 4 + 1, measuredApprovals: cases.length * 4, consumed: cases.length * 4,
   transitions: 4, executionOwnersAfterDispose: 0, unconsumedAfterIssuerRelease: "rejected", issuerAlive: false, liveGrants, liveContexts, liveCombinedSignals, prompts, pendingTimers: scheduler.highWaterMark.current,
   sampledBytes, allocationLimit: 16 * 1024 * 1024, coverage: "authorization/consumption only; no tool execution, UI approval or worker allocation" }));
  process.exit(0);
@@ -191,18 +192,21 @@ async function batch(count: number): Promise<void> {
 await batch(10); // fixed warmup
 await nextTask(); global.gc();
 const before = process.memoryUsage().heapUsed;
-const inspector = new Session(); inspector.connect();
+const inspector = new Session();
 const post = promisify(inspector.post.bind(inspector)) as (name: string, args?: object) => Promise<any>;
 const includeCollected = process.argv.includes("--include-collected");
-await post("HeapProfiler.startSampling", { samplingInterval: 32768,
+const sampling = includeCollected || process.argv.includes("--sample");
+if (sampling) inspector.connect();
+if (sampling) await post("HeapProfiler.startSampling", { samplingInterval: 32768,
  includeObjectsCollectedByMajorGC: includeCollected, includeObjectsCollectedByMinorGC: includeCollected });
-const cpuStart = process.cpuUsage();
-const started = performance.now();
+const cpuStart = sampling ? undefined : process.cpuUsage();
+const started = sampling ? 0 : performance.now();
 await batch(100); // fixed workload; no repeated sampling
-const elapsedMs = performance.now() - started;
-const cpu = process.cpuUsage(cpuStart);
+const elapsedMs = sampling ? undefined : performance.now() - started;
+const cpu = cpuStart && process.cpuUsage(cpuStart);
 const peakRssKiB = process.resourceUsage().maxRSS;
-const sample = await post("HeapProfiler.stopSampling"); inspector.disconnect();
+const sample = sampling ? await post("HeapProfiler.stopSampling") : undefined;
+if (sampling) inspector.disconnect();
 let sampledBytes = 0;
 const sites = new Map<string, number>();
 function count(node: any): void {
@@ -211,7 +215,7 @@ function count(node: any): void {
  sites.set(name, (sites.get(name) ?? 0) + node.selfSize);
  for (const child of node.children) count(child);
 }
-count(sample.profile.head);
+if (sample) count(sample.profile.head);
 await ui.stop(); terminal.writes.length = 0;
 await nextTask(); global.gc(); await nextTask(); global.gc();
 const liveReferences = references.reduce((sum, reference) => sum + Number(reference.deref() !== undefined), 0);
@@ -222,7 +226,7 @@ assert.equal((runner as any).toolCallDialogOwner, undefined);
 assert.equal(runner.hookDeliveryStats.timeouts, 0);
 assert.equal(cacheBuilds, prompts * 2); assert.ok(maxRows <= 16);
 assert.ok(maxCacheLines <= 4096); assert.ok(maxCacheCodeUnits <= 24 * 1024);
-console.log(JSON.stringify({ source, node: process.version, platform: process.platform, warmup: 10, measuredApprovals: 100,
- elapsedMs, includeCollected, cpu, peakRssKiB, topSites: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5), sampledBytes, sampledBytesPerApproval: sampledBytes / 100, postGcHeapDelta: process.memoryUsage().heapUsed - before,
+console.log(JSON.stringify({ source, modifiedInputs, node: process.version, platform: process.platform, warmup: 10, measuredApprovals: 100,
+ sampling, elapsedMs, includeCollected, cpu, peakRssKiB, topSites: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5), sampledBytes: sampling ? sampledBytes : undefined, sampledBytesPerApproval: sampling ? sampledBytes / 100 : undefined, postGcHeapDelta: process.memoryUsage().heapUsed - before,
  prompts, renders, cacheBuilds, maxRows, maxCacheLines, maxCacheCodeUnits, payloadCodeUnits: input.content.length, timerHighWaterMark: scheduler.highWaterMark.maximum,
- pendingTimers: scheduler.highWaterMark.current, liveReferences, activePromptOwners: 0, timeouts: 0 }));
+ pendingTimers: scheduler.highWaterMark.current, liveReferences, timeouts: runner.hookDeliveryStats.timeouts }));
