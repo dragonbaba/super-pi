@@ -135,7 +135,7 @@ import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
-import { TypeScriptPaintQueue } from "./components/typescript-paint.ts";
+import { CodePaintQueue } from "./components/code-paint.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
@@ -624,7 +624,7 @@ export class InteractiveMode {
 	private lastStatusText: Text | undefined = undefined;
 
 	// Streaming message tracking
-	private codePaintQueue?: TypeScriptPaintQueue;
+	private codePaintQueue?: CodePaintQueue;
 	private streamingComponent: AssistantMessageComponent | undefined = undefined;
 	private streamingMessage: AssistantMessage | undefined = undefined;
 	private streamingItem: RetainedItem | undefined = undefined;
@@ -5524,7 +5524,7 @@ export class InteractiveMode {
 	}
 
 	private enableStreamingCodePaint(component: AssistantMessageComponent): void {
-		const queue = this.codePaintQueue ??= new TypeScriptPaintQueue();
+		const queue = this.codePaintQueue ??= new CodePaintQueue();
 		component.enableCodePaint(queue, this.repaintCompletedCode);
 	}
 
