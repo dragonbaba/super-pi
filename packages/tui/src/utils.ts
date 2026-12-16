@@ -275,7 +275,7 @@ export function graphemeWidth(segment: string): number {
 }
 
 /** Only skip segmentation for an entire run of independent code units. */
-function isStandaloneRun(text: string, start: number, end: number): boolean {
+export function isStandaloneRun(text: string, start: number, end: number): boolean {
 	for (let index = start; index < end; index++) {
 		if (!standaloneWidths[text.charCodeAt(index)]) return false;
 	}
