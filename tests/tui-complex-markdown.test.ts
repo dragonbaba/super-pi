@@ -1,9 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getMarkdownTheme, initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
-import { Markdown, type DefaultTextStyle, type MarkdownOptions } from "../packages/tui/src/components/markdown.ts";
+import { findLatexBlockStart, Markdown, type DefaultTextStyle, type MarkdownOptions } from "../packages/tui/src/components/markdown.ts";
 
 initTheme("dark", false);
+
+test("LaTeX lookahead respects paragraph boundaries and block indentation", () => {
+	for (const open of ["$$", "\\["]) {
+		assert.equal(findLatexBlockStart(open), 0);
+		assert.equal(findLatexBlockStart("\n" + open), 1);
+		assert.equal(findLatexBlockStart("x\n   " + open), 2);
+		assert.equal(findLatexBlockStart("x\n    " + open), undefined);
+		assert.equal(findLatexBlockStart("x\n    content\n" + open), 14);
+		assert.equal(findLatexBlockStart("x\n\t" + open), undefined);
+		assert.equal(findLatexBlockStart("x\n\t\n" + open), 4);
+		for (const blank of ["", " ", " ".repeat(32)]) {
+			assert.equal(findLatexBlockStart("x\n" + blank + "\n" + open), undefined);
+		}
+	}
+});
+
+test("paragraph lookahead preserves inline, pending and multi-paragraph display math", () => {
+	const theme = getMarkdownTheme();
+	for (const [source, expected] of [
+		["a\n$$x^2$$\nafter", ["a", "", "x²", "", "after"]],
+		["before\n   \\[\nx^2\n\\]\nafter", ["before", "", "x²", "", "after"]],
+		["before\n\n$$\nx^2\n\n+y\n$$\nafter", ["before", "", "x² +y", "", "after"]],
+		["a\n\nstart\n$$x^2$$", ["a", "", "start", "", "x²"]],
+		["a\n\t\n$$x^2$$", ["a", "", "x²"]],
+		["a\n\n$$x^2", ["a", "", "$$x^2"]],
+		["inline $x^2$ here", ["inline x² here"]],
+	] as const) {
+		const md = new Markdown(source, 0, 0, theme);
+		assert.deepEqual(md.render(40).map(line => line.trimEnd()), expected);
+	}
+});
 
 function growingSource(kind: "table" | "code" | "single-code", size: number): string {
 	let source = kind === "table" ? "| Key | Value |\n| --- | --- |\n" : "```ts\n";
