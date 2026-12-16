@@ -796,10 +796,6 @@ async function initializeExtension(
 	return extension;
 }
 
-function resolveExtensionPath(extensionPath: string, cwd: string): string {
-	return resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
-}
-
 async function loadExtension(
 	extensionPath: string,
 	cwd: string,
@@ -807,7 +803,7 @@ async function loadExtension(
 	runtime: ExtensionRuntime,
 	cacheToken?: ExtensionCacheToken,
 ): Promise<{ extension: Extension | null; error: string | null }> {
-	const resolvedPath = resolveExtensionPath(extensionPath, cwd);
+	const resolvedPath = resolvePath(extensionPath, cwd);
 
 	try {
 		const factory = await loadExtensionModule(resolvedPath, cacheToken);
@@ -1008,7 +1004,7 @@ export async function discoverAndLoadExtensions(
 	const addPaths = (paths: string[]) => {
 		for (const p of paths) {
 			// Compare the actual module target, keeping the first path for diagnostics.
-			const key = canonicalizePath(resolveExtensionPath(p, resolvedCwd));
+			const key = canonicalizePath(p);
 			if (!seen.has(key)) {
 				seen.add(key);
 				allPaths.push(p);
@@ -1026,7 +1022,7 @@ export async function discoverAndLoadExtensions(
 
 	// 3. Explicitly configured paths
 	for (const p of configuredPaths) {
-		const resolved = resolveExtensionPath(p, resolvedCwd);
+		const resolved = resolvePath(p, resolvedCwd);
 		if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
 			// Check for package.json with pi manifest or index.ts
 			const entries = resolveExtensionEntries(resolved);
