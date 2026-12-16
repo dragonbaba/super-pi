@@ -270,6 +270,97 @@ test("streaming compares rendered tokens without serializing nested trees or lin
 	}
 });
 
+test("Markdown tables reuse cell painting within one layout and invalidate on width, text and theme changes", () => {
+	let paints = 0;
+	let color = "31";
+	const theme = {
+		...ANSI_THEME,
+		code: (text: string) => {
+			paints++;
+			return "\x1b[" + color + "m" + text + "\x1b[39m";
+		},
+	};
+	const header = "| `名` | `值` |\n| :-- | --: |\n";
+	const body = "| `字。` | `x y` |\n| `长长的中文` | `a-long-word👩🏽‍💻` |\n";
+	const md = new Markdown(header + body, 1, 1, theme, undefined, { incrementalRenderCache: true });
+	function compare(text: string, width: number, count: number): void {
+		paints = 0;
+		const result = md.render(width);
+		assert.equal(paints, count);
+		assert.deepEqual(result, new Markdown(text, 1, 1, theme).render(width));
+	}
+	compare(header + body, 90, 6);
+	compare(header + body, 90, 0);
+	compare(header + body, 15, 6);
+	compare(header + body, 6, 0);
+	md.setText(header + body + body);
+	compare(header + body + body, 90, 10);
+	color = "34";
+	md.invalidate();
+	compare(header + body + body, 90, 10);
+});
+
+test("sealed table rows reuse measured columns until a wider cell or a layout transition", () => {
+	const header = "| `name` | `value` |\n| :-- | --: |\n";
+	const row = "| `x` | `y` |\n";
+	let paints = 0;
+	const theme = { ...PLAIN_THEME, code(text: string) { paints++; return text; } };
+	const md = new Markdown("", 1, 1, theme, undefined, { incrementalRenderCache: true });
+	let source = header + row;
+	function check(count: number, width = 50): void {
+		paints = 0;
+		md.setText(source);
+		const actual = md.render(width);
+		assert.equal(paints, count);
+		assert.deepEqual(actual, new Markdown(source, 1, 1, theme).render(width));
+	}
+	check(4);
+	source += row;
+	check(2);
+	source += "| `wider than before` | `x` |\n";
+	check(8);
+	source += row;
+	check(2);
+	check(10, 14);
+	source += row;
+	check(12, 14);
+	check(12);
+	md.invalidate();
+	source += row;
+	check(14);
+	source = source.replace("name", "next");
+	check(14);
+	// Interactive assistant slots trim the trailing newline between updates.
+	source = (header + row).trimEnd();
+	check(4);
+	source += "\n" + row.trimEnd();
+	check(2);
+	source += " changed\n" + row;
+	check(8);
+});
+
+test("table measurement leaves excess cells uncached and preserves multiline style output after failure", () => {
+	let fail = true;
+	let paints = 0;
+	const theme = {
+		...PLAIN_THEME,
+		code: (text: string) => {
+			if (fail && text === "end") throw new Error("paint failed");
+			paints++;
+			return text === "end" ? "line1\r\nline2" : text;
+		},
+	};
+	const source = "| `a` | `b` |\n|---|---|\n" + "| `x` | `y` |\n".repeat(4095) + "| `x` | `end` |";
+	const md = new Markdown(source, 0, 0, theme, undefined, { incrementalRenderCache: true });
+	assert.throws(() => md.render(20), /paint failed/);
+	fail = false;
+	paints = 0;
+	const lines = md.render(20);
+	assert.equal(paints, 8192 + 2 * 2);
+	assert.equal(lines.at(-3)?.trimEnd(), "│ x │ line1      │");
+	assert.equal(lines.at(-2)?.trimEnd(), "│   │ line2      │");
+});
+
 test("dense paragraph appends lex and wrap only new complete lines and the pending line", (t) => {
 	const metrics = createMetrics();
 	const md = new Markdown("", 1, 1, ANSI_THEME, undefined, { incrementalRenderCache: true }, metrics);

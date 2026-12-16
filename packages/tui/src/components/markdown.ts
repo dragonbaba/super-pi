@@ -355,6 +355,7 @@ function remainingTokenBudget(tokens: Token[], remaining: number): number {
 // One numeric checkpoint per streaming component. The actual rows and parsed
 // child blocks live in the existing bounded block cache.
 class BlockReflow {
+	tableWidths?: number[];
 	paragraphEnd = 0;
 	childEnd = 0;
 	rows = 0;
@@ -365,6 +366,7 @@ class BlockReflow {
 	nextChild = 0;
 
 	reset(): void {
+		this.tableWidths = undefined;
 		this.paragraphEnd = this.childEnd = this.rows = 0;
 		this.start = this.afterLines = this.wrappedRows = this.childRows = this.nextChild = 0;
 	}
@@ -820,7 +822,9 @@ export class Markdown implements Component {
 			}
 		}
 		const previousTokens = this.incrementalTokens;
-		const reflow = cacheBlocks && tokens.length === 1 ? block : undefined;
+		const reflow = cacheBlocks && tokens.length === 1 &&
+			(tokens[0].type !== "table" || tokens[0].raw === normalizedText) ? block : undefined;
+		if (reflow && tokens[0].type !== "table") reflow.tableWidths = undefined;
 		if (reflow && matchingChildren(tokens[0], previousTokens?.[0], reflow.childEnd)) reflow.start = reflow.childEnd;
 		let paragraphEnd = 0;
 		let childEnd = reflow?.start ? reflow.childEnd : 0;
@@ -956,14 +960,14 @@ export class Markdown implements Component {
 			this.incrementalNormalizedText = normalizedText;
 			this.incrementalWidth = width;
 			// Retain a lone container only when it has reusable children.
-			this.incrementalTokens = (tokens.length > 1 || codeIndex === 0 || childEnd > 0) &&
+			this.incrementalTokens = (tokens.length > 1 || codeIndex === 0 || (childEnd > 0 && !reflow?.tableWidths)) &&
 				remainingTokenBudget(tokens, MAX_INCREMENTAL_MARKDOWN_TOKENS) >= 0 ? tokens : undefined;
 			if (block) {
 				if (paragraphEnd && block.wrappedRows) {
 					block.paragraphEnd = paragraphEnd;
 					block.childEnd = 0;
 					block.rows = prefixRows + block.wrappedRows;
-				} else if (childEnd && this.incrementalTokens) {
+				} else if (childEnd && (this.incrementalTokens || reflow?.tableWidths)) {
 					block.paragraphEnd = 0;
 					block.childEnd = childEnd;
 					block.rows = prefixRows;
@@ -1734,7 +1738,7 @@ export class Markdown implements Component {
 			}
 
 			case "table": {
-				const tableLines = this.renderTable(token as Tokens.Table, width, nextTokenType, styleContext);
+				const tableLines = this.renderTable(token as Tokens.Table, width, nextTokenType, styleContext, reflow);
 				appendLines(lines, tableLines);
 				break;
 			}
@@ -2002,7 +2006,7 @@ export class Markdown implements Component {
 	/**
 	 * Get the visible width of the longest word in a string.
 	 */
-	private getLongestWordWidth(text: string, maxWidth?: number): number {
+	private getLongestWordWidth(text: string, textWidth: number, maxWidth: number): number {
 		let longest = 0;
 		let wordStart = -1;
 		for (let index = 0; index <= text.length; index++) {
@@ -2011,25 +2015,13 @@ export class Markdown implements Component {
 				continue;
 			}
 			if (wordStart >= 0) {
-				const width = visibleWidth(text.slice(wordStart, index));
+				const width = wordStart === 0 && index === text.length ? textWidth : visibleWidth(text.slice(wordStart, index));
+				if (width >= maxWidth) return maxWidth;
 				if (width > longest) longest = width;
 				wordStart = -1;
 			}
 		}
-		if (maxWidth === undefined) {
-			return longest;
-		}
-		return Math.min(longest, maxWidth);
-	}
-
-	/**
-	 * Wrap a table cell to fit into a column.
-	 *
-	 * Delegates to wrapTextWithAnsi() so ANSI codes + long tokens are handled
-	 * consistently with the rest of the renderer.
-	 */
-	private wrapCellText(text: string, maxWidth: number): string[] {
-		return wrapTextWithAnsi(text, Math.max(1, maxWidth));
+		return longest;
 	}
 
 	/**
@@ -2041,9 +2033,12 @@ export class Markdown implements Component {
 		availableWidth: number,
 		nextTokenType?: string,
 		styleContext?: InlineStyleContext,
+		reflow?: BlockReflow,
 	): string[] {
 		const lines: string[] = [];
 		const numCols = token.header.length;
+		const previous = reflow?.tableWidths;
+		if (reflow) reflow.tableWidths = undefined;
 
 		if (numCols === 0) {
 			return lines;
@@ -2065,21 +2060,55 @@ export class Markdown implements Component {
 		const maxUnbrokenWordWidth = 30;
 
 		// Calculate natural column widths (what each column needs without constraints)
-		const naturalWidths: number[] = [];
-		const minWordWidths: number[] = [];
-		for (let i = 0; i < numCols; i++) {
-			const headerText = this.renderInlineTokens(token.header[i].tokens || [], styleContext);
-			naturalWidths[i] = visibleWidth(headerText);
-			minWordWidths[i] = Math.max(1, this.getLongestWordWidth(headerText, maxUnbrokenWordWidth));
-		}
-		for (const row of token.rows) {
-			for (let i = 0; i < row.length; i++) {
-				const cellText = this.renderInlineTokens(row[i].tokens || [], styleContext);
-				naturalWidths[i] = Math.max(naturalWidths[i] || 0, visibleWidth(cellText));
-				minWordWidths[i] = Math.max(
-					minWordWidths[i] || 1,
-					this.getLongestWordWidth(cellText, maxUnbrokenWordWidth),
-				);
+		const naturalWidths = new Array<number>(numCols).fill(0);
+		const minWordWidths = new Array<number>(numCols).fill(1);
+		// Keep only bounded measurements for this call. Oversized tables still
+		// lay out every cell, repainting those beyond the shared budgets.
+		const capacity = Math.min((token.rows.length + 1) * numCols, MAX_INCREMENTAL_MARKDOWN_TOKENS);
+		// Assistant messages trim the trailing newline, so the next delivery
+		// can supply it. Never reuse a row that could still be growing.
+		const previousLength = this.incrementalNormalizedText?.length ?? 0;
+		const sealed = token.raw.charCodeAt(previousLength - 1) === 10 || token.raw.charCodeAt(previousLength) === 10;
+		const complete = reflow && token.rows.length &&
+			!token.raw.includes("\r") && !token.raw.includes("]:") && numCols <= MAX_INCREMENTAL_MARKDOWN_TOKENS;
+		const previousRows = complete && sealed && previous?.length === numCols && reflow.childEnd < token.rows.length
+			? reflow.childEnd : 0;
+		const added = previousRows ? token.rows.length - previousRows : 0;
+		const initialSize = added ? Math.min(capacity, added * numCols) : capacity;
+		const texts = new Array<string>(initialSize);
+		const widths = new Array<number>(initialSize);
+		let firstRow = -1;
+		let remaining = MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS;
+		for (let step = 0; step <= token.rows.length; step++) {
+			// Measure the new rows first. If a column grew, finish measuring
+			// the old rows and lay out the complete table in the usual order.
+			if (added && step === added && previous) {
+				let fits = true;
+				for (let col = 0; col < numCols; col++) {
+					if (naturalWidths[col] > previous[col] || minWordWidths[col] > previous[col]) fits = false;
+				}
+				if (fits) {
+					firstRow = previousRows;
+					for (let col = 0; col < numCols; col++) naturalWidths[col] = previous[col];
+					break;
+				}
+			}
+			const rowIndex = step < added ? previousRows + step : step - added - 1;
+			const row = rowIndex < 0 ? token.header : token.rows[rowIndex];
+			for (let col = 0; col < numCols; col++) {
+				const cell = row[col];
+				const text = cell ? this.renderInlineTokens(cell.tokens, styleContext) : "";
+				const width = visibleWidth(text);
+				if (width > naturalWidths[col]) naturalWidths[col] = width;
+				if (minWordWidths[col] < maxUnbrokenWordWidth) {
+					minWordWidths[col] = Math.max(minWordWidths[col], this.getLongestWordWidth(text, width, maxUnbrokenWordWidth));
+				}
+				const index = step * numCols + col;
+				remaining -= text.length;
+				if (index < capacity && remaining >= 0) {
+					texts[index] = text;
+					widths[index] = width;
+				}
 			}
 		}
 
@@ -2161,63 +2190,59 @@ export class Markdown implements Component {
 			}
 		}
 
-		// Render top border
-		lines.push(buildTableBorder(columnWidths, "┌", "┬", "┐"));
-
-		// Render header with wrapping
-		const headerCellLines = new Array<string[]>(numCols);
-		let headerLineCount = 0;
-		for (let index = 0; index < numCols; index++) {
-			const text = this.renderInlineTokens(token.header[index].tokens || [], styleContext);
-			const cellLines = this.wrapCellText(text, columnWidths[index]);
-			headerCellLines[index] = cellLines;
-			if (cellLines.length > headerLineCount) headerLineCount = cellLines.length;
-		}
-
-		for (let lineIdx = 0; lineIdx < headerLineCount; lineIdx++) {
-			let rowLine = "│ ";
-			for (let colIdx = 0; colIdx < numCols; colIdx++) {
-				if (colIdx > 0) rowLine += " │ ";
-				const cellLines = headerCellLines[colIdx];
-				const text = cellLines[lineIdx] || "";
-				const padded = text + " ".repeat(Math.max(0, columnWidths[colIdx] - visibleWidth(text)));
-				rowLine += this.theme.bold(padded);
-			}
-			lines.push(rowLine + " │");
-		}
-
-		// Render separator
 		const separatorLine = buildTableBorder(columnWidths, "├", "┼", "┤");
-		lines.push(separatorLine);
-
-		// Render rows with wrapping
-		for (let rowIndex = 0; rowIndex < token.rows.length; rowIndex++) {
-			const row = token.rows[rowIndex];
-			const rowCellLines = new Array<string[]>(numCols);
-			let rowLineCount = 0;
-			for (let index = 0; index < numCols; index++) {
-				const text = this.renderInlineTokens(row[index]?.tokens || [], styleContext);
-				const cellLines = this.wrapCellText(text, columnWidths[index]);
-				rowCellLines[index] = cellLines;
-				if (cellLines.length > rowLineCount) rowLineCount = cellLines.length;
+		if (firstRow >= 0 && reflow) {
+			reflow.start = firstRow;
+			lines.push(separatorLine);
+		} else {
+			lines.push(buildTableBorder(columnWidths, "┌", "┬", "┐"));
+		}
+		const cells = new Array<string | string[]>(numCols);
+		for (let rowIndex = firstRow; rowIndex < token.rows.length; rowIndex++) {
+			const row = rowIndex < 0 ? token.header : token.rows[rowIndex];
+			// Measurements follow the order above, with appended rows first.
+			const base = (added && rowIndex >= previousRows ? rowIndex - previousRows : added + rowIndex + 1) * numCols;
+			let rowLineCount = 1;
+			for (let col = 0; col < numCols; col++) {
+				const index = base + col;
+				const measured = index < capacity && texts[index] !== undefined;
+				const text = measured ? texts[index] : (row[col] ? this.renderInlineTokens(row[col].tokens, styleContext) : "");
+				if (measured && widths[index] <= columnWidths[col] && !text.includes("\n") && !text.includes("\r")) {
+					cells[col] = text;
+				} else {
+					const wrapped = wrapTextWithAnsi(text, columnWidths[col]);
+					cells[col] = wrapped;
+					if (wrapped.length > rowLineCount) rowLineCount = wrapped.length;
+				}
 			}
 
 			for (let lineIdx = 0; lineIdx < rowLineCount; lineIdx++) {
 				let rowLine = "│ ";
 				for (let colIdx = 0; colIdx < numCols; colIdx++) {
 					if (colIdx > 0) rowLine += " │ ";
-					const cellLines = rowCellLines[colIdx];
-					const text = cellLines[lineIdx] || "";
-					rowLine += text + " ".repeat(Math.max(0, columnWidths[colIdx] - visibleWidth(text)));
+					const cell = cells[colIdx];
+					const text = typeof cell === "string" ? (lineIdx === 0 ? cell : "") : (cell[lineIdx] ?? "");
+					const width = typeof cell === "string" ? (lineIdx === 0 ? widths[base + colIdx] : 0) : visibleWidth(text);
+					const padded = text + " ".repeat(Math.max(0, columnWidths[colIdx] - width));
+					rowLine += rowIndex < 0 ? this.theme.bold(padded) : padded;
 				}
 				lines.push(rowLine + " │");
 			}
 
-			if (rowIndex < token.rows.length - 1) {
+			if (rowIndex < 0 || rowIndex < token.rows.length - 1) {
 				lines.push(separatorLine);
 			}
 		}
 
+		if (complete && totalNaturalWidth <= availableWidth) {
+			let actual = borderOverhead;
+			for (let i = 0; i < numCols; i++) actual += columnWidths[i];
+			if (actual <= availableWidth) {
+				reflow.tableWidths = columnWidths;
+				reflow.nextChild = token.rows.length;
+				reflow.childRows = lines.length;
+			}
+		}
 		// Render bottom border
 		lines.push(buildTableBorder(columnWidths, "└", "┴", "┘"));
 
