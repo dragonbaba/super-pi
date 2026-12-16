@@ -10,10 +10,11 @@ import { getEditorTheme, getMarkdownTheme, initTheme } from "../../packages/codi
 import { benchmarkInputsModified, currentCommit } from "./benchmark.ts";
 import { measureSteps } from "./tui-baseline-metrics.ts";
 
-const { values: { group, smoke, sample } } = parseArgs({ options: {
+const { values: { group, smoke, sample, "large-unicode": largeUnicode } } = parseArgs({ options: {
 	group: { type: "string", default: "all" },
 	smoke: { type: "boolean", default: false },
 	sample: { type: "boolean", default: false },
+	"large-unicode": { type: "boolean", default: false },
 } });
 assert.ok(globalThis.gc, "Use --expose-gc");
 const results: Record<string, unknown>[] = [];
@@ -38,7 +39,10 @@ async function unicode() {
 	for (const [name, text] of Object.entries(samples)) {
 		// Keep the distinguishing digits inside the Unicode core, outside any control sequence.
 		const middle = name === "ansi" || name === "complex" ? text.length / 2 : 32;
-		const lines = Array.from({ length: smoke ? 32 : 1024 }, (_, i) => text.slice(0, middle) + i + text.slice(middle));
+		// The usual 1024-line replay fits the cache. Also measure a working set
+		// larger than the cache, without changing the original fixture hashes.
+		const batchSize = largeUnicode ? 8192 : smoke ? 32 : 1024;
+		const lines = Array.from({ length: batchSize }, (_, i) => text.slice(0, middle) + i + text.slice(middle));
 		const widths = new Array<number>(lines.length);
 		const wrapped = new Array<string[]>(lines.length);
 		function measureWidth() {

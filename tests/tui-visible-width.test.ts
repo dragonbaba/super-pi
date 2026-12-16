@@ -74,10 +74,9 @@ test("styled ASCII does not segment and Unicode cache survives unrelated padding
 			const suffix = " ".repeat(1 + index % 120);
 			assert.equal(visibleWidth(`\x1b[3${index % 8}m${prefix}${core}${suffix}\x1b[0m`), prefix.length + expected + suffix.length);
 		}
-		// Full-input entries share the 512-key budget, so FIFO eviction may also
-		// evict the core. A thousand distinct styles/paddings still need <=3 parses.
-		assert.ok(segmentCalls <= 3);
-		assert.ok(segmentedCharacters <= 3 * (core.length + 2));
+		// The shared core and these thousand short styled inputs fit together.
+		assert.equal(segmentCalls, 1);
+		assert.ok(segmentedCharacters <= core.length + 2);
 	} finally {
 		Intl.Segmenter.prototype.segment = originalSegment;
 	}
@@ -192,22 +191,44 @@ test("truncation checks nearby combining marks but does not segment an unreachab
 	} finally { Intl.Segmenter.prototype.segment = originalSegment; }
 });
 
-test("Unicode width cache retains at most the existing 512 cores", () => {
+const widthCacheCapacity = 4096;
+
+test("Unicode width cache keeps 4096 short keys in FIFO order across full inputs and cores", () => {
 	Intl.Segmenter.prototype.segment = observeSegment;
 	try {
-		for (let index = 0; index < 600; index++) visibleWidth(String.fromCodePoint(0xe000 + index));
+		for (let index = 0; index < widthCacheCapacity; index++) visibleWidth(String.fromCodePoint(0xf0000 + index));
 		segmentCalls = 0;
-		visibleWidth(String.fromCodePoint(0xe000 + 599));
-		assert.equal(segmentCalls, 0);
-		visibleWidth(String.fromCodePoint(0xe000));
+		visibleWidth(String.fromCodePoint(0xf0000));
+		assert.equal(segmentCalls, 0, "the oldest key still fits");
+		visibleWidth(String.fromCodePoint(0xf0000 + widthCacheCapacity));
+		segmentCalls = 0;
+		visibleWidth(String.fromCodePoint(0xf0000));
 		assert.equal(segmentCalls, 1, "evicted input must be measured again");
-		for (let index = 0; index < 300; index++) visibleWidth(`prefix ${String.fromCodePoint(0xf000 + index)} suffix`);
+		for (let index = 0; index <= widthCacheCapacity / 2; index++) visibleWidth(`prefix ${String.fromCodePoint(0xf2000 + index)} suffix`);
 		segmentCalls = 0;
-		visibleWidth(`prefix ${String.fromCodePoint(0xf000)} suffix`);
+		visibleWidth(`prefix ${String.fromCodePoint(0xf2000)} suffix`);
 		assert.equal(segmentCalls, 1, "full-input and core entries must share the same capacity");
 	} finally {
 		Intl.Segmenter.prototype.segment = originalSegment;
 	}
+});
+
+test("width cache still evicts at one MiB of UTF-16 key data, then accepts short keys again", () => {
+	const first = "中".repeat(1023) + "\ue000";
+	const prefix = "界".repeat(1021);
+	Intl.Segmenter.prototype.segment = observeSegment;
+	try {
+		visibleWidth(first);
+		for (let i = 100; i < 611; i++) visibleWidth(prefix + i);
+		segmentCalls = 0;
+		visibleWidth(first);
+		assert.equal(segmentCalls, 0, "512 keys of 1024 units fit exactly");
+		visibleWidth("新");
+		visibleWidth(first);
+		assert.equal(segmentCalls, 1, "one more unit evicts the oldest 1024-unit key");
+		visibleWidth(first);
+		assert.equal(segmentCalls, 1);
+	} finally { Intl.Segmenter.prototype.segment = originalSegment; }
 });
 
 test("oversized lines keep exact widths without evicting resident short Unicode keys", () => {
@@ -215,7 +236,7 @@ test("oversized lines keep exact widths without evicting resident short Unicode 
 	try {
 		const short = "保留宽度👩🏽‍💻";
 		const expected = visibleWidth(short);
-		for (let i = 0; i < 600; i++) {
+		for (let i = 0; i <= widthCacheCapacity; i++) {
 			const prefix = String(i);
 			const line = prefix + "\x1b[31m" + "z".repeat(4096) + "\x1b[0m";
 			assert.equal(visibleWidth(line), prefix.length + 4096);
@@ -239,7 +260,7 @@ test("interrupted ANSI cores never alias raw-input widths in either call order",
 	assert.equal(fullWidth(normalized), 1);
 	for (const reverse of [false, true]) {
 		// Evict prior values to exercise both cold-cache insertion orders.
-		for (let index = 0; index < 600; index++) visibleWidth(String.fromCodePoint(0x10000 + index));
+		for (let index = 0; index < widthCacheCapacity; index++) visibleWidth(String.fromCodePoint(0x10000 + index));
 		const inputs = reverse ? [normalized, interrupted] : [interrupted, normalized];
 		for (const input of inputs) assert.equal(visibleWidth(input), fullWidth(input));
 		for (const input of inputs) assert.equal(visibleWidth(input), fullWidth(input));
