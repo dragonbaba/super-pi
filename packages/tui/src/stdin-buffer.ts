@@ -260,14 +260,19 @@ function batchKey(key: string): KeyBatch {
 	return "mixed";
 }
 
-function compoundRead(sequences: readonly string[]): KeyBatch | undefined {
-	if (sequences.length < 2) return undefined;
+function compoundRead(sequences: readonly string[], continuation: boolean): KeyBatch | undefined {
+	if (!continuation && sequences.length < 2) return undefined;
 	let first: string | undefined;
 	let batch: KeyBatch | undefined;
 	for (const key of sequences) {
 		if (isKeyRelease(key)) continue;
-		// A press plus key-up is one action. Classify only after a second press.
-		if (first === undefined) { first = key; continue; }
+		// A clean press plus key-up is one action. A mixed continuation
+		// needs classification even when it completes only one key.
+		if (first === undefined) {
+			first = key;
+			if (continuation) batch = batchKey(key);
+			continue;
+		}
 		batch ??= batchKey(first);
 		if (batch === "mixed") return batch;
 		const kind = batchKey(key);
@@ -275,7 +280,8 @@ function compoundRead(sequences: readonly string[]): KeyBatch | undefined {
 		if (kind === "mixed" || kind === "vi" || batch === "vi") return "mixed";
 		batch = "edit"; // Cursor movement interleaved with editing.
 	}
-	return batch;
+	// Carry mixed provenance through a release followed by another partial CSI.
+	return batch ?? (continuation ? "mixed" : undefined);
 }
 
 // Keep coalesced printable Kitty presses editable, without dispatching a
@@ -427,13 +433,11 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				// exempt a split release paired to a single clean key-down.
 				const keys = result.sequences;
 				const first = keys[0];
-				if (this.mixedTail !== undefined && first) {
-					const paired = this.mixedTail && isKeyRelease(first) && parseKey(first) === this.mixedTail;
-					if (!paired) this.compound = true;
-					this.mixedTail = undefined;
-				}
 				if (!this.compound && start < 0) {
-					this.batch = compoundRead(keys);
+					const continuation = this.mixedTail !== undefined && first !== undefined &&
+						!(this.mixedTail && isKeyRelease(first) && parseKey(first) === this.mixedTail);
+					if (first !== undefined) this.mixedTail = undefined;
+					this.batch = compoundRead(keys, continuation);
 					if (this.batch) {
 						this.compound = true;
 						if (this.batch === "mixed" || this.batch === "vi") {

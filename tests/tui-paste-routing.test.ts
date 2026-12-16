@@ -296,8 +296,11 @@ test("guarded terminal input accepts one Kitty press with releases and isolates 
 		input.write("\x1b[97u\x1b[97;1:3u\x1b[98u\x1b[98;1:3u");
 		input.write("\x1b[9u\x1b[9;1:");
 		input.write("3u\x1b[9u\x1b[9;1:3u");
+		input.write("\x1b[9u\x1b[9;1:");
+		input.write("3u\x1b[9");
+		input.write("u");
 		input.write("\x1b[6~");
-		assert.deepEqual(keys, ["\x1b[9u", "\x1b[9u", "\x1b[6~"]);
+		assert.deepEqual(keys, ["\x1b[9u", "\x1b[9u", "\x1b[9u", "\x1b[9u", "\x1b[6~"]);
 		assert.equal(text.join(""), "hello yab");
 		overlay.hide();
 	} finally {
@@ -532,4 +535,45 @@ test("printable j/k batches remain searchable and repeated edits restore the men
 	assert.match(menu.render(60).join(""), /› jj/);
 	input.write("\x7f\x7f");
 	assert.match(menu.render(60).join(""), /› other/);
+}));
+
+test("a fragmented Kitty letter stays editable without replaying mixed decision bytes", () => withTerminal((input, ui) => {
+	const values: string[] = [];
+	const panel = new ExtensionInputComponent("title", "", value => values.push(value), ignore);
+	ui.showOverlay(panel);
+	ui.renderNow();
+	const letter = "\x1b[99u";
+	for (let split = 1; split < letter.length; split++) {
+		input.write("\x1b[97u\x1b[98u" + letter.slice(0, split));
+		for (const ch of letter.slice(split)) input.write(ch);
+	}
+	input.write("\x1b[100u\x1b[13;");
+	input.write("1:3u\x1b[13");
+	input.write("u");
+	assert.deepEqual(values, []);
+	input.write("\r");
+	assert.deepEqual(values, ["abc".repeat(letter.length - 1) + "d"]);
+}));
+
+test("split navigation and edits stay usable while fragmented decisions stay guarded", () => withTerminal((input, ui) => {
+	const choices: string[] = [];
+	const menu = new MenuPanel("title", ["one", "two", "three"], { searchable: true }, ui.terminal,
+		value => { if (value) choices.push(value); });
+	ui.showOverlay(menu, { width: "100%" });
+	ui.renderNow();
+	input.write("on\x1b[");
+	input.write("3~");
+	input.write("\x7f\x1b[");
+	input.write("127u");
+	ui.renderNow();
+	input.write("\x1b[B\x1b[");
+	input.write("B");
+	assert.match(menu.render(60).join(""), /› three/);
+	input.write("\x1b[A\x1b[");
+	assert.match(menu.render(60).join(""), /› two/);
+	input.write("13u");
+	assert.deepEqual(choices, []);
+	assert.match(menu.render(60).join(""), /› two/);
+	input.write("\r");
+	assert.deepEqual(choices, ["two"]);
 }));
