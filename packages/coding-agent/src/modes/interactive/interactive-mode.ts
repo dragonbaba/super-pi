@@ -672,9 +672,20 @@ export class InteractiveMode {
 	private readonly handleShutdownAction = (): void => this.observeLifecyclePromise(this.shutdown());
 	private readonly handleThemeChange = (): void => {
 		this.ui.invalidate();
+		this.invalidateCoveredThemeComponents();
 		this.updateEditorBorderColor();
 		this.ui.requestRender();
 	};
+
+	// Overlays stay mounted and are already invalidated by the TUI. Selectors,
+	// login prompts and reload panels can temporarily replace the editor instead.
+	private invalidateCoveredThemeComponents(): void {
+		const mounted = this.editorContainer.children;
+		if (!mounted.includes(this.editor)) this.editor.invalidate();
+		if (this.editor !== this.defaultEditor && !mounted.includes(this.defaultEditor)) this.defaultEditor.invalidate();
+		if (this.activeLoginDialog && !mounted.includes(this.activeLoginDialog)) this.activeLoginDialog.invalidate();
+		if (this.extensionEditor && !mounted.includes(this.extensionEditor)) this.extensionEditor.invalidate();
+	}
 	private readonly ignoreSuspendSigint = (): void => {};
 	private readonly handleSuspendContinue = (): void => {
 		const generation = this.activeSuspendGeneration;
@@ -960,7 +971,8 @@ export class InteractiveMode {
 			this.ui,
 			this.settingsManager,
 			(message) => this.showError(message),
-			() => {
+			(fallback) => {
+				if (fallback) this.invalidateCoveredThemeComponents();
 				this.transcriptRenderContext.themeVersion++;
 				this.updateEditorBorderColor();
 			},
@@ -1371,6 +1383,10 @@ export class InteractiveMode {
 		}
 		this.ui.requestRender();
 
+		// A session_start dialog can remain visible while the theme file changes.
+		if (!this.ownsInitialization(initializationGeneration, lifecycleGeneration)) return false;
+		onThemeChange(this.handleThemeChange);
+
 		// Initialize extensions first so resources are shown before messages
 		try {
 			await this.rebindCurrentSession({}, lifecycleGeneration);
@@ -1382,10 +1398,6 @@ export class InteractiveMode {
 
 		// Render initial messages AFTER showing loaded resources
 		this.renderInitialMessages();
-
-		// Set up theme file watcher
-		if (!this.ownsInitialization(initializationGeneration, lifecycleGeneration)) return false;
-		onThemeChange(this.handleThemeChange);
 
 		// Set up git branch watcher (uses provider instead of footer)
 		if (!this.ownsInitialization(initializationGeneration, lifecycleGeneration)) return false;

@@ -19,13 +19,13 @@ export class InteractiveThemeController {
 	private readonly ui: TUI;
 	private readonly settingsManager: SettingsManager;
 	private readonly showError: (message: string) => void;
-	private readonly onChanged: () => void;
+	private readonly onChanged: (fallback: boolean) => void;
 	private terminalTheme: TerminalTheme = detectTerminalBackgroundFromEnv().theme;
 	private activeThemeName: string | undefined;
 	private autoSyncEnabled = false;
 	private terminalColorSchemeUnsubscribe: (() => void) | undefined;
 
-	constructor(ui: TUI, settingsManager: SettingsManager, showError: (message: string) => void, onChanged: () => void) {
+	constructor(ui: TUI, settingsManager: SettingsManager, showError: (message: string) => void, onChanged: (fallback: boolean) => void) {
 		this.ui = ui;
 		this.settingsManager = settingsManager;
 		this.showError = showError;
@@ -82,10 +82,10 @@ export class InteractiveThemeController {
 	preview(themeSettingOrName: string): void {
 		const themeName = resolveThemeSetting(themeSettingOrName, this.terminalTheme) ?? this.activeThemeName;
 		if (!themeName) return;
-		if (setTheme(themeName, true).success) {
-			this.ui.invalidate();
-			this.ui.requestRender();
-		}
+		// A failed preview installs the dark fallback without firing the file watcher callback.
+		const result = setTheme(themeName, true);
+		this.notifyChanged(!result.success);
+		this.ui.requestRender();
 	}
 
 	disableAutoSync(): void {
@@ -99,16 +99,16 @@ export class InteractiveThemeController {
 	private applyThemeName(themeName: string, showError = false): ThemeResult {
 		const result = setTheme(themeName, true);
 		this.activeThemeName = result.success ? themeName : "dark";
-		this.notifyChanged();
+		this.notifyChanged(!result.success);
 		if (!result.success && showError) {
 			this.showError(`Failed to load theme "${themeName}": ${result.error}\nFell back to dark theme.`);
 		}
 		return result;
 	}
 
-	private notifyChanged(): void {
+	private notifyChanged(fallback = false): void {
 		this.ui.invalidate();
-		this.onChanged();
+		this.onChanged(fallback);
 	}
 
 	private setAutoSync(enabled: boolean): void {

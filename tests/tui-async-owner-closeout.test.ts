@@ -276,6 +276,23 @@ test("interactive initialization is cancelled while theme application is pending
 	assert.equal(counters.branchRegistrations, 0);
 });
 
+test("session_start dialogs receive theme changes before rebind completes", async () => {
+	initTheme("dark");
+	const ready = deferred<void>();
+	const { mode, counters } = createInitializationFixture({ rebind: () => ready.promise });
+	const initialization = mode.init();
+	try {
+		await waitFor(() => counters.rebind === 1);
+		setTheme("light");
+		assert.equal(counters.themeCallbacks, 1);
+	} finally {
+		ready.resolve();
+		await initialization;
+		await mode.stop();
+		initTheme("dark");
+	}
+});
+
 test("interactive initialization is cancelled while session rebind is pending", async () => {
 	const rebind = deferred<void>();
 	const { mode, counters } = createInitializationFixture({ rebind: () => rebind.promise });

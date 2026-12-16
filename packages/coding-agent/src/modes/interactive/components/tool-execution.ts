@@ -862,7 +862,7 @@ export class ToolExecutionComponent extends Container {
 
 		this.addChild(new Spacer(1));
 
-		this.contentBox = new Box(this.outputPad, 1, toolPendingBackground);
+		this.contentBox = new Box(this.outputPad, 1, toolPendingBackground, "invalidate");
 
 		if (toolName === "codemode" && !options.rendererOverride) {
 			this.codemodeTree = new CodemodeTreeComponent(this.renderContextRefreshResult);
