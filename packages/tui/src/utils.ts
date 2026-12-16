@@ -51,11 +51,14 @@ function couldBeEmoji(segment: string): boolean {
 }
 
 // One bounded cache shared by full inputs and Unicode cores, never two caches.
-const WIDTH_CACHE_SIZE = 512;
-// At most 1 MiB of UTF-16 key data across all 512 entries. Oversized lines
-// can still reuse a short Unicode core and are always measured in full.
+const WIDTH_CACHE_SIZE = 4096;
+// Short display lines can use more slots without raising the 1 MiB UTF-16
+// key budget. Oversized inputs may still reuse a bounded Unicode core.
+const MAX_WIDTH_CACHE_UNITS = 524_288;
 const MAX_WIDTH_KEY_UNITS = 1024;
 const widthCache = new Map<string, number>();
+let widthCacheUnits = 0;
+let widthCacheOrder: MapIterator<string> | undefined;
 
 // Initialized once. A zero entry requires full grapheme segmentation. Only
 // include units that cannot combine with any other admitted unit. In particular
@@ -389,13 +392,16 @@ export function visibleWidth(str: string): number {
 
 function rememberWidth(text: string, width: number): void {
 	if (text.length > MAX_WIDTH_KEY_UNITS) return;
-	if (widthCache.size >= WIDTH_CACHE_SIZE) {
-		const firstKey = widthCache.keys().next().value;
-		if (firstKey !== undefined) {
-			widthCache.delete(firstKey);
-		}
+	// Insert only on a miss. The live iterator sees appended keys and consumes
+	// exactly the entry we delete. Restarting it would rescan deleted slots.
+	// Both budgets fit one key, so we never advance it on an empty cache.
+	while (widthCache.size >= WIDTH_CACHE_SIZE || widthCacheUnits + text.length > MAX_WIDTH_CACHE_UNITS) {
+		const oldest = (widthCacheOrder ??= widthCache.keys()).next().value!;
+		widthCache.delete(oldest);
+		widthCacheUnits -= oldest.length;
 	}
 	widthCache.set(ownedTerminalFragment(text, 0, text.length), width);
+	widthCacheUnits += text.length;
 }
 
 /** Exact for standalone units, tabs, and supported terminal sequences. */
