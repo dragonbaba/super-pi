@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import ts from "typescript";
 import { CONFIG_DIR_NAME } from "../packages/coding-agent/src/config.ts";
-import { DefaultResourceLoader } from "../packages/coding-agent/src/core/resource-loader.ts";
+import { DefaultResourceLoader, loadProjectContextFiles } from "../packages/coding-agent/src/core/resource-loader.ts";
 import { SettingsManager } from "../packages/coding-agent/src/core/settings-manager.ts";
 import { loadSkills } from "../packages/coding-agent/src/core/skills.ts";
 import { canonicalizePath, isPathWithin } from "../packages/coding-agent/src/utils/paths.ts";
@@ -85,6 +85,11 @@ test("path containment uses complete ancestors and preserves case-sensitive obje
 	assert.equal(isPathWithin(lower, lower), true);
 	const loaded = loadSkills({ cwd: f.cwd, agentDir: upper, skillPaths: [file], includeDefaults: false });
 	assert.equal(loaded.skills[0].sourceInfo.scope, "temporary");
+	fs.writeFileSync(join(upper, "AGENTS.md"), "upper");
+	fs.writeFileSync(join(lower, "AGENTS.md"), "lower");
+	const files = loadProjectContextFiles({ cwd: lower, agentDir: upper });
+	assert.deepEqual(files[0], { path: join(upper, "AGENTS.md"), content: "upper" });
+	assert.deepEqual(files.at(-1), { path: join(lower, "AGENTS.md"), content: "lower" });
 });
 
 test("similar prefixes and missing Skills paths do not become default sources", t => {
