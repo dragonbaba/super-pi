@@ -12,6 +12,40 @@ import type { Component } from "../packages/tui/src/tui.ts";
 
 initTheme("dark");
 
+test("built-in streaming thinking reuses styled paragraphs through hide, show and final rendering", () => {
+	const theme = getMarkdownTheme();
+	const component = new AssistantMessageComponent(undefined, false, theme);
+	const state = component as unknown as {
+		streamingMarkdownSlots: Map<number, { markdown: { getLastIncrementalReuseCount(): number } }>;
+	};
+	let thinking = "";
+	function update(hidden: boolean, streaming = true, body = ""): void {
+		const message = {
+			role: "assistant", timestamp: 0, stopReason: streaming ? "pending" : "stop",
+			content: [{ type: "thinking", thinking }, ...(body ? [{ type: "text", text: body }] : [])],
+		} as AssistantMessage;
+		component.updateContent(message, streaming);
+		const fresh = new AssistantMessageComponent(message, hidden, theme);
+		assert.deepEqual(component.render(32), fresh.render(32));
+	}
+	for (let i = 0; i < 25; i++) {
+		thinking += "分析这段文字。检查颜色和换行。" + i;
+		update(false);
+	}
+	assert.equal(state.streamingMarkdownSlots.get(1)?.markdown.getLastIncrementalReuseCount(), 1);
+	component.setHideThinkingBlock(true);
+	thinking += "隐藏的文字";
+	update(true);
+	assert.equal(state.streamingMarkdownSlots.size, 0);
+	component.setHideThinkingBlock(false);
+	update(false);
+	thinking += "再次显示";
+	update(false, true, "正文");
+	assert.equal(state.streamingMarkdownSlots.get(1)?.markdown.getLastIncrementalReuseCount(), 1);
+	update(false, false, "正文结束");
+	assert.equal(state.streamingMarkdownSlots.size, 0);
+});
+
 test("AssistantMessageComponent reuses bounded streaming slots and private child storage", () => {
 	const metrics: AssistantMessageAllocationMetrics = {
 		updateContentCalls: 0,

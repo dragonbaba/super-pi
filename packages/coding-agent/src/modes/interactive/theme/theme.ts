@@ -1308,6 +1308,10 @@ export function paintSyntaxHtml(html: string): string[] {
 	return renderHighlightedHtml(html, getCliHighlightTheme(theme)).split("\n");
 }
 
+export function markdownItalic(text: string): string {
+	return theme.italic(text);
+}
+
 export function getMarkdownTheme(): MarkdownTheme {
 	return {
 		heading: (text: string) => theme.fg("mdHeading", text),
@@ -1321,7 +1325,7 @@ export function getMarkdownTheme(): MarkdownTheme {
 		hr: (text: string) => theme.fg("mdHr", text),
 		listBullet: (text: string) => theme.fg("mdListBullet", text),
 		bold: (text: string) => theme.bold(text),
-		italic: (text: string) => theme.italic(text),
+		italic: markdownItalic,
 		underline: (text: string) => theme.underline(text),
 		strikethrough: (text: string) => chalk.strikethrough(text),
 		highlightCode: (code: string, lang?: string): string[] => {

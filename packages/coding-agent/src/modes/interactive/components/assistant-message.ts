@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@super-pi/ai";
 import { Container, Markdown, type MarkdownTheme, RELEASE_COMPONENT_RENDER_CACHE, Spacer, Text } from "@super-pi/tui";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
-import { getMarkdownTheme, theme } from "../theme/theme.ts";
+import { getMarkdownTheme, markdownItalic, theme } from "../theme/theme.ts";
 import { MessageCodePaint, type TypeScriptPaintQueue } from "./typescript-paint.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 
@@ -293,6 +293,7 @@ export class AssistantMessageComponent extends Container {
 							{
 								color: thinkingTextColor,
 								italic: true,
+								stableAnsi: this.markdownTheme.italic === markdownItalic,
 							},
 							{
 								transform: createMarkdownTransform(

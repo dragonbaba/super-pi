@@ -461,6 +461,7 @@ interface MarkdownTheme {
 }
 
 interface DefaultTextStyle {
+  stableAnsi?: boolean; // Opt in only for fixed ANSI wrappers on incremental paragraphs
   color?: (text: string) => string;
   bgColor?: (text: string) => string;
   bold?: boolean;

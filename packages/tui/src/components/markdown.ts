@@ -27,6 +27,7 @@ import {
 	applyBackgroundToLine,
 	cjkBreakRegex,
 	getGraphemeSegmenter,
+	isStandaloneRun,
 	isWhitespaceChar,
 	isPrintableAscii,
 	visibleWidth,
@@ -276,6 +277,8 @@ function lexMarkdown(source: string) {
  * Applied to all text unless overridden by markdown formatting.
  */
 export interface DefaultTextStyle {
+	/** Opt in to incremental paragraphs when styling only wraps text in fixed ANSI codes. */
+	stableAnsi?: boolean;
 	/** Foreground color function */
 	color?: (text: string) => string;
 	/** Background color function */
@@ -381,7 +384,7 @@ export class Markdown implements Component {
 	private incrementalCodeRows?: string[];
 	private incrementalCodeIndex = -1;
 	// A plain checkpoint owns only the current source, rendered lines, and the mutable final visual line.
-	// Heading ANSI enters only after its style proves to be a stable prefix/suffix wrapper.
+	// Styled lines require a stable prefix/suffix wrapper.
 	private incrementalPlainContentLines?: string[];
 	private incrementalPlainKind = 0;
 	private incrementalPlainContentOffset = 0;
@@ -397,6 +400,7 @@ export class Markdown implements Component {
 	private plainScanLineWidth = 0;
 	private plainScanLineStart = 0;
 	private plainScanStableLines = 0;
+	private plainScanLeadingLongWord = false;
 	private plainLexicalNextTailSourceOffset = 0;
 	private incrementalAppendCandidate = false;
 	private incrementalSyntaxTransitionFallback = false;
@@ -543,14 +547,13 @@ export class Markdown implements Component {
 			tokens.length <= MAX_INCREMENTAL_MARKDOWN_TOKENS;
 		let plainKind = 0;
 		if (incrementalEligible && contentWidth >= MIN_INCREMENTAL_PLAIN_CONTENT_WIDTH) {
-			if (this.defaultTextStyle !== undefined) {
+			if (this.defaultTextStyle && (!this.defaultTextStyle.stableAnsi || this.defaultTextStyle.bgColor)) {
 				if (this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "styled-content";
 			} else {
 				plainKind = this.getIncrementalPlainKind(normalizedText, tokens);
+				if (plainKind === 0 && this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "unsupported-block";
 			}
-			if (this.defaultTextStyle === undefined && plainKind === 0) {
-				if (this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "unsupported-block";
-			} else if (plainKind !== 0 && !this.isIncrementalPlainRangeSafe(normalizedText, plainKind === 1 ? 0 : plainKind)) {
+			if (plainKind !== 0 && !this.isIncrementalPlainRangeSafe(normalizedText, plainKind === 1 ? 0 : plainKind)) {
 				if (this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "unsafe-source";
 				plainKind = 0;
 			}
@@ -763,7 +766,16 @@ export class Markdown implements Component {
 		}
 		this.scanIncrementalPlainTail(sourceTail, contentWidth);
 		let styledTail = sourceTail;
-		if (this.incrementalPlainKind !== 1) {
+		const styled = this.incrementalPlainKind !== 1 || this.defaultTextStyle !== undefined;
+		if (styled) {
+			// After a space wraps, the next line can already contain an ANSI
+			// prefix. A growing word that now needs splitting can flush that
+			// prefix on a line of its own. Recompute with the preceding space.
+			if (this.plainScanLeadingLongWord && sourceTailStart > this.incrementalPlainContentOffset &&
+				text.charCodeAt(sourceTailStart - 1) === 0x20) {
+				if (metrics) metrics.lastFallbackReason = "checkpoint-mismatch";
+				return undefined;
+			}
 			const styledSourceTail = this.applyIncrementalPlainStyle(sourceTail, this.incrementalPlainKind);
 			const sourceOffset = this.incrementalPlainStylePrefix.length;
 			if (
@@ -787,18 +799,13 @@ export class Markdown implements Component {
 			return undefined;
 		}
 		let nextTailStylePrefix = "";
-		if (this.incrementalPlainKind !== 1) {
-			const rawMutableTail = sourceTail.slice(this.plainScanLineStart);
-			const finalWrappedLine = wrappedTail[this.plainScanStableLines]!;
-			const rawTailOffset = finalWrappedLine.indexOf(rawMutableTail);
-			if (
-				rawTailOffset < 0 ||
-				finalWrappedLine.slice(rawTailOffset + rawMutableTail.length) !== this.incrementalPlainStyleSuffix
-			) {
+		if (styled) {
+			const prefix = this.getMutableLineStylePrefix(wrappedTail, sourceTail, this.incrementalPlainStyleSuffix);
+			if (prefix === undefined) {
 				if (metrics) metrics.lastFallbackReason = "style-state";
 				return undefined;
 			}
-			nextTailStylePrefix = finalWrappedLine.slice(0, rawTailOffset);
+			nextTailStylePrefix = prefix;
 		}
 
 		const leftMargin = " ".repeat(this.paddingX);
@@ -870,6 +877,7 @@ export class Markdown implements Component {
 		if (tokens.length !== 1) return 0;
 		const token = tokens[0]!;
 		if (token.type === "paragraph") return this.hasOnlyPlainInlineText(token.tokens) ? 1 : 0;
+		if (this.defaultTextStyle) return 0;
 		if (token.type !== "heading" || token.depth > 2 || !this.hasOnlyPlainInlineText(token.tokens)) return 0;
 		const contentOffset = token.depth + 1;
 		if (source.length < contentOffset || source.charCodeAt(token.depth) !== 0x20) return 0;
@@ -884,6 +892,9 @@ export class Markdown implements Component {
 	}
 
 	private isIncrementalPlainRangeSafe(source: string, start: number): boolean {
+		// Joined clusters can change a prior break. The wrapper trims an
+		// ideographic space at line end but preserves it before an ANSI reset.
+		if (this.defaultTextStyle && (source.includes("\u3000", start) || !isStandaloneRun(source, start, source.length))) return false;
 		let previousWasSpace = start > 0 && source.charCodeAt(start - 1) === 0x20;
 		for (let index = start; index < source.length; index++) {
 			const code = source.charCodeAt(index);
@@ -1055,24 +1066,19 @@ export class Markdown implements Component {
 			return;
 		}
 		let tailStylePrefix = "";
-		if (kind !== 1) {
+		if (kind !== 1 || this.defaultTextStyle) {
 			if (!this.prepareIncrementalPlainStyle(kind)) {
 				if (this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "style-state";
 				this.clearIncrementalCache();
 				return;
 			}
-			const rawMutableTail = content.slice(this.plainScanLineStart);
-			const finalWrappedLine = wrappedLines[this.plainScanStableLines]!;
-			const rawTailOffset = finalWrappedLine.indexOf(rawMutableTail);
-			if (
-				rawTailOffset < 0 ||
-				finalWrappedLine.slice(rawTailOffset + rawMutableTail.length) !== this.plainStyleSuffix
-			) {
+			const prefix = this.getMutableLineStylePrefix(wrappedLines, content, this.plainStyleSuffix);
+			if (prefix === undefined) {
 				if (this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "style-state";
 				this.clearIncrementalCache();
 				return;
 			}
-			tailStylePrefix = finalWrappedLine.slice(0, rawTailOffset);
+			tailStylePrefix = prefix;
 		} else {
 			this.plainStylePrefix = "";
 			this.plainStyleSuffix = "";
@@ -1104,6 +1110,16 @@ export class Markdown implements Component {
 		return false;
 	}
 
+	private getMutableLineStylePrefix(lines: readonly string[], source: string, suffix: string): string | undefined {
+		const line = lines[this.plainScanStableLines];
+		if (line === undefined || !line.endsWith(suffix)) return undefined;
+		// Anchor at the suffix. A numeric tail can also occur inside a color code.
+		const tail = source.slice(this.plainScanLineStart);
+		const offset = line.length - suffix.length - tail.length;
+		if (!tail || offset < 0 || !line.startsWith(tail, offset)) return undefined;
+		return line.slice(0, offset);
+	}
+
 	private prepareIncrementalPlainStyle(kind: number): boolean {
 		const one = "\ue000";
 		const two = "\ue000\ue001";
@@ -1119,11 +1135,13 @@ export class Markdown implements Component {
 	}
 
 	private applyIncrementalPlainStyle(source: string, kind: number): string {
+		if (kind === 1) return this.applyDefaultStyle(source);
 		if (kind === 2) return this.theme.heading(this.theme.bold(this.theme.underline(source)));
 		return this.theme.heading(this.theme.bold(source));
 	}
 
 	private scanIncrementalPlainTail(source: string, width: number): void {
+		this.plainScanLeadingLongWord = false;
 		this.plainScanLineWidth = 0;
 		this.plainScanLineStart = 0;
 		this.plainScanStableLines = 0;
@@ -1180,6 +1198,7 @@ export class Markdown implements Component {
 		width: number,
 	): void {
 		if (tokenWidth > width && !isSpace) {
+			if (start === 0) this.plainScanLeadingLongWord = true;
 			if (this.plainScanLineWidth > 0) {
 				this.plainScanStableLines++;
 				this.plainScanLineStart = start;

@@ -250,6 +250,54 @@ test("incremental plain and heading checkpoints stay golden across words and Uni
 	assertStreamingGolden(["# x", "# " + "x".repeat(39), "# " + "x".repeat(41), "# " + "x".repeat(160)], 42, ANSI_THEME);
 });
 
+test("stable ANSI paragraphs reuse wrapped lines and reset on style, syntax and width changes", () => {
+	const metrics = createMetrics();
+	const theme = { ...PLAIN_THEME, italic: (s: string) => "\x1b[3m" + s + "\x1b[23m" };
+	let color = "\x1b[38;5;123m";
+	const style = { color: (s: string) => color + s + "\x1b[39m", italic: true, stableAnsi: true };
+	const md = new Markdown("", 1, 1, theme, style, { incrementalRenderCache: true }, metrics);
+	function verify(source: string, width = 36): void {
+		md.setText(source);
+		assert.deepEqual(md.render(width), new Markdown(source, 1, 1, theme, style).render(width));
+	}
+	let text = "";
+	for (let i = 0; i < 80; i++) {
+		text += "现在检查本次渲染的性能。" + i;
+		verify(text);
+	}
+	assert.equal(metrics.fullFallbacks, 1);
+	assert.equal(metrics.incrementalUpdates, 79);
+	assert.ok(metrics.renderedPrefixLinesReused > 1000);
+	color = "\x1b[32m";
+	verify(text += "变色");
+	assert.equal(metrics.fullFallbacks, 2);
+	verify(text += "新段落", 14);
+	verify(text += "**加粗**", 14);
+	verify("替换内容", 14);
+	verify("替换内容继续", 14);
+	md.invalidate();
+	assert.equal(metrics.cachedRenderedLines, 0);
+	assert.equal(metrics.cachedSourceCharacters, 0);
+	verify("重置", 14);
+});
+
+test("styled tails recheck overflow after a dropped space and complex cluster boundaries", () => {
+	const style = { color: (s: string) => "\x1b[31m" + s + "\x1b[39m", stableAnsi: true };
+	for (const [width, first, last] of [
+		[4, "中文 ab", "中文 abcde"],
+		[4, "中文3", "中文33"],
+		[4, "中文3", "中文3\u302a"],
+		[8, "a】xΩx123か\u3000", "a】xΩx123か\u3000界"],
+		[8, "英语 test", "英语 test\u0301"],
+		[3, "一👩", "一👩‍🎤"],
+	] as const) {
+		const md = new Markdown(first, 0, 0, ANSI_THEME, style, { incrementalRenderCache: true });
+		md.render(width);
+		md.setText(last);
+		assert.deepEqual(md.render(width), new Markdown(last, 0, 0, ANSI_THEME, style).render(width));
+	}
+});
+
 test("non-wrapper heading themes remain on the full-render fallback", () => {
 	const metrics = createMetrics();
 	const dynamicTheme: MarkdownTheme = {
@@ -619,6 +667,8 @@ test("incremental Markdown and wrapping hot functions do not add closures maps s
 		"renderIncrementalPlainAppend",
 		"setText",
 		"prepareIncrementalPlainStyle",
+		"getMutableLineStylePrefix",
+		"applyDefaultStyle",
 		"applyIncrementalPlainStyle",
 		"isIncrementalPlainRangeSafe",
 		"scanIncrementalPlainTail",
