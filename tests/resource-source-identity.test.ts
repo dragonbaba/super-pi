@@ -88,6 +88,43 @@ test("a failed factory reached through a manifest and aliases reports its first 
 	} finally { await disposeRuntime(result.runtime); }
 });
 
+test("Unicode spaces select distinct modules before and after the project trust decision", async t => {
+	const f = fixture(t);
+	const eventBus = createEventBus(), calls: unknown[] = [];
+	eventBus.on("spelling", value => calls.push(value));
+	const names = ["a\u3000b.ts", "a b.ts", "a\u202fb.ts", "a\u00a0b.ts"];
+	const paths = names.map(name => join(f.cwd, name));
+	for (const [index, file] of paths.entries()) {
+		fs.writeFileSync(file, 'export default pi => pi.events.emit("spelling", ' + index + ');');
+	}
+	const result = await discoverAndLoadExtensions(names, f.cwd, f.agentDir, eventBus);
+	try {
+		assert.deepEqual(result.errors, []);
+		assert.deepEqual(calls, [0, 1, 2, 3]);
+		assert.deepEqual(result.extensions.map(extension => extension.resolvedPath), paths);
+	} finally { await disposeRuntime(result.runtime); }
+	calls.length = 0;
+	const loader = new DefaultResourceLoader({
+		cwd: f.cwd, agentDir: f.agentDir, eventBus, settingsManager: SettingsManager.inMemory(),
+		noExtensions: true, additionalExtensionPaths: paths,
+		noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+	});
+	try {
+		await loader.reload({ resolveProjectTrust: async ({ extensionsResult }) => {
+			assert.deepEqual(extensionsResult.extensions.map(extension => extension.resolvedPath), paths);
+			return false;
+		} });
+		assert.deepEqual(loader.getExtensions().errors, []);
+		assert.deepEqual(loader.getExtensions().extensions.map(extension => extension.path), paths);
+		assert.deepEqual(calls, [0, 1, 2, 3]);
+		await loader.reload();
+		assert.deepEqual(calls, [0, 1, 2, 3, 0, 1, 2, 3]);
+	} finally {
+		await disposeLoader(loader);
+		clearExtensionCache();
+	}
+});
+
 test("public discovery keeps distinct case-sensitive files and folds aliases of the same file", async t => {
 	const f = fixture(t);
 	const upper = join(f.root, "Probe.ts"), lower = join(f.root, "probe.ts");
