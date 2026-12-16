@@ -289,12 +289,9 @@ function inlineTokenBudget(tokens: Token[], remaining: number): number {
 // clean inline runs, never block tokens (the last fence can be rewritten).
 function lexQueuedInline(lexer: Lexer, previous: Lexer["inlineQueue"] | undefined): void {
 	const queue = lexer.inlineQueue;
-	let limit = queue.length - 1; // the growing last run normally changes on every render
-	if (queue.length > MAX_INCREMENTAL_MARKDOWN_TOKENS || lexer.tokens.length > MAX_INCREMENTAL_MARKDOWN_TOKENS) limit = 0;
-	for (const _label in lexer.tokens.links) {
-		limit = 0; // a definition at the end can change any earlier link
-		break;
-	}
+	// The growing last run normally changes on every render.
+	const limit = queue.length > MAX_INCREMENTAL_MARKDOWN_TOKENS || lexer.tokens.length > MAX_INCREMENTAL_MARKDOWN_TOKENS
+		? 0 : queue.length - 1;
 	let kept = 0;
 	let remainingUnits = MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH;
 	let remainingTokens = MAX_INCREMENTAL_MARKDOWN_TOKENS;
@@ -330,7 +327,9 @@ function lexMarkdown(source: string, incremental: boolean, previous: Lexer["inli
 	const previousLexer = markdownTokenizer.lexer;
 	try {
 		const lexer = new Lexer(markdownParser.defaults);
-		if (incremental && source.length <= MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH) {
+		// A definition anywhere can change earlier links. Marked requires a
+		// literal "]:", so take its full path even for possible definitions.
+		if (incremental && source.length <= MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH && !source.includes("]:")) {
 			// Preserve Lexer.lex normalization and re-evaluate every block boundary.
 			lexer.blockTokens(source.replace(CRLF_OR_CR_PATTERN, "\n"), lexer.tokens);
 			lexQueuedInline(lexer, previous);
