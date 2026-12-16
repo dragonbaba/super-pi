@@ -1,8 +1,9 @@
-import { Marked, type Token, Tokenizer, type TokenizerExtension, type Tokens } from "marked";
+import { Lexer, Marked, type Token, Tokenizer, type TokenizerExtension, type Tokens } from "marked";
 import { RELEASE_COMPONENT_RENDER_CACHE } from "../component-cache.ts";
 import { renderLatex } from "../latex.ts";
 import {
 	ANSI_RESET_PATTERN,
+	CRLF_OR_CR_PATTERN,
 	MARKDOWN_BRACKET_BLOCK_PATTERN,
 	MARKDOWN_DOLLAR_BLOCK_PATTERN,
 	MARKDOWN_DOLLAR_WHITESPACE_PATTERN,
@@ -29,6 +30,7 @@ import {
 	isStandaloneRun,
 	isWhitespaceChar,
 	isPrintableAscii,
+	ownedTerminalFragment,
 	visibleWidth,
 	wrapTextWithAnsi,
 } from "../utils.ts";
@@ -274,13 +276,67 @@ markdownParser.setOptions({
 });
 markdownParser.use({ extensions: [...LATEX_MARKDOWN_EXTENSIONS] });
 
-function lexMarkdown(source: string) {
+function inlineTokenBudget(tokens: Token[], remaining: number): number {
+	remaining -= tokens.length;
+	for (let i = 0; i < tokens.length && remaining >= 0; i++) {
+		const token = tokens[i];
+		if ("tokens" in token && token.tokens) remaining = inlineTokenBudget(token.tokens, remaining);
+	}
+	return remaining;
+}
+
+// Marked fills each queued array in place. Keep only a bounded prefix of
+// clean inline runs, never block tokens (the last fence can be rewritten).
+function lexQueuedInline(lexer: Lexer, previous: Lexer["inlineQueue"] | undefined): void {
+	const queue = lexer.inlineQueue;
+	// The growing last run normally changes on every render.
+	const limit = queue.length > MAX_INCREMENTAL_MARKDOWN_TOKENS || lexer.tokens.length > MAX_INCREMENTAL_MARKDOWN_TOKENS
+		? 0 : queue.length - 1;
+	let kept = 0;
+	let remainingUnits = MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH;
+	let remainingTokens = MAX_INCREMENTAL_MARKDOWN_TOKENS;
+	for (let i = 0; i < queue.length; i++) {
+		const item = queue[i];
+		const target = item.tokens;
+		remainingUnits -= item.src.length;
+		if (i !== kept || i >= limit || remainingUnits < 0 || target.length || lexer.state.inLink || lexer.state.inRawBlock) {
+			lexer.inlineTokens(item.src, target);
+			continue;
+		}
+		const cached = previous?.[i];
+		if (cached && cached.src === item.src) {
+			for (let j = 0; j < cached.tokens.length; j++) target.push(cached.tokens[j]);
+			item.src = cached.src;
+		} else {
+			// Token raw/text slices must not pin a different full document for
+			// every paragraph as the stream grows.
+			item.src = ownedTerminalFragment(item.src, 0, item.src.length);
+			lexer.inlineTokens(item.src, target);
+			if (lexer.state.inLink || lexer.state.inRawBlock) continue;
+		}
+		remainingTokens = inlineTokenBudget(target, remainingTokens);
+		if (remainingTokens >= 0) kept++;
+	}
+	queue.length = kept;
+}
+
+function lexMarkdown(source: string, incremental: boolean, previous: Lexer["inlineQueue"] | undefined): Lexer {
 	// Marked temporarily assigns its lexer to the shared tokenizer. Retaining
 	// that assignment keeps the last token tree/source alive across components.
 	// Restore the outer owner on reentry, or the empty initial slot at top level.
 	const previousLexer = markdownTokenizer.lexer;
 	try {
-		return markdownParser.lexer(source);
+		const lexer = new Lexer(markdownParser.defaults);
+		// A definition anywhere can change earlier links. Marked requires a
+		// literal "]:", so take its full path even for possible definitions.
+		if (incremental && source.length <= MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH && !source.includes("]:")) {
+			// Preserve Lexer.lex normalization and re-evaluate every block boundary.
+			lexer.blockTokens(source.replace(CRLF_OR_CR_PATTERN, "\n"), lexer.tokens);
+			lexQueuedInline(lexer, previous);
+		} else {
+			lexer.lex(source);
+		}
+		return lexer;
 	} finally {
 		markdownTokenizer.lexer = previousLexer;
 	}
@@ -391,6 +447,7 @@ export class Markdown implements Component {
 	private incrementalNormalizedText?: string;
 	private incrementalWidth?: number;
 	private incrementalLinksSignature?: string;
+	private incrementalInlineQueue?: Lexer["inlineQueue"];
 	private incrementalTokenSignatures?: Array<string | undefined>;
 	private incrementalTokenContentLines?: string[][];
 	// Owned renderToken output, truncated before the first wrapped row. Its text
@@ -478,6 +535,7 @@ export class Markdown implements Component {
 		this.cachedLines = undefined;
 		this.defaultStylePrefix = undefined;
 		this.defaultInlineStyleContext.stylePrefix = "";
+		this.incrementalInlineQueue = undefined;
 		this.incrementalNormalizedText = undefined;
 		this.incrementalWidth = undefined;
 		this.incrementalLinksSignature = undefined;
@@ -552,7 +610,10 @@ export class Markdown implements Component {
 		}
 
 		// Parse markdown to HTML-like tokens
-		const tokens = lexMarkdown(normalizedText);
+		const previousInline = this.incrementalInlineQueue;
+		this.incrementalInlineQueue = undefined;
+		const lexer = lexMarkdown(normalizedText, this.options.incrementalRenderCache === true, previousInline);
+		const tokens = lexer.tokens;
 		this.lastParserTokenCount = tokens.length;
 		trimPartialClosingFences(tokens);
 
@@ -695,6 +756,7 @@ export class Markdown implements Component {
 				plainWrappedLines,
 			);
 		} else if (signaturesValid && renderedCharacterCount <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
+			if (lexer.inlineQueue.length) this.incrementalInlineQueue = lexer.inlineQueue;
 			this.incrementalNormalizedText = normalizedText;
 			this.incrementalWidth = width;
 			this.incrementalLinksSignature = linksSignature;
@@ -1246,6 +1308,7 @@ export class Markdown implements Component {
 	}
 
 	private clearIncrementalCache(): void {
+		this.incrementalInlineQueue = undefined;
 		this.incrementalNormalizedText = undefined;
 		this.incrementalWidth = undefined;
 		this.incrementalLinksSignature = undefined;

@@ -17,6 +17,7 @@ export const MOTION_REPORT = /^\x1b(?:O[ABCDHF]|\[(?:[ABCDHF]|[56]~|1;1(?::[12])
 export const TAB_PATTERN = /\t/g;
 export const CARRIAGE_RETURN_PATTERN = /\r/g;
 export const CRLF_PATTERN = /\r\n/g;
+export const CRLF_OR_CR_PATTERN = /\r\n?/g;
 export const LINE_FEED_PATTERN = /\n/g;
 export const LINE_BREAK_PATTERN = /\r\n|\r|\n/;
 export const OSC8_HYPERLINK_PATTERN = /^\x1b\]8;[^;]*;([^\x07\x1b]*)(?:\x07|\x1b\\)$/;

@@ -295,7 +295,7 @@ function terminalPartWidth(part: string | Intl.SegmentData): number {
 }
 
 /** Own the fragment: even a short input may be a slice of a much larger backing string. */
-function ownedTerminalFragment(source: string, start: number, end: number): string {
+export function ownedTerminalFragment(source: string, start: number, end: number): string {
 	let result = "";
 	let index = start;
 	// Fixed argument blocks avoid per-column cons strings without arrays, buffers or source slices.

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { Lexer } from "marked";
 import ts from "typescript";
 import {
 	Markdown,
@@ -203,6 +204,51 @@ function assertStreamingGolden(
 		assert.deepEqual(candidateLines, reference.render(width), `golden mismatch at step ${index}: ${JSON.stringify(source)}`);
 	}
 }
+
+test("streaming Markdown skips unchanged inline work and drops it for links, failure and invalidation", (t) => {
+	const original = Lexer.prototype.inlineTokens;
+	let stableCalls = 0;
+	t.mock.method(Lexer.prototype, "inlineTokens", function (this: Lexer, ...args: Parameters<Lexer["inlineTokens"]>) {
+		if (args[0] === "stable **text**") stableCalls++;
+		if (args[0] === "throw here") throw new Error("inline failure");
+		return original.apply(this, args);
+	});
+	const md = new Markdown("", 0, 0, ANSI_THEME, undefined, { incrementalRenderCache: true });
+	function render(tail: string): void {
+		md.setText("stable **text**\n\n" + tail);
+		md.render(40);
+	}
+	render("first");
+	render("first and second");
+	assert.equal(stableCalls, 1);
+	render("[x][target]\n\n[target]: https://example.org");
+	assert.equal(stableCalls, 2);
+	render("third");
+	assert.equal(stableCalls, 3);
+	assert.throws(() => render("throw here"), /inline failure/);
+	render("after failure");
+	assert.equal(stableCalls, 4);
+	md.invalidate();
+	render("after invalidation");
+	assert.equal(stableCalls, 5);
+});
+
+test("inline reuse follows reparsed block boundaries, reference links and open HTML state", () => {
+	for (const source of [
+		"See issue\n#12959 for details.\n\nNext\n+word",
+		"See [text][ref].\n\nAnother paragraph.\n\n[ref]: https://example.org/a",
+		"before <a href='a'>\n\nhttps://example.org\n\nafter </a>\n\nhttps://example.org",
+		"before <pre>\r\n\r\n*text*\r\n\r\n</pre>\r\n\r\n**after**",
+		"one\n\n> two **bold**\n\n- a\n- b\n  - c\n\n$$x^2$$\n\n```js\nx\n```",
+		"a | b\n---|---\n**x** | [y](link)\nnext | z\n\ntrailing",
+	]) {
+		assertStreamingGolden(Array.from({ length: source.length }, (_, i) => source.slice(0, i + 1)), 42, SYNTAX_TRANSITION_THEME);
+	}
+	for (const tag of ["a", "pre"]) {
+		const tail = "\n\nhttps://example.org and *text*\n\nend";
+		assertStreamingGolden(["plain" + tail, "open <" + tag + ">" + tail, "closed" + tail], 64, SYNTAX_TRANSITION_THEME);
+	}
+});
 
 test("append-only plain Markdown reuses parser and rendered prefix work", () => {
 	const metrics = createMetrics();
@@ -674,7 +720,8 @@ test("incremental Markdown and wrapping hot functions do not add closures maps s
 		"scanIncrementalPlainTail",
 		"consumeIncrementalPlainToken",
 	]);
-	const functionNames = new Set(["findLatexBlockStart", "splitIntoTokensWithAnsi", "breakLongWord", "wrapSingleLine", "isPrintableAscii",
+	const functionNames = new Set(["lexMarkdown", "lexQueuedInline", "inlineTokenBudget", "ownedTerminalFragment",
+		"findLatexBlockStart", "splitIntoTokensWithAnsi", "breakLongWord", "wrapSingleLine", "isPrintableAscii",
 		"findTerminalSequenceEnd", "isStandaloneRun", "terminalGraphemes", "terminalPartWidth", "updateTrackerFromText"]);
 	let methodsChecked = 0;
 	let functionsChecked = 0;
