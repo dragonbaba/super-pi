@@ -234,7 +234,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private scrollbarDrag?: ScrollbarDrag;
 	private scrollbarDragFrameTimer?: NodeJS.Timeout;
 	private pendingScrollbarDragScrollTop?: number;
-	private readonly layoutRequestRender = () => this.requestRender();
+	private readonly layoutRequestRender = () => this.requestViewRender();
 	private scrollbarHover?: ScrollView;
 	private pressedUrl?: string;
 	private selectionDragged = false;
@@ -402,7 +402,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.selectionDragged = false;
 		this.resolvedSelectionStart = undefined;
 		this.resolvedSelectionEnd = undefined;
-		if (hadSelection) this.requestRender();
+		if (hadSelection) this.requestViewRender();
 	}
 
 	private releaseLayoutInteractionOwners(): void {
@@ -748,12 +748,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	scrollBy(lines: number): void {
 		this.getPrimaryScrollView().scrollBy(lines);
-		this.requestRender();
+		this.requestViewRender();
 	}
 
 	scrollToTop(): void {
 		this.getPrimaryScrollView().scrollToStart();
-		this.requestRender();
+		this.requestViewRender();
 	}
 
 	scrollToBottom(): void {
@@ -761,7 +761,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.bottomHintRow = -1;
 		this.bottomHintLine = undefined;
 		this.bottomHintLineColumns = 0;
-		this.requestRender();
+		this.requestViewRender();
 	}
 
 	/** Called by the editor's Escape action, after autocomplete/dialog cancellation. */
@@ -843,7 +843,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					const line = rendered.lines[row - rendered.startLine] ?? "";
 					if (!OSC133_PROMPT_START_PATTERN.test(line)) continue;
 					scrollView.scrollTo(row);
-					this.requestRender();
+					this.requestViewRender();
 					return;
 				}
 				cursor = direction > 0 ? chunkEnd : chunkStart - 1;
@@ -855,7 +855,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		for (let row = scrollView.scrollTop + direction; row >= contentStart && row < contentHeight; row += direction) {
 			if (!OSC133_PROMPT_START_PATTERN.test(box.scrollContentLines[row - contentStart] ?? "")) continue;
 			scrollView.scrollTo(row);
-			this.requestRender();
+			this.requestViewRender();
 			return;
 		}
 	}
@@ -881,7 +881,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				this.selectionFocus = undefined;
 				this.selectionGranularity = "character";
 				this.selectionInitialRange = undefined;
-				if (hadNonEmptyActiveSelection) this.requestRender();
+				if (hadNonEmptyActiveSelection) this.requestViewRender();
 			}
 			this.lastClick = undefined;
 			return { consume: true };
@@ -994,7 +994,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const primary = this.getPrimaryScrollView();
 		if (remaining !== 0 && !seen.has(primary)) primary.scrollBy(remaining);
 		this.updateScrollbarHover(event.x, event.y);
-		this.requestRender();
+		this.requestViewRender();
 	}
 
 	private parseSgrMouseEvent(data: string): SgrMouseEvent | undefined {
@@ -1280,7 +1280,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		const point = this.getScrollSelectionPoint(scrollView, pointer.x, pointer.y);
 		if (point) this.updateSelectionFocus(point);
-		this.requestRender();
+		this.requestViewRender();
 	}
 
 	private stopSelectionAutoScroll(): void {
@@ -1318,11 +1318,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				} catch {
 					// URL activation is best-effort.
 				}
-				this.requestRender();
+				this.requestViewRender();
 				return;
 			}
 			this.copySelectionToClipboard();
-			this.requestRender();
+			this.requestViewRender();
 			return;
 		}
 		if ((event.button & 32) !== 0) {
@@ -1332,7 +1332,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.pressedUrl = undefined;
 			this.updateSelectionFocus(point);
 			this.updateSelectionAutoScroll(event);
-			this.requestRender();
+			this.requestViewRender();
 			return;
 		}
 		this.stopSelectionAutoScroll();
@@ -1356,7 +1356,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					this.previousScreen[Math.max(0, Math.min(this.terminal.rows - 1, event.y))] ?? "",
 					Math.max(0, Math.min(this.terminal.columns - 1, event.x)),
 				);
-		this.requestRender();
+		this.requestViewRender();
 	}
 
 	private getSelectionBounds(): { start: SelectionPoint; end: SelectionPoint } | undefined {

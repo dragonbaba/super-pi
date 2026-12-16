@@ -603,11 +603,20 @@ export abstract class TuiBase extends Container implements TUI {
 
 	/** Global callback for debug key (Shift+Ctrl+D). Called before input is forwarded to focused component. */
 	public onDebug?: () => void;
-	private renderRequested = false;
+	private contentRenderRequested = false;
+	private viewRenderRequested = false;
+	private get renderRequested(): boolean {
+		return this.contentRenderRequested || this.viewRenderRequested;
+	}
 	private immediateRenderScheduled = false;
 	private renderTimer: NodeJS.Timeout | undefined;
 	private lastRenderAt = 0;
 	private static readonly MIN_RENDER_INTERVAL_MS = 16;
+	private static readonly MAX_RENDER_INTERVAL_MS = 100;
+	// Zero-filled slots keep the normal cadence until three expensive samples agree.
+	private readonly frameCosts = new Float64Array(5);
+	private frameCostIndex = 0;
+	private contentIntervalMs = TuiBase.MIN_RENDER_INTERVAL_MS;
 	private showHardwareCursor = process.env.SP_HARDWARE_CURSOR === "1";
 	private clearOnShrink = false;
 	protected fullRedrawCount = 0;
@@ -700,7 +709,7 @@ export abstract class TuiBase extends Container implements TUI {
 				target.handleInput?.(bracketed ? data : PASTE_START + data + PASTE_END);
 			}
 			if (this.stopping || this.stopped) return;
-			this.requestRender();
+			this.requestImmediateRender();
 		} finally {
 			this.pasteFocus = null;
 		}
@@ -748,7 +757,7 @@ export abstract class TuiBase extends Container implements TUI {
 		}
 		this.handleTerminalInput(data);
 	};
-	private readonly onTerminalResize = (): void => this.requestRender();
+	private readonly onTerminalResize = (): void => this.requestViewRender();
 	private readonly scheduleRequestedRender = (): void => this.scheduleRender();
 	private readonly runImmediateRender = (): void => {
 		this.immediateRenderScheduled = false;
@@ -1547,7 +1556,12 @@ export abstract class TuiBase extends Container implements TUI {
 		this.terminalFrameQueue.detach();
 		this.stopped = true;
 		this.stopping = false;
-		this.renderRequested = false;
+		this.contentRenderRequested = false;
+		this.viewRenderRequested = false;
+		this.frameCosts.fill(0);
+		this.frameCostIndex = 0;
+		this.contentIntervalMs = TuiBase.MIN_RENDER_INTERVAL_MS;
+		this.lastRenderAt = 0;
 		this.immediateRenderScheduled = false;
 	}
 
@@ -1576,9 +1590,11 @@ export abstract class TuiBase extends Container implements TUI {
 		}
 		if (!this.terminalFrameQueue.canSubmitImmediately) {
 			if (!this.renderRequested) this.renderInstrumentation?.recordPendingRenderRequest();
-			this.renderRequested = true;
+			this.contentRenderRequested = true;
+			this.viewRenderRequested = true;
 			return;
 		}
+		this.contentRenderRequested = true;
 		this.performRender();
 	}
 
@@ -1590,17 +1606,36 @@ export abstract class TuiBase extends Container implements TUI {
 			this.requestImmediateRender();
 			return;
 		}
-		if (this.renderRequested) return;
-		this.renderRequested = true;
+		const wasRequested = this.renderRequested;
+		this.contentRenderRequested = true;
+		if (wasRequested) return;
 		this.renderInstrumentation?.recordPendingRenderRequest();
 		process.nextTick(this.scheduleRequestedRender);
 	}
 
+	/** Upgrade a pending content frame once. Repeated wheel events must never postpone it. */
+	protected requestViewRender(): void {
+		if (this.stopped || this.stopping || this.viewRenderRequested) return;
+		this.viewRenderRequested = true;
+		if (!this.contentRenderRequested) {
+			this.renderInstrumentation?.recordPendingRenderRequest();
+			process.nextTick(this.scheduleRequestedRender);
+		} else if (this.renderTimer && this.contentIntervalMs > TuiBase.MIN_RENDER_INTERVAL_MS) {
+			this.cancelRenderTimer();
+			this.scheduleRender();
+		}
+	}
+
 	private requestImmediateRender(): void {
-		this.cancelRenderTimer();
 		const wasRequested = this.renderRequested;
-		this.renderRequested = true;
+		this.contentRenderRequested = true;
+		this.viewRenderRequested = true;
 		if (!wasRequested) this.renderInstrumentation?.recordPendingRenderRequest();
+		this.scheduleImmediateRender();
+	}
+
+	private scheduleImmediateRender(): void {
+		this.cancelRenderTimer();
 		if (this.immediateRenderScheduled) return;
 		this.immediateRenderScheduled = true;
 		process.nextTick(this.runImmediateRender);
@@ -1623,12 +1658,38 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 		const elapsed = performance.now() - this.lastRenderAt;
-		const delay = Math.max(0, TuiBase.MIN_RENDER_INTERVAL_MS - elapsed);
+		const interval = this.viewRenderRequested ? TuiBase.MIN_RENDER_INTERVAL_MS : this.contentIntervalMs;
+		const delay = Math.max(0, interval - elapsed);
 		this.renderTimer = setTimeout(this.runScheduledRender, delay);
 	}
 
+	private recordFrameCost(cost: number): void {
+		this.frameCosts[this.frameCostIndex] = cost;
+		this.frameCostIndex = (this.frameCostIndex + 1) % this.frameCosts.length;
+		// Third smallest of five, without copying or sorting the ring.
+		let first = Infinity;
+		let second = Infinity;
+		let median = Infinity;
+		for (let i = 0; i < this.frameCosts.length; i++) {
+			const value = this.frameCosts[i]!;
+			if (value < first) {
+				median = second;
+				second = first;
+				first = value;
+			} else if (value < second) {
+				median = second;
+				second = value;
+			} else if (value < median) {
+				median = value;
+			}
+		}
+		this.contentIntervalMs = Math.min(TuiBase.MAX_RENDER_INTERVAL_MS, Math.max(TuiBase.MIN_RENDER_INTERVAL_MS, 2 * median));
+	}
+
 	private performRender(): void {
-		this.renderRequested = false;
+		const measure = this.contentRenderRequested;
+		this.contentRenderRequested = false;
+		this.viewRenderRequested = false;
 		this.cancelRenderTimer();
 		this.lastRenderAt = performance.now();
 		this.composingTerminalFrame = true;
@@ -1643,6 +1704,7 @@ export abstract class TuiBase extends Container implements TUI {
 				);
 				this.renderInstrumentation?.recordTerminalFrameGenerated(utf8Bytes);
 			}
+			if (measure && !this.terminalFrameError) this.recordFrameCost(performance.now() - this.lastRenderAt);
 		} finally {
 			this.composingTerminalFrame = false;
 			this.composedTerminalFrame = "";
@@ -1652,14 +1714,22 @@ export abstract class TuiBase extends Container implements TUI {
 
 	private onTerminalFrameQueueIdle(): void {
 		if (this.stopped || this.stopping || !this.renderRequested) return;
-		this.requestImmediateRender();
+		// A fast write completion can arrive while the next content frame is waiting.
+		// Keep the existing immediate handoff for cheap frames and interactive requests.
+		if (!this.viewRenderRequested && this.contentIntervalMs > TuiBase.MIN_RENDER_INTERVAL_MS &&
+			performance.now() - this.lastRenderAt < this.contentIntervalMs) {
+			this.scheduleRender();
+			return;
+		}
+		this.scheduleImmediateRender();
 	}
 
 	private onTerminalFrameWriteError(error: Error): void {
 		this.terminalFrameError = error;
 		this.recoverableTerminalControlError = undefined;
 		this.renderInstrumentation?.recordTerminalFrameWriteError();
-		this.renderRequested = false;
+		this.contentRenderRequested = false;
+		this.viewRenderRequested = false;
 		this.cancelRenderTimer();
 		if (!this.stopping && !this.stopped) this.observeTerminalLifecycle(this.stop());
 	}
