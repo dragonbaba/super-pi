@@ -143,6 +143,7 @@ test("B3 Plan Gate records allocation shapes only for the five exact candidate l
 	const editorRender = allocationShape(findMethod(editor, "Editor", "render"));
 	const editorLayout = allocationShape(findMethod(editor, "Editor", "layoutText"));
 	const editorLayoutBuild = allocationShape(findMethod(editor, "Editor", "buildLayoutText"));
+	const reflow = allocationShape(findMethod(editor, "Editor", "reflowLayout"));
 	const editorCacheUpdate = allocationShape(findMethod(editor, "Editor", "updateLayoutCache"));
 	const mouseHit = allocationShape(findFunction(layout, "getScrollViewsAt"));
 	const selection = allocationShape(findMethod(alt, "TuiAltScreen", "autoScrollSelection"));
@@ -162,6 +163,7 @@ test("B3 Plan Gate records allocation shapes only for the five exact candidate l
 	assert.equal(editorCacheUpdate.objectLiterals, 0);
 	assert.equal(editorCacheUpdate.mapOrSetConstructions, 0);
 	assert.ok(editorLayoutBuild.arrayLiterals >= 1);
+	assert.deepEqual(reflow, { closures: 0, arrayMethods: 0, arrayLiterals: 0, objectLiterals: 0, mapOrSetConstructions: 0 });
 	assert.equal(mouseHit.closures, 0);
 	assert.equal(selection.closures, 0);
 	assert.equal(selection.arrayMethods, 0);
@@ -468,7 +470,7 @@ test("Editor layout validation is linear through 4096 source lines and rejects l
 		editor.render(120);
 		metrics = editorDiagnostics.getLayoutCacheMetrics();
 		assert.equal(metrics.layoutCacheMisses, 1);
-		assert.ok(metrics.layoutCacheValidationLineComparisons <= middle + 1);
+		assert.equal(metrics.layoutCacheValidationLineComparisons, lineCount);
 
 		editorState.state.lines[middle] = original;
 		editorDiagnostics.resetLayoutCacheMetrics();
@@ -494,6 +496,64 @@ test("Editor layout validation is linear through 4096 source lines and rejects l
 	assert.equal(oversizedMetrics.layoutCacheSourceRecords, 0);
 	assert.equal(oversizedMetrics.layoutCacheLayoutRecords, 0);
 	assert.equal(oversizedMetrics.layoutCacheRetainedSourceCodeUnits, 0);
+});
+
+test("Editor wraps only edited lines and shifts existing rows across insertions and removals", (t) => {
+	const editor = new Editor({ terminal: new FakeTerminal(40, 20), requestRender() {} } as unknown as TUI, EDITOR_THEME);
+	const reference = new Editor({ terminal: new FakeTerminal(40, 20), requestRender() {} } as unknown as TUI, EDITOR_THEME);
+	const source = Array.from({ length: 1000 }, (_, i) => "中👩‍💻 a".repeat(16) + i);
+	editor.setText(source.join("\n"));
+	editor.focused = reference.focused = true;
+	editor.render(40);
+	const state = testState(editor).state;
+	const segment = t.mock.method(editor as unknown as { segment(text: string, mode: string): Iterable<Intl.SegmentData> }, "segment");
+	function verify(wrapped: number) {
+		state.cursorLine = state.lines.length - 1;
+		state.cursorCol = state.lines.at(-1)!.length;
+		segment.mock.resetCalls();
+		const frame = editor.render(40);
+		assert.equal(segment.mock.callCount(), wrapped);
+		const body = state.lines.join("\n");
+		reference.setText(body);
+		reference.invalidate();
+		assert.deepEqual(frame, reference.render(40));
+		assert.equal(diagnostics(editor).getLayoutCacheMetrics().layoutCacheRetainedSourceCodeUnits, body.length - state.lines.length + 1);
+	}
+	state.lines[500] += "更长".repeat(50);
+	verify(1);
+	state.lines[0] += "修改首行";
+	state.lines[999] += "同时修改末行";
+	verify(2);
+	state.lines[50] += "修改中间";
+	state.lines[700] += "修改中间";
+	verify(2);
+	state.lines.splice(501, 0, source[200]!, source[201]!);
+	verify(2);
+	state.lines.splice(100, 5);
+	verify(0);
+	state.lines.unshift(source[700]!);
+	verify(1);
+	state.lines.pop();
+	verify(0);
+	editor.handleInput("字");
+	verify(1);
+	editor.handleInput("\x1b[5~");
+	reference.handleInput("\x1b[5~");
+	assert.deepEqual(editor.getCursor(), reference.getCursor());
+	assert.deepEqual(editor.render(40), reference.render(40));
+});
+
+test("Editor releases an incremental layout crossing its visual row capacity and rebuilds after shrink", () => {
+	const editor = new Editor({ terminal: new FakeTerminal(2, 20), requestRender() {} } as unknown as TUI, EDITOR_THEME);
+	editor.setText("one\ntwo");
+	editor.render(2);
+	const state = testState(editor).state;
+	state.lines[0] = "a".repeat(16384);
+	editor.render(2);
+	assert.equal(diagnostics(editor).getLayoutCacheMetrics().layoutCacheSourceRecords, 0);
+	state.lines[0] = "b";
+	editor.render(2);
+	assert.equal(diagnostics(editor).getLayoutCacheMetrics().layoutCacheRetainedLayoutLines, 4);
 });
 
 test("Editor layout key misses only for layout dependencies", () => {
