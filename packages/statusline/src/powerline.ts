@@ -20,10 +20,15 @@ interface PowerlineBlock {
 	segments: RenderSegment[];
 }
 
+export interface FittedClock {
+	visibleMinute?: number;
+}
+
 export function renderPowerlineStatuslineLines(
 	width: number,
 	items: RenderItem[],
 	config: Pick<StatuslineConfig, "palettePreset" | "palette" | "density" | "separator">,
+	clock?: FittedClock,
 ): string[] {
 	if (items.length === 0 || width <= 0) return [];
 	const renderedLines: string[] = [];
@@ -33,10 +38,10 @@ export function renderPowerlineStatuslineLines(
 			segments.push(item);
 			continue;
 		}
-		renderedLines.push(fitPowerlineSegments(segments, width, config));
+		renderedLines.push(fitPowerlineSegments(segments, width, config, clock));
 		segments = [];
 	}
-	renderedLines.push(fitPowerlineSegments(segments, width, config));
+	renderedLines.push(fitPowerlineSegments(segments, width, config, clock));
 	return renderedLines;
 }
 
@@ -84,6 +89,7 @@ function fitPowerlineSegments(
 	segments: readonly RenderSegment[],
 	width: number,
 	config: Pick<StatuslineConfig, "palettePreset" | "palette" | "density" | "separator">,
+	clock?: FittedClock,
 ): string {
 	if (segments.length === 0) return "";
 	const fitted = [...segments];
@@ -102,10 +108,14 @@ function fitPowerlineSegments(
 				removalIndex = index;
 			}
 		}
+		// The config admits at most one clock across all rows.
+		if (clock && fitted[removalIndex]?.name === "time") clock.visibleMinute = undefined;
 		fitted.splice(removalIndex, 1);
 	}
 	const rendered = joinPowerlineSegments(fitted, config);
-	return visibleWidth(rendered) <= width ? rendered : "";
+	if (visibleWidth(rendered) <= width) return rendered;
+	if (clock && fitted[0]?.name === "time") clock.visibleMinute = undefined;
+	return "";
 }
 
 export function powerlineExtensionSeparator(
