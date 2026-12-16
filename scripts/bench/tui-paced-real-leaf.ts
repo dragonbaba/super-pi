@@ -24,7 +24,7 @@ import type { Terminal } from "../../packages/tui/src/terminal.ts";
 import { Text } from "../../packages/tui/src/components/text.ts";
 import type { TUI } from "../../packages/tui/src/tui.ts";
 import { TuiAltScreen } from "../../packages/tui/src/tui-alt-screen.ts";
-import { TypeScriptPaintQueue } from "../../packages/coding-agent/src/modes/interactive/components/typescript-paint.ts";
+import { CodePaintQueue } from "../../packages/coding-agent/src/modes/interactive/components/code-paint.ts";
 import { allocationSites, distribution } from "./tui-baseline-metrics.ts";
 import { benchmarkInputsModified, currentCommit, readIntegerOption } from "./benchmark.ts";
 
@@ -324,7 +324,7 @@ async function measureAssistant(
 	const { renderer, reference, transcript, instrumentation, terminal } = createRenderer(historyItems);
 	const metrics = createAssistantMetrics();
 	const component = new AssistantMessageComponent(undefined, false, getMarkdownTheme(), "Thinking...", 1, [], metrics);
-	component.enableCodePaint(new TypeScriptPaintQueue(), publishNoopExtensionObserver);
+	component.enableCodePaint(new CodePaintQueue(), publishNoopExtensionObserver);
 	const retained = transcript.addRetainedChild(component, { id: "paced-assistant", version: 0 });
 	const mode = Object.create(InteractiveMode.prototype) as { handleEvent(event: BenchEvent): void } & Record<string, unknown>;
 	Object.assign(mode, {
@@ -418,7 +418,7 @@ async function measureAssistant(
 		if (growing) {
 			const oracle = new AssistantMessageComponent({
 				role: "assistant", content: [{ type: "text", text: body }], stopReason: "stop",
-			} as AssistantMessage, false, scenario === "code" || scenario === "mixed" ? { ...getMarkdownTheme(), highlightCode: source => source.split("\n") } : getMarkdownTheme(), "Thinking...", 1);
+			} as AssistantMessage, false, code ? { ...getMarkdownTheme(), highlightCode: source => source.split("\n") } : getMarkdownTheme(), "Thinking...", 1);
 			assert.equal(rendered, oracle.render(120).join("\n"), "growing stream must match a fresh render");
 			assert.equal(stats.delivered - statsBefore.delivered, deliveries);
 			assert.equal(metrics.updateContentCalls, deliveries);
@@ -482,7 +482,7 @@ const historyItems = readIntegerOption("--history-items", 5_000);
 const fixtures = shape ? [
 	await measureAssistant(`growing-${shape}`, shape, historyItems, deliveries, warmupDeliveries),
 ] : painted ? [
-	await measureAssistant("prose-and-highlighted-js", "painted", historyItems, deliveries, warmupDeliveries),
+	await measureAssistant("prose-and-streaming-js", "painted", historyItems, deliveries, warmupDeliveries),
 ] : growing ? [
 	await measureAssistant("growing-prose", "prose", historyItems, deliveries, warmupDeliveries),
 	await measureAssistant("growing-code", "code", historyItems, deliveries, warmupDeliveries),

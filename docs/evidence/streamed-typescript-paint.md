@@ -1,5 +1,7 @@
 # TypeScript paint during assistant streaming
 
+Historical measurements for the TS-only path. See [SP110-14](sp110-14-code-paint.md) for the current language coverage and completion cost.
+
 Windows x64, i7-14700KF, Node 26.13.0, baseline `6139f3558`. The growing-code workload delivers 2,000 deltas in 100 updates across 5,000 history items. On the same machine, timing-only p95 changed from 118.50 to 1.79 ms per delivery. Sampled allocations changed from 4,840,037 to 753,542 bytes per delivery. Prose p95 was 0.55 and 0.51 ms. Both runs wrote 100 frames and rendered zero completed history items during streaming. The code workload consists of consecutive TS comments. The sink is synchronous.
 
 The audited path runs from snapshot delivery through InteractiveMode, assistant content and Markdown layout, retained viewport, alt screen and frame queue. The growing body is deliberately monochrome while streaming. The oracle compares the complete pending output against fresh monochrome layout. Completion tests compare the actual colored output with a fresh synchronous render, including tabs, multiline tokens, multiple blocks and width changes.
@@ -10,7 +12,7 @@ A separate controlled-GC 80-message completion probe rendered the same 35,000-un
 
 ```sh
 npm run build:offline
-node --test tests/streaming-typescript-paint.test.ts tests/tui-real-hot-paths.test.ts tests/tui-hot-paths.test.ts tests/tui-retained-source-invariants.test.ts tests/tui-alt-layout-allocation.test.ts
+node --test tests/streaming-code-paint.test.ts tests/tui-real-hot-paths.test.ts tests/tui-hot-paths.test.ts tests/tui-retained-source-invariants.test.ts tests/tui-alt-layout-allocation.test.ts
 node --expose-gc scripts/bench/tui-paced-real-leaf.ts --growing --timing-only
 node --expose-gc scripts/bench/tui-paced-real-leaf.ts --growing
 node --expose-gc scripts/bench/tui-frame-allocations.ts --frames 2000 --warmup 200 --alt-control mixed

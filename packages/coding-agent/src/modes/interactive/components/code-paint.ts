@@ -3,19 +3,15 @@ import { supportsLanguage } from "../../../utils/syntax-highlight.ts";
 import type { MarkdownTheme } from "@super-pi/tui";
 import type { AssistantMessageComponent } from "./assistant-message.ts";
 import { paintSyntaxHtml } from "../theme/theme.ts";
-import { MAX_PAINT_BLOCKS, MAX_PAINT_SOURCE_UNITS } from "./typescript-paint-limits.ts";
+import { MAX_PAINT_BLOCKS, MAX_PAINT_SOURCE_UNITS, type CodePaintRequest } from "./code-paint-protocol.ts";
 
-const TYPESCRIPT_LANGUAGE = /^(?:typescript|tsx?)$/i;
-
-interface PaintJob {
+interface PaintJob extends CodePaintRequest {
 	owner: WeakRef<MessageCodePaint>;
 	generation: number;
-	sources: string[];
-	embeddedLanguages: boolean;
 }
 
 /** The interactive session owns one lazy parser and admits only the latest waiting completion. */
-export class TypeScriptPaintQueue {
+export class CodePaintQueue {
 	private worker?: Worker;
 	private retired = false;
 	private active?: PaintJob;
@@ -31,11 +27,21 @@ export class TypeScriptPaintQueue {
 		this.pending = job;
 	}
 
+	cancel(owner: MessageCodePaint): void {
+		if (this.pending?.owner.deref() === owner) this.pending = undefined;
+		if (this.active?.owner.deref() === owner) {
+			// postMessage already cloned the request. Keep the active slot until
+			// its response arrives but release the local source references now.
+			this.active.sources.length = 0;
+			this.active.languages.length = 0;
+		}
+	}
+
 	private start(job: PaintJob): void {
 		if (!job.owner.deref()?.isCurrent(job.generation)) return;
 		try {
 			if (!this.worker) {
-				const name = import.meta.url.endsWith(".ts") ? "./typescript-paint-worker.ts" : "./typescript-paint-worker.js";
+				const name = import.meta.url.endsWith(".ts") ? "./code-paint-worker.ts" : "./code-paint-worker.js";
 				const worker = new Worker(new URL(name, import.meta.url), { execArgv: [] });
 				this.worker = worker;
 				worker.on("message", this.receive);
@@ -44,7 +50,7 @@ export class TypeScriptPaintQueue {
 				worker.unref();
 			}
 			this.active = job;
-			this.worker.postMessage({ sources: job.sources, embeddedLanguages: job.embeddedLanguages });
+			this.worker.postMessage({ sources: job.sources, languages: job.languages, fullRegistry: job.fullRegistry } satisfies CodePaintRequest);
 		} catch {
 			this.active = undefined;
 		}
@@ -55,8 +61,8 @@ export class TypeScriptPaintQueue {
 		this.active = undefined;
 		const next = this.pending;
 		this.pending = undefined;
-		if (job && html) job.owner.deref()?.apply(job, html);
 		if (next) this.start(next);
+		if (job && html) job.owner.deref()?.apply(job, html);
 	};
 
 	private failed(worker: Worker): void {
@@ -90,15 +96,16 @@ export class MessageCodePaint {
 	private generation = 0;
 	private collecting = false;
 	private sources?: string[];
+	private languages?: string[];
 	private units = 0;
-	private embeddedLanguages?: boolean;
-	private colors?: Map<string, string>;
+	private fullRegistry?: boolean;
+	private colors?: string[];
 	private theme: MarkdownTheme;
-	private readonly queue: TypeScriptPaintQueue;
+	private readonly queue: CodePaintQueue;
 	private readonly owner: AssistantMessageComponent;
 	private readonly repaint: (owner: AssistantMessageComponent) => void;
 
-	constructor(queue: TypeScriptPaintQueue, theme: MarkdownTheme, owner: AssistantMessageComponent, repaint: (owner: AssistantMessageComponent) => void) {
+	constructor(queue: CodePaintQueue, theme: MarkdownTheme, owner: AssistantMessageComponent, repaint: (owner: AssistantMessageComponent) => void) {
 		this.owner = owner;
 		this.queue = queue;
 		this.theme = theme;
@@ -106,26 +113,36 @@ export class MessageCodePaint {
 	}
 
 	reset(collect: boolean, theme: MarkdownTheme): void {
+		this.queue.cancel(this);
 		this.generation++;
-		this.embeddedLanguages = undefined;
+		this.fullRegistry = undefined;
 		this.collecting = collect;
 		this.sources = undefined;
+		this.languages = undefined;
 		this.units = 0;
 		this.colors = undefined;
 		this.theme = theme;
 	}
 
 	readonly highlight = (code: string, lang?: string): readonly string[] | undefined => {
-		if (!lang || !TYPESCRIPT_LANGUAGE.test(lang)) {
+		if (!lang || !supportsLanguage(lang)) {
 			return this.theme.highlightCode?.(code, lang);
 		}
-		const html = this.colors?.get(code);
-		if (html !== undefined) return paintSyntaxHtml(html);
-		if (this.collecting && code.length <= MAX_PAINT_SOURCE_UNITS - this.units) {
+		// The same snippet can be shown under two different grammars. Keep
+		// the bounded parallel arrays and avoid forming keys from source text.
+		if (this.sources && this.languages) {
+			for (let i = 0; i < this.sources.length; i++) {
+				if (this.languages[i] === lang && this.sources[i] === code) {
+					return this.colors ? paintSyntaxHtml(this.colors[i]) : undefined;
+				}
+			}
+		}
+		if (this.collecting && code.length + lang.length <= MAX_PAINT_SOURCE_UNITS - this.units) {
 			const sources = this.sources ??= [];
-			if (sources.length < MAX_PAINT_BLOCKS && !sources.includes(code)) {
+			if (sources.length < MAX_PAINT_BLOCKS) {
+				(this.languages ??= []).push(lang);
 				sources.push(code);
-				this.units += code.length;
+				this.units += code.length + lang.length;
 			}
 		}
 		return undefined;
@@ -135,15 +152,17 @@ export class MessageCodePaint {
 		if (!this.collecting) return;
 		this.collecting = false;
 		const sources = this.sources;
+		const languages = this.languages;
 		this.sources = undefined;
-		if (sources?.length) {
-			this.embeddedLanguages = supportsLanguage("xml");
-			this.queue.submit({ owner: new WeakRef(this), generation: this.generation, sources, embeddedLanguages: this.embeddedLanguages });
+		this.languages = undefined;
+		this.fullRegistry = supportsLanguage("xml");
+		if (sources?.length && languages) {
+			this.queue.submit({ owner: new WeakRef(this), generation: this.generation, sources, languages, fullRegistry: this.fullRegistry });
 		}
 	}
 
 	refreshGrammar(): void {
-		if (this.embeddedLanguages === false && supportsLanguage("xml")) this.reset(true, this.theme);
+		if (this.fullRegistry === false && supportsLanguage("xml")) this.reset(true, this.theme);
 	}
 
 	defer(generation: number): void {
@@ -158,9 +177,9 @@ export class MessageCodePaint {
 
 	apply(job: PaintJob, html: string[]): void {
 		if (!this.isCurrent(job.generation) || job.sources.length !== html.length) return;
-		const colors = new Map<string, string>();
-		for (let i = 0; i < html.length; i++) colors.set(job.sources[i]!, html[i]!);
-		this.colors = colors;
+		this.sources = job.sources;
+		this.languages = job.languages;
+		this.colors = html;
 		this.repaint(this.owner);
 	}
 }

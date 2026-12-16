@@ -2,7 +2,7 @@ import type { AssistantMessage } from "@super-pi/ai";
 import { Container, Markdown, type MarkdownTheme, RELEASE_COMPONENT_RENDER_CACHE, Spacer, Text } from "@super-pi/tui";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { getMarkdownTheme, markdownItalic, theme } from "../theme/theme.ts";
-import { MessageCodePaint, type TypeScriptPaintQueue } from "./typescript-paint.ts";
+import { MessageCodePaint, type CodePaintQueue } from "./code-paint.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
@@ -10,6 +10,10 @@ const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 const ORDINARY_ABORT_MESSAGE = /^(?:aborted|(?:this |the )?(?:operation|request) (?:was )?aborted|aborted after \d+ retry attempts?)\.?$/i;
 const thinkingTextColor = (text: string): string => theme.fg("thinkingText", text);
+
+function canPaintCompletion(message: AssistantMessage | undefined, streaming: boolean): boolean {
+	return !streaming && !!message && message.stopReason !== "aborted" && message.stopReason !== "error";
+}
 
 type StreamingMarkdownSlot = {
 	markdown: Markdown;
@@ -45,12 +49,12 @@ export class AssistantMessageComponent extends Container {
 	private isStreaming = false;
 	private codePaint?: MessageCodePaint;
 
-	enableCodePaint(queue: TypeScriptPaintQueue, repaint: (owner: AssistantMessageComponent) => void): void {
+	enableCodePaint(queue: CodePaintQueue, repaint: (owner: AssistantMessageComponent) => void): void {
 		this.codePaint = new MessageCodePaint(queue, this.markdownTheme, this, repaint);
 	}
 
 	[RELEASE_COMPONENT_RENDER_CACHE](): void {
-		this.codePaint?.reset(false, this.markdownTheme);
+		this.codePaint?.reset(canPaintCompletion(this.lastMessage, this.isStreaming), this.markdownTheme);
 	}
 	private streamingMarkdownSlots = new Map<number, StreamingMarkdownSlot>();
 	private nextStreamingMarkdownSlots = new Map<number, StreamingMarkdownSlot>();
@@ -95,6 +99,9 @@ export class AssistantMessageComponent extends Container {
 	}
 
 	setHideThinkingBlock(hide: boolean): void {
+		if (hide !== this.hideThinkingBlock) {
+			this.codePaint?.reset(canPaintCompletion(this.lastMessage, this.isStreaming), this.markdownTheme);
+		}
 		this.hideThinkingBlock = hide;
 		if (this.lastMessage) {
 			this.updateContent(this.lastMessage);
@@ -111,7 +118,7 @@ export class AssistantMessageComponent extends Container {
 	setMarkdownTheme(markdownTheme: MarkdownTheme): void {
 		if (this.markdownTheme === markdownTheme) return;
 		this.markdownTheme = markdownTheme;
-		this.codePaint?.reset(!this.isStreaming, markdownTheme);
+		this.codePaint?.reset(canPaintCompletion(this.lastMessage, this.isStreaming), markdownTheme);
 		this.streamingMarkdownSlots.clear();
 		this.nextStreamingMarkdownSlots.clear();
 		if (this.lastMessage) this.updateContent(this.lastMessage);
@@ -120,7 +127,7 @@ export class AssistantMessageComponent extends Container {
 	setMarkdownTransformers(markdownTransformers: readonly MarkdownTransformer[]): void {
 		if (this.markdownTransformers === markdownTransformers) return;
 		this.markdownTransformers = markdownTransformers;
-		this.codePaint?.reset(!this.isStreaming, this.markdownTheme);
+		this.codePaint?.reset(canPaintCompletion(this.lastMessage, this.isStreaming), this.markdownTheme);
 		this.streamingMarkdownSlots.clear();
 		this.nextStreamingMarkdownSlots.clear();
 		if (this.lastMessage) this.updateContent(this.lastMessage);
@@ -150,7 +157,7 @@ export class AssistantMessageComponent extends Container {
 
 	updateContent(message: AssistantMessage, isStreaming = this.isStreaming): void {
 		if (this.codePaint && (isStreaming !== this.isStreaming || (!isStreaming && message !== this.lastMessage))) {
-			this.codePaint.reset(!isStreaming && message.stopReason !== "aborted" && message.stopReason !== "error", this.markdownTheme);
+			this.codePaint.reset(canPaintCompletion(message, isStreaming), this.markdownTheme);
 		}
 		if (this.allocationMetrics) this.allocationMetrics.updateContentCalls++;
 		if (
@@ -301,6 +308,7 @@ export class AssistantMessageComponent extends Container {
 									this.isStreaming,
 									this.markdownTransformers,
 								),
+								highlightCode: this.codePaint?.highlight,
 								incrementalRenderCache: this.isStreaming && nextMarkdownSlots.size < this.maxStreamingMarkdownSlots,
 							},
 						);

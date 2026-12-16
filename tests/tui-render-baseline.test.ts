@@ -25,6 +25,12 @@ test("TUI baseline checks visible output and distinguishes expanded editing from
 	assert.equal(byName["thinking-6"].units, byName["text-6"].units);
 	assert.equal(byName["code-js"].metrics.count, 6);
 	assert.equal(byName["code-ts"].metrics.count, 6);
+	for (const lang of ["ts", "js", "python", "rust", "bash", "json", "c", "unknown"]) {
+		const result = byName["code-" + lang];
+		assert.match(result.completion.hash, /^[a-f0-9]{64}$/);
+		assert.equal(result.highlight.calls, lang === "unknown" ? 6 : 0);
+		assert.ok(result.completion.totalMs >= result.completion.firstMs);
+	}
 	assert.equal(byName["editor-history-20"].units, byName["editor-setText-20"].displayedUnits);
 	assert.ok(byName["editor-paste-20"].displayedUnits < byName["editor-paste-20"].units);
 	assert.equal(byName["resize-markdown-10"].resize.count, 2);

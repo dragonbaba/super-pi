@@ -5,8 +5,9 @@ import type { AssistantMessage } from "@super-pi/ai/compat";
 import { Editor, RetainedContainer, Text, type TUI, type MarkdownTheme } from "../../packages/tui/dist/index.js";
 import { graphemeWidth, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "../../packages/tui/dist/utils.js";
 import { AssistantMessageComponent } from "../../packages/coding-agent/dist/modes/interactive/components/assistant-message.js";
-import { TypeScriptPaintQueue } from "../../packages/coding-agent/dist/modes/interactive/components/typescript-paint.js";
+import { CodePaintQueue } from "../../packages/coding-agent/dist/modes/interactive/components/code-paint.js";
 import { getEditorTheme, getMarkdownTheme, initTheme } from "../../packages/coding-agent/dist/modes/interactive/theme/theme.js";
+import { loadAllHighlightLanguages } from "../../packages/coding-agent/dist/utils/syntax-highlight.js";
 import { benchmarkInputsModified, currentCommit } from "./benchmark.ts";
 import { measureSteps } from "./tui-baseline-metrics.ts";
 
@@ -91,15 +92,18 @@ function codeLine(lang: string, i: number): string {
 		case "bash": return `echo "line ${i}"\n`;
 		case "rust": return `let x${i} = 1 + ${i};\n`;
 		case "json": return `{"index":${i},"value":true}\n`;
+		case "c": return `int value_${i} = total + ${i};\n`;
 		default: return `const a${i} = n + ${i};\n`;
 	}
 }
 
 async function stream(name: string, frames: number, lang?: string) {
 	const { theme, counts } = countingTheme();
-	const queue = new TypeScriptPaintQueue();
+	const queue = new CodePaintQueue();
 	const component = new AssistantMessageComponent(undefined, false, theme);
-	component.enableCodePaint(queue, () => {});
+	let painted!: () => void;
+	const ready = new Promise<void>(resolve => { painted = resolve; });
+	component.enableCodePaint(queue, owner => { owner.invalidate(); painted(); });
 	let body = lang ? "```" + lang + "\n" : "";
 	const thinking = name === "thinking";
 	let lines: string[] = [];
@@ -121,15 +125,39 @@ async function stream(name: string, frames: number, lang?: string) {
 			component.updateContent(message(body, thinking, true), true);
 			lines = component.render(columns);
 		}, sample);
-		// A completed, fresh component has no streaming prefix to reuse. TS paint is
-		// deliberately deferred during streaming, so compare its unpainted lines.
+		// Compare readable pending rows and the subsequent full-color completion separately.
 		const reference = getMarkdownTheme();
-		if (lang === "ts") reference.highlightCode = source => source.split("\n");
+		const deferred = lang && lang !== "unknown";
+		if (deferred) reference.highlightCode = source => source.split("\n");
 		const oracle = new AssistantMessageComponent(message(body, thinking, false), false, reference);
 		assert.deepEqual(lines, oracle.render(columns), name);
 		assert.ok(lines.length > 0);
+		const highlight = { ...counts };
+		let completion;
+		if (lang) {
+			const complete = message(body, false, false);
+			const expected = new AssistantMessageComponent(complete).render(columns);
+			const start = performance.now();
+			component.updateContent(complete, false);
+			let final = component.render(columns);
+			const firstMs = performance.now() - start;
+			if (deferred) {
+				let timer: NodeJS.Timeout | undefined;
+				try {
+					await Promise.race([ready, new Promise<never>((_, reject) => {
+						timer = setTimeout(() => reject(new Error("paint timed out: " + name)), 10000);
+					})]);
+				} finally { clearTimeout(timer); }
+				final = component.render(columns);
+			}
+			const totalMs = performance.now() - start;
+			assert.deepEqual(final, expected, name + " completion");
+			assert.deepEqual(lines.map(stripTerminalSequences), final.map(stripTerminalSequences), name + " text");
+			completion = { firstMs, totalMs, hash: digest(final) };
+		}
 		results.push({ name: name === "text" || thinking ? name + "-" + deltas.length : name,
-			frames: deltas.length, units: body.length, metrics, highlight: counts, lines: lines.length, hash: digest(lines) });
+			frames: deltas.length, units: body.length, metrics, highlight, lines: lines.length, hash: digest(lines),
+			visibleHash: digest(lines.map(stripTerminalSequences)), completion });
 	} finally {
 		await queue.close();
 	}
@@ -224,7 +252,8 @@ if (group === "all" || group === "markdown") {
 	for (const name of ["single", "paragraphs", "list", "math"]) await stream(name, 300);
 }
 if (group === "all" || group === "code") {
-	for (const lang of ["ts", "js", "python", "rust", "bash", "json", "unknown"]) await stream("code-" + lang, 120, lang);
+	await loadAllHighlightLanguages();
+	for (const lang of ["ts", "js", "python", "rust", "bash", "json", "c", "unknown"]) await stream("code-" + lang, 120, lang);
 }
 if (group === "all" || group === "editor") {
 	for (const n of smoke ? [20] : [20, 100, 1000]) {
