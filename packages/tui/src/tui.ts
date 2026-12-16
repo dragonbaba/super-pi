@@ -12,7 +12,8 @@ import {
 } from "./component-cache.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease, matchesKey } from "./keys.ts";
-import { FOCUSED_FAKE_CURSOR_PATTERN } from "./regex.ts";
+import { isTerminalReport } from "./stdin-buffer.ts";
+import { CELL_SIZE_REPORT_PATTERN, FOCUSED_FAKE_CURSOR_PATTERN } from "./regex.ts";
 import type { TuiRenderInstrumentation } from "./render-instrumentation.ts";
 import { PASTE_START, PASTE_END, type PasteEvent } from "./paste.ts";
 import type { Terminal, TerminalInputHandler } from "./terminal.ts";
@@ -723,6 +724,10 @@ export abstract class TuiBase extends Container implements TUI {
 	private readonly onTerminalInput: TerminalInputHandler = (data, compound, compoundText, batch) => {
 		if (compound && this.focusedComponent?.guardPasteKeys) {
 			const target = this.focusedComponent;
+			if (isTerminalReport(data)) {
+				this.handleTerminalInput(data, target);
+				return;
+			}
 			if (batch === "motion" || (batch === "edit" && target.batchEdits) || (batch === "vi" && target.batchViMotion)) {
 				const kb = getKeybindings();
 				if (!kb.matches(data, "tui.select.confirm") && !kb.matches(data, "tui.input.tab") && !kb.matches(data, "tui.select.cancel")) {
@@ -1813,7 +1818,7 @@ export abstract class TuiBase extends Container implements TUI {
 
 	private consumeCellSizeResponse(data: string): boolean {
 		// Response format: ESC [ 6 ; height ; width t
-		const match = data.match(/^\x1b\[6;(\d+);(\d+)t$/);
+		const match = data.match(CELL_SIZE_REPORT_PATTERN);
 		if (!match) {
 			return false;
 		}

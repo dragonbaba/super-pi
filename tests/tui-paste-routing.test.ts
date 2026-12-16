@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import {
-	Container, CURSOR_MARKER, DialogPages, detailWindowBoundary, getKeybindings, Input, KeybindingsManager,
-	MAX_PASTE_UNITS, PasteBuffer, ProcessTerminal, setKeybindings, StdinBuffer, TUI_KEYBINDINGS, TuiAltScreen, type Component,
+	Container, CURSOR_MARKER, DialogPages, detailWindowBoundary, getCellDimensions, getKeybindings, Input, KeybindingsManager,
+	MAX_PASTE_UNITS, PasteBuffer, ProcessTerminal, setCellDimensions, setKeybindings, StdinBuffer, TUI_KEYBINDINGS, TuiAltScreen, type Component,
 } from "@super-pi/tui";
 import { ExtensionSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
 import { ExtensionInputComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-input.ts";
@@ -576,4 +576,52 @@ test("split navigation and edits stay usable while fragmented decisions stay gua
 	assert.match(menu.render(60).join(""), /› two/);
 	input.write("\r");
 	assert.deepEqual(choices, ["two"]);
+}));
+
+test("guarded panels consume terminal reports even beside a fragmented decision", () => withTerminal(async (input, ui) => {
+	const choices: string[] = [];
+	const panel = new ExtensionSelectorComponent("title", ["allow", "deny"], value => choices.push(value),
+		ignore, { details: "scope", tui: ui });
+	ui.showOverlay(panel, { width: "100%" });
+	ui.renderNow();
+	const former = { ...getCellDimensions() };
+	const schemes: string[] = [];
+	const remove = ui.onTerminalColorSchemeChange(value => schemes.push(value));
+	try {
+		const pending = ui.queryTerminalBackgroundColor({ timeoutMs: 500 });
+		input.write("\x1b]11;rgb:11/22/33\x07\x1b[6;20;10t");
+		assert.deepEqual(await pending, { r: 17, g: 34, b: 51 });
+		assert.deepEqual(getCellDimensions(), { widthPx: 10, heightPx: 20 });
+		ui.renderNow();
+		input.write("foo\x1b[13;1:");
+		input.write("3u\x1b[?997;2n\x1b[6;24;12t\r");
+		assert.deepEqual(schemes, ["light"]);
+		assert.deepEqual(getCellDimensions(), { widthPx: 12, heightPx: 24 });
+		assert.deepEqual(choices, []);
+		ui.renderNow();
+		panel.render(60);
+		input.write("\r");
+		assert.deepEqual(choices, ["allow"]);
+	} finally {
+		remove();
+		setCellDimensions(former);
+	}
+}));
+
+test("terminal reports interleaved with search text or navigation preserve both", () => withTerminal((input, ui) => {
+	const answers: string[] = [];
+	const panel = new ExtensionInputComponent("title", "", value => answers.push(value), ignore);
+	ui.showOverlay(panel);
+	ui.renderNow();
+	const schemes: string[] = [];
+	const remove = ui.onTerminalColorSchemeChange(value => schemes.push(value));
+	try {
+		input.write("\x1b[?997;1nab");
+		input.write("c\x1b[?997;2nd");
+		input.write("\x1b[D\x1b[?997;1n\x1b[D");
+		input.write("!");
+		input.write("\r");
+		assert.deepEqual(answers, ["ab!cd"]);
+		assert.deepEqual(schemes, ["dark", "light", "dark"]);
+	} finally { remove(); }
 }));

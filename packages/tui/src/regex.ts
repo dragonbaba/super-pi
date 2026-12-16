@@ -34,6 +34,10 @@ export const CTRL_MODIFIED_CODEPOINT_PATTERN = /\x1b\[(\d+);5u/g;
 export const PASTED_CONTROL_PATTERN = /[\x00-\x09\x0b-\x1f]/g;
 export const TEXT_CONTROL_PATTERN = /[\x00-\x1f\x7f-\x9f]/;
 
+export const OSC11_BACKGROUND_COLOR_RESPONSE_PATTERN = /^\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)$/i;
+export const COLOR_SCHEME_REPORT_PATTERN = /^(?:\x1b\[\?997;(1|2)n)+$/;
+export const CELL_SIZE_REPORT_PATTERN = /^\x1b\[6;(\d+);(\d+)t$/;
+
 export const KITTY_CSI_U_PATTERN = /^\x1b\[(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/;
 export const KITTY_ARROW_KEY_PATTERN = /^\x1b\[1;(\d+)(?::(\d+))?([ABCD])$/;
 export const KITTY_FUNCTION_KEY_PATTERN = /^\x1b\[(\d+)(?:;(\d+))?(?::(\d+))?~$/;

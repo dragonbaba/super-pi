@@ -248,7 +248,7 @@ test("module-level input, rendering and search helpers use stable callbacks", ()
 	checkFunctions(dir + "selector-text.ts", ["hasChoiceText"]);
 	checkFunctions("packages/coding-agent/src/modes/interactive/theme/theme.ts", ["restoreSelection"]);
 	checkFunctions("packages/memory/src/handlers/skills-command.ts", ["filterSkillRows", "skillSearchText"]);
-	checkFunctions("packages/tui/src/stdin-buffer.ts", ["batchKey", "compoundRead", "readText", "extractCompleteSequences"]);
+	checkFunctions("packages/tui/src/stdin-buffer.ts", ["isTerminalReport", "batchKey", "compoundRead", "readText", "extractCompleteSequences"]);
 	checkFunctions("packages/tui/src/components/editor.ts", ["decodePastedControl"]);
 	checkMethods("packages/tui/src/components/editor.ts", ["acceptPaste"], "Editor");
 	checkFunctions("packages/tui/src/paste.ts", ["partialControl", "cancellation", "recoveryPress"]);

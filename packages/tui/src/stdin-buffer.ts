@@ -20,7 +20,10 @@
 import { EventEmitter } from "events";
 import { decodeTextInput, isKeyRelease, parseKey } from "./keys.ts";
 import { PasteBuffer, PASTE_START, type PasteIssue } from "./paste.ts";
-import { MOTION_REPORT, SGR_MOUSE_PAYLOAD_PATTERN, TEXT_CONTROL_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN } from "./regex.ts";
+import {
+	CELL_SIZE_REPORT_PATTERN, COLOR_SCHEME_REPORT_PATTERN, MOTION_REPORT, OSC11_BACKGROUND_COLOR_RESPONSE_PATTERN,
+	SGR_MOUSE_PAYLOAD_PATTERN, TEXT_CONTROL_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN,
+} from "./regex.ts";
 
 const ESC = "\x1b";
 const DEFAULT_SEQUENCE_TIMEOUT_MS = 50;
@@ -244,6 +247,15 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 	return { sequences, remainder: "" };
 }
 
+// Keep protocol replies in wire order without treating their bytes as
+// user text or using up the first text dispatch of a guarded batch.
+export function isTerminalReport(data: string): boolean {
+	if (data.length < 6 || data.charCodeAt(0) !== 27) return false;
+	if (data.charCodeAt(1) === 93) return OSC11_BACKGROUND_COLOR_RESPONSE_PATTERN.test(data);
+	if (data.endsWith("t")) return CELL_SIZE_REPORT_PATTERN.test(data);
+	return data.endsWith("n") && COLOR_SCHEME_REPORT_PATTERN.test(data);
+}
+
 export type KeyBatch = "motion" | "edit" | "vi" | "mixed";
 
 // Only unmodified navigation and editing batches may be dispatched as
@@ -266,6 +278,12 @@ function compoundRead(sequences: readonly string[], continuation: boolean): KeyB
 	let batch: KeyBatch | undefined;
 	for (const key of sequences) {
 		if (isKeyRelease(key)) continue;
+		if (isTerminalReport(key)) {
+			// Adjacent decision keys still need guarding, even when
+			// the only other event in this read was a terminal reply.
+			continuation = true;
+			continue;
+		}
 		// A clean press plus key-up is one action. A mixed continuation
 		// needs classification even when it completes only one key.
 		if (first === undefined) {
@@ -281,7 +299,7 @@ function compoundRead(sequences: readonly string[], continuation: boolean): KeyB
 		batch = "edit"; // Cursor movement interleaved with editing.
 	}
 	// Carry mixed provenance through a release followed by another partial CSI.
-	return batch ?? (continuation ? "mixed" : undefined);
+	return batch ?? (continuation ? (first ? batchKey(first) : "mixed") : undefined);
 }
 
 // Keep coalesced printable Kitty presses editable, without dispatching a
@@ -295,7 +313,7 @@ function readText(raw: string, keys: readonly string[], pending?: number): strin
 			continue;
 		}
 		pending = parseUnmodifiedKittyPrintableCodepoint(key);
-		if (isKeyRelease(key)) continue;
+		if (isKeyRelease(key) || isTerminalReport(key)) continue;
 		const value = decodeTextInput(key);
 		if (!value) return undefined;
 		text += value;
@@ -482,7 +500,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 
 		this.pendingKittyPrintableCodepoint = parseUnmodifiedKittyPrintableCodepoint(sequence);
 		this.emit("data", sequence);
-		this.compoundText = undefined;
+		if (this.compoundText && !isTerminalReport(sequence)) this.compoundText = undefined;
 	}
 
 	flush(): string[] {
