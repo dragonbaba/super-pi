@@ -522,6 +522,8 @@ export class Markdown implements Component {
 	// A plain checkpoint owns only the current source, rendered lines, and the mutable final visual line.
 	// Styled lines require a stable prefix/suffix wrapper.
 	private incrementalPlainContentLines?: string[];
+	private incrementalPlainSourceLength = 0;
+	private incrementalPlainStableCharacters = 0;
 	private incrementalPlainKind = 0;
 	private incrementalPlainContentOffset = 0;
 	private incrementalPlainTailSourceOffset = 0;
@@ -571,6 +573,11 @@ export class Markdown implements Component {
 	}
 
 	setText(text: string): void {
+		// Oversized plain checkpoints have no separate source snapshot. Prove
+		// continuity against the current input before replacing it, including
+		// intermediate updates coalesced before the next render.
+		if (this.incrementalPlainContentLines && this.incrementalNormalizedText === undefined &&
+			!text.startsWith(this.text)) this.clearIncrementalCache();
 		this.incrementalAppendCandidate = text.length > this.text.length;
 		this.text = text;
 		this.cachedText = undefined;
@@ -607,6 +614,8 @@ export class Markdown implements Component {
 		this.incrementalTokenContentLines = undefined;
 		this.incrementalCodeRows = undefined;
 		this.incrementalPlainContentLines = undefined;
+		this.incrementalPlainSourceLength = 0;
+		this.incrementalPlainStableCharacters = 0;
 		this.incrementalPlainKind = 0;
 		this.incrementalPlainContentOffset = 0;
 		this.incrementalPlainTailSourceOffset = 0;
@@ -685,7 +694,11 @@ export class Markdown implements Component {
 			normalizedText.length <= MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH &&
 			tokens.length <= MAX_INCREMENTAL_MARKDOWN_TOKENS;
 		let plainKind = 0;
-		if (incrementalEligible && contentWidth >= MIN_INCREMENTAL_PLAIN_CONTENT_WIDTH) {
+		const largePlainCandidate = this.options.incrementalRenderCache === true &&
+			normalizedText.length > MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH &&
+			normalizedText.length <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS &&
+			tokens.length === 1 && normalizedText === this.text;
+		if ((incrementalEligible || largePlainCandidate) && contentWidth >= MIN_INCREMENTAL_PLAIN_CONTENT_WIDTH) {
 			if (this.defaultTextStyle && (!this.defaultTextStyle.stableAnsi || this.defaultTextStyle.bgColor)) {
 				if (this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "styled-content";
 			} else {
@@ -806,14 +819,24 @@ export class Markdown implements Component {
 				renderedCharacterCount += line.length;
 			}
 		}
-		if (plainKind !== 0 && plainWrappedLines && renderedCharacterCount <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
+		const emptyLines: string[] = [];
+		if (this.paddingY > 0) {
+			const emptyLine = " ".repeat(width);
+			for (let i = 0; i < this.paddingY; i++) {
+				emptyLines.push(bgFn ? applyBackgroundToLine(emptyLine, width, bgFn) : emptyLine);
+			}
+		}
+		const result = emptyLines.length ? emptyLines.concat(contentLines, emptyLines) : contentLines;
+		if (plainKind !== 0 && plainWrappedLines &&
+			renderedCharacterCount + 2 * this.paddingY * width <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
 			this.establishIncrementalPlainCheckpoint(
 				normalizedText,
 				width,
 				contentWidth,
 				plainKind,
-				contentLines,
+				result,
 				plainWrappedLines,
+				renderedCharacterCount,
 			);
 		} else if (cacheBlocks && renderedCharacterCount <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
 			if (lexer.inlineQueue.length) this.incrementalInlineQueue = lexer.inlineQueue;
@@ -833,17 +856,6 @@ export class Markdown implements Component {
 		}
 		this.updateIncrementalCacheMetrics();
 
-		// Add top/bottom padding (empty lines)
-		const emptyLine = " ".repeat(width);
-		const emptyLines: string[] = [];
-		for (let i = 0; i < this.paddingY; i++) {
-			const line = bgFn ? applyBackgroundToLine(emptyLine, width, bgFn) : emptyLine;
-			emptyLines.push(line);
-		}
-
-		// Combine top padding, content, and bottom padding
-		const result = emptyLines.concat(contentLines, emptyLines);
-
 		// Update cache
 		this.cachedText = this.text;
 		this.cachedWidth = width;
@@ -858,13 +870,15 @@ export class Markdown implements Component {
 
 	private renderIncrementalPlainAppend(text: string, width: number, contentWidth: number): string[] | undefined {
 		const metrics = this.incrementalMetrics;
-		if (text.length > MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH) {
+		const large = text.length > MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH;
+		if (large && (text.length > MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS || text !== this.text ||
+			!this.incrementalPlainContentLines)) {
 			if (metrics) metrics.lastFallbackReason = "text-capacity";
 			return undefined;
 		}
 		const previousText = this.incrementalNormalizedText;
 		const previousLines = this.incrementalPlainContentLines;
-		if (previousText === undefined) {
+		if (previousText === undefined && (!large || !previousLines)) {
 			if (metrics) metrics.lastFallbackReason = "cache-empty";
 			return undefined;
 		}
@@ -872,7 +886,8 @@ export class Markdown implements Component {
 			if (metrics) metrics.lastFallbackReason = "width-changed";
 			return undefined;
 		}
-		if (text.length <= previousText.length || !text.startsWith(previousText)) {
+		const previousLength = previousText?.length ?? this.incrementalPlainSourceLength;
+		if (text.length <= previousLength || (previousText !== undefined && !text.startsWith(previousText))) {
 			this.incrementalAppendCandidate = false;
 			if (metrics) metrics.lastFallbackReason = "not-append";
 			return undefined;
@@ -881,7 +896,7 @@ export class Markdown implements Component {
 			if (metrics) metrics.lastFallbackReason = "cache-empty";
 			return undefined;
 		}
-		if (!this.isIncrementalPlainRangeSafe(text, previousText.length)) {
+		if (!this.isIncrementalPlainRangeSafe(text, previousLength)) {
 			if (metrics) metrics.lastFallbackReason = "unsafe-source";
 			return undefined;
 		}
@@ -890,17 +905,19 @@ export class Markdown implements Component {
 		// The retained source tail is the pending word/grapheme and final visual line state. Re-scanning it
 		// is bounded by the wrap width, while earlier source/tokens/rendered strings remain reusable.
 		const sourceTailStart = this.incrementalPlainContentOffset + this.incrementalPlainTailSourceOffset;
-		const sourceTail = text.slice(sourceTailStart);
-		if (sourceTail.length > MAX_INCREMENTAL_PLAIN_TAIL_CODE_UNITS) {
+		if (text.length - sourceTailStart > MAX_INCREMENTAL_PLAIN_TAIL_CODE_UNITS) {
 			if (metrics) metrics.lastFallbackReason = "tail-capacity";
 			this.clearIncrementalCache();
 			return undefined;
 		}
-		if (this.hasIncrementalPlainSyntaxTransition(text, previousText.length)) {
+		if (this.hasIncrementalPlainSyntaxTransition(text, previousLength)) {
 			this.incrementalSyntaxTransitionFallback = true;
 			if (metrics) metrics.lastFallbackReason = "syntax-transition";
 			return undefined;
 		}
+		// A stable wrapped row can contain slices of its input. Keep those
+		// slices from pinning a different full source for each delivery.
+		const sourceTail = ownedTerminalFragment(text, sourceTailStart, text.length);
 		this.scanIncrementalPlainTail(sourceTail, contentWidth);
 		let styledTail = sourceTail;
 		const styled = this.incrementalPlainKind !== 1 || this.defaultTextStyle !== undefined;
@@ -948,13 +965,13 @@ export class Markdown implements Component {
 		const leftMargin = " ".repeat(this.paddingX);
 		const rightMargin = " ".repeat(this.paddingX);
 		const bgFn = this.defaultTextStyle?.bgColor;
-		const contentLines: string[] = [];
-		let renderedCharacterCount = 0;
-		for (let index = 0; index < this.incrementalPlainStableLineCount; index++) {
-			const line = previousLines[index]!;
-			contentLines.push(line);
-			renderedCharacterCount += line.length;
-		}
+		// The public result must remain a snapshot. Copy stable references
+		// once into that result, including padding, without recounting rows.
+		const tailStart = this.paddingY + this.incrementalPlainStableLineCount;
+		const result = new Array<string>(tailStart + wrappedTail.length + this.paddingY);
+		for (let index = 0; index < tailStart; index++) result[index] = previousLines[index]!;
+		for (let index = 0; index < this.paddingY; index++) result[tailStart + wrappedTail.length + index] = previousLines[index]!;
+		let renderedCharacterCount = this.incrementalPlainStableCharacters;
 		for (let index = 0; index < wrappedTail.length; index++) {
 			const wrappedLine = wrappedTail[index]!;
 			const lineWithMargins = leftMargin + wrappedLine + rightMargin;
@@ -964,16 +981,19 @@ export class Markdown implements Component {
 				const visibleLength = visibleWidth(lineWithMargins);
 				line = lineWithMargins + " ".repeat(Math.max(0, width - visibleLength));
 			}
-			contentLines.push(line);
+			result[tailStart + index] = line;
 			renderedCharacterCount += line.length;
 		}
-		if (renderedCharacterCount > MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
+		if (renderedCharacterCount + 2 * this.paddingY * width > MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
 			if (metrics) metrics.lastFallbackReason = "rendered-capacity";
 			return undefined;
 		}
 
-		this.incrementalNormalizedText = text;
-		this.incrementalPlainContentLines = contentLines;
+		this.incrementalNormalizedText = large ? undefined : text;
+		this.incrementalPlainSourceLength = text.length;
+		this.incrementalPlainContentLines = result;
+		this.incrementalPlainStableCharacters = renderedCharacterCount -
+			(hasMutableTailLine ? result[tailStart + this.plainScanStableLines].length : 0);
 		this.incrementalPlainTailSourceOffset += this.plainScanLineStart;
 		this.incrementalPlainLexicalTailSourceOffset = this.plainLexicalNextTailSourceOffset;
 		this.incrementalPlainStableLineCount += this.plainScanStableLines;
@@ -984,21 +1004,12 @@ export class Markdown implements Component {
 		this.lastIncrementalReuseCount = 1;
 		this.lastParserTokenCount = 1;
 
-		let result = contentLines;
-		if (this.paddingY > 0) {
-			const emptyLine = " ".repeat(width);
-			const paddedLine = bgFn ? applyBackgroundToLine(emptyLine, width, bgFn) : emptyLine;
-			result = [];
-			for (let index = 0; index < this.paddingY; index++) result.push(paddedLine);
-			for (let index = 0; index < contentLines.length; index++) result.push(contentLines[index]!);
-			for (let index = 0; index < this.paddingY; index++) result.push(paddedLine);
-		}
 		this.cachedText = this.text;
 		this.cachedWidth = width;
 		this.cachedLines = result;
 		if (metrics) {
 			metrics.incrementalUpdates++;
-			metrics.sourceCharactersReparsed += text.length - previousText.length;
+			metrics.sourceCharactersReparsed += text.length - previousLength;
 			metrics.sourceCharactersRewrapped += sourceTail.length;
 			metrics.parserTokensReused++;
 			metrics.renderedPrefixLinesReused += this.incrementalPlainStableLineCount - this.plainScanStableLines;
@@ -1168,6 +1179,7 @@ export class Markdown implements Component {
 		kind: number,
 		contentLines: string[],
 		wrappedLines: string[],
+		renderedCharacterCount: number,
 	): void {
 		const contentOffset = kind === 1 ? 0 : kind;
 		const content = source.slice(contentOffset);
@@ -1196,7 +1208,7 @@ export class Markdown implements Component {
 			return;
 		}
 		const expectedLines = this.plainScanStableLines + (this.plainScanLineWidth > 0 ? 1 : 0);
-		if (expectedLines !== contentLines.length || expectedLines !== wrappedLines.length) {
+		if (expectedLines + 2 * this.paddingY !== contentLines.length || expectedLines !== wrappedLines.length) {
 			if (this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "checkpoint-mismatch";
 			this.clearIncrementalCache();
 			return;
@@ -1219,7 +1231,10 @@ export class Markdown implements Component {
 			this.plainStylePrefix = "";
 			this.plainStyleSuffix = "";
 		}
-		this.incrementalNormalizedText = source;
+		this.incrementalNormalizedText = source.length <= MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH ? source : undefined;
+		this.incrementalPlainSourceLength = source.length;
+		this.incrementalPlainStableCharacters = renderedCharacterCount -
+			(this.plainScanLineWidth > 0 ? contentLines[this.paddingY + this.plainScanStableLines].length : 0);
 		this.incrementalWidth = width;
 		this.incrementalPlainContentLines = contentLines;
 		this.incrementalPlainKind = kind;
@@ -1374,6 +1389,8 @@ export class Markdown implements Component {
 		this.incrementalTokenContentLines = undefined;
 		this.incrementalCodeRows = undefined;
 		this.incrementalPlainContentLines = undefined;
+		this.incrementalPlainSourceLength = 0;
+		this.incrementalPlainStableCharacters = 0;
 		this.incrementalPlainKind = 0;
 		this.incrementalPlainContentOffset = 0;
 		this.incrementalPlainTailSourceOffset = 0;
@@ -1395,7 +1412,7 @@ export class Markdown implements Component {
 		metrics.cachedTokenCount = this.incrementalPlainContentLines === undefined
 			? (this.incrementalTokenContentLines?.length ?? 0)
 			: 1;
-		if (this.incrementalPlainContentLines) metrics.cachedRenderedLines = this.incrementalPlainContentLines.length;
+		if (this.incrementalPlainContentLines) metrics.cachedRenderedLines = this.incrementalPlainContentLines.length - 2 * this.paddingY;
 		else {
 			let cachedRenderedLines = 0;
 			const tokenLines = this.incrementalTokenContentLines;
