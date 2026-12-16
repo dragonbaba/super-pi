@@ -11,7 +11,7 @@ import type { Provider } from "@super-pi/ai";
 import { createOpenAICodexTransportOwner } from "@super-pi/ai/api/openai-codex-responses";
 import type { KeyId } from "@super-pi/tui";
 import { CONFIG_DIR_NAME, getAgentDir, isBunBinary } from "../../config.ts";
-import { resolvePath } from "../../utils/paths.ts";
+import { canonicalizePath, resolvePath } from "../../utils/paths.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import { SessionExecutionBoundary } from "../execution-boundary.ts";
 import type { ExecOptions } from "../exec.ts";
@@ -796,6 +796,10 @@ async function initializeExtension(
 	return extension;
 }
 
+function resolveExtensionPath(extensionPath: string, cwd: string): string {
+	return resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
+}
+
 async function loadExtension(
 	extensionPath: string,
 	cwd: string,
@@ -803,7 +807,7 @@ async function loadExtension(
 	runtime: ExtensionRuntime,
 	cacheToken?: ExtensionCacheToken,
 ): Promise<{ extension: Extension | null; error: string | null }> {
-	const resolvedPath = resolvePath(extensionPath, cwd, { normalizeUnicodeSpaces: true });
+	const resolvedPath = resolveExtensionPath(extensionPath, cwd);
 
 	try {
 		const factory = await loadExtensionModule(resolvedPath, cacheToken);
@@ -1003,9 +1007,10 @@ export async function discoverAndLoadExtensions(
 
 	const addPaths = (paths: string[]) => {
 		for (const p of paths) {
-			const resolved = path.resolve(p);
-			if (!seen.has(resolved)) {
-				seen.add(resolved);
+			// Compare the actual module target, keeping the first path for diagnostics.
+			const key = canonicalizePath(resolveExtensionPath(p, resolvedCwd));
+			if (!seen.has(key)) {
+				seen.add(key);
 				allPaths.push(p);
 			}
 		}
@@ -1021,7 +1026,7 @@ export async function discoverAndLoadExtensions(
 
 	// 3. Explicitly configured paths
 	for (const p of configuredPaths) {
-		const resolved = resolvePath(p, resolvedCwd, { normalizeUnicodeSpaces: true });
+		const resolved = resolveExtensionPath(p, resolvedCwd);
 		if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
 			// Check for package.json with pi manifest or index.ts
 			const entries = resolveExtensionEntries(resolved);
