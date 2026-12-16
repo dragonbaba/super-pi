@@ -1,8 +1,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Tokenizer } from 'marked';
+import { RELEASE_COMPONENT_RENDER_CACHE } from '../packages/tui/src/component-cache.ts';
 import { Markdown } from '../packages/tui/src/components/markdown.ts';
 import { getMarkdownTheme, initTheme } from '../packages/coding-agent/src/modes/interactive/theme/theme.ts';
+
+test('streaming inline cache counts nested tokens and releases old queues while the renderer stays alive', async () => {
+  initTheme('dark');
+  const md = new Markdown('', 0, 0, getMarkdownTheme(), undefined, { incrementalRenderCache: true });
+  const state = md as unknown as { incrementalInlineQueue?: { tokens: object[] }[] };
+  function renderPrefix(source: string) {
+    md.setText(source + '\n\ntrailing');
+    md.render(120);
+    const queue = state.incrementalInlineQueue;
+    assert.ok(queue?.[0]?.tokens[0]);
+    return [new WeakRef(queue), new WeakRef(queue[0].tokens[0])];
+  }
+  const old = renderPrefix('**x** '.repeat(2500));
+  md.setText('**x** '.repeat(2800) + '\n\ntrailing');
+  md.render(120);
+  assert.equal(state.incrementalInlineQueue, undefined, 'nested strong/text nodes exceed the token budget');
+  const recent = renderPrefix('next **message**');
+  md[RELEASE_COMPONENT_RENDER_CACHE]();
+  assert.equal(state.incrementalInlineQueue, undefined);
+  assert.ok(global.gc);
+  for (let pass = 0; pass < 5; pass++) { await new Promise<void>(resolve => setImmediate(resolve)); global.gc(); }
+  for (const ref of [...old, ...recent]) assert.equal(ref.deref(), undefined);
+  assert.deepEqual(md.render(120), new Markdown('next **message**\n\ntrailing', 0, 0, getMarkdownTheme()).render(120));
+});
 
 function installProbe(t: any, kind: 'success' | 'throw' | 'reentrant' | 'reentrant-throw') {
   const state = { owner: undefined as Tokenizer | undefined, refs: [] as WeakRef<object>[], nested: false };
