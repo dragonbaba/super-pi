@@ -57,6 +57,30 @@ const WIDTH_CACHE_SIZE = 512;
 const MAX_WIDTH_KEY_UNITS = 1024;
 const widthCache = new Map<string, number>();
 
+// Initialized once. A zero entry requires full grapheme segmentation. Only
+// include units that cannot combine with any other admitted unit. In particular
+// keep Cyrillic marks, CJK tone marks, combining kana marks and jamo out.
+const standaloneWidths = new Uint8Array(0x10000);
+standaloneWidths[0x09] = 3; // tabs expand to three spaces before segmentation
+standaloneWidths.fill(1, 0x20, 0x7f);
+standaloneWidths.fill(1, 0x0370, 0x0378); // Greek, excluding unassigned code points
+standaloneWidths.fill(1, 0x037a, 0x0380);
+standaloneWidths.fill(1, 0x0384, 0x038b);
+standaloneWidths[0x038c] = 1;
+standaloneWidths.fill(1, 0x038e, 0x03a2);
+standaloneWidths.fill(1, 0x03a3, 0x0483); // remaining Greek and Cyrillic
+standaloneWidths.fill(1, 0x048a, 0x0530);
+standaloneWidths.fill(1, 0x2500, 0x25a0); // box drawing and block elements
+standaloneWidths.fill(2, 0x3000, 0x302a); // CJK punctuation
+standaloneWidths.fill(2, 0x3030, 0x303f);
+standaloneWidths[0x303f] = 1;
+standaloneWidths.fill(2, 0x3041, 0x3097); // hiragana
+standaloneWidths.fill(2, 0x309b, 0x3100); // spacing marks and katakana
+standaloneWidths.fill(2, 0x3400, 0x4dc0); // CJK extension A
+standaloneWidths.fill(2, 0x4e00, 0xa000); // CJK unified ideographs
+standaloneWidths.fill(2, 0xac00, 0xd7a4); // precomposed Hangul syllables
+standaloneWidths.fill(2, 0xff01, 0xff61); // fullwidth forms
+
 export const cjkBreakRegex = CJK_BREAK_PATTERN;
 
 export function isPrintableAscii(str: string): boolean {
@@ -284,9 +308,8 @@ export function visibleWidth(str: string): number {
 	const inputCached = str.length <= MAX_WIDTH_KEY_UNITS ? widthCache.get(str) : undefined;
 	if (inputCached !== undefined) return inputCached;
 
-	// ASCII and box-drawing runs can be measured without stripped text or
-	// grapheme objects. Fall back as a whole when other Unicode can join across
-	// ANSI boundaries, including marks following a box-drawing character.
+	// Fall back as a whole when other Unicode can join across ANSI boundaries.
+	// Keep the bounded cache for repeated styled rows and long CJK strings.
 	const simpleWidth = terminalSimpleWidth(str);
 	if (simpleWidth >= 0) {
 		rememberWidth(str, simpleWidth);
@@ -364,21 +387,18 @@ function rememberWidth(text: string, width: number): void {
 	widthCache.set(ownedTerminalFragment(text, 0, text.length), width);
 }
 
-/** Exact for ASCII, single-cell box drawing, tabs, and supported terminal sequences. */
+/** Exact for standalone units, tabs, and supported terminal sequences. */
 function terminalSimpleWidth(str: string): number {
 	let width = 0;
 	for (let index = 0; index < str.length; index++) {
 		const code = str.charCodeAt(index);
-		if (code >= 0x20 && code <= 0x7e) {
-			width++;
-		} else if (code === 0x09) {
-			width += 3;
+		const cells = standaloneWidths[code];
+		if (cells) {
+			width += cells;
 		} else if (code === 0x1b) {
 			const end = findTerminalSequenceEnd(str, index);
 			if (end === 0) return -1;
 			index = end - 1;
-		} else if (code >= 0x2500 && code <= 0x257f) {
-			width++;
 		} else {
 			return -1;
 		}
