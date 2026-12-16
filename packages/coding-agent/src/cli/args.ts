@@ -352,6 +352,9 @@ ${chalk.bold("Examples:")}
   # Include files in initial message
   ${APP_NAME} @prompt.md @image.png "What color is the sky?"
 
+  # Attach a file named @notes.md
+  ${APP_NAME} @@notes.md "Summarize the notes"
+
   # Non-interactive mode (process and exit)
   ${APP_NAME} -p "List all .ts files in src/"
 

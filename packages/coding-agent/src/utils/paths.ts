@@ -83,10 +83,14 @@ export function normalizeWindowsShellPath(filePath: string): string {
 	return `${match[1].toUpperCase()}:\\${suffix ?? ""}`;
 }
 
+export function replaceUnicodeSpaces(input: string): string {
+	return input.replace(UNICODE_SPACES, " ");
+}
+
 export function normalizePath(input: string, options: PathInputOptions = {}): string {
 	let normalized = options.trim ? input.trim() : input;
 	if (options.normalizeUnicodeSpaces) {
-		normalized = normalized.replace(UNICODE_SPACES, " ");
+		normalized = replaceUnicodeSpaces(normalized);
 	}
 	if (options.stripAtPrefix && normalized.startsWith("@")) {
 		normalized = normalized.slice(1);
