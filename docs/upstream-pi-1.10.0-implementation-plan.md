@@ -69,7 +69,8 @@
 | 28 | C | [#13027 上下文去重](evidence/sp110-28-context-identity.md)。保留首个展示路径及继承顺序，修复嵌套工作树链接漏载，验证 junction 与大小写敏感路径。 |
 | 29 | C | [#13027 公开扩展发现去重](evidence/sp110-29-extension-identity.md)。三个别名只执行一次工厂，保留 DefaultResourceLoader 和显式 noExtensions 行为。 |
 | 30a | C | [74be1a01 扩展文件名保留 Unicode 空格](evidence/sp110-30a-extension-spaces.md)。核对公开发现、模块导入、项目可信度决定与重载。 |
-| 30b | C | 74be1a01。核对工具与 CLI 的 @ 语义、@paper.txt 与 paper.txt 共存、单次与批量读写、预览、收据和 Host/MXC 授权目标。 |
+| 30b | C | [CLI 附件只消耗一个 @](evidence/sp110-30b-cli-attachments.md)。同步查找先试原文，核对实际附加字节和文件 URL。 |
+| 30b 工具 | C | 74be1a01。核对工具参数 @ 的兼容性、@paper.txt 与 paper.txt 共存、单次与批量读写、预览、收据和 Host/MXC 授权目标。 |
 | 30c | C | 74be1a01、0eff2eb1、b6ec4209。读和搜索优先字面路径，保留 Unicode 空格与 Mac 兼容候选。同步、异步、自定义后端、取消和权限检查采用一致目标。 |
 | 30d | V | 0eff2eb1、b6ec4209。核对编辑候选、写队列、预览、取消和重新授权，原生快照和批次须保持已批准的目标。 |
 | 31 | F/C | #13028、9a8fec8a。@ 补全插入普通路径并清除触发状态，保留 CLI 附件语义，测撤销、历史与替换。 |
