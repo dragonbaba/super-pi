@@ -15,6 +15,7 @@ import {
 	MARKDOWN_PENDING_BRACKET_BLOCK_PATTERN,
 	MARKDOWN_PENDING_DOLLAR_BLOCK_PATTERN,
 	MARKDOWN_PENDING_MATH_PATTERN,
+	MARKDOWN_POSSIBLE_OPEN_INLINE,
 	MARKDOWN_STRICT_STRIKETHROUGH_PATTERN,
 	MARKDOWN_TRAILING_WHITESPACE_PATTERN,
 	MARKDOWN_UNORDERED_LIST_MARKER_PATTERN,
@@ -351,6 +352,76 @@ function remainingTokenBudget(tokens: Token[], remaining: number): number {
 	return remaining;
 }
 
+// One numeric checkpoint per streaming component. The actual rows and parsed
+// child blocks live in the existing bounded block cache.
+class BlockReflow {
+	paragraphEnd = 0;
+	childEnd = 0;
+	rows = 0;
+	start = 0;
+	afterLines = 0;
+	wrappedRows = 0;
+	childRows = 0;
+	nextChild = 0;
+
+	reset(): void {
+		this.paragraphEnd = this.childEnd = this.rows = 0;
+		this.start = this.afterLines = this.wrappedRows = this.childRows = this.nextChild = 0;
+	}
+}
+
+// Marked masks an escaped astral symbol with two code units, which can
+// shift even earlier emphasis spans. Embedded images own the whole line.
+function canResumeParagraph(source: string): boolean {
+	return !source.includes("\\") && !source.includes("\r") && !source.includes("\x1b");
+}
+
+// Only seal lines whose existing inline tokens prove that no delimiter
+// remains open. Unmatched emphasis, escapes, links, HTML, math, hard breaks
+// and cross-line spans must stay visible to the next full inline parse.
+function closedParagraphEnd(
+	source: string, tokens: Token[], rendered: string, reflow: BlockReflow,
+): number {
+	const start = reflow.start;
+	const end = source.lastIndexOf("\n") + 1;
+	if (end <= start || source.charCodeAt(end - 2) === 32 || rendered.includes("\r")) return 0;
+	let offset = start;
+	for (let i = 0; i < tokens.length && offset < end; i++) {
+		const token = tokens[i];
+		if (token.type === "text") {
+			if (MARKDOWN_POSSIBLE_OPEN_INLINE.test(token.raw)) return 0;
+		} else if (token.type === "strong" || token.type === "em" || token.type === "codespan") {
+			if (token.raw.includes("\n") || MARKDOWN_POSSIBLE_OPEN_INLINE.test(token.text)) return 0;
+		} else return 0;
+		offset += token.raw.length;
+	}
+	if (offset < end - 1) return 0;
+	let count = 0;
+	for (let i = start; i < end; i++) if (source.charCodeAt(i) === 10) count++;
+	let renderedLines = 1;
+	for (let i = 0; i < rendered.length; i++) if (rendered.charCodeAt(i) === 10) renderedLines++;
+	if (renderedLines !== count + (end === source.length ? 0 : 1)) return 0;
+	reflow.afterLines = count;
+	return end;
+}
+
+function matchingChildren(token: Token, previous: Token | undefined, count: number): boolean {
+	if (!count || !previous) return false;
+	if (token.type === "list" && previous.type === "list") {
+		if (token.ordered !== previous.ordered || token.start !== previous.start || token.loose !== previous.loose ||
+			token.items.length <= count || previous.items.length <= count) return false;
+		for (let i = 0; i < count; i++) if (!sameRenderedToken(token.items[i], previous.items[i])) return false;
+		return true;
+	}
+	if (token.type !== "blockquote" || previous.type !== "blockquote" || !token.tokens || !previous.tokens ||
+		token.tokens.length <= count || previous.tokens.length <= count) return false;
+	for (let i = 0; i < count; i++) {
+		if (token.tokens[i + 1].type !== previous.tokens[i + 1].type ||
+			!sameRenderedToken(token.tokens[i], previous.tokens[i])) return false;
+	}
+	return true;
+}
+
 // Marked fills each queued array in place. Keep only a bounded prefix of
 // clean inline runs, never block tokens (the last fence can be rewritten).
 function lexQueuedInline(lexer: Lexer, previous: Lexer["inlineQueue"] | undefined): void {
@@ -386,7 +457,7 @@ function lexQueuedInline(lexer: Lexer, previous: Lexer["inlineQueue"] | undefine
 	queue.length = kept;
 }
 
-function lexMarkdown(source: string, incremental: boolean, previous: Lexer["inlineQueue"] | undefined): Lexer {
+function lexMarkdown(source: string, incremental: boolean, previous: Lexer["inlineQueue"] | undefined, reflow?: BlockReflow): Lexer {
 	// Marked temporarily assigns its lexer to the shared tokenizer. Retaining
 	// that assignment keeps the last token tree/source alive across components.
 	// Restore the outer owner on reentry, or the empty initial slot at top level.
@@ -398,7 +469,16 @@ function lexMarkdown(source: string, incremental: boolean, previous: Lexer["inli
 		if (incremental && source.length <= MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH && !source.includes("]:")) {
 			// Preserve Lexer.lex normalization and re-evaluate every block boundary.
 			lexer.blockTokens(source.replace(CRLF_OR_CR_PATTERN, "\n"), lexer.tokens);
-			lexQueuedInline(lexer, previous);
+			const paragraph = lexer.tokens[0];
+			const offset = reflow?.paragraphEnd ?? 0;
+			if (reflow && offset && canResumeParagraph(source) && lexer.tokens.length === 1 && paragraph.type === "paragraph" &&
+				paragraph.raw === source && paragraph.text.length > offset &&
+				lexer.inlineQueue.length === 1 && lexer.inlineQueue[0].tokens === paragraph.tokens &&
+				lexer.inlineQueue[0].src === paragraph.text) {
+				reflow.start = offset;
+				lexer.inlineTokens(ownedTerminalFragment(paragraph.text, offset, paragraph.text.length), paragraph.tokens);
+				lexer.inlineQueue.length = 0;
+			} else lexQueuedInline(lexer, previous);
 		} else {
 			lexer.lex(source);
 		}
@@ -514,6 +594,7 @@ export class Markdown implements Component {
 	private incrementalWidth?: number;
 	private incrementalInlineQueue?: Lexer["inlineQueue"];
 	private incrementalTokens?: Token[];
+	private readonly blockReflow?: BlockReflow;
 	private incrementalTokenContentLines?: string[][];
 	// Owned renderToken output, truncated before the first wrapped row. Its text
 	// is a subset of the bounded rendered checkpoint, never a highlighter's array.
@@ -569,6 +650,7 @@ export class Markdown implements Component {
 		this.theme = theme;
 		this.defaultTextStyle = defaultTextStyle;
 		this.options = options ? { ...options } : {};
+		if (options?.incrementalRenderCache && !defaultTextStyle) this.blockReflow = new BlockReflow();
 		this.incrementalMetrics = incrementalMetrics;
 	}
 
@@ -602,6 +684,7 @@ export class Markdown implements Component {
 	}
 
 	private clearRenderCache(): void {
+		this.blockReflow?.reset();
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
@@ -685,7 +768,14 @@ export class Markdown implements Component {
 		// Parse markdown to HTML-like tokens
 		const previousInline = this.incrementalInlineQueue;
 		this.incrementalInlineQueue = undefined;
-		const lexer = lexMarkdown(normalizedText, this.options.incrementalRenderCache === true, previousInline);
+		const block = this.blockReflow;
+		const continuing = block && block.rows && this.incrementalWidth === width &&
+			this.incrementalNormalizedText !== undefined && normalizedText.startsWith(this.incrementalNormalizedText);
+		if (block) {
+			if (!continuing) block.reset();
+			block.start = block.afterLines = block.wrappedRows = block.childRows = block.nextChild = 0;
+		}
+		const lexer = lexMarkdown(normalizedText, this.options.incrementalRenderCache === true, previousInline, block);
 		const tokens = lexer.tokens;
 		this.lastParserTokenCount = tokens.length;
 		trimPartialClosingFences(tokens);
@@ -698,7 +788,7 @@ export class Markdown implements Component {
 			normalizedText.length > MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH &&
 			normalizedText.length <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS &&
 			tokens.length === 1 && normalizedText === this.text;
-		if ((incrementalEligible || largePlainCandidate) && contentWidth >= MIN_INCREMENTAL_PLAIN_CONTENT_WIDTH) {
+		if (!block?.start && (incrementalEligible || largePlainCandidate) && contentWidth >= MIN_INCREMENTAL_PLAIN_CONTENT_WIDTH) {
 			if (this.defaultTextStyle && (!this.defaultTextStyle.stableAnsi || this.defaultTextStyle.bgColor)) {
 				if (this.incrementalMetrics) this.incrementalMetrics.lastFallbackReason = "styled-content";
 			} else {
@@ -730,6 +820,11 @@ export class Markdown implements Component {
 			}
 		}
 		const previousTokens = this.incrementalTokens;
+		const reflow = cacheBlocks && tokens.length === 1 ? block : undefined;
+		if (reflow && matchingChildren(tokens[0], previousTokens?.[0], reflow.childEnd)) reflow.start = reflow.childEnd;
+		let paragraphEnd = 0;
+		let childEnd = reflow?.start ? reflow.childEnd : 0;
+		let prefixRows = 0;
 		let reuseCount = 0;
 		if (
 			cacheBlocks &&
@@ -770,9 +865,21 @@ export class Markdown implements Component {
 			if (i < reuseCount) {
 				lines = this.incrementalTokenContentLines![i];
 			} else {
-				const tokenLines = this.renderToken(tokens[i], contentWidth, tokens[i + 1]?.type);
+				const token = tokens[i];
+				const tokenLines = this.renderToken(token, contentWidth, tokens[i + 1]?.type, undefined, reflow);
 				const wrappedLines: string[] = [];
 				lines = [];
+				if (reflow?.start) {
+					const previous = this.incrementalTokenContentLines![0];
+					prefixRows = reflow.rows;
+					for (let row = 0; row < prefixRows; row++) lines.push(previous[row]);
+					if (this.incrementalMetrics) this.incrementalMetrics.renderedPrefixLinesReused += prefixRows;
+				}
+				if (reflow && token.type === "paragraph" && token.tokens && token.raw === normalizedText &&
+					normalizedText.includes("\n") && canResumeParagraph(normalizedText) &&
+					!isImageLine(tokenLines[0])) {
+					paragraphEnd = closedParagraphEnd(normalizedText, token.tokens, tokenLines[0], reflow);
+				}
 				let reused = 0;
 				let simpleRows = tokenLines.length;
 				if (i === codeIndex && !bgFn) {
@@ -792,11 +899,17 @@ export class Markdown implements Component {
 				}
 				for (let row = reused; row < tokenLines.length; row++) {
 					const line = tokenLines[row];
-					if (isImageLine(line) || (!line.includes("\n") && !line.includes("\r") && visibleWidth(line) <= contentWidth)) {
+					if (paragraphEnd && reflow) {
+						appendLines(wrappedLines, wrapTextWithAnsi(line, contentWidth, reflow));
+					} else if (isImageLine(line) || (!line.includes("\n") && !line.includes("\r") && visibleWidth(line) <= contentWidth)) {
 						wrappedLines.push(line);
 					} else {
 						if (row < simpleRows) simpleRows = row;
 						appendLines(wrappedLines, wrapTextWithAnsi(line, contentWidth));
+					}
+					if (reflow && row + 1 === reflow.childRows) {
+						childEnd = reflow.nextChild;
+						prefixRows += wrappedLines.length;
 					}
 				}
 				if (i === codeIndex && codeRows && simpleRows < tokenLines.length) codeRows.length = simpleRows;
@@ -842,9 +955,20 @@ export class Markdown implements Component {
 			if (lexer.inlineQueue.length) this.incrementalInlineQueue = lexer.inlineQueue;
 			this.incrementalNormalizedText = normalizedText;
 			this.incrementalWidth = width;
-			// A single changing paragraph, list or table has no prefix to reuse.
-			this.incrementalTokens = (tokens.length > 1 || codeIndex === 0) &&
+			// Retain a lone container only when it has reusable children.
+			this.incrementalTokens = (tokens.length > 1 || codeIndex === 0 || childEnd > 0) &&
 				remainingTokenBudget(tokens, MAX_INCREMENTAL_MARKDOWN_TOKENS) >= 0 ? tokens : undefined;
+			if (block) {
+				if (paragraphEnd && block.wrappedRows) {
+					block.paragraphEnd = paragraphEnd;
+					block.childEnd = 0;
+					block.rows = prefixRows + block.wrappedRows;
+				} else if (childEnd && this.incrementalTokens) {
+					block.paragraphEnd = 0;
+					block.childEnd = childEnd;
+					block.rows = prefixRows;
+				} else if (!reflow?.start || !block.paragraphEnd) block.reset();
+			}
 			this.incrementalTokenContentLines = tokenContentLines;
 			this.incrementalCodeRows = codeRows;
 			this.incrementalCodeIndex = codeRows ? codeIndex : -1;
@@ -1181,6 +1305,7 @@ export class Markdown implements Component {
 		wrappedLines: string[],
 		renderedCharacterCount: number,
 	): void {
+		this.blockReflow?.reset();
 		const contentOffset = kind === 1 ? 0 : kind;
 		const content = source.slice(contentOffset);
 		this.scanIncrementalPlainTail(content, contentWidth);
@@ -1382,6 +1507,7 @@ export class Markdown implements Component {
 	}
 
 	private clearIncrementalCache(): void {
+		this.blockReflow?.reset();
 		this.incrementalInlineQueue = undefined;
 		this.incrementalNormalizedText = undefined;
 		this.incrementalWidth = undefined;
@@ -1510,6 +1636,7 @@ export class Markdown implements Component {
 		width: number,
 		nextTokenType?: string,
 		styleContext?: InlineStyleContext,
+		reflow?: BlockReflow,
 	): string[] {
 		const lines: string[] = [];
 
@@ -1599,7 +1726,7 @@ export class Markdown implements Component {
 			}
 
 			case "list": {
-				const listLines = this.renderList(token as Tokens.List, 0, width, styleContext);
+				const listLines = this.renderList(token as Tokens.List, 0, width, styleContext, reflow);
 				appendLines(lines, listLines);
 				// Don't add spacing after lists if a space token follows
 				// (the space token will handle it)
@@ -1628,7 +1755,16 @@ export class Markdown implements Component {
 				};
 				const quoteTokens = token.tokens || [];
 				const renderedQuoteLines: string[] = [];
-				for (let i = 0; i < quoteTokens.length; i++) {
+				// Leave trailing blanks with the mutable child. If that child
+				// becomes empty the quote will trim them on the next render.
+				let beforeLast = 0;
+				let last = quoteTokens.length - 1;
+				while (last > 0 && quoteTokens[last - 1].type === "space") last--;
+				for (let i = reflow?.start ?? 0; i < quoteTokens.length; i++) {
+					if (reflow && i === last && renderedQuoteLines.length && renderedQuoteLines[renderedQuoteLines.length - 1] !== "") {
+						beforeLast = renderedQuoteLines.length;
+						reflow.nextChild = i;
+					}
 					const quoteToken = quoteTokens[i];
 					const nextQuoteToken = quoteTokens[i + 1];
 					appendLines(
@@ -1642,7 +1778,9 @@ export class Markdown implements Component {
 					renderedQuoteLines.pop();
 				}
 
-				for (const quoteLine of renderedQuoteLines) {
+				for (let i = 0; i < renderedQuoteLines.length; i++) {
+					if (reflow && i === beforeLast) reflow.childRows = lines.length;
+					const quoteLine = renderedQuoteLines[i];
 					const styledLine = quoteStyle(quoteStylePrefix ? quoteLine.replace(ANSI_RESET_PATTERN, `\x1b[0m${quoteStylePrefix}`) : quoteLine);
 					const wrappedLines = wrapTextWithAnsi(styledLine, quoteContentWidth);
 					for (const wrappedLine of wrappedLines) {
@@ -1805,15 +1943,19 @@ export class Markdown implements Component {
 	/**
 	 * Render a list with proper nesting support
 	 */
-	private renderList(token: Tokens.List, depth: number, width: number, styleContext?: InlineStyleContext): string[] {
+	private renderList(token: Tokens.List, depth: number, width: number, styleContext?: InlineStyleContext, reflow?: BlockReflow): string[] {
 		const lines: string[] = [];
 		const indent = "    ".repeat(depth);
 		// Use the list's start property (defaults to 1 for ordered lists)
 		const startNumber = typeof token.start === "number" ? token.start : 1;
 
-		for (let i = 0; i < token.items.length; i++) {
+		for (let i = reflow?.start ?? 0; i < token.items.length; i++) {
 			const item = token.items[i];
 			const isLastItem = i === token.items.length - 1;
+			if (reflow && isLastItem) {
+				reflow.childRows = lines.length;
+				reflow.nextChild = i;
+			}
 			const bullet = token.ordered
 				? this.options.preserveOrderedListMarkers
 					? (this.getOrderedListMarker(item) ?? `${startNumber + i}. `)
