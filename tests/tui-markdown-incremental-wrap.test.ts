@@ -592,11 +592,87 @@ test("replacement shrink width invalidate and capacity boundaries release increm
 	assert.equal(metrics.cachedRenderedLines, 0);
 	assert.equal(metrics.cachedSourceCharacters, 0);
 
-	markdown.setText("x".repeat(256 * 1024 + 1));
+	markdown.setText("**bold**\n\n" + "x".repeat(256 * 1024 + 1));
 	markdown.render(80);
 	assert.equal(metrics.lastFallbackReason, "text-capacity");
 	assert.equal(metrics.cachedSourceCharacters, 0);
 	assert.equal(metrics.cachedRenderedLines, 0);
+});
+
+test("large plain streams reuse bounded tails across the block cache limit without retaining previous sources", () => {
+	const metrics = createMetrics();
+	const md = new Markdown("", 1, 1, PLAIN_THEME, undefined, { incrementalRenderCache: true }, metrics);
+	const prefix = "中文 word ".repeat(32768);
+	const first = prefix + "a";
+	md.setText(prefix);
+	const old = md.render(86);
+	const copy = old.slice();
+	md.setText(first);
+	assert.deepEqual(md.render(86), new Markdown(first, 1, 1, PLAIN_THEME).render(86));
+	assert.equal(metrics.incrementalUpdates, 1);
+	assert.equal(metrics.cachedSourceCharacters, 0);
+	assert.deepEqual(old, copy);
+	md.setText(first + "b");
+	md.setText(first + "bc");
+	assert.deepEqual(md.render(86), new Markdown(first + "bc", 1, 1, PLAIN_THEME).render(86));
+	assert.equal(metrics.fullFallbacks, 1);
+	assert.equal(metrics.incrementalUpdates, 2);
+	assert.ok(metrics.sourceCharactersRewrapped < prefix.length + 256);
+	const replacement = "changed " + first;
+	md.setText(replacement);
+	md.setText(replacement + "d");
+	assert.deepEqual(md.render(86), new Markdown(replacement + "d", 1, 1, PLAIN_THEME).render(86));
+	assert.equal(metrics.fullFallbacks, 2);
+	assert.deepEqual(md.render(63), new Markdown(replacement + "d", 1, 1, PLAIN_THEME).render(63));
+	md.setText(replacement + "de");
+	assert.deepEqual(md.render(63), new Markdown(replacement + "de", 1, 1, PLAIN_THEME).render(63));
+	assert.equal(metrics.incrementalUpdates, 3);
+	md.setText(replacement + "de **strong**");
+	assert.deepEqual(md.render(63), new Markdown(replacement + "de **strong**", 1, 1, PLAIN_THEME).render(63));
+	assert.equal(metrics.cachedRenderedLines, 0);
+});
+
+test("large plain checkpoints reject changed transform output and release after invalidation", () => {
+	const metrics = createMetrics();
+	const raw = "word ".repeat(53000);
+	let changed = false;
+	const transform = (text: string) => changed ? "replaced " + text : text;
+	const md = new Markdown(raw, 0, 0, PLAIN_THEME, undefined, { incrementalRenderCache: true, transform }, metrics);
+	md.render(90);
+	assert.ok(metrics.cachedRenderedLines > 0);
+	changed = true;
+	md.setText(raw + "next");
+	assert.deepEqual(md.render(90), new Markdown(transform(raw + "next"), 0, 0, PLAIN_THEME).render(90));
+	assert.equal(metrics.cachedRenderedLines, 0);
+	changed = false;
+	md.setText(raw + "next again");
+	md.render(90);
+	assert.ok(metrics.cachedRenderedLines > 0);
+	md.invalidate();
+	assert.equal(metrics.cachedRenderedLines, 0);
+});
+
+test("streaming respects top-level token, rendered character and tail budgets", () => {
+	const metrics = createMetrics();
+	const md = new Markdown("# h\n".repeat(8192), 0, 0, PLAIN_THEME, undefined, { incrementalRenderCache: true }, metrics);
+	md.render(8);
+	assert.equal(metrics.cachedTokenCount, 8192);
+	md.setText("# h\n".repeat(8193));
+	md.render(8);
+	assert.equal(metrics.cachedTokenCount, 0);
+	md.setText("a");
+	md.render(4 * 1024 * 1024);
+	assert.equal(metrics.cachedRenderedLines, 1);
+	md.render(4 * 1024 * 1024 + 1);
+	assert.equal(metrics.cachedRenderedLines, 0);
+	md.render(80);
+	md.setText("a".repeat(4096));
+	md.render(80);
+	assert.equal(metrics.incrementalUpdates, 1);
+	md.setText("a".repeat(8193));
+	md.render(80);
+	assert.equal(metrics.incrementalUpdates, 1);
+	assert.equal(metrics.lastFallbackReason, "tail-capacity");
 });
 
 test("an abnormally large pending grapheme drops the incremental tail checkpoint", () => {
