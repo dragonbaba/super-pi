@@ -97,7 +97,9 @@ test("Alt overlay and selection frame leaves avoid wrapper and collection alloca
 		{ node: findFunction(utils, "sliceByColumn"), source: utils },
 		{ node: findFunction(utils, "sliceWithWidthInto"), source: utils },
 		{ node: findFunction(utils, "findTerminalSequenceEnd"), source: utils },
-		{ node: findFunction(utils, "isSimpleTerminalAsciiRun"), source: utils },
+		{ node: findFunction(utils, "isStandaloneRun"), source: utils },
+		{ node: findFunction(utils, "terminalGraphemes"), source: utils },
+		{ node: findFunction(utils, "terminalPartWidth"), source: utils },
 		{ node: findFunction(utils, "ownedTerminalFragment"), source: utils },
 	];
 	const violations: string[] = [];

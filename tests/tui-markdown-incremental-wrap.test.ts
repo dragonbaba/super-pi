@@ -624,7 +624,8 @@ test("incremental Markdown and wrapping hot functions do not add closures maps s
 		"scanIncrementalPlainTail",
 		"consumeIncrementalPlainToken",
 	]);
-	const functionNames = new Set(["splitIntoTokensWithAnsi", "breakLongWord", "wrapSingleLine", "isPrintableAscii", "findTerminalSequenceEnd"]);
+	const functionNames = new Set(["splitIntoTokensWithAnsi", "breakLongWord", "wrapSingleLine", "isPrintableAscii",
+		"findTerminalSequenceEnd", "isStandaloneRun", "terminalGraphemes", "terminalPartWidth"]);
 	let methodsChecked = 0;
 	let functionsChecked = 0;
 	let closures = 0;

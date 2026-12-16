@@ -108,12 +108,12 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 	if (!hasAnsi && !hasTabs) {
 		let result = "";
 		let width = 0;
-		for (const { segment } of graphemeSegmenter.segment(text)) {
-			const w = graphemeWidth(segment);
+		for (const part of terminalGraphemes(text, maxWidth)) {
+			const w = terminalPartWidth(part);
 			if (width + w > maxWidth) {
 				break;
 			}
-			result += segment;
+			result += typeof part === "string" ? part : part.segment;
 			width += w;
 		}
 		return { text: result, width };
@@ -155,8 +155,8 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 			end++;
 		}
 
-		for (const { segment } of graphemeSegmenter.segment(text.slice(i, end))) {
-			const w = graphemeWidth(segment);
+		for (const part of terminalGraphemes(text.slice(i, end), maxWidth)) {
+			const w = terminalPartWidth(part);
 			if (width + w > maxWidth) {
 				return { text: result, width };
 			}
@@ -164,7 +164,7 @@ function truncateFragmentToWidth(text: string, maxWidth: number): { text: string
 				result += pendingAnsi;
 				pendingAnsi = "";
 			}
-			result += segment;
+			result += typeof part === "string" ? part : part.segment;
 			width += w;
 		}
 		i = end;
@@ -271,13 +271,24 @@ export function graphemeWidth(segment: string): number {
 	return width;
 }
 
-/** True when every cell in a terminal text run has context-free ASCII width. */
-function isSimpleTerminalAsciiRun(text: string, start: number, end: number): boolean {
+/** Only skip segmentation for an entire run of independent code units. */
+function isStandaloneRun(text: string, start: number, end: number): boolean {
 	for (let index = start; index < end; index++) {
-		const codeUnit = text.charCodeAt(index);
-		if (codeUnit !== 0x09 && (codeUnit < 0x20 || codeUnit > 0x7e)) return false;
+		if (!standaloneWidths[text.charCodeAt(index)]) return false;
 	}
 	return true;
+}
+
+// Truncation stops at the first overflow. Every admitted unit takes at least
+// one column, so checking one unit beyond that overflow also proves its right
+// boundary. Avoid scanning a multi-megabyte tail for a tiny label.
+function terminalGraphemes(text: string, limit?: number): string | Intl.Segments {
+	const end = limit !== undefined && limit >= 0 ? Math.min(text.length, Math.ceil(limit) + 2) : text.length;
+	return isStandaloneRun(text, 0, end) ? text : graphemeSegmenter.segment(text);
+}
+
+function terminalPartWidth(part: string | Intl.SegmentData): number {
+	return typeof part === "string" ? standaloneWidths[part.charCodeAt(0)] : graphemeWidth(part.segment);
 }
 
 /** Own the fragment: even a short input may be a slice of a much larger backing string. */
@@ -440,8 +451,8 @@ export function getGraphemeCellRange(line: string, column: number): GraphemeCell
 		}
 		let textEnd = index;
 		while (textEnd < line.length && findTerminalSequenceEnd(line, textEnd) === 0) textEnd++;
-		for (const part of graphemeSegmenter.segment(line.substring(index, textEnd))) {
-			const width = graphemeWidth(part.segment);
+		for (const part of terminalGraphemes(line.substring(index, textEnd))) {
+			const width = terminalPartWidth(part);
 			if (width > 0 && column >= currentCol && column < currentCol + width) {
 				return { start: currentCol, end: currentCol + width };
 			}
@@ -473,8 +484,8 @@ function getGraphemeCellBoundary(line: string, column: number, endBoundary: bool
 		}
 		let textEnd = i;
 		while (textEnd < line.length && findTerminalSequenceEnd(line, textEnd) === 0) textEnd++;
-		for (const { segment } of graphemeSegmenter.segment(line.slice(i, textEnd))) {
-			const width = graphemeWidth(segment);
+		for (const part of terminalGraphemes(line.slice(i, textEnd))) {
+			const width = terminalPartWidth(part);
 			if (width > 0 && column >= currentCol && column < currentCol + width) {
 				return endBoundary ? currentCol + width : currentCol;
 			}
@@ -499,9 +510,9 @@ export function getOsc8LinkAtColumn(line: string, column: number): string | unde
 			continue;
 		}
 		let textEnd = i;
-		while (textEnd < line.length && !extractAnsiCode(line, textEnd)) textEnd++;
-		for (const { segment } of graphemeSegmenter.segment(line.slice(i, textEnd))) {
-			const width = segment === "\t" ? 3 : graphemeWidth(segment);
+		while (textEnd < line.length && !findTerminalSequenceEnd(line, textEnd)) textEnd++;
+		for (const part of terminalGraphemes(line.slice(i, textEnd))) {
+			const width = terminalPartWidth(part);
 			if (column >= currentCol && column < currentCol + width) return activeUrl;
 			currentCol += width;
 		}
@@ -905,8 +916,7 @@ function splitIntoTokensWithAnsi(text: string): string[] {
 		}
 
 		const portion = text.slice(i, end);
-		// Only take this path for a complete ASCII run: a following Unicode mark
-		// can combine with its ASCII base, so mixed runs still use the segmenter.
+		// Group ASCII words and spaces without visiting individual graphemes.
 		if (isPrintableAscii(portion)) {
 			while (i < end) {
 				const kind = text.charCodeAt(i) === 0x20 ? "space" : "word";
@@ -923,7 +933,8 @@ function splitIntoTokensWithAnsi(text: string): string[] {
 			}
 			continue;
 		}
-		for (const { segment } of graphemeSegmenter.segment(portion)) {
+		for (const part of terminalGraphemes(portion)) {
+			const segment = typeof part === "string" ? part : part.segment;
 			const segmentIsSpace = segment === " ";
 			if (!segmentIsSpace && cjkBreakRegex.test(segment)) {
 				if (current) {
@@ -1202,9 +1213,10 @@ function breakLongWord(word: string, width: number, tracker: AnsiCodeTracker, ta
 			}
 			continue;
 		}
-		for (const { segment } of graphemeSegmenter.segment(portion)) {
+		for (const part of terminalGraphemes(portion)) {
+			const segment = typeof part === "string" ? part : part.segment;
 			if (!segment) continue;
-			const segmentWidth = visibleWidth(segment);
+			const segmentWidth = typeof part === "string" ? terminalPartWidth(part) : visibleWidth(segment);
 			if (currentWidth + segmentWidth > width) {
 				currentLine += tracker.getLineEndReset();
 				if (tail) tail.push(currentLine.trimEnd()); else lines.push(currentLine);
@@ -1309,10 +1321,10 @@ export function truncateToWidth(
 	const hasTabs = text.includes("\t");
 
 	if (!hasAnsi && !hasTabs) {
-		for (const { segment } of graphemeSegmenter.segment(text)) {
-			const width = graphemeWidth(segment);
+		for (const part of terminalGraphemes(text, maxWidth)) {
+			const width = terminalPartWidth(part);
 			if (keepContiguousPrefix && keptWidth + width <= targetWidth) {
-				result += segment;
+				result += typeof part === "string" ? part : part.segment;
 				keptWidth += width;
 			} else {
 				keepContiguousPrefix = false;
@@ -1364,14 +1376,14 @@ export function truncateToWidth(
 				end++;
 			}
 
-			for (const { segment } of graphemeSegmenter.segment(text.slice(i, end))) {
-				const width = graphemeWidth(segment);
+			for (const part of terminalGraphemes(text.slice(i, end), maxWidth)) {
+				const width = terminalPartWidth(part);
 				if (keepContiguousPrefix && keptWidth + width <= targetWidth) {
 					if (pendingAnsi) {
 						result += pendingAnsi;
 						pendingAnsi = "";
 					}
-					result += segment;
+					result += typeof part === "string" ? part : part.segment;
 					keptWidth += width;
 				} else {
 					keepContiguousPrefix = false;
@@ -1472,9 +1484,9 @@ function sliceColumns(
 		let textEnd = i;
 		while (textEnd < line.length && findTerminalSequenceEnd(line, textEnd) === 0) textEnd++;
 
-		if (isSimpleTerminalAsciiRun(line, i, textEnd)) {
+		if (isStandaloneRun(line, i, textEnd)) {
 			for (let textIndex = i; textIndex < textEnd; textIndex++) {
-				const width = line.charCodeAt(textIndex) === 0x09 ? 3 : 1;
+				const width = standaloneWidths[line.charCodeAt(textIndex)];
 				const inRange = currentCol >= startCol && currentCol < endCol;
 				const fits = !strict || currentCol + width <= endCol;
 				if (inRange && fits) {
@@ -1584,10 +1596,10 @@ export function extractSegmentsInto(
 		let textEnd = i;
 		while (textEnd < line.length && findTerminalSequenceEnd(line, textEnd) === 0) textEnd++;
 
-		if (isSimpleTerminalAsciiRun(line, i, textEnd)) {
+		if (isStandaloneRun(line, i, textEnd)) {
 			let beforeStart = -1, beforeStop = 0, afterStartIndex = -1, afterStop = 0;
 			for (let textIndex = i; textIndex < textEnd; textIndex++) {
-				const width = line.charCodeAt(textIndex) === 0x09 ? 3 : 1;
+				const width = standaloneWidths[line.charCodeAt(textIndex)];
 				if (currentCol < beforeEnd && currentCol + width <= beforeEnd) {
 					if (beforeStart < 0) beforeStart = textIndex;
 					beforeStop = textIndex + 1;
@@ -1689,10 +1701,10 @@ export function highlightTerminalColumns(line: string, startColumn: number, endC
 
 		let textEnd = index;
 		while (textEnd < line.length && findTerminalSequenceEnd(line, textEnd) === 0) textEnd++;
-		if (isSimpleTerminalAsciiRun(line, index, textEnd)) {
+		if (isStandaloneRun(line, index, textEnd)) {
 			let beforeStart = -1, beforeStop = 0, selectedStart = -1, selectedStop = 0, afterStart = -1, afterStop = 0;
 			for (let textIndex = index; textIndex < textEnd; textIndex++) {
-				const width = line.charCodeAt(textIndex) === 0x09 ? 3 : 1;
+				const width = standaloneWidths[line.charCodeAt(textIndex)];
 				if (currentColumn < startColumn && currentColumn + width <= startColumn) {
 					if (beforeStart < 0) beforeStart = textIndex;
 					beforeStop = textIndex + 1;

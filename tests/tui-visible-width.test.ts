@@ -3,7 +3,11 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import { TAB_PATTERN } from "../packages/tui/src/regex.ts";
-import { graphemeWidth, stripTerminalSequences, visibleWidth } from "../packages/tui/src/utils.ts";
+import {
+	extractSegments, getGraphemeCellEnd, getGraphemeCellRange, getGraphemeCellStart,
+	getOsc8LinkAtColumn, graphemeWidth, highlightTerminalColumns, sliceWithWidth,
+	stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi,
+} from "../packages/tui/src/utils.ts";
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const originalSegment = Intl.Segmenter.prototype.segment;
@@ -147,6 +151,45 @@ test("non-standalone units fall back across ANSI boundaries and cached prefixes"
 			}
 		}
 	}
+});
+
+test("standalone Unicode layout keeps ANSI, wide cells, links and word breaks without segmentation", () => {
+	const green = "\x1b[32m";
+	const reset = "\x1b[0m";
+	const line = green + "【中文】。" + reset;
+	const link = "\x1b]8;;https://example.test/\x07中文\x1b]8;;\x07。";
+	Intl.Segmenter.prototype.segment = observeSegment;
+	segmentCalls = 0;
+	try {
+		assert.deepEqual(wrapTextWithAnsi(line, 4), [green + "【中", green + "文】", green + "。" + reset]);
+		assert.deepEqual(wrapTextWithAnsi("ΩΨΓΔΕΖΗΘ", 3), ["ΩΨΓ", "ΔΕΖ", "ΗΘ"]);
+		assert.equal(truncateToWidth(line, 5, "."), green + "【中" + reset + "." + reset);
+		assert.equal(truncateToWidth("中文测试", 3, "【】"), reset + "【" + reset);
+		assert.deepEqual(getGraphemeCellRange(line, 3), { start: 2, end: 4 });
+		assert.equal(getGraphemeCellStart(line, 5), 4);
+		assert.equal(getGraphemeCellEnd(line, 5), 6);
+		assert.equal(getOsc8LinkAtColumn(link, 3), "https://example.test/");
+		assert.equal(getOsc8LinkAtColumn(link, 4), undefined);
+		assert.deepEqual(sliceWithWidth(line, 2, 3, true), { text: green + "中", width: 2 });
+		assert.deepEqual(extractSegments(line, 4, 6, 4, true), {
+			before: green + "【中", beforeWidth: 4, after: green + "】。", afterWidth: 4,
+		});
+		assert.equal(highlightTerminalColumns(line, 2, 6, 10),
+			green + "【\x1b[7m" + green + "\x1b[7m中文\x1b[27m" + green + "】。");
+		assert.equal(segmentCalls, 0);
+	} finally { Intl.Segmenter.prototype.segment = originalSegment; }
+});
+
+test("truncation checks nearby combining marks but does not segment an unreachable suffix", () => {
+	Intl.Segmenter.prototype.segment = observeSegment;
+	segmentCalls = 0;
+	try {
+		assert.equal(truncateToWidth("中文测试" + "字".repeat(8192) + "👨‍🎤", 2, ""), "中\x1b[0m");
+		assert.equal(segmentCalls, 0);
+		assert.equal(truncateToWidth("ab\u0301cde", 2, ""), "ab\u0301\x1b[0m");
+		assert.ok(segmentCalls > 0);
+		assert.equal(truncateToWidth("ab\u0301", 2, ""), "ab\u0301");
+	} finally { Intl.Segmenter.prototype.segment = originalSegment; }
 });
 
 test("Unicode width cache retains at most the existing 512 cores", () => {
