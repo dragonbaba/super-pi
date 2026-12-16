@@ -264,11 +264,68 @@ export interface MarkdownIncrementalMetrics {
 	lastFallbackReason: MarkdownIncrementalFallbackReason;
 }
 
-function getTokenSignature(token: unknown): string | undefined {
-	try {
-		return JSON.stringify(token);
-	} catch {
-		return undefined;
+function sameCells(left: Tokens.TableCell[], right: Tokens.TableCell[]): boolean {
+	if (left.length !== right.length) return false;
+	for (let i = 0; i < left.length; i++) {
+		const a = left[i], b = right[i];
+		if (a.text !== b.text || a.align !== b.align || !sameTokens(a.tokens, b.tokens)) return false;
+	}
+	return true;
+}
+
+function sameTokens(left: Token[] | undefined, right: Token[] | undefined): boolean {
+	if (left === right) return true;
+	if (!left || !right || left.length !== right.length) return false;
+	for (let i = 0; i < left.length; i++) {
+		if (!sameRenderedToken(left[i], right[i])) return false;
+	}
+	return true;
+}
+
+// Compare actual parser output, including resolved links inside otherwise
+// unchanged source. Inline runs shared by the lexer need no further traversal.
+function sameRenderedToken(a: Tokens.Generic, b: Tokens.Generic): boolean {
+	if (a === b) return true;
+	if (a.type !== b.type) return false;
+	// The closing fence may still be arriving. Only the displayed body and
+	// language matter here. The caller also checks the following block.
+	if (a.type === "code") return a.lang === b.lang && a.text === b.text;
+	if (a.raw !== b.raw || a.text !== b.text) return false;
+	switch (a.type) {
+		case "table":
+			if (a.rows.length !== b.rows.length || !sameCells(a.header, b.header)) return false;
+			for (let i = 0; i < a.rows.length; i++) {
+				if (!sameCells(a.rows[i], b.rows[i])) return false;
+			}
+			return true;
+		case "list":
+			return a.ordered === b.ordered && a.start === b.start && a.loose === b.loose && sameTokens(a.items, b.items);
+		case "list_item":
+			return a.task === b.task && a.checked === b.checked && a.loose === b.loose && sameTokens(a.tokens, b.tokens);
+		case "heading":
+			return a.depth === b.depth && sameTokens(a.tokens, b.tokens);
+		case "link":
+		case "image":
+			return a.href === b.href && a.title === b.title && sameTokens(a.tokens, b.tokens);
+		case "latex":
+		case "latexBlock":
+			return a.pending === b.pending;
+		case "blockquote":
+		case "paragraph":
+		case "text":
+		case "strong":
+		case "em":
+		case "del":
+			return sameTokens(a.tokens, b.tokens);
+		case "space":
+		case "br":
+		case "hr":
+		case "escape":
+		case "codespan":
+		case "html":
+			return true;
+		default:
+			return false;
 	}
 }
 markdownParser.setOptions({
@@ -276,11 +333,20 @@ markdownParser.setOptions({
 });
 markdownParser.use({ extensions: [...LATEX_MARKDOWN_EXTENSIONS] });
 
-function inlineTokenBudget(tokens: Token[], remaining: number): number {
+function remainingTokenBudget(tokens: Token[], remaining: number): number {
 	remaining -= tokens.length;
 	for (let i = 0; i < tokens.length && remaining >= 0; i++) {
 		const token = tokens[i];
-		if ("tokens" in token && token.tokens) remaining = inlineTokenBudget(token.tokens, remaining);
+		if (token.type === "list") remaining = remainingTokenBudget(token.items, remaining);
+		else if (token.type === "table") {
+			for (let row = -1; row < token.rows.length && remaining >= 0; row++) {
+				const cells: Tokens.TableCell[] = row < 0 ? token.header : token.rows[row];
+				remaining -= cells.length;
+				for (let col = 0; col < cells.length && remaining >= 0; col++) {
+					remaining = remainingTokenBudget(cells[col].tokens, remaining);
+				}
+			}
+		} else if ("tokens" in token && token.tokens) remaining = remainingTokenBudget(token.tokens, remaining);
 	}
 	return remaining;
 }
@@ -314,7 +380,7 @@ function lexQueuedInline(lexer: Lexer, previous: Lexer["inlineQueue"] | undefine
 			lexer.inlineTokens(item.src, target);
 			if (lexer.state.inLink || lexer.state.inRawBlock) continue;
 		}
-		remainingTokens = inlineTokenBudget(target, remainingTokens);
+		remainingTokens = remainingTokenBudget(target, remainingTokens);
 		if (remainingTokens >= 0) kept++;
 	}
 	queue.length = kept;
@@ -446,9 +512,8 @@ export class Markdown implements Component {
 	private cachedLines?: string[];
 	private incrementalNormalizedText?: string;
 	private incrementalWidth?: number;
-	private incrementalLinksSignature?: string;
 	private incrementalInlineQueue?: Lexer["inlineQueue"];
-	private incrementalTokenSignatures?: Array<string | undefined>;
+	private incrementalTokens?: Token[];
 	private incrementalTokenContentLines?: string[][];
 	// Owned renderToken output, truncated before the first wrapped row. Its text
 	// is a subset of the bounded rendered checkpoint, never a highlighter's array.
@@ -538,8 +603,7 @@ export class Markdown implements Component {
 		this.incrementalInlineQueue = undefined;
 		this.incrementalNormalizedText = undefined;
 		this.incrementalWidth = undefined;
-		this.incrementalLinksSignature = undefined;
-		this.incrementalTokenSignatures = undefined;
+		this.incrementalTokens = undefined;
 		this.incrementalTokenContentLines = undefined;
 		this.incrementalCodeRows = undefined;
 		this.incrementalPlainContentLines = undefined;
@@ -641,40 +705,36 @@ export class Markdown implements Component {
 		) {
 			plainKind = 0;
 		}
-		const signatureEligible = incrementalEligible && plainKind === 0;
+		const cacheBlocks = incrementalEligible && plainKind === 0;
 		// Only the last top-level fence needs a row checkpoint while streaming.
 		let codeIndex = -1;
-		const linksSignature = signatureEligible ? getTokenSignature(tokens.links ?? {}) : undefined;
-		const tokenSignatures = signatureEligible ? new Array<string | undefined>(tokens.length) : undefined;
-		let signaturesValid = signatureEligible && linksSignature !== undefined;
-		if (tokenSignatures) {
-			for (let i = 0; i < tokens.length; i++) {
-				// Code rendering depends on the resolved language, body and trailing spacing.
-				const code = tokens[i].type === "code" ? tokens[i] as Tokens.Code : undefined;
-				if (code) codeIndex = i;
-				const signature = code
-					? (tokens[i + 1] && tokens[i + 1].type !== "space" ? "C+" : "C-") +
-						(code.lang === undefined ? "-" : code.lang.length + ":" + code.lang) + code.text
-					: getTokenSignature(tokens[i]);
-				tokenSignatures[i] = signature;
-				if (signature === undefined) signaturesValid = false;
+		if (cacheBlocks) {
+			for (let i = tokens.length - 1; i >= 0; i--) {
+				if (tokens[i].type === "code") {
+					codeIndex = i;
+					break;
+				}
 			}
 		}
+		const previousTokens = this.incrementalTokens;
 		let reuseCount = 0;
 		if (
-			signaturesValid &&
+			cacheBlocks &&
 			this.incrementalNormalizedText !== undefined &&
 			this.incrementalWidth === width &&
-			this.incrementalLinksSignature === linksSignature &&
-			this.incrementalTokenSignatures &&
+			previousTokens &&
 			this.incrementalTokenContentLines
 		) {
-			if (tokens.length === 1 && codeIndex === 0 && tokenSignatures?.[0] === this.incrementalTokenSignatures[0]) {
+			if (tokens.length === 1 && codeIndex === 0 && previousTokens.length === 1 &&
+				sameRenderedToken(tokens[0], previousTokens[0])) {
 				reuseCount = 1;
 			} else if (normalizedText.startsWith(this.incrementalNormalizedText)) {
-				const comparable = Math.min(tokens.length, this.incrementalTokenSignatures.length);
-				while (reuseCount < comparable && tokenSignatures?.[reuseCount] === this.incrementalTokenSignatures[reuseCount]) reuseCount++;
-				reuseCount = Math.max(0, reuseCount - 1);
+				// Repaint the trailing block. Earlier blocks can also depend on
+				// the next block's type for their bottom margin.
+				const comparable = Math.min(tokens.length, previousTokens.length) - 1;
+				while (reuseCount < comparable &&
+					tokens[reuseCount + 1].type === previousTokens[reuseCount + 1].type &&
+					sameRenderedToken(tokens[reuseCount], previousTokens[reuseCount])) reuseCount++;
 			}
 		}
 		this.lastIncrementalReuseCount = reuseCount;
@@ -685,7 +745,7 @@ export class Markdown implements Component {
 		const leftMargin = " ".repeat(this.paddingX);
 		const rightMargin = " ".repeat(this.paddingX);
 		const bgFn = this.defaultTextStyle?.bgColor;
-		const tokenContentLines = signatureEligible ? new Array<string[]>(tokens.length) : undefined;
+		const tokenContentLines = cacheBlocks ? new Array<string[]>(tokens.length) : undefined;
 		const contentLines: string[] = [];
 		let padding = "";
 		let plainWrappedLines: string[] | undefined;
@@ -702,7 +762,7 @@ export class Markdown implements Component {
 				lines = [];
 				let reused = 0;
 				let simpleRows = tokenLines.length;
-				if (i === codeIndex && signaturesValid && !bgFn) {
+				if (i === codeIndex && !bgFn) {
 					codeRows = tokenLines;
 					const previous = this.incrementalCodeRows;
 					const painted = this.incrementalTokenContentLines?.[i];
@@ -755,12 +815,13 @@ export class Markdown implements Component {
 				contentLines,
 				plainWrappedLines,
 			);
-		} else if (signaturesValid && renderedCharacterCount <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
+		} else if (cacheBlocks && renderedCharacterCount <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
 			if (lexer.inlineQueue.length) this.incrementalInlineQueue = lexer.inlineQueue;
 			this.incrementalNormalizedText = normalizedText;
 			this.incrementalWidth = width;
-			this.incrementalLinksSignature = linksSignature;
-			this.incrementalTokenSignatures = tokenSignatures;
+			// A single changing paragraph, list or table has no prefix to reuse.
+			this.incrementalTokens = (tokens.length > 1 || codeIndex === 0) &&
+				remainingTokenBudget(tokens, MAX_INCREMENTAL_MARKDOWN_TOKENS) >= 0 ? tokens : undefined;
 			this.incrementalTokenContentLines = tokenContentLines;
 			this.incrementalCodeRows = codeRows;
 			this.incrementalCodeIndex = codeRows ? codeIndex : -1;
@@ -917,8 +978,7 @@ export class Markdown implements Component {
 		this.incrementalPlainLexicalTailSourceOffset = this.plainLexicalNextTailSourceOffset;
 		this.incrementalPlainStableLineCount += this.plainScanStableLines;
 		this.incrementalPlainTailStylePrefix = nextTailStylePrefix;
-		this.incrementalLinksSignature = undefined;
-		this.incrementalTokenSignatures = undefined;
+		this.incrementalTokens = undefined;
 		this.incrementalTokenContentLines = undefined;
 		this.incrementalCodeRows = undefined;
 		this.lastIncrementalReuseCount = 1;
@@ -1171,8 +1231,7 @@ export class Markdown implements Component {
 		this.incrementalPlainStylePrefix = this.plainStylePrefix;
 		this.incrementalPlainStyleSuffix = this.plainStyleSuffix;
 		this.incrementalPlainTailStylePrefix = tailStylePrefix;
-		this.incrementalLinksSignature = undefined;
-		this.incrementalTokenSignatures = undefined;
+		this.incrementalTokens = undefined;
 		this.incrementalTokenContentLines = undefined;
 		this.incrementalCodeRows = undefined;
 	}
@@ -1311,8 +1370,7 @@ export class Markdown implements Component {
 		this.incrementalInlineQueue = undefined;
 		this.incrementalNormalizedText = undefined;
 		this.incrementalWidth = undefined;
-		this.incrementalLinksSignature = undefined;
-		this.incrementalTokenSignatures = undefined;
+		this.incrementalTokens = undefined;
 		this.incrementalTokenContentLines = undefined;
 		this.incrementalCodeRows = undefined;
 		this.incrementalPlainContentLines = undefined;
@@ -1335,7 +1393,7 @@ export class Markdown implements Component {
 		const metrics = this.incrementalMetrics;
 		if (!metrics) return;
 		metrics.cachedTokenCount = this.incrementalPlainContentLines === undefined
-			? (this.incrementalTokenSignatures?.length ?? 0)
+			? (this.incrementalTokenContentLines?.length ?? 0)
 			: 1;
 		if (this.incrementalPlainContentLines) metrics.cachedRenderedLines = this.incrementalPlainContentLines.length;
 		else {

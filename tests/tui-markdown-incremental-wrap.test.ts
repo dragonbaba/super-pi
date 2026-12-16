@@ -250,6 +250,26 @@ test("inline reuse follows reparsed block boundaries, reference links and open H
 	}
 });
 
+test("streaming compares rendered tokens without serializing nested trees or link definitions", (t) => {
+	const original = JSON.stringify;
+	let calls = 0;
+	t.mock.method(JSON, "stringify", function (...args: Parameters<typeof original>) {
+		calls++;
+		return original(...args);
+	});
+	const md = new Markdown("", 0, 0, SYNTAX_TRANSITION_THEME, undefined, { incrementalRenderCache: true });
+	const prefix = "> - **nested** [ref][id]\n> - more\n\n| key | value |\n|---|---|\n| a | b |\n\n";
+	for (const value of [prefix + "tail", prefix + "tail grows", prefix + "tail grows\n\n[id]: https://a.test",
+		prefix + "tail grows\n\n[id]: https://a.test/more", prefix.replace("nested", "edited") + "end"]) {
+		md.setText(value);
+		const before = calls;
+		const lines = md.render(80);
+		assert.equal(calls, before);
+		if (value === prefix + "tail grows") assert.ok(md.getLastIncrementalReuseCount() > 0);
+		assert.deepEqual(lines, new Markdown(value, 0, 0, SYNTAX_TRANSITION_THEME).render(80));
+	}
+});
+
 test("append-only plain Markdown reuses parser and rendered prefix work", () => {
 	const metrics = createMetrics();
 	const markdown = new Markdown("x", 0, 0, PLAIN_THEME, undefined, { incrementalRenderCache: true }, metrics);
@@ -720,7 +740,8 @@ test("incremental Markdown and wrapping hot functions do not add closures maps s
 		"scanIncrementalPlainTail",
 		"consumeIncrementalPlainToken",
 	]);
-	const functionNames = new Set(["lexMarkdown", "lexQueuedInline", "inlineTokenBudget", "ownedTerminalFragment",
+	const functionNames = new Set(["sameCells", "sameTokens", "sameRenderedToken", "remainingTokenBudget",
+		"lexMarkdown", "lexQueuedInline", "ownedTerminalFragment",
 		"findLatexBlockStart", "splitIntoTokensWithAnsi", "breakLongWord", "wrapSingleLine", "isPrintableAscii",
 		"findTerminalSequenceEnd", "isStandaloneRun", "terminalGraphemes", "terminalPartWidth", "updateTrackerFromText"]);
 	let methodsChecked = 0;
