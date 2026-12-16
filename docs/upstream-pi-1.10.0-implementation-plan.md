@@ -15,7 +15,7 @@
 | 编号 | 类型 | PR 目标和验收 |
 | --- | --- | --- |
 | 01 | B | `test(tui): establish reproducible streaming, Unicode, editor and resize baselines`。覆盖标点密度、ANSI、组合字素、增长思考、Markdown、代码、编辑、历史改宽、面板、工具、队列与取消。记录完整性及分位数，见[复跑说明](evidence/sp110-01-render-baseline.md)。 |
-| 02 | B | `test(tui): measure input responsiveness during streaming and terminal backpressure`。真实 CLI 加 ConPTY 和 headless xterm。分开首键、可交互、输入回显、滚动、取消、慢写及最长无进展区间。桌面绘制和 IME 单列。 |
+| 02 | B | `test(tui): measure input responsiveness during streaming and terminal backpressure`。真实 CLI 加 ConPTY 和 headless xterm。分开首键、可交互、输入回显、滚动、取消、慢写及最长无进展区间。见[实测与复跑](evidence/sp110-02-cli-responsiveness.md)。桌面绘制和 IME 单列。 |
 
 ## B · Unicode 和终端控制序列
 

@@ -2,6 +2,8 @@
 
 The [Pi 1.10 implementation plan](../upstream-pi-1.10.0-implementation-plan.md) tracks the TUI work and upstream features. The [SP110-01 baseline](../evidence/sp110-01-render-baseline.md) documents `npm --silent run bench:tui-render-baseline`, long paced Markdown fixtures, output checks and sampling limits.
 
+The [SP110-02 CLI baseline](../evidence/sp110-02-cli-responsiveness.md) measures time to visible input, scrolling, cancellation and the next completed turn on Windows ConPTY, including separate reader pauses and delayed writes.
+
 The [secondary panel inventory and acceptance checks](secondary-panels.md) cover isolated MCP, menu, skill, login and fork benchmarks, the Windows ConPTY harness and corrections to historical measurements.
 
 Phase 0 benchmarks are offline, deterministic, and write JSON only to standard output. They never require provider credentials and do not modify source files.
