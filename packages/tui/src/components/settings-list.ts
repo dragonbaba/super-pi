@@ -2,7 +2,7 @@ import { fuzzyFilter } from "../fuzzy.ts";
 import { getKeybindings } from "../keybindings.ts";
 import { GET_COMPONENT_RENDER_CACHE_CHILD } from "../component-cache.ts";
 import { isFocusable, type Component } from "../tui.ts";
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
+import { truncatePanelText, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
 import { Input } from "./input.ts";
 
 export interface SettingItem {
@@ -155,7 +155,7 @@ export class SettingsList implements Component {
 			const prefixWidth = visibleWidth(prefix);
 
 			// Pad label to align values
-			const label = truncateToWidth(item.label, maxLabelWidth);
+			const label = truncatePanelText(item.label, maxLabelWidth);
 			const labelPadded = label + " ".repeat(Math.max(0, maxLabelWidth - visibleWidth(label)));
 			const labelText = this.theme.label(labelPadded, isSelected);
 
@@ -164,7 +164,7 @@ export class SettingsList implements Component {
 			const usedWidth = prefixWidth + maxLabelWidth + visibleWidth(separator);
 			const valueMaxWidth = width - usedWidth - 2;
 
-			const valueText = this.theme.value(truncateToWidth(item.currentValue, valueMaxWidth, ""), isSelected);
+			const valueText = this.theme.value(truncatePanelText(item.currentValue, valueMaxWidth, ""), isSelected);
 
 			const row = truncateToWidth(prefix + labelText + separator + valueText, width);
 			lines.push(isSelected && this.theme.selectedRow ? this.theme.selectedRow(row, width) : row);

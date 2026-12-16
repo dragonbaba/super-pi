@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripVTControlCharacters as strip } from "node:util";
-import { Container, getKeybindings, Input, setKeybindings, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@super-pi/tui";
+import { SettingsList, SelectList, Container, getKeybindings, Input, setKeybindings, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@super-pi/tui";
 import { createRequire } from "node:module";
+import { SessionSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/session-selector.ts";
 import { MenuPanel, panelRow } from "../packages/coding-agent/src/modes/interactive/components/menu-panel.ts";
 import { InteractiveMode } from "../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { TuiAltScreen } from "../packages/tui/src/tui-alt-screen.ts";
 import { FakeTerminal } from "./helpers/runtime-instrumentation.ts";
 
@@ -384,4 +385,99 @@ test("rolling and filtered menu frames agree with uncached rendering and never e
 	menu.handleInput("\x7f"); menu.render(55); menu.handleInput("\r");
 	assert.deepEqual(results, ["row-0"]);
 	assert.equal((menu as any).indices.length, 0);
+});
+
+test("truncated selections keep color through descriptions and nested SGR resets", async () => {
+	const { Terminal } = createRequire(import.meta.url)("@xterm/headless");
+	const term = new Terminal({ cols: 90, rows: 5, allowProposedApi: true });
+	const plain = (s: string) => s;
+	const list = new SelectList([{ value: "long", label: "long".repeat(20), description: "description" }], 4, {
+		selectedText: text => theme.fg("accent", text), description: plain, selectedPrefix: plain, noMatch: plain, scrollInfo: plain,
+	});
+	try {
+		const row = list.render(80)[0]!;
+		const index = strip(row).indexOf("description");
+		assert.ok(index > 0);
+		const nested = theme.bg("selectedBg", "A\x1b[mB\x1b[39;49mC\x1b[38;2;0;49;0mD");
+		await new Promise<void>(resolve => term.write(row + "\r\n" + nested + "X", resolve));
+		const top = term.buffer.active.getLine(0);
+		assert.ok(!top.getCell(0).isFgDefault());
+		assert.equal(top.getCell(index).getFgColor(), top.getCell(0).getFgColor());
+		const second = term.buffer.active.getLine(1);
+		for (let i = 0; i < 4; i++) assert.ok(!second.getCell(i).isBgDefault(), "cell " + i);
+		assert.ok(second.getCell(4).isBgDefault());
+	} finally { term.dispose(); }
+});
+
+test("empty action menus deduplicate shortcuts and narrow menus keep a readable description", () => {
+	const terminal = new FakeTerminal(40, 12);
+	const panel = new MenuPanel("Servers", ["refresh"], { footer: [
+		{ key: "r", index: 0, label: "刷新" }, { key: "r", index: 0, label: "重复" },
+	] }, terminal, () => {});
+	const empty = strip(panel.render(40).join("\n"));
+	assert.match(empty, /R 刷新/);
+	assert.doesNotMatch(empty, /重复|Enter|无匹配/i);
+	panel.dispose();
+	const tools = new MenuPanel("Tools", ["a"], { searchable: true,
+		rows: [{ label: "name", meta: "中文".repeat(24) }] }, terminal, () => {});
+	assert.match(strip(tools.render(40).join("")), /name.*中文.*…/);
+	tools.dispose();
+});
+
+test("session paths keep selection coverage and settings ellipses keep foreground", async () => {
+	const { Terminal } = createRequire(import.meta.url)("@xterm/headless");
+	const term = new Terminal({ cols: 90, rows: 5, allowProposedApi: true });
+	const load = async () => [{ path: "dir/".repeat(24) + "log", id: "test", name: "long".repeat(18), cwd: ".",
+		firstMessage: "test", created: new Date(1), modified: new Date(1), messageCount: 1, allMessagesText: "" }];
+	const empty = () => {};
+	const selector = new SessionSelectorComponent(load, load, empty, empty, empty, empty);
+	const plain = (value: string) => value;
+	const list = new SettingsList([{ id: "test", label: "long".repeat(20), currentValue: "ok" }], 5, {
+		cursor: "› ", label: value => theme.fg("accent", value), value: plain, hint: plain, description: plain,
+	}, empty, empty);
+	try {
+		await new Promise(resolve => setImmediate(resolve));
+		(selector as any).sessionList.showPath = true;
+		for (const width of [16, 40]) {
+			const line = selector.render(width).find(s => strip(s).startsWith("› "))!;
+			assert.equal(visibleWidth(line), width);
+			const setting = list.render(width)[0]!;
+			const dots = strip(setting).indexOf("...");
+			assert.ok(dots > 2);
+			await new Promise<void>(resolve => term.write("\x1b[H" + line + "x\r\n" + setting, resolve));
+			const row = term.buffer.active.getLine(0);
+			for (let i = 0; i < width; i++) assert.ok(!row.getCell(i).isBgDefault(), "column " + i);
+			assert.ok(row.getCell(width).isBgDefault());
+			assert.ok(!row.getCell(strip(line).indexOf("…")).isFgDefault());
+			assert.ok(!term.buffer.active.getLine(1).getCell(dots).isFgDefault());
+		}
+	} finally {
+		selector.dispose();
+		term.dispose();
+	}
+});
+
+test("selected background respects explicit RGB, palette indices and the last background in each SGR", async () => {
+	const { Terminal } = createRequire(import.meta.url)("@xterm/headless");
+	const term = new Terminal({ cols: 90, rows: 5, allowProposedApi: true });
+	const bg = theme.getBgAnsi("selectedBg");
+	const nested = "\x1b[48;2;0;100;200mA\x1b[48;5;49mB\x1b[0;44mC\x1b[49mD\x1b[48;5;0;49mE";
+	try {
+		await new Promise<void>(resolve => term.write(theme.bg("selectedBg", "X" + nested) + "Y", resolve));
+		const row = term.buffer.active.getLine(0);
+		assert.ok(row.getCell(1).isBgRGB());
+		assert.equal(row.getCell(1).getBgColor(), 0x0064c8);
+		assert.ok(row.getCell(2).isBgPalette());
+		assert.equal(row.getCell(2).getBgColor(), 49);
+		assert.equal(row.getCell(3).getBgColor(), 4);
+		for (const column of [4, 5]) assert.equal(row.getCell(column).getBgColor(), row.getCell(0).getBgColor());
+		assert.ok(row.getCell(6).isBgDefault());
+		for (const text of [theme.fg("warning", "X"), "\x1b[38;2;0;49;0mX", "\x1b[58;5;49mX", "\x1b[48:2::0:49:0mX",
+			"\x1b[0;48;2;0;49;0mX", "\x1b[49;101mX", "\x1b[0;48:5:49mX"]) {
+			assert.equal(theme.bg("selectedBg", text), bg + text + "\x1b[49m");
+		}
+		for (const reset of ["\x1b[m", "\x1b[;1m", "\x1b[039;049m", "\x1b[43;0m", "\x1b[0;38;2;49;0;0m"]) {
+			assert.equal(theme.bg("selectedBg", reset + "X"), bg + reset + bg + "X\x1b[49m");
+		}
+	} finally { term.dispose(); }
 });

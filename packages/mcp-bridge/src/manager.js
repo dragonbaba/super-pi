@@ -39,7 +39,7 @@ async function browseTools(server, state, ctx, signal) {
   }
   const title = `MCP  /  ${server.id}  /  工具`;
   if (!names.length) {
-    await ctx.ui.select(title, ["返回"], { signal, kind: "question", details: "暂无可用工具。发现完成后可刷新状态。" });
+    await ctx.ui.select(title, ["返回"], { signal, kind: "question", menu: {}, details: "暂无可用工具。发现完成后可刷新状态。" });
     return;
   }
   const resume = {};
@@ -51,7 +51,7 @@ async function browseTools(server, state, ctx, signal) {
     const index = resume.index ?? names.indexOf(choice);
     if (index < 0 || names[index] !== choice) return;
     await ctx.ui.select(`${title}  /  ${choice}`, ["返回"], {
-      signal, kind: "question", details: descriptions[index] || "该工具未提供说明。",
+      signal, kind: "question", menu: {}, details: descriptions[index] || "该工具未提供说明。",
     });
   }
 }
@@ -133,7 +133,7 @@ export async function chooseMcpAction(config, runtime, configError, ctx, signal,
       if (action === "Refresh status") continue;
       if (action === "Sign in" || action === "Sign out") return { action: action === "Sign in" ? "login" : "logout", id: server.id };
       if (action === "Information") {
-        await ctx.ui.select(`MCP  /  ${server.id}`, ["返回"], { signal, kind: "question", details: serverDetails(server, runtime) });
+        await ctx.ui.select(`MCP  /  ${server.id}`, ["返回"], { signal, kind: "question", menu: {}, details: serverDetails(server, runtime) });
       }
       if (action === "View tools") await browseTools(server, state, ctx, signal);
     }

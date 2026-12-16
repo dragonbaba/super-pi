@@ -535,7 +535,6 @@ async function profileScenario(scenario: Scenario): Promise<Record<string, unkno
 			cpuAndAllocation: "paced raw updates through completed flush cycles",
 			finalization: "after sampling; structural evidence only",
 		},
-		sourceInvariant: { inlineClosuresPerUpdate: 0, promiseTailsPerUpdate: 0, promiseArraysPerUpdate: 0 },
 		topAllocationSites: sampled.top,
 	};
 }

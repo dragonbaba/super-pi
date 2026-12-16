@@ -12,6 +12,8 @@ export const RGI_EMOJI_PATTERN = /^\p{RGI_Emoji}$/v;
 export const CJK_BREAK_PATTERN =
 	/[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}\p{Script_Extensions=Bopomofo}]/u;
 
+export const VI_MOTION_TEXT = /^[jk]+$/;
+export const MOTION_REPORT = /^\x1b(?:O[ABCDHF]|\[(?:[ABCDHF]|[56]~|1;1(?::[12])?[ABCDHF]))$/;
 export const TAB_PATTERN = /\t/g;
 export const CARRIAGE_RETURN_PATTERN = /\r/g;
 export const CRLF_PATTERN = /\r\n/g;
@@ -30,7 +32,12 @@ export const PASTE_MARKER_PATTERN = /\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]
 export const PASTE_MARKER_EXACT_PATTERN = /^\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]$/;
 export const REGEX_CHARACTER_CLASS_ESCAPE_PATTERN = /[\\^$.*+?()[\]{}|-]/g;
 export const CTRL_MODIFIED_CODEPOINT_PATTERN = /\x1b\[(\d+);5u/g;
+export const PASTED_CONTROL_PATTERN = /[\x00-\x09\x0b-\x1f]/g;
 export const TEXT_CONTROL_PATTERN = /[\x00-\x1f\x7f-\x9f]/;
+
+export const OSC11_BACKGROUND_COLOR_RESPONSE_PATTERN = /^\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)$/i;
+export const COLOR_SCHEME_REPORT_PATTERN = /^(?:\x1b\[\?997;(1|2)n)+$/;
+export const CELL_SIZE_REPORT_PATTERN = /^\x1b\[6;(\d+);(\d+)t$/;
 
 export const KITTY_CSI_U_PATTERN = /^\x1b\[(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/;
 export const KITTY_ARROW_KEY_PATTERN = /^\x1b\[1;(\d+)(?::(\d+))?([ABCD])$/;

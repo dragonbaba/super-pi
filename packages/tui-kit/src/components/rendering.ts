@@ -1,4 +1,4 @@
-import { DialogPages, type Input, matchesParsedKey, parseKeyId, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
+import { DialogPages, type Input, matchesParsedKey, parseKeyId, truncatePanelText, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
 import { MENU_BINDINGS } from "./contracts.ts";
 import type { MenuScreenComponent, RenderHost, MenuBinding, MenuKeybindings, MenuScreenComponentOptions } from "./contracts.ts";
 
@@ -125,7 +125,7 @@ export class MenuWindow {
 		if (rule) lines.push(theme.fg("borderMuted", "─".repeat(width)));
 		if (header) {
 			const count = paged ? "  " + this.pages.position : "";
-			const name = truncateToWidth(" " + safeMenuText(screen.title), Math.max(1, cols - visibleWidth(count)));
+			const name = truncatePanelText(" " + safeMenuText(screen.title), Math.max(1, cols - visibleWidth(count)));
 			lines.push(theme.fg("accent", theme.bold(name)) + theme.fg("muted", count));
 		}
 		if (hasText && space > 0) for (let i = this.pages.offset; i < this.pages.end; i++) {
@@ -140,7 +140,7 @@ export class MenuWindow {
 			const verb = action === "submit" ? "提交" : action === "change" ? "更改" : action === "toggle" ? "勾选" : "选择";
 			const keys = (action && enter ? enter + " " + verb + "  " : "") + cancel + (destination === "back" ? " 返回" : " 关闭");
 			const page = paged && this.paging ? this.paging.label : "";
-			lines.push(theme.fg("dim", truncateToWidth(" " + page + keys, cols)));
+			lines.push(theme.fg("dim", truncatePanelText(" " + page + keys, cols)));
 		}
 		return truncateOwnedLines(lines, width);
 	}

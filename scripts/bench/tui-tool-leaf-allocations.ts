@@ -379,7 +379,6 @@ async function profileFixture(kind: ToolFixtureKind, paced: boolean): Promise<Re
 			finalHash: createHash("sha256").update(finalText).digest("hex"),
 			schedulerPendingTasks: scheduler?.pendingTasks ?? 0,
 		},
-		sourceInvariant: { inlineClosuresPerUpdate: 0, promiseTailsPerUpdate: 0, promiseArraysPerUpdate: 0, eventWrapperObjectsPerUpdate: 0 },
 		topAllocationSites: sampled.top,
 	};
 }

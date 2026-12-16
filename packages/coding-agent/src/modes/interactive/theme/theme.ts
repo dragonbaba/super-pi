@@ -338,6 +338,50 @@ function withThemeColorFallbacks(colors: ThemeJson["colors"]): ThemeJson["colors
 // Theme Class
 // ============================================================================
 
+// Read SGR parameters in order. A palette index or RGB channel is not
+// a reset, and a later explicit background wins over an earlier reset.
+function restoreSelection(text: string, background: string): string {
+	let result = "";
+	let copied = 0;
+	for (let start = text.indexOf("\x1b["); start >= 0; start = text.indexOf("\x1b[", start + 2)) {
+		let pos = start + 2;
+		let reset = false;
+		let extended = 0;
+		let skip = 0;
+		for (;;) {
+			let code = 0;
+			let colon = false;
+			while (pos < text.length) {
+				const ch = text.charCodeAt(pos);
+				if (ch === 58) colon = true;
+				else if (ch < 48 || ch > 57) break;
+				else if (!colon) code = code * 10 + ch - 48;
+				pos++;
+			}
+			if (skip) skip--;
+			else if (extended) {
+				if (code === 5 || code === 2) {
+					skip = code === 5 ? 1 : 3;
+					if (extended === 48) reset = false;
+				}
+				extended = 0;
+			} else if (code === 38 || code === 48 || code === 58) {
+				if (!colon) extended = code;
+				else if (code === 48) reset = false;
+			} else if (code === 0 || code === 49) reset = true;
+			else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) reset = false;
+			const end = text.charCodeAt(pos++);
+			if (end === 59) continue;
+			if (end === 109 && reset) {
+				result += text.slice(copied, pos) + background;
+				copied = pos;
+			}
+			break;
+		}
+	}
+	return copied ? result + text.slice(copied) : text;
+}
+
 export class Theme {
 	readonly name?: string;
 	readonly sourcePath?: string;
@@ -381,9 +425,7 @@ export class Theme {
 	bg(color: ThemeBg, text: string): string {
 		const ansi = this.bgColors.get(color);
 		if (!ansi) throw new Error(`Unknown theme background color: ${color}`);
-		if (color === "selectedBg" && text.includes("\x1b[")) {
-			text = text.replaceAll("\x1b[0m", "\x1b[0m" + ansi).replaceAll("\x1b[49m", ansi);
-		}
+		if (color === "selectedBg") text = restoreSelection(text, ansi);
 		return `${ansi}${text}\x1b[49m`; // Reset only background color
 	}
 

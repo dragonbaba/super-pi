@@ -7,6 +7,7 @@ import {
 	CARRIAGE_RETURN_PATTERN,
 	CRLF_PATTERN,
 	CTRL_MODIFIED_CODEPOINT_PATTERN,
+	PASTED_CONTROL_PATTERN,
 	PASTE_MARKER_EXACT_PATTERN,
 	PASTE_MARKER_PATTERN,
 	REGEX_CHARACTER_CLASS_ESCAPE_PATTERN,
@@ -261,6 +262,13 @@ function isAutocompleteCharacter(character: string): boolean {
 	if (character === "." || character === "-" || character === "_") return true;
 	const code = character.charCodeAt(0);
 	return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function decodePastedControl(match: string, code: string): string {
+	const cp = Number(code);
+	if (cp >= 97 && cp <= 122) return String.fromCharCode(cp - 96);
+	if (cp >= 65 && cp <= 90) return String.fromCharCode(cp - 64);
+	return match;
 }
 
 function startsWithPathCharacter(value: string): boolean {
@@ -1342,6 +1350,7 @@ export class Editor implements Component, Focusable {
 	}
 
 	acceptPaste(pastedText: string): void {
+		this.jumpMode = null;
 		if (!pastedText) { this.onEmptyPaste?.(); return; }
 		if (this.onPaste?.(pastedText)) return;
 		this.cancelAutocomplete();
@@ -1355,21 +1364,13 @@ export class Editor implements Component, Focusable {
 		// (ESC [ <codepoint> ; 5 u). Decode those back to their literal byte so the
 		// per-char filter below preserves newlines instead of stripping ESC and
 		// leaking the printable tail (e.g. "[106;5u") into the editor.
-		const decodedText = pastedText.replace(CTRL_MODIFIED_CODEPOINT_PATTERN, (match, code) => {
-			const cp = Number(code);
-			if (cp >= 97 && cp <= 122) return String.fromCharCode(cp - 96);
-			if (cp >= 65 && cp <= 90) return String.fromCharCode(cp - 64);
-			return match;
-		});
+		const decodedText = pastedText.replace(CTRL_MODIFIED_CODEPOINT_PATTERN, decodePastedControl);
 
 		// Clean the pasted text: normalize line endings, expand tabs
 		const cleanText = this.normalizeText(decodedText);
 
 		// Filter out non-printable characters except newlines
-		let filteredText = cleanText
-			.split("")
-			.filter((char) => char === "\n" || char.charCodeAt(0) >= 32)
-			.join("");
+		let filteredText = cleanText.replace(PASTED_CONTROL_PATTERN, "");
 
 		// If pasting a file path (starts with /, ~, or .) and the character before
 		// the cursor is a word character, prepend a space for better readability
@@ -1381,12 +1382,13 @@ export class Editor implements Component, Focusable {
 			}
 		}
 
-		// Split into lines to check for large paste
-		const pastedLines = filteredText.split("\n");
+		// Count lines without materializing an array for the entire clipboard.
+		let lineCount = 1;
+		for (let i = filteredText.indexOf("\n"); i >= 0; i = filteredText.indexOf("\n", i + 1)) lineCount++;
 
 		// Check if this is a large paste (> 10 lines or > 1000 characters)
 		const totalChars = filteredText.length;
-		if (pastedLines.length > 10 || totalChars > 1000) {
+		if (lineCount > 10 || totalChars > 1000) {
 			// Store the paste and insert a marker
 			this.pasteCounter++;
 			const pasteId = this.pasteCounter;
@@ -1394,20 +1396,14 @@ export class Editor implements Component, Focusable {
 
 			// Insert marker like "[paste #1 +123 lines]" or "[paste #1 1234 chars]"
 			const marker =
-				pastedLines.length > 10
-					? `[paste #${pasteId} +${pastedLines.length} lines]`
+				lineCount > 10
+					? `[paste #${pasteId} +${lineCount} lines]`
 					: `[paste #${pasteId} ${totalChars} chars]`;
 			this.insertTextAtCursorInternal(marker);
 			return;
 		}
 
-		if (pastedLines.length === 1) {
-			// Single line - insert atomically (do not trigger autocomplete during paste)
-			this.insertTextAtCursorInternal(filteredText);
-			return;
-		}
-
-		// Multi-line paste - use direct state manipulation
+		// Insert atomically without triggering autocomplete.
 		this.insertTextAtCursorInternal(filteredText);
 	}
 

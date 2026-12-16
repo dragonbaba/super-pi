@@ -240,14 +240,6 @@ try {
 			controlledGcSlopeBytesPerCycle: slope(controlledGcSamples),
 			retainedWeakReferences,
 		},
-		sourceInvariants: {
-			fullResultCopies: 0,
-			fullResultSerializations: 0,
-			perRequestEnvelopeWrappers: 0,
-			promiseConstructions: 0,
-			abortControllerConstructions: 0,
-			objectPools: 0,
-		},
 	}, null, 2)}\n`);
 } finally {
 	await inspector.post("HeapProfiler.disable");

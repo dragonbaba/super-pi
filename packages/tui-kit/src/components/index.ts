@@ -7,6 +7,7 @@ import {
 	matchesKey,
 	type SelectItem,
 	SelectList,
+	truncatePanelText,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -413,8 +414,9 @@ function createSettingsComponent<ScreenId extends string, ActionId extends strin
 			} else if (options.keybindings.matches(data, "tui.select.confirm") || data === " ") {
 				activate();
 			} else {
+				const previous = searchInput.getValue();
 				handleSearchInput(searchInput, data);
-				applyFilter();
+				if (searchInput.getValue() !== previous) applyFilter();
 			}
 			options.tui.requestRender();
 		},
@@ -461,13 +463,13 @@ function renderSettingsRows<ScreenId extends string, ActionId extends string>(
 		const { item, label } = candidate;
 		const selected = index === selectedIndex;
 		const prefix = selected ? options.theme.bg ? "› " : options.theme.fg("accent", "→ ") : "  ";
-		const shown = options.window ? truncateToWidth(label, maxLabelWidth) : label;
+		const shown = options.window ? truncatePanelText(label, maxLabelWidth) : label;
 		const labelPadded = shown + " ".repeat(Math.max(0, maxLabelWidth - visibleWidth(shown)));
 		const currentValue = safeMenuText(displayed.get(item.id) ?? item.currentValue);
 		const value = item.disabled ? `(unavailable) ${currentValue}` : currentValue;
 		const valueWidth = Math.max(0, width - visibleWidth(prefix) - maxLabelWidth - 2);
 		let labelText = labelPadded;
-		let valueText = truncateToWidth(value, valueWidth, "");
+		let valueText = truncatePanelText(value, valueWidth, "");
 		if (selected) {
 			labelText = options.theme.fg("accent", labelText);
 			valueText = options.theme.fg("accent", valueText);

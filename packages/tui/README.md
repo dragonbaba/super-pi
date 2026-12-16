@@ -83,7 +83,7 @@ tui.start();
 
 ### TUI interface and renderers
 
-`TUI` is the shared interface for component management, focus, overlays, input, lifecycle, terminal queries, and rendering. `TuiAltScreen` is the only concrete renderer: it renders a fixed-height viewport in the alternate terminal buffer with application-owned scrolling. When stopped, it restores the main buffer and prints the complete final document. Short-lived prompts can call `dispose({ preserveScreen: true })` to leave the main buffer exactly as it was before the prompt. Dialogs whose focused component owns Page Up/Down (selectors) should pass `{ mouse: false, viewportKeys: false }`: the renderer then leaves keyboard paging to the focused component and leaves the mouse to the terminal, so native right-click paste and text selection keep working.
+`TUI` is the shared interface for component management, focus, overlays, input, lifecycle, terminal queries, and rendering. `TuiAltScreen` is the only concrete renderer: it renders a fixed-height viewport in the alternate terminal buffer with application-owned scrolling. When stopped, it restores the main buffer and prints the complete final document. Short-lived prompts can call `dispose({ preserveScreen: true })` to leave the main buffer exactly as it was before the prompt. The focused overlay receives selection paging keys. An inline selector can claim them with `selectionPaging`. Mouse scrolling and selection stay with the viewport. Dedicated dialogs can pass `{ mouse: false, viewportKeys: false }` for native terminal selection and full keyboard control.
 
 The former main-buffer renderer (`TuiMainScreen`) has been removed. `TUI.clearOnShrink` and `setClearOnShrink()` remain as deprecated no-ops for extension compatibility; the alternate screen always repaints its own viewport.
 
@@ -242,6 +242,11 @@ All components implement:
 interface Component {
   render(width: number): string[];
   handleInput?(data: string): void;
+  acceptPaste?(text: string): void;
+  guardPasteKeys?: boolean;
+  batchEdits?: boolean;
+  batchViMotion?: boolean;
+  selectionPaging?: boolean;
   invalidate?(): void;
 }
 ```
@@ -250,6 +255,11 @@ interface Component {
 |--------|-------------|
 | `render(width)` | Returns an array of strings, one per line. Each line **must not exceed `width`** or the TUI will error. Use `truncateToWidth()` or manual wrapping to ensure this. |
 | `handleInput?(data)` | Called when the component has focus and receives keyboard input. The `data` string contains raw terminal input (may include ANSI escape sequences). |
+| `acceptPaste?(text)` | Insert a completed paste as text. Decision-only panels should ignore this event. Legacy components receive bracketed input. |
+| `guardPasteKeys` | Treat printable batches as a single edit and suppress mixed decision reads. A Kitty key release does not count as a second action. |
+| `batchEdits` | Allow repeated Backspace and Delete in guarded text fields. Disable this when Delete can act on a record. |
+| `batchViMotion` | Interpret a batch of j/k keys as movement in a guarded list. Leave this disabled during text entry. |
+| `selectionPaging` | Route selection paging to the focused inline component. Visible overlays also receive page keys through registered children. |
 | `invalidate?()` | Called to clear any cached render state. Components should re-render from scratch on the next `render()` call. |
 
 The TUI appends a full SGR reset and OSC 8 reset at the end of each rendered line. Styles do not carry across lines. If you emit multi-line text with styling, reapply styles per line or use `wrapTextWithAnsi()` so styles are preserved for each wrapped line.
@@ -705,7 +715,11 @@ The TUI works with any object implementing the `Terminal` interface:
 
 ```typescript
 interface Terminal {
-  start(onInput: (data: string) => void, onResize: () => void): void;
+  start(
+    onInput: (data: string, compound?: boolean, compoundText?: string) => void,
+    onResize: () => void,
+    onPaste?: (event: "start" | "text" | "overflow" | "cancel", text?: string) => void,
+  ): void;
   stop(): void;
   write(data: string): void;
   get columns(): number;
@@ -718,6 +732,8 @@ interface Terminal {
   clearScreen(): void;
 }
 ```
+
+`ProcessTerminal` supplies `compoundText` on the first key of an ambiguous printable batch. Pass clipboard text directly to `acceptPaste` when supported. Embedded control bytes in clipboard data should never be interpreted as terminal framing. See the [input boundaries](../../docs/performance/secondary-panels.md#ordinary-extension-dialogs).
 
 **Built-in implementations:**
 - `ProcessTerminal` - Uses `process.stdin/stdout`

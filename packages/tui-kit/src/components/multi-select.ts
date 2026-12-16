@@ -4,6 +4,7 @@ import {
 	Input,
 	Key,
 	matchesKey,
+	truncatePanelText,
 	wrapTextWithAnsi,
 } from "@super-pi/tui";
 import type { ActionMenuItem, MenuMultiSelectItem } from "../types.ts";
@@ -159,7 +160,8 @@ export function createMultiSelectComponent<ScreenId extends string, ActionId ext
 						? `${row.item.disabled ? "[-]" : selected.get(row.item.id) ? "[x]" : "[ ]"} `
 						: "";
 				const unavailable = row.item.disabled ? " (unavailable)" : "";
-				const label = `${prefix}${marker}${safeMenuText(row.item.label)}${unavailable}`;
+				const raw = `${prefix}${marker}${safeMenuText(row.item.label)}${unavailable}`;
+				const label = options.window ? truncatePanelText(raw, safeWidth, "…") : raw;
 				rowContent.push(isSelected ? focusRow(options.theme, label, safeWidth) : row.item.disabled ? options.theme.fg("dim", label) : label);
 			}
 			if (viewportSize < rows.length && viewportSize < limit) {
@@ -169,9 +171,9 @@ export function createMultiSelectComponent<ScreenId extends string, ActionId ext
 			if (options.window) {
 				const hint = row?.kind === "toggle" && row.item.disabled ? "Unavailable: " + (row.item.disabledReason ?? "") : "";
 				if (!rows.length) rowContent.push(options.theme.fg("muted", "  无匹配"));
-				const info = (rows.length === actionRows.length ? "无匹配项  " : "") + hint + " " + (row?.item.description ?? "");
+				const info = (rows.length && rows.length === actionRows.length ? "无匹配项  " : "") + hint + " " + (row?.item.description ?? "");
 				return options.window.render(options, width, rowContent, options.screen.hint ?? "back",
-					row?.kind === "action" ? "select" : "toggle", options.screen.enableSearch ? searchInput : undefined, info.trim());
+					!row ? "" : row.kind === "action" ? "select" : "toggle", options.screen.enableSearch ? searchInput : undefined, info.trim());
 			}
 			const descriptions: string[] = [];
 			if (row?.item.description) descriptions.push(row.item.description);

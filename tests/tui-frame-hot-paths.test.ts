@@ -321,7 +321,9 @@ test("stop-pending terminal input admission is an ordered primitive-only branch"
 	const intercept = methodNamed(source, "TuiBase", "interceptInput");
 	assert.equal(statements[3]?.getText(source), "const intercepted = this.interceptInput(data);");
 	assert.equal(statements[4]?.getText(source), "if (intercepted === undefined) return;");
-	assert.equal(statements[5]?.getText(source), "data = intercepted;");
+	assert.equal(statements[5]?.getText(source), "if (batchTarget && (intercepted !== data || batchTarget !== this.focusedComponent)) return;");
+	visit(statements[5]!);
+	assert.equal(statements[6]?.getText(source), "data = intercepted;");
 	visit(intercept);
 	assert.deepEqual(forbidden, []);
 	findListenerLoop(intercept);

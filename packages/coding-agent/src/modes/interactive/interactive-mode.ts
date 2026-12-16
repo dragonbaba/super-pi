@@ -3008,7 +3008,8 @@ export class InteractiveMode {
 				: this.showExtensionCustom(factory, options),
 			pasteToEditor: (text) => {
 				if (this.extensionUiGeneration === extensionUiGeneration) {
-					this.editor.handleInput(`\x1b[200~${text}\x1b[201~`);
+					if (this.editor.acceptPaste) this.editor.acceptPaste(text);
+					else this.editor.handleInput(`\x1b[200~${text}\x1b[201~`);
 				}
 			},
 			setEditorText: (text) => {
@@ -3073,7 +3074,7 @@ export class InteractiveMode {
 			const permission = blockedKind === "permission" || opts?.kind === "permission";
 			if (!permission && opts?.kind === "question") {
 				const panel = new InteractionPanel("", options.map(sanitizeDialogChoice), this.ui.terminal,
-					index => finish(index === undefined ? undefined : options[index]));
+					index => finish(index === undefined ? undefined : options[index]), !!opts.menu);
 				panel.setQuestion(title, opts.details);
 				return panel;
 			}
@@ -3119,8 +3120,8 @@ export class InteractiveMode {
 				// Keep protected details outside the shrinkable editor dock. Their controls
 				// use the full terminal height. Ordinary menus reserve the status row.
 				const placement = component instanceof InteractionPanel
-					? { width: 88, maxHeight: "100%" as const, anchor: "bottom-left" as const }
-					: opts?.details !== undefined || opts?.kind === "permission"
+					? opts?.menu ? MENU_OVERLAY : { width: 88, maxHeight: "100%" as const, anchor: "bottom-left" as const }
+					: blockedKind === "permission" || opts?.details !== undefined || opts?.kind === "permission"
 						? { width: "100%" as const, maxHeight: "100%" as const, anchor: "bottom-left" as const }
 						: MENU_OVERLAY;
 				this.extensionSelectorOverlay = this.ui.showOverlay(component, placement);
@@ -3908,6 +3909,7 @@ export class InteractiveMode {
 					await this.imageDraft.addFiles(paths, this.sessionManager.getCwd(), isCurrent);
 					if (!isCurrent()) return;
 				}
+				else if (target.acceptPaste) target.acceptPaste(text);
 				else target.handleInput?.(`\x1b[200~${text}\x1b[201~`);
 				this.ui.requestRender();
 			}
@@ -7519,7 +7521,7 @@ export class InteractiveMode {
 				},
 				{ tui: this.ui },
 			);
-			return { component: selector, focus: selector };
+			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
 	}
 
@@ -8379,8 +8381,7 @@ export class InteractiveMode {
 		if (this.sessionInfoCancel && this.sessionInfoCancel === this.activeExtensionCustomCancel) this.cancelActiveExtensionCustom();
 	}
 
-	private async handleSessionCommand(): Promise<void> {
-		if (this.activeExtensionCustomCancel || this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeSelectorToken) return;
+	private formatSessionInfo(): string {
 		const stats = this.session.getSessionStats();
 		const sessionName = this.sessionManager.getSessionName();
 		const entries = this.sessionManager.getEntries();
@@ -8455,8 +8456,13 @@ export class InteractiveMode {
 			}
 		}
 
+		return info.trimEnd();
+	}
+
+	private async handleSessionCommand(): Promise<void> {
+		if (this.activeExtensionCustomCancel || this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeSelectorToken) return;
 		const closed = this.showExtensionCustom<void>((tui, _theme, _bindings, done) =>
-			new InteractionPanel(info.trimEnd(), [], tui.terminal, () => done()),
+			new InteractionPanel(() => this.formatSessionInfo(), [], tui.terminal, () => done()),
 		{ overlay: true, overlayOptions: { anchor: "bottom-left", width: 88, maxHeight: "100%" } });
 		const cancel = this.activeExtensionCustomCancel;
 		this.sessionInfoCancel = cancel;

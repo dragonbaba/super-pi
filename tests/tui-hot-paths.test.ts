@@ -222,7 +222,8 @@ test("session selector hot methods keep callbacks and I/O outside rendering", ()
 	checkMethods("packages/coding-agent/src/modes/interactive/components/bounded-selector.ts",
 		["render", "line", "separator", "hint", "resetAction", "invalidate", "handleInput", "acceptPaste"]);
 	checkMethods("packages/tui/src/paste.ts", ["append", "key", "clear", "ignore"]);
-	checkMethods("packages/tui/src/stdin-buffer.ts", ["process", "acceptPaste", "emitDataSequence"]);
+	checkMethods("packages/tui/src/tui.ts", ["focusedOverlay", "focusIsVisible", "containsComponent"], "TuiBase");
+	checkMethods("packages/tui/src/stdin-buffer.ts", ["process", "acceptPaste", "emitEdits", "emitDataSequence"]);
 });
 
 test("secondary panel input, rendering and paging avoid transient callbacks, wrappers and regular expressions", () => {
@@ -238,6 +239,61 @@ test("secondary panel input, rendering and paging avoid transient callbacks, wra
 	checkMethods("packages/tui/src/components/dialog-pages.ts", ["layout", "move", "update"]);
 	checkMethods("packages/tui-kit/src/components/rendering.ts", ["render", "limit"], "MenuWindow");
 	checkMethods("packages/memory/src/handlers/skills-command.ts", ["render", "handleInput", "row", "addNotes", "syncQueryFromInput"], "SkillsManagerModal");
+});
+
+test("module-level input, rendering and search helpers use stable callbacks", () => {
+	const dir = "packages/coding-agent/src/modes/interactive/components/";
+	checkFunctions(dir + "session-selector-search.ts", ["filterAndSortSessions", "compareSessions", "matchSession", "parseSearchQuery"]);
+	checkFunctions(dir + "menu-panel.ts", ["panelRow", "metadataSpace", "labelSpace", "panelTitle", "panelHint"]);
+	checkFunctions(dir + "selector-text.ts", ["hasChoiceText"]);
+	checkFunctions("packages/coding-agent/src/modes/interactive/theme/theme.ts", ["restoreSelection"]);
+	checkFunctions("packages/memory/src/handlers/skills-command.ts", ["filterSkillRows", "skillSearchText"]);
+	checkFunctions("packages/tui/src/stdin-buffer.ts", ["isTerminalReport", "batchKey", "compoundRead", "canReplayEdits", "readText", "extractCompleteSequences"]);
+	checkFunctions("packages/tui/src/components/editor.ts", ["decodePastedControl"]);
+	checkMethods("packages/tui/src/components/editor.ts", ["acceptPaste"], "Editor");
+	checkFunctions("packages/tui/src/paste.ts", ["partialControl", "cancellation", "recoveryPress"]);
+	checkFunctions("packages/tui-kit/src/components/rendering.ts", ["focusRow", "handleSearchInput", "truncateOwnedLines"]);
+});
+
+// Search results and parsed tokens own their arrays and record objects. A
+// callback, regex or asynchronous wrapper per query is still a regression.
+function checkFunctions(file: string, names: string[]): void {
+	const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+	for (const name of names) {
+		const fn = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name) as ts.FunctionDeclaration;
+		assert.ok(fn?.body, file + ": " + name);
+		function inspect(node: ts.Node): void {
+			assert.ok(!ts.isArrowFunction(node) && !ts.isFunctionExpression(node) && !ts.isRegularExpressionLiteral(node)
+				&& !ts.isAwaitExpression(node) && !ts.isFunctionDeclaration(node), `${name}: ${node.getText(source)}`);
+			if (ts.isNewExpression(node)) assert.doesNotMatch(node.expression.getText(source), /^(?:Promise|AbortController|RegExp)$/);
+			if (ts.isCallExpression(node)) assert.doesNotMatch(node.expression.getText(source), /\.(?:bind|then|catch|finally)$/);
+			ts.forEachChild(node, inspect);
+		}
+		inspect(fn.body);
+	}
+}
+
+test("benchmark output omits unmeasured source counters", () => {
+	for (const path of [
+		"scripts/bench/tui-tool-leaf-allocations.ts",
+		"scripts/bench/tui-session-event-allocations.ts",
+		"scripts/bench/tui-real-leaf-allocations.ts",
+		"scripts/bench/tui-paced-streamed-tool-args.ts",
+		"scripts/bench/tui-paced-real-leaf.ts",
+		"scripts/bench/tui-frame-allocations.ts",
+		"scripts/bench/tool-result-budgeted-model-view.ts",
+		"scripts/bench/tool-result-contextual-budget.ts",
+		"tests/tool-result-presentation-benchmark.ts",
+	]) {
+		const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true);
+		function inspect(node: ts.Node): void {
+			if (ts.isPropertyAssignment(node) && node.name.getText(source).startsWith("sourceInvariant")) {
+				assert.fail(path + ": " + node.getText(source));
+			}
+			ts.forEachChild(node, inspect);
+		}
+		inspect(source);
+	}
 });
 
 function checkMethods(file: string, names: string[], ownerName?: string): void {

@@ -547,11 +547,6 @@ process.stdout.write(`${JSON.stringify({
 		layoutCachedPaintedCodeUnitsPerFrame: metrics.altLayoutCachedPaintedCodeUnits / measuredFrames,
 		layoutMaximumCachedRowCodeUnits: metrics.altLayoutMaximumCachedRowCodeUnits,
 		layoutRowCacheRejectedBySizePerFrame: metrics.altLayoutRowCacheRejectedBySize / measuredFrames,
-		sourceInvariantNestedRenderCacheMapsPerFrame: 0,
-		sourceInvariantRenderCacheLookupWrapperObjectsPerFrame: 0,
-		sourceInvariantOverlayTemporaryArraysPerFrame: 0,
-		sourceInvariantSelectionTemporaryArraysPerFrame: 0,
-		sourceInvariantOverlaySelectionWrapperObjectsPerFrame: 0,
 	},
 	topAllocationSites: sampled?.top ?? null,
 }, null, 2)}\n`);

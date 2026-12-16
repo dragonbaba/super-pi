@@ -30,10 +30,17 @@ function fixture(pi) {
 		ctx.ui.notify("RESULT_" + result, "info");
 	}});
 	pi.registerCommand("questions", { description: "Test pages", async handler(_, ctx) {
-		const first = await ctx.ui.questionPage({title: "ASK_FIRST", options: ["FIXED"], selected: 0, index: 0, count: 2, text: ""});
-		if (!first) return;
-		const second = await ctx.ui.questionPage({title: "ASK_SECOND", options: [], selected: 0, index: 1, count: 2, text: ""});
-		ctx.ui.notify("ANSWER_" + first.selected + "_" + second?.text, "info");
+		let selected = 0, text = "";
+		for (;;) {
+			const first = await ctx.ui.questionPage({title: "ASK_FIRST", options: ["FIXED"], selected, index: 0, count: 2, text});
+			if (!first) return;
+			selected = first.selected;
+			text = first.text;
+			const second = await ctx.ui.questionPage({title: "ASK_SECOND", options: [], selected: 0, index: 1, count: 2, text: ""});
+			if (second?.back) continue;
+			ctx.ui.notify("ANSWER_" + selected + "_" + text + "_" + second?.text, "info");
+			return;
+		}
 	}});
 	pi.registerCommand("mcptest", { description: "Test MCP", async handler(_, ctx) {
 		const servers = [{ id: "MOCK_" + "长".repeat(65), enabled: true }, { id: "demo2", enabled: true }];
@@ -124,7 +131,14 @@ async function run() {
 	await key("\r"); await until(/RESULT_CHOICE_B/);
 	await command("questions", /ASK_FIRST/);
 	await key("\r"); await until(/ASK_SECOND/);
-	await key("mytext"); await key("\r"); await until(/ANSWER_0_mytext/);
+	await key("\x1b"); await until(/ASK_FIRST/);
+	await key("\x1b[B"); await until(/› 2\. 自定义回答/);
+	await key("custom"); await until(/custom/);
+	await key("\r"); await until(/ASK_SECOND/);
+	await key("\x1b"); await until(/ASK_FIRST/);
+	assert.ok(screen().some(s => s.includes("custom")));
+	await key("\r"); await until(/ASK_SECOND/);
+	await key("mytext"); await key("\r"); await until(/ANSWER_1_custom_mytext/);
 
 	await command("settings", /设置/);
 	await key("theme"); await until(/› Theme/);
@@ -136,9 +150,22 @@ async function run() {
 	assert.ok(auto.some(s => s.includes("Dark theme")) && auto.some(s => s.includes("Apply")));
 	assert.ok(auto.at(-1).includes("沙箱读写"));
 	await key("\x1b"); await until(/› Theme/); await key("\x1b");
-	for (const [name, expected] of [["trust", /› 不更改/], ["model", /切换模型/], ["resume", /恢复会话/], ["tree", /会话树/]]) {
-		await command(name, expected);
+	await command("trust", /› 不更改/);
+	await key("\x1b[A"); await until(/› Do not trust/);
+	await key("\x1b[B"); await until(/› 不更改/);
+	await key("\x1b");
+	for (const [name, expected] of [["model", /切换模型/], ["resume", /恢复会话/], ["tree", /会话树/]]) {
+		const opened = await command(name, expected);
+		assert.ok(opened.at(-1).includes("沙箱读写"));
+		await key("probe");
+		const filtered = await until(/probe/);
+		assert.ok(expected.test(filtered.join("\n")));
 		await key("\x1b");
+		if (name === "tree") {
+			assert.ok(expected.test(screen().join("\n")) && !screen().join("\n").includes("probe"));
+			await key("\x1b");
+		}
+		assert.ok(!expected.test(screen().join("\n")), name + " did not close");
 	}
 	await command("fork", /No messages to fork from/);
 	await resize(80, 24);
@@ -155,6 +182,14 @@ async function run() {
 	await key("\r"); await until(/浏览工具/);
 	await key("\r"); await until(/› first/);
 	await key("endword"); await until(/› target/);
+	await resize(40, 8);
+	await until(/› target.*示例/);
+	await key("\r");
+	await until(/target/);
+	await key("\x1b[6~");
+	const detail = await until(/示例.*示例/);
+	assert.ok(detail.at(-1).includes("沙箱读写"));
+	await key("\x1b"); await until(/› target/);
 	for (let i = 0; i < 3; i++) await key("\x1b");
 	await until(/MCP_EXIT/);
 	await key("/endcheck"); await key("\r");

@@ -24,19 +24,19 @@ The old centered picker is preserved at `71ad1159d`. It could block navigation a
 
 The previous queue-only driver submitted a prebuilt string. The frame control painted a static overlay. Neither mounted these panels. Several reported zeros were literals or fields with no increment site. The old claims of measured zero copies, closures, promises, abort controllers and wrappers are withdrawn. The limits in the [allocation contract](hot-path-allocation-contract.md) still apply. Inspect the AST gates, actual queue occupancy and byte counts, lifecycle tests and separate heap samples. Sampling cannot prove absence of an allocation.
 
-Successful final checks can coexist with earlier failures. The [main push after #476](https://github.com/dragonbaba/super-pi/actions/runs/49509165395) had Windows help subprocess timeouts. [The first #478 attempt](https://github.com/dragonbaba/super-pi/actions/runs/49513140544/attempts/1) failed in Windows runner preparation. #482 needed an RPC shutdown rerun and #483 a follow-up commit. RPC tests now retain one 20-second whole-process watchdog and verify shutdown events and cleanup independently of runner speed.
+Successful final checks can coexist with earlier failures. The [main push after #476](https://github.com/dragonbaba/super-pi/actions/runs/49509165395) had Windows help subprocess timeouts. [The first #478 attempt](https://github.com/dragonbaba/super-pi/actions/runs/49513140544/attempts/1) failed in Windows runner preparation. #482 needed an RPC shutdown rerun and #483 a follow-up commit. PR #488 removed the five-second post-readiness watchdog and kept a single 20-second process timeout. The follow-up restores the five-second limit measured from RPC_READY while retaining the whole-process cap. Both are test safeguards. Assertions still check shutdown events and resource cleanup.
 
 ## Shared list host
 
-The popup owns one snapshot. Original options supply return values, while `menu.rows` supplies labels, status, metadata and semantic tones. The filtered index buffer is bounded by the source count. Only its live prefix can be selected. Consecutive frames can reuse overlapping rows after a viewport shift. Filtering, resize, invalidation and disposal clear stale render state. Plain panel labels are clipped before styling. General ANSI truncation keeps its resets.
+The popup owns one snapshot. Original options supply return values, while `menu.rows` supplies labels, status, metadata and semantic tones. The filtered index buffer is bounded by the source count. Only its live prefix can be selected. Consecutive frames can reuse overlapping rows after a viewport shift. Filtering, resize, invalidation and disposal clear stale render state. Plain panel labels are clipped before styling. Selection colors resume after SGR background resets. Explicit inner backgrounds and RGB or palette parameters retain their meaning. General ANSI truncation keeps its resets.
 
 ## MCP migration
 
-The [manager](../../packages/mcp-bridge/README.md) reads the current published snapshot on refresh. R refreshes status and Tab opens actions. Browsing never invokes tools. The list has a 32-column preview and searches up to 1,000 sanitized UTF-16 units per description. The manager fixture uses 2 and 16 servers. The [configuration cap](../../packages/mcp-bridge/src/security.js) is 16. Larger lists below are separate controls.
+The [manager](../../packages/mcp-bridge/README.md) reads the current published snapshot on refresh. R refreshes status and Tab opens actions. Browsing never invokes tools. The list has a preview of up to 32 columns that shrinks to keep tool names visible and searches up to 1,000 sanitized UTF-16 units per description. Menu and detail content share a 96-column limit. The manager fixture uses 2 and 16 servers. The [configuration cap](../../packages/mcp-bridge/src/security.js) is 16. Larger lists below are separate controls.
 
 ## Ordinary extension dialogs
 
-Focused paging panels receive page keys. The viewport still owns mouse scrolling and selection. Completed terminal pastes pass through input listeners and stay bound to their original focus. The buffer limit is 4,194,304 UTF-16 units. Ctrl+C cancels a paste. After overflow or cancellation, a separate Ctrl+C can recover if the end marker never arrives. Unbracketed text and input arriving independently after a literal end marker can be indistinguishable from typing. Raw terminal input cannot authenticate intent.
+Focused overlays and their registered child components receive selection paging keys. Focused inline components can opt in to the same behavior. The viewport still owns mouse scrolling and selection. Completed terminal pastes pass through input listeners and stay bound to their original focus. The buffer limit is 4,194,304 UTF-16 units. Ctrl+C cancels a paste. After overflow or cancellation, a separate Ctrl+C can recover if the end marker never arrives. A coalesced key press and release count as one action. Guarded panels take a plain text batch as one edit and suppress mixed decision sequences, including a split key release followed by a decision. Pure navigation can repeat. Only active editing fields opt in to repeated Backspace and Delete. Non-search menus and memory selectors can treat a run of j/k as movement. A bracketed paste never takes either shortcut. A delayed marker after Escape has one sequence timeout of grace with up to 64 UTF-16 units of lookahead. Only printable candidates replay on expiry. A complete late marker followed by control bytes or a longer recognized payload enters the paste parser immediately. Its discard state survives a slow read until the end marker or a separate Ctrl+C. Input outside this bounded ambiguity window starts a new event. Unbracketed text and input arriving independently after a literal end marker can be indistinguishable from typing. Raw terminal input cannot authenticate intent.
 
 ## Built-in selectors
 
@@ -52,7 +52,7 @@ Resume shows the target path before accepting Y for deletion. Enter and Escape c
 
 ## Permissions, trust and questions
 
-Unspecified tool-call selections default to permission presentation. Initial trust, network permission and host access changes use safe defaults. A visible Allow once remains immediately actionable. Clipped protected choices and stale dimensions cannot confirm. This concerns a rendered component frame and cannot establish physical display timing. Multi-page questions advertise cancellation. Escape goes back on later pages and remains a fallback on the first page when a separate cancel key is unavailable.
+Unspecified tool-call selections default to permission presentation. Initial trust, network permission and host access changes use safe defaults. A visible Allow once remains immediately actionable. Clipped protected choices and stale dimensions cannot confirm. This concerns a rendered component frame and cannot establish physical display timing. A scrolled custom answer pins the first readable question line above the choices. Multi-page questions advertise cancellation. Escape goes back on later pages and remains a fallback on the first page when a separate cancel key is unavailable.
 
 ## Reproduction
 
@@ -74,7 +74,7 @@ node scripts/bench/tui-secondary-conpty.cjs dark
 node scripts/bench/tui-secondary-conpty.cjs light
 ```
 
-Replace `--menu` on both scroll commands with `--skills`, `--plain`, `--fork` or `--auth`. Omit both fixture and motion flags for the MCP first-two-row control. The Windows-only ConPTY driver launches the compiled CLI in an isolated offline home. It checks actual selected RGB, page changes, two changed text lines, 40×8 resize, two-page questions, settings, trust, model, resume, tree, empty fork, skills and MCP screens and public exit code. MCP and skills use real UI owners with fixture data. No live provider, OAuth or MCP service is required.
+Replace `--menu` on both scroll commands with `--skills`, `--plain`, `--fork` or `--auth`. Omit both fixture and motion flags for the MCP first-two-row control. The Windows-only ConPTY driver launches the compiled CLI in an isolated offline home. It checks actual selected RGB, page changes, two changed text lines, 40×8 resize, custom answers and backtracking on two-page questions, settings, trust navigation, search and cancellation in empty model/session/tree fixtures, empty fork, skills and MCP details and public exit code. MCP and skills use real UI owners with fixture data. No live provider, OAuth or MCP service is required.
 
 ## Candidate measurements
 
@@ -94,3 +94,20 @@ Windows x64, Node 26.13.0. Baseline runtime `197a37456` and the subsequent panel
 The 10,000-entry scroll controls each shifted the viewport 1,000 times. Filtering alternated inserting and deleting 9 for 1,000 changes. Each measured action produced a write. Totals were equal within each pair and all observed panel references cleared after disposal and GC. `sliceColumns` remained a major allocation site. Filtering had fewer sampled bytes while its worst observed delay increased. MCP and fork CPU increased. The 16-server spike and higher skill peak remain visible. No general latency improvement is established.
 
 The separate permission fixture exercises a 1 MiB synthetic request through the hook and overlay without executing writes. With 10 warmups and 100 approvals, 2,310 renders and 220 cache builds including warmup, unsampled elapsed time was 670 → 688 ms, CPU 703 → 687 ms and peak RSS 258,536 → 260,804 KiB. Separate collected samples gave 6.47 → 6.52 MB per approval, led by authorization, character scanning and column slicing. Post-GC sampled heap delta was +1.09 → +1.17 MB. No pending timers or live weak references remained. Earlier profiler-on timing comparisons are retired.
+
+### Guarded input follow-up
+
+The same Windows machine and Node version ran the commands above on `48d626c26` and `cf6761558`. Both used compiled packages with clean benchmark inputs. Each row covers 1,000 writes per revision. The menu, skill and fork scroll cases each changed the viewport 1,000 times. Filtering made 1,000 edits. Timings and collected heap samples came from separate processes.
+
+| Workload | p95 µs | Maximum ms | CPU ms | Sampled B/action | Peak heap MB | After GC MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MCP 2, first two rows | 94.7 → 100.1 | 1.13 → 1.29 | 78 → 78 | 47,758 → 45,875 | 80.61 → 80.56 | 47.16 → 47.11 |
+| MCP 16, first two rows | 213.4 → 205.4 | 10.00 → 9.08 | 172 → 187 | 99,739 → 99,470 | 80.74 → 80.62 | 47.31 → 47.26 |
+| Menu 10k scroll | 238.3 → 239.2 | 8.89 → 8.82 | 250 → 188 | 136,674 → 137,411 | 85.10 → 85.10 | 47.37 → 47.38 |
+| Menu 10k filter | 386.6 → 398.6 | 9.57 → 9.29 | 328 → 328 | 129,155 → 130,448 | 83.62 → 83.63 | 47.33 → 47.34 |
+| Skills 10k scroll | 245.5 → 244.8 | 4.40 → 4.00 | 234 → 235 | 142,674 → 143,191 | 89.81 → 89.78 | 47.46 → 47.42 |
+| Fork 10k scroll | 132.7 → 134.3 | 2.45 → 2.18 | 109 → 110 | 57,261 → 58,103 | 82.43 → 82.35 | 47.12 → 47.04 |
+
+All observed panel references cleared. Column slicing led the samples except in fork, where truncation led. The 100-approval run took 688 → 694 ms with 781 → 797 ms CPU, 259,072 → 259,468 KiB peak RSS and 6.50 → 6.50 MB sampled per approval. No tracked timers or live references remained. The higher menu filter p95 and MCP 16 CPU illustrate why a single pair of runs cannot establish a general speedup.
+
+The input tests use a real ProcessTerminal with in-memory streams so read boundaries are deterministic. The ConPTY runs exercise the compiled CLI. Windows can combine or split writes, so the ConPTY driver alone cannot prove a particular split reached the parser.

@@ -10,11 +10,13 @@ import {
 	GET_COMPONENT_RENDER_CACHE_CHILDREN,
 	RELEASE_COMPONENT_RENDER_CACHE,
 } from "./component-cache.ts";
+import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease, matchesKey } from "./keys.ts";
-import { FOCUSED_FAKE_CURSOR_PATTERN } from "./regex.ts";
+import { isTerminalReport } from "./stdin-buffer.ts";
+import { CELL_SIZE_REPORT_PATTERN, FOCUSED_FAKE_CURSOR_PATTERN } from "./regex.ts";
 import type { TuiRenderInstrumentation } from "./render-instrumentation.ts";
 import { PASTE_START, PASTE_END, type PasteEvent } from "./paste.ts";
-import type { Terminal } from "./terminal.ts";
+import type { Terminal, TerminalInputHandler } from "./terminal.ts";
 import { TerminalFrameQueue, type TerminalFrameQueueSnapshot } from "./terminal-frame-queue.ts";
 import {
 	isOsc11BackgroundColorResponse,
@@ -73,6 +75,9 @@ export interface Component {
 	acceptPaste?(text: string): void;
 	/** Suppress ambiguous actions in compound terminal reads. */
 	guardPasteKeys?: boolean;
+	/** Enable only while Backspace/Delete edit a field, or j/k move a selection. */
+	batchEdits?: boolean;
+	batchViMotion?: boolean;
 	/** Opt in only when the focused control implements the selection paging bindings. */
 	selectionPaging?: boolean;
 
@@ -701,15 +706,46 @@ export abstract class TuiBase extends Container implements TUI {
 		}
 	};
 
-	protected focusIsVisible(): boolean {
-		for (const entry of this.overlayStack) {
-			if (entry.component === this.focusedComponent) return this.isOverlayVisible(entry);
+	private focusedOverlay(): OverlayStackEntry | undefined {
+		const focus = this.focusedComponent;
+		if (!focus) return undefined;
+		for (let i = this.overlayStack.length - 1; i >= 0; i--) {
+			const entry = this.overlayStack[i]!;
+			if (this.containsComponent(entry.component, focus)) return entry;
 		}
-		return true;
+		return undefined;
 	}
 
-	private readonly onTerminalInput = (data: string, compound?: boolean): void => {
-		if (compound && this.focusedComponent?.guardPasteKeys) return;
+	protected focusIsVisible(requireOverlay = false): boolean {
+		const entry = this.focusedOverlay();
+		return entry ? this.isOverlayVisible(entry) : !requireOverlay;
+	}
+
+	private readonly onTerminalInput: TerminalInputHandler = (data, compound, compoundText, batch) => {
+		if (compound && this.focusedComponent?.guardPasteKeys) {
+			const target = this.focusedComponent;
+			if (isTerminalReport(data)) {
+				this.handleTerminalInput(data, target);
+				return;
+			}
+			if (batch === "motion" || (batch === "edit" && target.batchEdits) || (batch === "vi" && target.batchViMotion)) {
+				const kb = getKeybindings();
+				if (!kb.matches(data, "tui.select.confirm") && !kb.matches(data, "tui.input.tab") && !kb.matches(data, "tui.select.cancel")) {
+					this.handleTerminalInput(data, target);
+				}
+				return;
+			}
+			// Text around movement is an editor operation. Do not reset a
+			// list's selection by synthesizing a paste for its ignored text.
+			if (batch === "text" && !target.batchEdits) return;
+			// Preserve ordinary multi-character search/edit text as one insertion.
+			// Never interpret its characters as shortcuts or confirmation keys.
+			if (compoundText && this.focusedComponent.acceptPaste) {
+				this.onTerminalPaste("start");
+				this.onTerminalPaste("text", compoundText);
+			}
+			return;
+		}
 		this.handleTerminalInput(data);
 	};
 	private readonly onTerminalResize = (): void => this.requestRender();
@@ -945,10 +981,10 @@ export abstract class TuiBase extends Container implements TUI {
 		let nextFocusIsOverlay = false;
 		for (let index = 0; index < this.overlayStack.length; index++) {
 			const entry = this.overlayStack[index]!;
-			if (!previousFocusedOverlay && previousFocus && entry.component === previousFocus && this.isOverlayVisible(entry)) {
+			if (!previousFocusedOverlay && previousFocus && this.containsComponent(entry.component, previousFocus) && this.isOverlayVisible(entry)) {
 				previousFocusedOverlay = entry;
 			}
-			if (nextFocus && entry.component === nextFocus) nextFocusIsOverlay = true;
+			if (nextFocus && this.containsComponent(entry.component, nextFocus)) nextFocusIsOverlay = true;
 		}
 		const restoreState = this.getVisibleOverlayFocusRestore();
 		if (nextFocus && !nextFocusIsOverlay) {
@@ -993,7 +1029,7 @@ export abstract class TuiBase extends Container implements TUI {
 		if (nextFocus) {
 			for (let index = 0; index < this.overlayStack.length; index++) {
 				const entry = this.overlayStack[index]!;
-				if (entry.component === nextFocus && this.isOverlayVisible(entry)) {
+				if (this.containsComponent(entry.component, nextFocus) && this.isOverlayVisible(entry)) {
 					focusedOverlay = entry;
 					break;
 				}
@@ -1075,7 +1111,7 @@ export abstract class TuiBase extends Container implements TUI {
 
 	private retargetOverlayPreFocus(removed: OverlayStackEntry): void {
 		for (const overlay of this.overlayStack) {
-			if (overlay !== removed && overlay.preFocus === removed.component) {
+			if (overlay !== removed && overlay.preFocus && this.containsComponent(removed.component, overlay.preFocus)) {
 				overlay.preFocus = removed.preFocus;
 			}
 		}
@@ -1157,7 +1193,7 @@ export abstract class TuiBase extends Container implements TUI {
 					this.retargetOverlayPreFocus(entry);
 					this.overlayStack.splice(index, 1);
 					// Restore focus if this overlay had focus
-					if (this.focusedComponent === component) {
+					if (this.focusedComponent && this.containsComponent(component, this.focusedComponent)) {
 						const topVisible = this.getTopmostVisibleOverlay();
 						this.setFocus(topVisible?.component ?? entry.preFocus);
 					}
@@ -1173,7 +1209,7 @@ export abstract class TuiBase extends Container implements TUI {
 				if (hidden) {
 					this.clearOverlayFocusRestoreFor(entry);
 					// If this overlay had focus, move focus to next visible or preFocus
-					if (this.focusedComponent === component) {
+					if (this.focusedComponent && this.containsComponent(component, this.focusedComponent)) {
 						const topVisible = this.getTopmostVisibleOverlay();
 						this.setFocus(topVisible?.component ?? entry.preFocus);
 					}
@@ -1194,7 +1230,7 @@ export abstract class TuiBase extends Container implements TUI {
 				this.requestRender();
 			},
 			unfocus: (unfocusOptions) => {
-				const isFocused = this.focusedComponent === component;
+				const isFocused = this.focusedOverlay() === entry;
 				const restoreState = this.overlayFocusRestore;
 				const hasPendingRestore = restoreState.status !== "inactive" && restoreState.overlay === entry;
 				if (!isFocused && !hasPendingRestore) return;
@@ -1219,7 +1255,7 @@ export abstract class TuiBase extends Container implements TUI {
 				}
 				this.requestRender();
 			},
-			isFocused: () => this.focusedComponent === component,
+			isFocused: () => this.focusedOverlay() === entry,
 		};
 	}
 
@@ -1230,7 +1266,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.clearOverlayFocusRestoreFor(overlay);
 		this.retargetOverlayPreFocus(overlay);
 		this.overlayStack.pop();
-		if (this.focusedComponent === overlay.component) {
+		if (this.focusedComponent && this.containsComponent(overlay.component, this.focusedComponent)) {
 			// Find topmost visible overlay, or fall back to preFocus
 			const topVisible = this.getTopmostVisibleOverlay();
 			this.setFocus(topVisible?.component ?? overlay.preFocus);
@@ -1670,7 +1706,7 @@ export abstract class TuiBase extends Container implements TUI {
 		return data;
 	}
 
-	private handleTerminalInput(data: string): void {
+	private handleTerminalInput(data: string, batchTarget?: Component): void {
 		if (this.consumeOsc11BackgroundResponse(data)) {
 			return;
 		}
@@ -1683,6 +1719,7 @@ export abstract class TuiBase extends Container implements TUI {
 
 		const intercepted = this.interceptInput(data);
 		if (intercepted === undefined) return;
+		if (batchTarget && (intercepted !== data || batchTarget !== this.focusedComponent)) return;
 		data = intercepted;
 
 		// Consume terminal cell size responses without blocking unrelated input.
@@ -1696,16 +1733,7 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 
-		// If focused component is an overlay, verify it's still visible
-		// (visibility can change due to terminal resize or visible() callback)
-		let focusedOverlay: OverlayStackEntry | undefined;
-		for (let index = 0; index < this.overlayStack.length; index++) {
-			const entry = this.overlayStack[index]!;
-			if (entry.component === this.focusedComponent) {
-				focusedOverlay = entry;
-				break;
-			}
-		}
+		let focusedOverlay = this.focusedOverlay();
 		if (focusedOverlay && !this.isOverlayVisible(focusedOverlay)) {
 			// Focused overlay is no longer visible, redirect to topmost visible overlay
 			const topVisible = this.getTopmostVisibleOverlay();
@@ -1714,16 +1742,10 @@ export abstract class TuiBase extends Container implements TUI {
 			} else {
 				this.setFocusInternal(focusedOverlay.preFocus, "preserve");
 			}
+			focusedOverlay = this.focusedOverlay();
 		}
 
-		let focusIsOverlay = false;
-		for (let index = 0; index < this.overlayStack.length; index++) {
-			if (this.overlayStack[index]!.component === this.focusedComponent) {
-				focusIsOverlay = true;
-				break;
-			}
-		}
-		if (!focusIsOverlay) {
+		if (!focusedOverlay) {
 			const restoreState = this.getVisibleOverlayFocusRestore();
 			if (restoreState?.status === "eligible" && restoreState.overlay) {
 				this.setFocus(restoreState.overlay.component);
@@ -1740,6 +1762,7 @@ export abstract class TuiBase extends Container implements TUI {
 
 		// Pass input to focused component (including Ctrl+C)
 		// The focused component can decide how to handle Ctrl+C
+		if (batchTarget && batchTarget !== this.focusedComponent) return;
 		if (this.focusedComponent?.handleInput) {
 			// Filter out key release events unless component opts in
 			if (isKeyRelease(data) && !this.focusedComponent.wantsKeyRelease) {
@@ -1798,7 +1821,7 @@ export abstract class TuiBase extends Container implements TUI {
 
 	private consumeCellSizeResponse(data: string): boolean {
 		// Response format: ESC [ 6 ; height ; width t
-		const match = data.match(/^\x1b\[6;(\d+);(\d+)t$/);
+		const match = data.match(CELL_SIZE_REPORT_PATTERN);
 		if (!match) {
 			return false;
 		}

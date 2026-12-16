@@ -212,6 +212,13 @@ test("session overlay shows weighted rates and closes on Escape without adding t
 		const closed = mode.handleSessionCommand();
 		await Promise.resolve();
 		assert.ok(panel);
+		const original = panel.render(88).join("\n");
+		try {
+			initTheme("light", false);
+			(panel as any).invalidate();
+			const changed = panel.render(88).join("\n");
+			assert.notEqual(changed.split("File:")[0], original.split("File:")[0]);
+		} finally { initTheme("dark", false); }
 		const output = panel.render(88).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
 		panel.handleInput("\x1b");
 		await closed;

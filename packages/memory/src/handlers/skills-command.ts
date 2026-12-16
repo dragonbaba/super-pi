@@ -385,10 +385,14 @@ export function buildUnifiedSkillRows(
   return [...managedRows, ...externalRows].sort((a, b) => compareSkillRows(a, b, sortMode));
 }
 
+function skillSearchText(row: SkillModalRow): string {
+  return row.searchText;
+}
+
 export function filterSkillRows(rows: SkillModalRow[], query: string): SkillModalRow[] {
   const trimmed = query.trim();
   if (!trimmed) return rows;
-  return fuzzyFilter(rows, trimmed, (row) => row.searchText);
+  return fuzzyFilter(rows, trimmed, skillSearchText);
 }
 
 export function getSelectedSkillIds(rows: SkillModalRow[]): string[] {
@@ -1010,6 +1014,7 @@ export class SkillsManagerModal implements Focusable {
 
   readonly selectionPaging = true;
   readonly guardPasteKeys = true;
+  get batchEdits(): boolean { return this.focusArea === "search" && !this.pendingDeleteConfirm; }
   private readonly paste = new PasteBuffer();
 
   acceptPaste(text: string): void {

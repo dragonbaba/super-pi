@@ -1,4 +1,4 @@
-import { Container, type Focusable, Input, RELEASE_COMPONENT_RENDER_CACHE, truncateToWidth, type SelectList, type Text, type TUI, visibleWidth } from "@super-pi/tui";
+import { Container, type Focusable, Input, RELEASE_COMPONENT_RENDER_CACHE, truncatePanelText, truncateToWidth, type SelectList, type Text, type TUI, visibleWidth } from "@super-pi/tui";
 import { getSelectListTheme, getSettingsListTheme, theme } from "../theme/theme.ts";
 import { CONTENT_COLUMNS, panelHint, panelRule, panelTitle } from "./menu-panel.ts";
 
@@ -38,7 +38,7 @@ export function renderChoices(width: number, height: number, title: string, list
 
 /** Inline selectors share space with the transcript, status and footer. */
 export class PickerPanel extends Container {
-	terminal?: Pick<TUI["terminal"], "rows">;
+	terminal?: Pick<TUI["terminal"], "rows"> & { readonly columns?: number };
 
 	protected get available(): number {
 		return Math.max(1, (this.terminal?.rows ?? 24) - 3);
@@ -107,13 +107,13 @@ export abstract class SearchPicker extends PickerPanel implements Focusable {
 			lines.push(old?.[lines.length] ?? panelTitle(this.title(), range, cols));
 		}
 		if (search) lines.push(old?.[lines.length] ?? this.searchInput.render(cols)[0]!);
-		if (!count) lines.push(theme.fg("muted", truncateToWidth("  " + this.empty(), cols)));
+		if (!count) lines.push(theme.fg("muted", truncatePanelText("  " + this.empty(), cols)));
 		for (let i = start; i < end; i++) {
 			const active = this.selectedIndex === i;
 			const cached = !active && i !== this.painted ? old?.[lines.length] : undefined;
 			lines.push(cached ?? this.row(i, active, cols));
 		}
-		if (detail) lines.push(theme.fg("muted", truncateToWidth("  " + detail, cols)));
+		if (detail) lines.push(theme.fg("muted", truncatePanelText("  " + detail, cols)));
 		if (status) lines.push(truncateToWidth("  " + status, cols));
 		if (footer) lines.push(old?.[lines.length] ?? this.hint(cols));
 		this.top = start;

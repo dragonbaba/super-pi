@@ -1572,7 +1572,7 @@ export class ExtensionRunner {
 		};
 		// These operation-level wrappers never run on delta/progress delivery.
 		ui.select = (title, options, opts) => waitForSelection(() => originalUI.select(title, options,
-			{ ...opts, kind: opts?.kind ?? "permission", signal: opts?.signal && opts.signal !== deadline.controller.signal ? AbortSignal.any([opts.signal, deadline.controller.signal]) : deadline.controller.signal }));
+			{ ...opts, kind: opts?.kind === "question" ? "question" : "permission", signal: opts?.signal && opts.signal !== deadline.controller.signal ? AbortSignal.any([opts.signal, deadline.controller.signal]) : deadline.controller.signal }));
 		ui.input = (title, placeholder, opts) => waitForSelection(() => originalUI.input(title, placeholder,
 			{ ...opts, signal: opts?.signal && opts.signal !== deadline.controller.signal ? AbortSignal.any([opts.signal, deadline.controller.signal]) : deadline.controller.signal }));
 		ui.confirm = (title, message, opts) => waitForSelection(() => originalUI.confirm(title, message,

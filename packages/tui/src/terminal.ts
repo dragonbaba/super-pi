@@ -4,7 +4,7 @@ import { setKittyProtocolActive } from "./keys.ts";
 import { enableNativeWindowsVirtualTerminalInput, isNativeModifierPressed } from "./native-modifiers.ts";
 import { DEVICE_ATTRIBUTES_PATTERN, DEVICE_ATTRIBUTES_PREFIX_PATTERN, KITTY_FLAGS_PATTERN } from "./regex.ts";
 import { PASTE_START, PASTE_END, type PasteEvent, type PasteIssue } from "./paste.ts";
-import { StdinBuffer } from "./stdin-buffer.ts";
+import { StdinBuffer, type KeyBatch } from "./stdin-buffer.ts";
 import { DEFAULT_PROGRAM_STATUS_CAPABILITIES, formatProgramStatus, isProgramStatusReply, parseProgramStatusCapabilities, PROGRAM_STATUS_QUERY, sanitizeProgramStatusMessage, supportedProgramStatusKind, supportedProgramStatusState, type ProgramStatusKind, type ProgramStatusState } from "./program-status.ts";
 
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
@@ -88,9 +88,11 @@ function validateDrainDuration(name: string, value: number): number {
 export type TerminalFrameWriteCompletion = (generation: number, error?: Error) => void;
 export type TerminalFrameWriteStarted = (generation: number) => void;
 
+export type TerminalInputHandler = (data: string, compound?: boolean, compoundText?: string, batch?: KeyBatch) => void;
+
 export interface Terminal {
 	// Start the terminal with input and resize handlers
-	start(onInput: (data: string, compound?: boolean) => void, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void;
+	start(onInput: TerminalInputHandler, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void;
 
 	// Stop the terminal and restore state
 	stop(): void;
@@ -296,7 +298,7 @@ export class ProcessTerminal implements Terminal {
 	};
 	private started = false;
 	private wasRaw = false;
-	private inputHandler?: (data: string, compound?: boolean) => void;
+	private inputHandler?: TerminalInputHandler;
 	private pasteHandler?: (event: PasteEvent, text?: string) => void;
 	private resizeHandler?: () => void;
 	private _kittyProtocolActive = false;
@@ -353,7 +355,7 @@ export class ProcessTerminal implements Terminal {
 	private drainInputTimer?: ReturnType<typeof setTimeout>;
 	private drainInputTimerHandlesCreated = 0;
 	private drainInputTimerReschedules = 0;
-	private drainInputPreviousHandler?: (data: string) => void;
+	private drainInputPreviousHandler?: TerminalInputHandler;
 	private readonly readDrainTime = readMonotonicTime;
 	private drainInputSource: Pick<NodeJS.ReadStream, "on" | "removeListener"> = process.stdin;
 	private readonly captureDrainInputResolve = (resolve: () => void, reject: (error: Error) => void): void => {
@@ -394,7 +396,7 @@ export class ProcessTerminal implements Terminal {
 		return this._modifyOtherKeysActive;
 	}
 
-	start(onInput: (data: string, compound?: boolean) => void, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void {
+	start(onInput: TerminalInputHandler, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void {
 		if (this.disposed) throw new Error("Cannot start a disposed ProcessTerminal");
 		if (this.started) return;
 		this.started = true;
@@ -586,7 +588,7 @@ export class ProcessTerminal implements Terminal {
 			shouldDetectNativeShiftEnter,
 			shouldDetectNativeShiftEnter && isNativeModifierPressed("shift"),
 		);
-		this.inputHandler(input, this.stdinBuffer?.compound);
+		this.inputHandler(input, this.stdinBuffer?.compound, this.stdinBuffer?.compoundText, this.stdinBuffer?.batch);
 	}
 
 	private enableModifyOtherKeys(): void {
