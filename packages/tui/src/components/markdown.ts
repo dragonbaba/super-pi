@@ -3,7 +3,6 @@ import { RELEASE_COMPONENT_RENDER_CACHE } from "../component-cache.ts";
 import { renderLatex } from "../latex.ts";
 import {
 	ANSI_RESET_PATTERN,
-	MARKDOWN_BLOCK_START_PATTERN,
 	MARKDOWN_BRACKET_BLOCK_PATTERN,
 	MARKDOWN_DOLLAR_BLOCK_PATTERN,
 	MARKDOWN_DOLLAR_WHITESPACE_PATTERN,
@@ -148,14 +147,29 @@ function tokenizeBlockLatex(source: string): LatexToken | undefined {
 	return undefined;
 }
 
+// Marked passes the remaining source minus its first character before each
+// paragraph. Only a block opener before the next blank line can interrupt it.
+export function findLatexBlockStart(source: string): number | undefined {
+	let start = 0;
+	while (start < source.length) {
+		let index = start;
+		// Markdown normalizes tabs before lexing. Match marked's space-only
+		// paragraph boundary even if the tokenizer receives an unexpanded tab.
+		while (source.charCodeAt(index) === 32) index++;
+		if (start > 0 && source.charCodeAt(index) === 10) return undefined;
+		if (index - start <= 3 && (source.startsWith("$$", index) || source.startsWith("\\[", index))) return start;
+		const newline = source.indexOf("\n", index);
+		if (newline < 0) return undefined;
+		start = newline + 1;
+	}
+	return undefined;
+}
+
 const LATEX_MARKDOWN_EXTENSIONS: readonly TokenizerExtension[] = [
 	{
 		name: "latexBlock",
 		level: "block",
-		start(source) {
-			const match = MARKDOWN_BLOCK_START_PATTERN.exec(source);
-			return match ? match.index + (match[0].startsWith("\n") ? 1 : 0) : undefined;
-		},
+		start: findLatexBlockStart,
 		tokenizer: tokenizeBlockLatex,
 	},
 	{

@@ -81,7 +81,6 @@ export const MARKDOWN_DOLLAR_BLOCK_PATTERN = /^ {0,3}\$\$[ \t]*(?:\n)?([\s\S]*?)
 export const MARKDOWN_BRACKET_BLOCK_PATTERN = /^ {0,3}\\\[[ \t]*(?:\n)?([\s\S]*?)\\\][ \t]*(?:\n|$)/;
 export const MARKDOWN_PENDING_BRACKET_BLOCK_PATTERN = /^ {0,3}\\\[[ \t]*(?:\n)?([\s\S]*)$/;
 export const MARKDOWN_PENDING_DOLLAR_BLOCK_PATTERN = /^ {0,3}\$\$[ \t]*(?:\n)?([\s\S]*)$/;
-export const MARKDOWN_BLOCK_START_PATTERN = /(?:^|\n) {0,3}(?:\$\$|\\\[)/;
 export const MARKDOWN_FENCE_START_PATTERN = /^(`{3,}|~{3,})/;
 export const TRAILING_LINE_FEED_PATTERN = /\n$/;
 export const ANSI_RESET_PATTERN = /\x1b\[0m/g;
