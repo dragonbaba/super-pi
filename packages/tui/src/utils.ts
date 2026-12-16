@@ -879,15 +879,14 @@ class AnsiCodeTracker {
 }
 
 function updateTrackerFromText(text: string, tracker: AnsiCodeTracker): void {
-	let i = 0;
-	while (i < text.length) {
-		const ansiResult = extractAnsiCode(text, i);
-		if (ansiResult) {
-			tracker.process(ansiResult.code);
-			i += ansiResult.length;
-		} else {
-			i++;
-		}
+	// Even the shortest supported sequence needs ESC, an introducer and a final byte.
+	if (text.length < 3) return;
+	let start = text.indexOf("\x1b");
+	while (start !== -1) {
+		const end = findTerminalSequenceEnd(text, start);
+		if (end) tracker.process(text.substring(start, end));
+		// An interrupted control may be followed immediately by another ESC.
+		start = text.indexOf("\x1b", end || start + 1);
 	}
 }
 
@@ -1002,13 +1001,17 @@ export function wrapTextWithAnsi(text: string, width: number): string[] {
 		return [""];
 	}
 
+	// Single lines need only the soft-wrap tracker, with no cross-line state.
+	if (!LINE_BREAK_PATTERN.test(text)) return wrapSingleLine(text, width);
+
 	// Handle newlines by processing each line separately
 	// Track ANSI state across lines so styles carry over after literal newlines
 	const inputLines = text.split(LINE_BREAK_PATTERN);
 	const result: string[] = [];
 	const tracker = new AnsiCodeTracker();
 
-	for (const inputLine of inputLines) {
+	for (let index = 0; index < inputLines.length; index++) {
+		const inputLine = inputLines[index]!;
 		// Prepend active ANSI codes from previous lines (except for first line)
 		const prefix = result.length > 0 ? tracker.getActiveCodes() : "";
 		const wrappedLines = wrapSingleLine(prefix + inputLine, width);
@@ -1016,7 +1019,7 @@ export function wrapTextWithAnsi(text: string, width: number): string[] {
 			result.push(wrappedLine);
 		}
 		// Update tracker with codes from this line for next iteration
-		updateTrackerFromText(inputLine, tracker);
+		if (index + 1 < inputLines.length) updateTrackerFromText(inputLine, tracker);
 	}
 
 	return result.length > 0 ? result : [""];
@@ -1051,8 +1054,8 @@ export function wrapTextWithAnsiTail(text: string, width: number, limit: number)
 		while (end < text.length && text.charCodeAt(end) !== 10 && text.charCodeAt(end) !== 13) end++;
 		const input = text.slice(start, end);
 		wrapSingleLine((tail.count ? tracker.getActiveCodes() : "") + input, Math.max(1, width), tail);
-		updateTrackerFromText(input, tracker);
 		if (end === text.length) break;
+		updateTrackerFromText(input, tracker);
 		start = end + (text[end] === "\r" && text[end + 1] === "\n" ? 2 : 1);
 	}
 	return tail.finish();

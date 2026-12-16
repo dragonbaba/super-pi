@@ -23,7 +23,7 @@
 | --- | --- | --- |
 | 03 | P | [加速 visibleWidth](evidence/sp110-03-unicode-width.md)。适配 #12883、#12990，验证 64 KiB 只读表。中文标点覆盖 U+3000..303F 并排除 302A..302F，验证 3,364 对、假名、框线、块元素、希腊及西里尔文。组合符、变体选择符、跨 ANSI、ZWJ 和未知输入保留完整回退。 |
 | 04 | P | 在[换行、长词、截断、切片、选区、覆盖层与光标复用扫描](evidence/sp110-04-unicode-layout.md)。验证宽字符边界、样式、OSC 8、链接列和无效序列。 |
-| 05 | P | updateTrackerFromText 快速跳过无 ESC 区段。覆盖重置、嵌套和截断序列。 |
+| 05 | P | [updateTrackerFromText 快速跳过无 ESC 区段](evidence/sp110-05-ansi-tracker.md)。覆盖重置、嵌套和截断序列。 |
 | 06 | V | #13078。03 后实跑 512、1,024、2,048、4,096 项。比较命中、CPU 和驻留。保留 1,024 单位键上限和 ownedTerminalFragment。 |
 
 ## C · 流式 Markdown

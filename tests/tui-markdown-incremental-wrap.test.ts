@@ -625,7 +625,7 @@ test("incremental Markdown and wrapping hot functions do not add closures maps s
 		"consumeIncrementalPlainToken",
 	]);
 	const functionNames = new Set(["splitIntoTokensWithAnsi", "breakLongWord", "wrapSingleLine", "isPrintableAscii",
-		"findTerminalSequenceEnd", "isStandaloneRun", "terminalGraphemes", "terminalPartWidth"]);
+		"findTerminalSequenceEnd", "isStandaloneRun", "terminalGraphemes", "terminalPartWidth", "updateTrackerFromText"]);
 	let methodsChecked = 0;
 	let functionsChecked = 0;
 	let closures = 0;
@@ -686,6 +686,24 @@ test("shared wrapping preserves Unicode clusters, ANSI boundaries and hyperlink 
 		assert.deepEqual(wrapTextWithAnsi(fixture.text, fixture.width), fixture.lines);
 		assert.deepEqual(wrapTextWithAnsiTail(fixture.text, fixture.width, 2), { lines: fixture.lines.slice(-2), skippedCount: fixture.lines.length - 2 });
 	}
+});
+
+test("ANSI tracking resumes after interrupted controls and carries only active styles to the next line", () => {
+	const open = "\x1b]8;;https://example.test\x1b\\", close = "\x1b]8;;\x1b\\";
+	const plain = "句子。".repeat(256);
+	for (const [text, lines] of [
+		["a\x1b[1m\x1b[31mB\r\nC\x1b[22m\rD\x1b[0m\nEnd",
+			["a\x1b[1m\x1b[31mB", "\x1b[1;31mC\x1b[22m", "\x1b[31mD\x1b[0m", "End"]],
+		["a\x1b[3\x1b[32mB\nC\x1b[\nD\x1b[0m\nEnd",
+			["a\x1b[3\x1b[32mB", "\x1b[32mC\x1b[", "\x1b[32mD\x1b[0m", "End"]],
+		["a\x1b]8;;bad\x1b[33mB\nC\x1b[0m\nEnd", ["a\x1b]8;;bad\x1b[33mB", "\x1b[33mC\x1b[0m", "End"]],
+		[plain + open + "A\n" + plain + "\nB" + close + "\nEnd", [plain + open + "A", open + plain, open + "B" + close, "End"]],
+		["\x1b[31mA\n", ["\x1b[31mA", "\x1b[31m"]],
+	] as const) {
+		assert.deepEqual(wrapTextWithAnsi(text, 2048), lines);
+		assert.deepEqual(wrapTextWithAnsiTail(text, 2048, 2), { lines: lines.slice(-2), skippedCount: lines.length - 2 });
+	}
+	assert.deepEqual(wrapTextWithAnsi("next", 8), ["next"]);
 });
 
 test("long ASCII wrapping bypasses Unicode segmentation and keeps only the requested tail", () => {

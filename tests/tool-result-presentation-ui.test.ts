@@ -817,7 +817,7 @@ test("UI allocation source audit executes the selected production chain and lock
 	);
 	assert.equal(audit.resultRenderingArrayConstructorSites, 0);
 	assert.equal(audit.resultRenderingStringAppendSites, 29);
-	assert.equal(audit.resultRenderingNumericAppendSites, 15);
+	assert.equal(audit.resultRenderingNumericAppendSites, 14, "ANSI tracking advances directly to the next escape");
 	assert.equal(audit.resultRenderingUnclassifiedAppendSites, 0);
 	assert.equal(audit.resultRenderingInlineClosureSites, 0);
 	assert.equal(audit.resultRenderingSerializationSites, 0);
