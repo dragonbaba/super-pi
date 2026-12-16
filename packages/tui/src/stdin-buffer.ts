@@ -248,31 +248,34 @@ export type KeyBatch = "motion" | "edit" | "vi" | "mixed";
 
 // Only unmodified navigation and editing batches may be dispatched as
 // individual keys. Delete and j/k have different meanings across panels.
+function batchKey(key: string): KeyBatch {
+	if (key === "j" || key === "k") return "vi";
+	if (key === "\x7f" || key === "\x1b[3~") return "edit";
+	if (key.charCodeAt(0) !== 27 && key !== "\b") return "mixed";
+	if (MOTION_REPORT.test(key)) return "motion";
+	const id = parseKey(key);
+	if (id === "delete" || id === "backspace") return "edit";
+	if (id === "up" || id === "down" || id === "left" || id === "right" ||
+		id === "pageUp" || id === "pageDown" || id === "home" || id === "end") return "motion";
+	return "mixed";
+}
+
 function compoundRead(sequences: readonly string[]): KeyBatch | undefined {
 	if (sequences.length < 2) return undefined;
-	let presses = 0;
+	let first: string | undefined;
 	let batch: KeyBatch | undefined;
 	for (const key of sequences) {
 		if (isKeyRelease(key)) continue;
-		presses++;
+		// A press plus key-up is one action. Classify only after a second press.
+		if (first === undefined) { first = key; continue; }
+		batch ??= batchKey(first);
 		if (batch === "mixed") return batch;
-		let kind: KeyBatch;
-		if (key === "j" || key === "k") kind = "vi";
-		else if (key === "\x7f" || key === "\x1b[3~") kind = "edit";
-		else if (key.charCodeAt(0) !== 27 && key !== "\b") kind = "mixed";
-		else if (MOTION_REPORT.test(key)) kind = "motion";
-		else {
-			const id = parseKey(key);
-			if (id === "delete" || id === "backspace") kind = "edit";
-			else if (id === "up" || id === "down" || id === "left" || id === "right" ||
-				id === "pageUp" || id === "pageDown" || id === "home" || id === "end") kind = "motion";
-			else kind = "mixed";
-		}
-		if (!batch || batch === kind) batch = kind;
-		else if ((kind === "motion" && batch === "edit") || (kind === "edit" && batch === "motion")) batch = "edit";
-		else batch = "mixed";
+		const kind = batchKey(key);
+		if (kind === batch) continue;
+		if (kind === "mixed" || kind === "vi" || batch === "vi") return "mixed";
+		batch = "edit"; // Cursor movement interleaved with editing.
 	}
-	return presses > 1 ? batch : undefined;
+	return batch;
 }
 
 // Keep coalesced printable Kitty presses editable, without dispatching a
