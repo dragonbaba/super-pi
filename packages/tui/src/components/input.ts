@@ -4,7 +4,7 @@ import { decodeTextInput } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
 import { CARRIAGE_RETURN_PATTERN, CRLF_PATTERN, LINE_FEED_PATTERN, TAB_PATTERN } from "../regex.ts";
 import { type Component, CURSOR_MARKER, type Focusable, renderFakeCursor } from "../tui.ts";
-import { UndoStack } from "../undo-stack.ts";
+import { UndoStack, undoTextBytes } from "../undo-stack.ts";
 import { getGraphemeSegmenter, isWhitespaceChar, sliceByColumn, visibleWidth } from "../utils.ts";
 import { findWordBackward, findWordForward } from "../word-navigation.ts";
 
@@ -302,7 +302,7 @@ export class Input implements Component, Focusable {
 	}
 
 	private pushUndo(): void {
-		this.undoStack.push({ value: this.value, cursor: this.cursor });
+		this.undoStack.push({ value: this.value, cursor: this.cursor }, undoTextBytes(this.value));
 	}
 
 	private undo(): void {
