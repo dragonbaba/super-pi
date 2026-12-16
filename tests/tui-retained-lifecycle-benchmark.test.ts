@@ -54,3 +54,25 @@ test("retained lifecycle benchmark clears every sidecar and cached-line counter"
 	assert.equal(benchmark.metrics.clearedIndexedItems, 0);
 	assert.equal(benchmark.metrics.clearedHeightBlocks, 0);
 });
+
+test("live TUI releases retired owners across cancellation, reload, replacement and resume", () => {
+	const result = spawnSync(
+		process.execPath,
+		["scripts/alpha-bench.mjs", "retention", "--cycles", "2", "--items", "20"],
+		{ cwd: process.cwd(), encoding: "utf8", timeout: 60_000, windowsHide: true },
+	);
+	assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+	const report = JSON.parse(result.stdout.trim().split("\n").at(-1)!);
+	assert.deepEqual(report.stageNames, ["loaded", "theme", "aborted", "recovery", "reload", "empty"]);
+	assert.equal(report.stages.length, 2);
+	for (const row of report.stages) {
+		assert.equal(row.length, report.stageNames.length);
+		for (const heap of row) assert.ok(heap > 0);
+	}
+	assert.equal(report.cancellations, 2);
+	assert.equal(report.completions, 2);
+	assert.equal(report.reloads, 2);
+	assert.equal(report.weak, 48);
+	assert.ok(report.highWater > 0 && report.highWater <= 2);
+	assert.ok(report.peak > 0 && report.disposed > 0);
+});

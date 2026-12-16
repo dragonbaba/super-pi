@@ -60,7 +60,7 @@
 | 24 | P | #13060。[Spacer 与工具自绘复用稳定结果](evidence/sp110-24-stable-tool-rows.md)。保留普通 Container 返回新数组的约定，验证可变子行、进度、图片、异常及释放。 |
 | 25 | P | [内置 Footer 查询消除逐帧分支复制](evidence/sp110-25-context-usage.md)。按分支和压缩代次复用位置，核对当前模型和消息身份。statusline 按事件读数。 |
 | 26 | P | [消除 statusline 无变化的空闲重绘](evidence/sp110-26-idle-redraws.md)。验证 80/180 列、Git、分钟、动画和已提交中文输入，桌面 IME 留到 52。 |
-| 27 | V | 长会话持续运行，记录清空、取消、换会话、主题及 reload 前后引用和受控 GC 后驻留。 |
+| 27 | V | [长会话释放基准](evidence/sp110-27-session-retention.md)。取消、下一请求、主题、重载、切换和恢复后 2,216 个采样引用均释放，保留受控 GC 增长记录。 |
 
 ## F · 路径、平台和会话生命周期
 
