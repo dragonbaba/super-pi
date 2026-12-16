@@ -1,7 +1,7 @@
 import { RELEASE_COMPONENT_RENDER_CACHE } from "../component-cache.ts";
 import type { Component } from "../tui.ts";
 import { TAB_PATTERN } from "../regex.ts";
-import { applyBackgroundToLine, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
+import { applyBackgroundToLine, simpleWrappedHeight, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
 
 /**
  * Text component - displays multi-line text with word wrapping
@@ -56,6 +56,15 @@ export class Text implements Component {
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
+	}
+
+	/** @internal Measure only previously rendered, unmodified built-in text. */
+	measureResizeHeight(width: number): number | undefined {
+		if (this.customBgFn || !this.cachedLines || this.cachedText !== this.text ||
+			!Number.isSafeInteger(this.paddingY) || this.paddingY < 0 || !Number.isSafeInteger(this.paddingX)) return undefined;
+		if (!this.cachedLines.length) return 0;
+		const rows = simpleWrappedHeight(this.text, Math.max(1, width - this.paddingX * 2));
+		return rows === undefined ? undefined : rows + 2 * this.paddingY;
 	}
 
 	render(width: number): string[] {

@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { RetainedContainer } from "../packages/tui/src/components/retained-item.ts";
 import { ScrollView } from "../packages/tui/src/components/scroll-view.ts";
+import { Text } from "../packages/tui/src/components/text.ts";
 import { ViewportContainer } from "../packages/tui/src/components/viewport-container.ts";
 import { renderLayoutFrame } from "../packages/tui/src/layout.ts";
 import { type Component, Container, CURSOR_MARKER } from "../packages/tui/src/tui.ts";
 import { TuiAltScreen } from "../packages/tui/src/tui-alt-screen.ts";
 import { TuiRenderInstrumentation } from "../packages/tui/src/render-instrumentation.ts";
 import { isImageLine, registerKittyImageMetadata } from "../packages/tui/src/terminal-image.ts";
-import { stripTerminalSequences } from "../packages/tui/src/utils.ts";
+import { simpleWrappedHeight, stripTerminalSequences, wrapTextWithAnsi } from "../packages/tui/src/utils.ts";
 import { FakeTerminal } from "./helpers/runtime-instrumentation.ts";
 
 class LinesComponent implements Component {
@@ -180,6 +181,103 @@ test("width changes batch-remeasure once and retain only the latest width", () =
 	assert.equal(viewport.measuredItems, 0);
 	assert.equal(transcript.getRetainedStats().cachedItems, 5_000);
 	assert.equal(transcript.getRetainedStats().cachedLines, 5_000);
+});
+
+test("resizing plain history computes exact document height before rendering only the visible rows", () => {
+	const instrumentation = new TuiRenderInstrumentation();
+	const transcript = new RetainedContainer({ instrumentation });
+	const reference = new Container();
+	for (let i = 0; i < 600; i++) {
+		const value = "│ 项目 " + i + " 这里是中文。很长的文本，检查窗口大小变化时的行号。";
+		transcript.addRetainedChild(new Text(value, 1, i % 2), { id: String(i), version: 1, completed: true });
+		reference.addChild(new Text(value, 1, i % 2));
+	}
+	transcript.getContentHeight(120);
+	for (const width of [46, 44, 42, 56, 120, 46]) {
+		instrumentation.reset();
+		const expected = reference.render(width);
+		assert.equal(transcript.getContentHeight(width), expected.length);
+		assert.equal(instrumentation.snapshot().completedItemRenders, 0);
+		assert.deepEqual(transcript.renderViewport(width, 211, 20).lines, expected.slice(211, 231));
+		assert.deepEqual(transcript.renderViewportTail(width, 20).lines, expected.slice(-20));
+		assert.ok(instrumentation.snapshot().completedItemRenders <= 40);
+	}
+});
+
+test("height-only wrapping agrees with row materialization and defers ambiguous cases", () => {
+	for (const text of ["a b", "A   B  ", "中文，。a か x", "│ 行。项目 12 【】", " ！한字 ABC ", "   中  x"]) {
+		for (let width = 1; width < 25; width++) {
+			const height = simpleWrappedHeight(text, width);
+			if (height !== undefined) assert.equal(height, wrapTextWithAnsi(text, width).length, text + width);
+		}
+	}
+	for (const text of ["\x1b[31m中", "x\tB", "x\rB", "x\nB", "　x", "e\u0301", "👩‍💻"]) {
+		assert.equal(simpleWrappedHeight(text, 10), undefined);
+	}
+	class CustomText extends Text {
+		override render(width: number): string[] {
+			const lines = super.render(width);
+			return width < 10 ? [...lines, "extra"] : lines;
+		}
+	}
+	const transcript = new RetainedContainer();
+	transcript.addRetainedChild(new CustomText("test", 0, 0), { id: "override", version: 1, completed: true });
+	assert.equal(transcript.getContentHeight(20), 1);
+	assert.equal(transcript.getContentHeight(8), 2);
+});
+
+test("returning widths reuse heights across blocks but never across presentation or content changes", () => {
+	const context = { themeVersion: 0, rendererVersion: 0, expandVersion: 0, settingsVersion: 0 };
+	const transcript = new RetainedContainer({ getContext: () => context });
+	const items: LinesComponent[] = [];
+	for (let i = 0; i < 520; i++) {
+		const child = new LinesComponent(String(i), i % 3);
+		items.push(child);
+		transcript.addRetainedChild(child, { id: String(i), version: 0, completed: true });
+	}
+	const height = transcript.getContentHeight(100);
+	assert.equal(transcript.getContentHeight(80), height);
+	assert.equal(transcript.getContentHeight(100), height);
+	assert.equal(items[250]!.renderCalls, 2);
+	const view = transcript.renderViewport(100, 255, 12);
+	assert.ok(view.lines.every(line => line.endsWith(":100")));
+	assert.equal(transcript.getRetainedItem(items[250]!)!.cachedWidth, 80);
+	items[250]!.setLineCount(9);
+	transcript.invalidateRetainedChild(items[250]!);
+	assert.equal(transcript.getContentHeight(80), height + 8);
+	assert.equal(transcript.getContentHeight(100), height + 8);
+	context.themeVersion++;
+	items[250]!.setLineCount(1);
+	assert.equal(transcript.getContentHeight(80), height);
+	assert.equal(transcript.getContentHeight(100), height);
+	items[250]!.setLineCount(3);
+	transcript.invalidateViewportChild(items[250]!);
+	assert.equal(transcript.getContentHeight(80), height + 2);
+	assert.equal(transcript.getContentHeight(100), height + 2);
+	items[250]!.setLineCount(1);
+	transcript.invalidateViewportHeights();
+	assert.equal(transcript.getContentHeight(80), height);
+});
+
+test("a failed resize can retry the entire height pass without using incomplete totals", () => {
+	const transcript = new RetainedContainer();
+	let fail = false;
+	for (let i = 0; i < 4; i++) {
+		const item = {
+			render(width: number) {
+				if (i === 2 && fail) throw Error("measurement");
+				return width > 30 ? ["a"] : ["a", "b"];
+			},
+			invalidate() {},
+		};
+		transcript.addRetainedChild(item, { id: String(i), version: 0, completed: true });
+	}
+	assert.equal(transcript.getContentHeight(40), 4);
+	fail = true;
+	assert.throws(() => transcript.getContentHeight(20), /measurement/);
+	fail = false;
+	assert.equal(transcript.getContentHeight(20), 8);
+	assert.deepEqual(transcript.renderViewportTail(20, 3).lines, ["b", "a", "b"]);
 });
 
 test("clear releases viewport index records and height blocks", () => {

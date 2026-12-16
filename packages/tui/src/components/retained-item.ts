@@ -10,6 +10,7 @@ import {
 import { TuiRenderInstrumentation, utf8ByteLength } from "../render-instrumentation.ts";
 import { getKittyImageMetadata } from "../terminal-image.ts";
 import { type Component, Container } from "../tui.ts";
+import { Text } from "./text.ts";
 import {
 	LINE_VIEWPORT_COMPONENT,
 	type LineViewportComponent,
@@ -48,11 +49,13 @@ export interface RetainedItemOptions {
 
 interface RetainedCacheKey extends RetainedRenderContext {
 	width: number;
+	otherWidth: number;
+	otherHeight: number;
 	version: number;
 	visualGeneration: number;
 }
 
-/** Retains one completed component render and only its latest width/context. */
+/** Retains one completed render and one extra scalar height in the same context. */
 export class RetainedItem implements Component {
 	readonly id: string;
 	private inner: Component | undefined;
@@ -154,6 +157,34 @@ export class RetainedItem implements Component {
 		this.onRenderStateChanged?.(this);
 	}
 
+	private matchesContext(key: RetainedCacheKey, context: Readonly<RetainedRenderContext>): boolean {
+		return key.version === this.logicalVersion &&
+			key.visualGeneration === this.visualGeneration &&
+			key.themeVersion === context.themeVersion &&
+			key.rendererVersion === context.rendererVersion &&
+			key.expandVersion === context.expandVersion &&
+			key.settingsVersion === context.settingsVersion;
+	}
+
+	/** @internal Only composition needs the new lines if the exact height is known. */
+	measureResizeHeight(width: number): number | undefined {
+		const key = this.cacheKey;
+		const component = this.inner;
+		if (!key || !this.cachedLines || !this.isCompleted || !this.matchesContext(key, this.getContext())) return undefined;
+		if (key.width === width) return this.cachedLines.length;
+		if (key.otherWidth === width) return key.otherHeight;
+		if (component instanceof Text && Object.getPrototypeOf(component) === Text.prototype &&
+			component.render === Text.prototype.render) {
+			const height = component.measureResizeHeight(width);
+			if (height !== undefined) {
+				key.otherWidth = width;
+				key.otherHeight = height;
+				return height;
+			}
+		}
+		return undefined;
+	}
+
 	render(width: number): string[] {
 		const component = this.inner;
 		if (!component || this.isReleased) throw new Error(`Cannot render released retained item ${this.id}`);
@@ -166,21 +197,13 @@ export class RetainedItem implements Component {
 
 		const context = this.getContext();
 		let key = this.cacheKey;
-		if (
-			key !== undefined &&
-			this.cachedLines !== undefined &&
-			key.width === width &&
-			key.version === this.logicalVersion &&
-			key.visualGeneration === this.visualGeneration &&
-			key.themeVersion === context.themeVersion &&
-			key.rendererVersion === context.rendererVersion &&
-			key.expandVersion === context.expandVersion &&
-			key.settingsVersion === context.settingsVersion
-		) {
+		const current = key !== undefined && this.matchesContext(key, context);
+		if (current && this.cachedLines !== undefined && key?.width === width) {
 			this.instrumentation?.recordRetainedCacheHit();
 			return this.cachedLines;
 		}
 
+		const previousHeight = this.cachedLines?.length ?? 0;
 		const lines = component.render(width);
 		if (this.activeLineSnapshot) {
 			this.captureActiveLineChanges(lines, width);
@@ -189,6 +212,8 @@ export class RetainedItem implements Component {
 			this.activeSnapshotVersion = undefined;
 		}
 		if (key) {
+			key.otherWidth = current ? key.width : 0;
+			key.otherHeight = current ? previousHeight : 0;
 			key.width = width;
 			key.version = this.logicalVersion;
 			key.visualGeneration = this.visualGeneration;
@@ -199,6 +224,8 @@ export class RetainedItem implements Component {
 		} else {
 			key = {
 				width,
+				otherWidth: 0,
+				otherHeight: 0,
 				version: this.logicalVersion,
 				visualGeneration: this.visualGeneration,
 				themeVersion: context.themeVersion,
@@ -485,7 +512,8 @@ export class RetainedContainer extends Container implements LineViewportComponen
 		this.ensureViewportStructure();
 		const record = this.viewportRecordByComponent.get(component);
 		if (!record) return false;
-		this.markViewportRecordDirty(record, true);
+		if (record.retained?.completed) record.retained.invalidateRetainedRender();
+		else this.markViewportRecordDirty(record, true);
 		return true;
 	}
 
@@ -493,7 +521,15 @@ export class RetainedContainer extends Container implements LineViewportComponen
 	invalidateViewportHeights(): void {
 		this.ensureViewportStructure();
 		this.recordUnsafeViewportMutation();
-		for (const record of this.viewportRecords) this.markViewportRecordDirty(record, false);
+		this.suppressRecordMutation = true;
+		try {
+			for (const record of this.viewportRecords) {
+				if (record.retained?.completed) record.retained.invalidateRetainedRender();
+				else this.markViewportRecordDirty(record, false);
+			}
+		} finally {
+			this.suppressRecordMutation = false;
+		}
 	}
 
 	getRetainedStats(): Readonly<RetainedContainerStats> {
@@ -949,7 +985,10 @@ export class RetainedContainer extends Container implements LineViewportComponen
 		const safeWidth = Math.max(1, Math.floor(width));
 		this.viewportMeasuredItems = 0;
 		if (this.viewportWidth !== safeWidth) {
-			this.viewportWidth = safeWidth;
+			// Publish the width only after all heights are valid. An exception
+			// must force a complete retry, including the unmeasured suffix.
+			const resizing = this.viewportWidth !== undefined;
+			this.viewportWidth = undefined;
 			this.dirtyViewportRecords.clear();
 			this.clearPreparedViewportLines();
 			// Completed records hit their retained cache on the next render, so keep
@@ -960,9 +999,15 @@ export class RetainedContainer extends Container implements LineViewportComponen
 			const retainFrom = retainPreparedLines ? Math.max(0, records.length - VIEWPORT_HEIGHT_BLOCK_SIZE) : records.length;
 			for (let index = 0; index < records.length; index++) {
 				const record = records[index]!;
+				const height = resizing ? record.retained?.measureResizeHeight(safeWidth) : undefined;
+				if (height !== undefined) {
+					record.height = height;
+					continue;
+				}
 				this.measureViewportRecord(record, safeWidth, index >= retainFrom && record.retained?.completed !== true);
 			}
 			this.rebuildViewportBlockHeights();
+			this.viewportWidth = safeWidth;
 			return;
 		}
 		if (this.dirtyViewportRecords.size === 0) return;
