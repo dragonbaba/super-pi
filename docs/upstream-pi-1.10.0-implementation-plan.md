@@ -66,7 +66,7 @@
 
 | 编号 | 类型 | PR 目标和验收 |
 | --- | --- | --- |
-| 28 | C | #13027。AGENTS.md 按真实路径和平台大小写去重，保持覆盖顺序，覆盖 junction 及大小写敏感路径。 |
+| 28 | C | [#13027 上下文去重](evidence/sp110-28-context-identity.md)。保留首个展示路径及继承顺序，修复嵌套工作树链接漏载，验证 junction 与大小写敏感路径。 |
 | 29 | C | 修复公开 discoverAndLoadExtensions 重复执行工厂。保留 DefaultResourceLoader 和显式 noExtensions 已有行为。 |
 | 30 | C | 74be1a01、0eff2eb1、b6ec4209。原文字面文件优先，验证 @paper.txt 与 paper.txt 共存、Unicode 空格和 Mac 兼容。同步、异步、写队列、取消、预览和 Host/MXC 权限目标一致。 |
 | 31 | F/C | #13028、9a8fec8a。@ 补全插入普通路径并清除触发状态，保留 CLI 附件语义，测撤销、历史与替换。 |
