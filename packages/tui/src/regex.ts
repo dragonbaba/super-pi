@@ -12,6 +12,7 @@ export const RGI_EMOJI_PATTERN = /^\p{RGI_Emoji}$/v;
 export const CJK_BREAK_PATTERN =
 	/[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}\p{Script_Extensions=Bopomofo}]/u;
 
+export const VI_MOTION_TEXT = /^[jk]+$/;
 export const MOTION_REPORT = /^\x1b(?:O[ABCDHF]|\[(?:[ABCDHF]|[56]~|1;1(?::[12])?[ABCDHF]))$/;
 export const TAB_PATTERN = /\t/g;
 export const CARRIAGE_RETURN_PATTERN = /\r/g;

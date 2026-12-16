@@ -22,7 +22,7 @@ import { decodeTextInput, isKeyRelease, parseKey } from "./keys.ts";
 import { PasteBuffer, PASTE_START, type PasteIssue } from "./paste.ts";
 import {
 	CELL_SIZE_REPORT_PATTERN, COLOR_SCHEME_REPORT_PATTERN, MOTION_REPORT, OSC11_BACKGROUND_COLOR_RESPONSE_PATTERN,
-	SGR_MOUSE_PAYLOAD_PATTERN, TEXT_CONTROL_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN,
+	SGR_MOUSE_PAYLOAD_PATTERN, TEXT_CONTROL_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN, VI_MOTION_TEXT,
 } from "./regex.ts";
 
 const ESC = "\x1b";
@@ -256,7 +256,7 @@ export function isTerminalReport(data: string): boolean {
 	return data.endsWith("n") && COLOR_SCHEME_REPORT_PATTERN.test(data);
 }
 
-export type KeyBatch = "motion" | "edit" | "vi" | "mixed";
+export type KeyBatch = "motion" | "edit" | "vi" | "text" | "mixed";
 
 // Only unmodified navigation and editing batches may be dispatched as
 // individual keys. Delete and j/k have different meanings across panels.
@@ -294,10 +294,7 @@ function compoundRead(sequences: readonly string[], continuation: boolean): KeyB
 		}
 		batch ??= batchKey(first);
 		if (batch === "mixed") return batch;
-		const kind = batchKey(key);
-		if (kind === batch) continue;
-		if (kind === "mixed" || kind === "vi" || batch === "vi") return "mixed";
-		batch = "edit"; // Cursor movement interleaved with editing.
+		if (batchKey(key) !== batch) return "mixed";
 	}
 	// Carry mixed provenance through a release followed by another partial CSI.
 	return batch ?? (continuation ? (first ? batchKey(first) : "mixed") : undefined);
@@ -518,12 +515,13 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			const key = keys[i];
 			if (key !== undefined && (isKeyRelease(key) || isTerminalReport(key) || decodeTextInput(key) !== undefined)) continue;
 			if (start < i) {
-				this.batch = "mixed";
 				this.compoundText = readText(undefined, keys, this.pendingKittyPrintableCodepoint, start, i);
+				this.batch = this.compoundText && VI_MOTION_TEXT.test(this.compoundText) ? "vi" : "text";
 				for (let j = start; j < i; j++) this.emitDataSequence(keys[j]!);
 			}
 			if (key !== undefined) {
-				this.batch = "edit";
+				// Editing is opt-in, but a selector can always navigate.
+				this.batch = batchKey(key);
 				this.compoundText = undefined;
 				this.emitDataSequence(key);
 			}

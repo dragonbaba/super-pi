@@ -674,3 +674,27 @@ test("ordinary extension menus forward coalesced vi movement without interpretin
 	input.write("\r");
 	assert.deepEqual(choices, ["one"]);
 }));
+
+test("mixed navigation keeps each key's role in ordinary and memory selectors", () => withTerminal((input, ui) => {
+	for (const memory of [false, true]) {
+		const items = ["one", "two", "three", "four"];
+		const choices: unknown[] = [];
+		const panel = memory
+			? new BoundedMemorySelector("list", items.map(value => ({ value, label: value })),
+				theme, getKeybindings(), value => choices.push(value), () => 13)
+			: new ExtensionSelectorComponent("list", items, value => choices.push(value), ignore, { tui: ui });
+		const overlay = ui.showOverlay(panel, { width: "100%" });
+		panel.render(60);
+		for (const [keys, label] of [
+			["x\x1b[B", "two"], ["j\x1b[B", "four"], ["\x1b[Ax", "three"],
+			["\x1b[107u\x1b[A", "one"], ["x\x1b[B\x1b[3~", "two"],
+			["\x1b[3~\x1b[B", "three"], ["x\x1b[B\r", "three"],
+			[start + "j\x1b[B" + end, memory ? "one" : "three"],
+		] as const) {
+			input.write(keys);
+			assert.ok(panel.render(60).join("").includes("› " + label), JSON.stringify({ memory, keys, label }));
+			assert.deepEqual(choices, []);
+		}
+		overlay.hide();
+	}
+}));

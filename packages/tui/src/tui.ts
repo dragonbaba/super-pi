@@ -735,6 +735,9 @@ export abstract class TuiBase extends Container implements TUI {
 				}
 				return;
 			}
+			// Text around movement is an editor operation. Do not reset a
+			// list's selection by synthesizing a paste for its ignored text.
+			if (batch === "text" && !target.batchEdits) return;
 			// Preserve ordinary multi-character search/edit text as one insertion.
 			// Never interpret its characters as shortcuts or confirmation keys.
 			if (compoundText && this.focusedComponent.acceptPaste) {
