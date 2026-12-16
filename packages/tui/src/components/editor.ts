@@ -933,19 +933,35 @@ export class Editor implements Component, Focusable {
 	private layoutText(contentWidth: number): LayoutLine[] {
 		const cached = this.layoutCacheLines;
 		const source = this.state.lines;
+		const previous = this.layoutCacheSourceLines;
 		if (
 			cached !== undefined &&
 			this.layoutCacheWidth === contentWidth &&
 			this.layoutCachePasteGeneration === this.pasteLayoutGeneration &&
-			this.layoutCacheSourceLines.length === source.length
+			previous.length && source.length && source.length <= MAX_EDITOR_LAYOUT_CACHE_SOURCE_LINES
 		) {
-			let index = 0;
-			for (; index < source.length; index++) {
+			const common = Math.min(previous.length, source.length);
+			let first = 0;
+			for (; first < common; first++) {
 				this.layoutCacheSourceLineComparisons++;
-				if (this.layoutCacheSourceLines[index] !== source[index]) break;
+				if (previous[first] !== source[first]) break;
 			}
-			if (index === source.length) {
+			if (first === source.length && first === previous.length) {
 				this.layoutCacheHits++;
+				return cached;
+			}
+			// After a split or join the untouched suffix has different line numbers.
+			let suffix = 0;
+			while (suffix < common - first) {
+				if (previous.length === source.length && suffix === common - first - 1) break;
+				this.layoutCacheSourceLineComparisons++;
+				if (previous[previous.length - 1 - suffix] !== source[source.length - 1 - suffix]) break;
+				suffix++;
+			}
+			if (first || suffix || (source.length === previous.length && source.length > 2)) {
+				this.layoutCacheMisses++;
+				this.reflowLayout(cached, contentWidth, first, suffix);
+				this.updateLayoutCache(contentWidth, cached, first, suffix);
 				return cached;
 			}
 		}
@@ -956,11 +972,48 @@ export class Editor implements Component, Focusable {
 		return layoutLines;
 	}
 
-	private buildLayoutText(contentWidth: number): LayoutLine[] {
+	private reflowLayout(rows: LayoutLine[], width: number, first: number, suffix: number): void {
+		const oldCount = this.layoutCacheSourceLines.length;
+		const count = this.state.lines.length;
+		const start = first === oldCount ? rows.length : this.findVisualLineAt(rows, first, 0);
+		const tail = suffix ? this.findVisualLineAt(rows, oldCount - suffix, 0) : rows.length;
+		// Finish the potentially throwing segmentation before editing the private
+		// row array. A shifted suffix only changes logical line numbers.
+		const changed = this.buildLayoutText(width, first, count - suffix, count === oldCount ? rows : undefined);
+		const nextTail = start + changed.length;
+		const oldLength = rows.length;
+		const length = oldLength + nextTail - tail;
+		if (length > oldLength) rows.length = length;
+		if (suffix && nextTail !== tail) rows.copyWithin(nextTail, tail, oldLength);
+		rows.length = length;
+		for (let i = 0; i < changed.length; i++) rows[start + i] = changed[i]!;
+		if (count !== oldCount) {
+			for (let i = nextTail; i < length; i++) rows[i]!.logicalLine += count - oldCount;
+		}
+	}
+
+	private buildLayoutText(
+		contentWidth: number,
+		first = 0,
+		end = Math.max(1, this.state.lines.length),
+		alignedRows?: LayoutLine[],
+	): LayoutLine[] {
 		const layoutLines: LayoutLine[] = [];
 		const source = this.state.lines;
-		for (let i = 0; i < source.length || i === 0; i++) {
+		let row = 0;
+		for (let i = first; i < end; i++) {
 			const line = source[i] ?? "";
+			// Coalesced edits can leave unchanged lines between the two
+			// mismatches. Reuse those spans when line numbers still align.
+			if (alignedRows && i > first && i < end - 1) {
+				this.layoutCacheSourceLineComparisons++;
+				if (line === this.layoutCacheSourceLines[i]) {
+					if (!row) row = this.findVisualLineAt(alignedRows, i, 0);
+					while (alignedRows[row]!.logicalLine < i) row++;
+					while (alignedRows[row]!.logicalLine === i) layoutLines.push(alignedRows[row++]!);
+					continue;
+				}
+			}
 			if (visibleWidth(line) <= contentWidth) {
 				layoutLines.push({ logicalLine: i, startCol: 0, length: line.length, text: line });
 				continue;
@@ -978,15 +1031,20 @@ export class Editor implements Component, Focusable {
 		return layoutLines;
 	}
 
-	private updateLayoutCache(contentWidth: number, layoutLines: LayoutLine[]): void {
+	private updateLayoutCache(contentWidth: number, layoutLines: LayoutLine[], first = 0, suffix = 0): void {
 		const source = this.state.lines;
 		if (source.length > MAX_EDITOR_LAYOUT_CACHE_SOURCE_LINES || layoutLines.length > MAX_EDITOR_LAYOUT_CACHE_LINES) {
 			this.layoutCacheRejectedByCapacity++;
 			this.clearLayoutCache();
 			return;
 		}
+		const previous = this.layoutCacheSourceLines;
 		let sourceCodeUnits = 0;
-		for (let index = 0; index < source.length; index++) {
+		if (first || suffix) {
+			sourceCodeUnits = this.layoutCacheSourceCodeUnits;
+			for (let i = first; i < previous.length - suffix; i++) sourceCodeUnits -= previous[i]!.length;
+		}
+		for (let index = first; index < source.length - suffix; index++) {
 			sourceCodeUnits += source[index]!.length;
 			if (sourceCodeUnits <= MAX_EDITOR_LAYOUT_CACHE_SOURCE_CODE_UNITS) continue;
 			this.layoutCacheRejectedByCapacity++;
@@ -996,8 +1054,9 @@ export class Editor implements Component, Focusable {
 		this.layoutCacheWidth = contentWidth;
 		this.layoutCachePasteGeneration = this.pasteLayoutGeneration;
 		this.layoutCacheSourceCodeUnits = sourceCodeUnits;
-		this.layoutCacheSourceLines.length = source.length;
-		for (let index = 0; index < source.length; index++) this.layoutCacheSourceLines[index] = source[index]!;
+		const end = source.length === previous.length ? source.length - suffix : source.length;
+		previous.length = source.length;
+		for (let index = first; index < end; index++) previous[index] = source[index]!;
 		this.layoutCacheLines = layoutLines;
 	}
 
