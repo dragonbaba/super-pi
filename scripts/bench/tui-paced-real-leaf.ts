@@ -25,7 +25,8 @@ import { Text } from "../../packages/tui/src/components/text.ts";
 import type { TUI } from "../../packages/tui/src/tui.ts";
 import { TuiAltScreen } from "../../packages/tui/src/tui-alt-screen.ts";
 import { TypeScriptPaintQueue } from "../../packages/coding-agent/src/modes/interactive/components/typescript-paint.ts";
-import { currentCommit, readIntegerOption } from "./benchmark.ts";
+import { allocationSites, distribution } from "./tui-baseline-metrics.ts";
+import { benchmarkInputsModified, currentCommit, readIntegerOption } from "./benchmark.ts";
 
 type BenchEvent = { type: string; [key: string]: unknown };
 type SessionHarness = {
@@ -43,13 +44,7 @@ type SnapshotAgentHarness = {
 	eventDelivery: EventDeliveryDispatcher<BenchEvent, string>;
 	snapshotObserverEvent(event: BenchEvent): BenchEvent;
 };
-type SamplingNode = {
-	callFrame: { functionName: string; url: string; lineNumber: number; columnNumber: number };
-	selfSize: number;
-	children?: SamplingNode[];
-};
 type GcEntry = PerformanceEntry & { detail?: { kind?: number } };
-type AllocationSite = { bytes: number; functionName: string; url: string; line: number; column: number };
 
 const RAW_PER_DELIVERY = 20;
 let activeSession: SessionHarness;
@@ -244,35 +239,6 @@ function createDelivery(session: SessionHarness, scheduler: SingleTaskScheduler)
 	return delivery;
 }
 
-function allocationSites(head: SamplingNode): { sampledBytes: number; top: AllocationSite[] } {
-	const sites = new Map<string, AllocationSite>();
-	let sampledBytes = 0;
-	const pending = [head];
-	while (pending.length > 0) {
-		const node = pending.pop()!;
-		if (node.selfSize > 0) {
-			sampledBytes += node.selfSize;
-			const frame = node.callFrame;
-			const key = `${frame.url}\0${frame.lineNumber}\0${frame.columnNumber}\0${frame.functionName}`;
-			const existing = sites.get(key);
-			if (existing) existing.bytes += node.selfSize;
-			else sites.set(key, {
-				bytes: node.selfSize,
-				functionName: frame.functionName || "(anonymous)",
-				url: frame.url,
-				line: frame.lineNumber + 1,
-				column: frame.columnNumber + 1,
-			});
-		}
-		if (node.children) for (const child of node.children) pending.push(child);
-	}
-	return { sampledBytes, top: [...sites.values()].sort((left, right) => right.bytes - left.bytes).slice(0, 20) };
-}
-
-function percentile(sorted: readonly number[], ratio: number): number {
-	return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * ratio) - 1))] ?? 0;
-}
-
 async function profilePaced(
 	name: string,
 	deliveries: number,
@@ -306,27 +272,36 @@ async function profilePaced(
 		includeObjectsCollectedByMinorGC: true,
 	});
 	const durations = new Array<number>(deliveries);
+	const cpuStart = process.cpuUsage();
+	let observedPeakHeapBytes = process.memoryUsage().heapUsed;
 	for (let delivery = 0; delivery < deliveries; delivery++) {
 		const started = performance.now();
 		await runDelivery(delivery * RAW_PER_DELIVERY);
 		durations[delivery] = performance.now() - started;
+		if ((delivery + 1) % 25 === 0 || delivery === deliveries - 1) {
+			observedPeakHeapBytes = Math.max(observedPeakHeapBytes, process.memoryUsage().heapUsed);
+		}
 	}
+	const cpu = process.cpuUsage(cpuStart);
 	const stopped = await inspector?.post("HeapProfiler.stopSampling");
 	await inspector?.post("HeapProfiler.disable");
 	inspector?.disconnect();
 	await new Promise<void>((resolve) => setTimeout(resolve, 50));
 	gcObserver.disconnect();
-	const sampled = stopped && allocationSites(stopped.profile.head as SamplingNode);
-	const sorted = durations.slice().sort((left, right) => left - right);
+	const sampled = stopped && allocationSites(stopped.profile.head);
+	const delivery = distribution(durations);
 	return {
 		name,
 		rawUpdates: deliveries * RAW_PER_DELIVERY,
 		actualDeliveries: deliveries,
 		metrics: {
-			cpuP50MsPerDelivery: percentile(sorted, 0.5),
-			cpuP95MsPerDelivery: percentile(sorted, 0.95),
-			cpuP50MsPerRawUpdate: percentile(sorted, 0.5) / RAW_PER_DELIVERY,
-			cpuP95MsPerRawUpdate: percentile(sorted, 0.95) / RAW_PER_DELIVERY,
+			delivery,
+			processCpuMs: (cpu.user + cpu.system) / 1000,
+			observedPeakHeapBytes,
+			cpuP50MsPerDelivery: delivery.p50Ms,
+			cpuP95MsPerDelivery: delivery.p95Ms,
+			cpuP50MsPerRawUpdate: delivery.p50Ms / RAW_PER_DELIVERY,
+			cpuP95MsPerRawUpdate: delivery.p95Ms / RAW_PER_DELIVERY,
 			sampledAllocationBytes: sampled?.sampledBytes ?? null,
 			sampledAllocationBytesPerRawUpdate: sampled ? sampled.sampledBytes / (deliveries * RAW_PER_DELIVERY) : null,
 			sampledAllocationBytesPerDelivery: sampled ? sampled.sampledBytes / deliveries : null,
@@ -341,7 +316,7 @@ async function profilePaced(
 
 async function measureAssistant(
 	name: string,
-	scenario: "replacement" | "thinking" | "prose" | "code" | "mixed" | "painted",
+	scenario: "replacement" | "thinking" | "prose" | "code" | "mixed" | "painted" | "dense" | "table",
 	historyItems: number,
 	deliveries: number,
 	warmupDeliveries: number,
@@ -380,7 +355,7 @@ async function measureAssistant(
 	let finalSentinel = "";
 	const thinking = scenario === "thinking";
 	const code = scenario === "code" || scenario === "mixed" || scenario === "painted";
-	const growing = scenario === "prose" || code;
+	const growing = scenario === "prose" || scenario === "dense" || scenario === "table" || code;
 	const opening = (scenario === "code" ? "" : "Here is the implementation:\n\n") +
 		(scenario === "painted" ? "```js\n" : "```ts\n");
 	let body = "";
@@ -394,6 +369,10 @@ async function measureAssistant(
 			let delta = "";
 			if (growing) {
 				delta = code ? `// ${finalSentinel}\n` : `${finalSentinel} 中文 `;
+				if (scenario === "dense") delta = `这是**中文**测试 \`${finalSentinel}\` 说明。\n`;
+				if (scenario === "table") {
+					delta = (body.length === 0 ? "| 项目 | 结果 |\n| --- | --- |\n" : "") + `| ${finalSentinel} | 中文 |\n`;
+				}
 				if (code && body.length === 0) delta = opening + delta;
 				body += delta;
 			}
@@ -435,6 +414,7 @@ async function measureAssistant(
 		const stats = delivery.stats;
 		const render = instrumentation.snapshot();
 		const rendered = component.render(120).join("\n");
+		assert.ok(rendered.includes(finalSentinel), "missing final update");
 		if (growing) {
 			const oracle = new AssistantMessageComponent({
 				role: "assistant", content: [{ type: "text", text: body }], stopReason: "stop",
@@ -447,6 +427,10 @@ async function measureAssistant(
 			historyItems,
 			...(growing && { sourceCodeUnits: body.length }),
 			...(deliveryTimes && renderTimes && {
+				render: distribution(Array.from(renderTimes)),
+				renderWindows: Array.from({ length: Math.ceil(deliveries / 25) }, (_, i) => ({
+					firstFrame: i * 25 + 1, ...distribution(Array.from(renderTimes.subarray(i * 25, i * 25 + 25))),
+				})),
 				dispatchAndFlushP95Ms: deliveryTimes.sort()[Math.ceil(deliveries * 0.95) - 1],
 				renderToSynchronousSinkP95Ms: renderTimes.sort()[Math.ceil(deliveries * 0.95) - 1],
 			}),
@@ -485,11 +469,19 @@ initTheme("dark");
 const samplingInterval = readIntegerOption("--sampling-interval", 8_192);
 const timingOnly = process.argv.includes("--timing-only");
 const painted = process.argv.includes("--painted");
-const growing = painted || process.argv.includes("--growing");
+const shapeIndex = process.argv.indexOf("--shape");
+const shape = shapeIndex === -1 ? undefined : process.argv[shapeIndex + 1];
+if (shapeIndex !== -1 && (painted || process.argv.includes("--growing") || !shape)) {
+	throw new Error("Use --shape prose|dense|table without --growing or --painted");
+}
+if (shape !== undefined && shape !== "prose" && shape !== "dense" && shape !== "table") throw new Error("Unknown --shape");
+const growing = Boolean(shape) || painted || process.argv.includes("--growing");
 const deliveries = readIntegerOption("--deliveries", growing ? 100 : 1_000);
 const warmupDeliveries = readIntegerOption("--warmup-deliveries", growing ? 10 : 100);
 const historyItems = readIntegerOption("--history-items", 5_000);
-const fixtures = painted ? [
+const fixtures = shape ? [
+	await measureAssistant(`growing-${shape}`, shape, historyItems, deliveries, warmupDeliveries),
+] : painted ? [
 	await measureAssistant("prose-and-highlighted-js", "painted", historyItems, deliveries, warmupDeliveries),
 ] : growing ? [
 	await measureAssistant("growing-prose", "prose", historyItems, deliveries, warmupDeliveries),
@@ -505,6 +497,7 @@ process.stdout.write(`${JSON.stringify({
 	benchmark: "tui-paced-assistant-leaf",
 	allocationSampling: !timingOnly,
 	commit: currentCommit(),
+	modifiedInputs: benchmarkInputsModified(),
 	node: process.version,
 	platform: process.platform,
 	arch: process.arch,
