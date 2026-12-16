@@ -7,6 +7,9 @@ import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import ts from "typescript";
 import { CONFIG_DIR_NAME } from "../packages/coding-agent/src/config.ts";
+import { createEventBus } from "../packages/coding-agent/src/core/event-bus.ts";
+import { clearExtensionCache, discoverAndLoadExtensions } from "../packages/coding-agent/src/core/extensions/loader.ts";
+import type { ExtensionRuntime } from "../packages/coding-agent/src/core/extensions/types.ts";
 import { DefaultResourceLoader, loadProjectContextFiles } from "../packages/coding-agent/src/core/resource-loader.ts";
 import { SettingsManager } from "../packages/coding-agent/src/core/settings-manager.ts";
 import { loadSkills } from "../packages/coding-agent/src/core/skills.ts";
@@ -33,9 +36,92 @@ function skillFile(dir: string, name = "demo"): string {
 	fs.writeFileSync(path, `---\nname: ${name}\ndescription: Fixture skill\n---\nFixture instructions\n`); return path;
 }
 async function disposeLoader(loader: DefaultResourceLoader): Promise<void> {
-	const runtime = loader.getExtensions().runtime;
+	await disposeRuntime(loader.getExtensions().runtime);
+}
+async function disposeRuntime(runtime: ExtensionRuntime): Promise<void> {
 	await runtime.nativeFiles?.dispose(); await runtime.nativeTasks?.dispose();
 	await runtime.disposeProviderOwners(); runtime.invalidate();
+}
+
+function extensionFixture(t: TestContext) {
+	const f = fixture(t);
+	const eventBus = createEventBus();
+	const calls: unknown[] = [];
+	eventBus.on("fixture-call", value => calls.push(value));
+	const local = join(f.cwd, CONFIG_DIR_NAME, "extensions", "local");
+	const global = join(f.agentDir, "extensions");
+	fs.mkdirSync(local, { recursive: true });
+	fs.mkdirSync(global);
+	const file = join(local, "index.ts");
+	fs.writeFileSync(file, 'export default pi => pi.events.emit("fixture-call", "shared");');
+	const alias = join(global, "alias");
+	link(local, alias);
+	const configured = join(f.root, "Configured");
+	link(local, configured);
+	return { ...f, eventBus, calls, global, file, configured };
+}
+
+test("public discovery initializes a linked project, global and configured entry just once per call", async t => {
+	const f = extensionFixture(t);
+	const missing = join(f.root, "missing.ts");
+	for (let pass = 1; pass <= 2; pass++) {
+		const result = await discoverAndLoadExtensions([f.configured, missing, missing], f.cwd, f.agentDir, f.eventBus);
+		try {
+			assert.deepEqual(result.errors.map(error => error.path), [missing]);
+			assert.deepEqual(f.calls, Array(pass).fill("shared"));
+			assert.deepEqual(result.extensions.map(extension => extension.path), [f.file]);
+			assert.equal(result.extensions[0].sourceInfo.path, f.file);
+		} finally { await disposeRuntime(result.runtime); }
+	}
+});
+
+test("a failed factory reached through a manifest and aliases reports its first path without retry", async t => {
+	const f = extensionFixture(t);
+	fs.writeFileSync(join(f.configured, "package.json"), JSON.stringify({ pi: { extensions: ["./index.ts"] } }));
+	fs.writeFileSync(f.file, 'export default pi => { pi.events.emit("fixture-call", "failed"); throw new Error("fixture failure"); };');
+	const result = await discoverAndLoadExtensions([f.configured], f.cwd, f.agentDir, f.eventBus);
+	try {
+		assert.deepEqual(f.calls, ["failed"]);
+		assert.deepEqual(result.extensions, []);
+		assert.deepEqual(result.errors.map(error => error.path), [f.file]);
+		assert.match(result.errors[0].error, /fixture failure/);
+	} finally { await disposeRuntime(result.runtime); }
+});
+
+test("public discovery keeps distinct case-sensitive files and folds aliases of the same file", async t => {
+	const f = fixture(t);
+	const upper = join(f.root, "Probe.ts"), lower = join(f.root, "probe.ts");
+	fs.writeFileSync(upper, "export default () => {};");
+	const distinct = !fs.existsSync(lower);
+	if (distinct) fs.writeFileSync(lower, "export default () => {};");
+	const result = await discoverAndLoadExtensions([upper, lower], f.cwd, f.agentDir);
+	try {
+		assert.deepEqual(result.errors, []);
+		assert.deepEqual(result.extensions.map(extension => extension.path), distinct ? [upper, lower] : [upper]);
+	} finally { await disposeRuntime(result.runtime); }
+});
+
+for (const noExtensions of [false, true]) {
+	test(`default loader retains explicit alias precedence with noExtensions=${noExtensions}`, async t => {
+		const f = extensionFixture(t);
+		fs.writeFileSync(join(f.global, "other.ts"), 'export default pi => pi.events.emit("fixture-call", "other");');
+		const explicit = join(f.configured, "index.ts");
+		const loader = new DefaultResourceLoader({
+			cwd: f.cwd, agentDir: f.agentDir, eventBus: f.eventBus, settingsManager: SettingsManager.inMemory(),
+			noExtensions, additionalExtensionPaths: [explicit, f.file],
+			noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+		});
+		try {
+			await loader.reload();
+			const result = loader.getExtensions();
+			assert.deepEqual(result.errors, []);
+			assert.deepEqual(f.calls, noExtensions ? ["shared"] : ["shared", "other"]);
+			assert.equal(result.extensions[0].path, explicit);
+		} finally {
+			await disposeLoader(loader);
+			clearExtensionCache();
+		}
+	});
 }
 
 for (const scope of ["user", "project"] as const) {
