@@ -681,30 +681,80 @@ function estimateMessagesTokens(messages: AgentMessage[]): number {
 	return tokens;
 }
 
+function isPendingPaidEntry(entry: SessionEntry, model: Model<any>): boolean {
+	if (entry.type !== "custom" || entry.customType !== "compaction-usage-ledger-v2") return false;
+	const data = entry.data as Record<string, unknown> | undefined;
+	return !!data && typeof data === "object" && !Array.isArray(data) &&
+		data.schemaVersion === 2 && data.component === "remote_compaction" &&
+		data.status === "provider_completed" && data.model === `${model.provider}/${model.id}` &&
+		typeof data.operationId === "string";
+}
+
 function hasPendingPaidCompactionBoundary(entries: SessionEntry[], model: Model<any> | undefined): boolean {
 	if (!model) return false;
-	let latestCompactionIndex = -1;
 	for (let index = entries.length - 1; index >= 0; index--) {
-		if (entries[index].type === "compaction") {
-			latestCompactionIndex = index;
-			break;
-		}
-	}
-	const modelName = `${model.provider}/${model.id}`;
-	for (let index = entries.length - 1; index > latestCompactionIndex; index--) {
 		const entry = entries[index];
-		if (entry.type !== "custom" || entry.customType !== "compaction-usage-ledger-v2") continue;
-		const data = entry.data;
-		if (
-			data && typeof data === "object" && !Array.isArray(data) &&
-			(data as Record<string, unknown>).schemaVersion === 2 &&
-			(data as Record<string, unknown>).component === "remote_compaction" &&
-			(data as Record<string, unknown>).status === "provider_completed" &&
-			(data as Record<string, unknown>).model === modelName &&
-			typeof (data as Record<string, unknown>).operationId === "string"
-		) return true;
+		if (entry.type === "compaction") break;
+		if (isPendingPaidEntry(entry, model)) return true;
 	}
 	return false;
+}
+
+// Display queries need only the current epoch. Keep positions, never a branch
+// array or an estimate: messages, model, usage and settings can change in place.
+class ContextUsageCursor {
+	private readonly manager: SessionManager;
+	private generation = -1;
+	private leaf: string | null = null;
+	private assistantId?: string;
+	private ledgerId?: string;
+	hasCheckpoint = false;
+
+	constructor(manager: SessionManager) {
+		this.manager = manager;
+	}
+
+	refresh(): void {
+		const manager = this.manager;
+		const generation = manager.getContextGeneration();
+		const leaf = manager.getLeafId();
+		const rebuild = generation !== this.generation;
+		if (!rebuild && leaf === this.leaf) return;
+		const stop = rebuild ? null : this.leaf;
+		let assistantId: string | undefined;
+		let ledgerId: string | undefined;
+		let entry = manager.getLeafEntry();
+		while (entry && entry.id !== stop && entry.type !== "compaction") {
+			if (entry.type === "message" && entry.message.role === "assistant") assistantId ??= entry.id;
+			if (entry.type === "custom" && entry.customType === "compaction-usage-ledger-v2") ledgerId ??= entry.id;
+			entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
+		}
+		if (rebuild) this.hasCheckpoint = entry?.type === "compaction";
+		this.assistantId = assistantId ?? (rebuild ? undefined : this.assistantId);
+		this.ledgerId = ledgerId ?? (rebuild ? undefined : this.ledgerId);
+		this.generation = generation;
+		this.leaf = leaf;
+	}
+
+	hasPendingBoundary(model: Model<any> | undefined): boolean {
+		if (!model || !this.ledgerId) return false;
+		let entry = this.manager.getEntry(this.ledgerId);
+		while (entry && entry.type !== "compaction") {
+			if (isPendingPaidEntry(entry, model)) return true;
+			entry = entry.parentId ? this.manager.getEntry(entry.parentId) : undefined;
+		}
+		return false;
+	}
+
+	contains(message: AgentMessage): boolean {
+		if (!this.assistantId) return false;
+		let entry = this.manager.getEntry(this.assistantId);
+		while (entry && entry.type !== "compaction") {
+			if (entry.type === "message" && entry.message === message) return true;
+			entry = entry.parentId ? this.manager.getEntry(entry.parentId) : undefined;
+		}
+		return false;
+	}
 }
 
 function getPersistedMaterializedBaseline(latestCompaction: CompactionEntry, model?: Model<any>, policyThreshold?: number): number | null {
@@ -743,7 +793,8 @@ interface AutoCompactionOutcome {
 const AUTO_COMPACTION_INCOMPLETE = "[AUTO_COMPACTION_INCOMPLETE]";
 function isAutoCompactionBlock(message: string | undefined): boolean { return message?.startsWith(AUTO_COMPACTION_INCOMPLETE) === true; }
 
-function isPostCompactionMessage(entries: SessionEntry[], checkpointIndex: number, message: AgentMessage): boolean {
+function isPostCompactionMessage(entries: SessionEntry[] | ContextUsageCursor, checkpointIndex: number, message: AgentMessage): boolean {
+	if (!Array.isArray(entries)) return entries.contains(message);
 	for (let index = entries.length - 1; index > checkpointIndex; index--) {
 		const entry = entries[index];
 		if (entry.type === "message" && entry.message === message) return true;
@@ -752,17 +803,26 @@ function isPostCompactionMessage(entries: SessionEntry[], checkpointIndex: numbe
 }
 
 function estimateCompactionAwareContextTokens(
-	entries: SessionEntry[], messages: AgentMessage[], model: Model<any> | undefined, policyThreshold?: number,
+	entries: SessionEntry[] | ContextUsageCursor, messages: AgentMessage[], model: Model<any> | undefined, policyThreshold?: number,
 ): CompactionAwareEstimate {
-	const paidBoundaryPending = hasPendingPaidCompactionBoundary(entries, model);
+	let paidBoundaryPending: boolean;
+	let hasCheckpoint: boolean;
 	let latestCompactionIndex = -1;
-	for (let index = entries.length - 1; index >= 0; index--) {
-		if (entries[index].type === "compaction") {
-			latestCompactionIndex = index;
-			break;
+	if (Array.isArray(entries)) {
+		paidBoundaryPending = hasPendingPaidCompactionBoundary(entries, model);
+		for (let index = entries.length - 1; index >= 0; index--) {
+			if (entries[index].type === "compaction") {
+				latestCompactionIndex = index;
+				break;
+			}
 		}
+		hasCheckpoint = latestCompactionIndex >= 0;
+	} else {
+		entries.refresh();
+		paidBoundaryPending = entries.hasPendingBoundary(model);
+		hasCheckpoint = entries.hasCheckpoint;
 	}
-	if (latestCompactionIndex < 0) {
+	if (!hasCheckpoint) {
 		return {
 			...estimateContextTokens(messages), source: "provider", epochVerified: true,
 			materializedBaselineTokens: null, paidBoundaryPending,
@@ -789,7 +849,9 @@ function estimateCompactionAwareContextTokens(
 	return {
 		tokens: trailingTokens, usageTokens: 0, trailingTokens, lastUsageIndex: null,
 		source: "materialized", epochVerified: false,
-		materializedBaselineTokens: getPersistedMaterializedBaseline(entries[latestCompactionIndex] as CompactionEntry, model, policyThreshold),
+		// Only policy decisions consume the persisted baseline. They always pass the full branch.
+		materializedBaselineTokens: Array.isArray(entries)
+			? getPersistedMaterializedBaseline(entries[latestCompactionIndex] as CompactionEntry, model, policyThreshold) : null,
 		paidBoundaryPending,
 	};
 }
@@ -850,6 +912,7 @@ function withContextAccounting(
 export class AgentSession {
 	readonly agent: Agent;
 	readonly sessionManager: SessionManager;
+	private _contextUsageCursor: ContextUsageCursor | undefined;
 	private _sessionLease: SessionLease | undefined;
 	private _sessionLeaseRelease: Promise<void> | undefined;
 	private _usageRecordingClosed = false;
@@ -1141,6 +1204,7 @@ export class AgentSession {
 		this.agent = config.agent;
 		stabilizeCompletedToolArguments(this.agent.state.messages);
 		this.sessionManager = config.sessionManager;
+		this._contextUsageCursor = new ContextUsageCursor(this.sessionManager);
 		this.settingsManager = config.settingsManager;
 		this._codemode = new CodemodeController(values => { this.sessionManager.appendCustomEntry(CODEMODE_STORE_ENTRY, { version: 1, values }); },
 			entry => { this.sessionManager.appendCustomEntry(CODEMODE_CALL_ENTRY, entry); },
@@ -2110,6 +2174,7 @@ export class AgentSession {
 	 * Call this when completely done with the session.
 	 */
 	dispose(): void {
+		this._contextUsageCursor = undefined;
 		this._autoCompactionRequestBlock = undefined;
 		if (this.agent.onToolObservationFailure === this._handleToolObservationFailure) this.agent.onToolObservationFailure = undefined;
 		if (this.agent.onToolResultObserved === this._handleToolResultObserved) this.agent.onToolResultObserved = undefined;
@@ -6284,8 +6349,8 @@ export class AgentSession {
 		const contextWindow = model.contextWindow ?? 0;
 		if (contextWindow <= 0) return undefined;
 
-		const branchEntries = this.sessionManager.getBranch();
-		const estimate = estimateCompactionAwareContextTokens(branchEntries, this.messages, model);
+		const cursor = this._contextUsageCursor && this.sessionManager.isHistoryConsistent() ? this._contextUsageCursor : undefined;
+		const estimate = estimateCompactionAwareContextTokens(cursor ?? this.sessionManager.getBranch(), this.messages, model);
 		const percent = (estimate.tokens / contextWindow) * 100;
 		const autoCompactionPercentage = this.settingsManager.getAutoCompactionPercentage(model.provider, model.id);
 

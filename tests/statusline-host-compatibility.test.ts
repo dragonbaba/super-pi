@@ -81,6 +81,12 @@ test("footer lifecycle skips hidden history and restores visible usage across re
 	ctx.mode = "tui";
 	config(["time"]); start(); tree();
 	assert.equal(reads.mock.callCount(), 0);
+	config(["context"]); start();
+	assert.equal(ctx.getContextUsage.mock.callCount(), 1);
+	for (let i = 0; i < 100; i++) footer!.render(160);
+	assert.equal(ctx.getContextUsage.mock.callCount(), 1, "render reuses the event-supplied context reading");
+	hooks.get("model_select")({}, ctx);
+	assert.equal(ctx.getContextUsage.mock.callCount(), 2);
 	config(["tokens", "cache", "cost"]); start();
 	const shown = () => footer!.render(200).join("").replace(/\x1b\[[\d;]*m/g, "");
 	assert.match(shown(), /↑7 ↓3/); assert.match(shown(), /R2 W1/); assert.match(shown(), /0\.250/);

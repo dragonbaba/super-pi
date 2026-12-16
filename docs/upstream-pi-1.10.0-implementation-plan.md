@@ -58,7 +58,7 @@
 | 22 | V | [32 次独立进程冷热对照](evidence/sp110-22-startup-latency.md)分离扩展、文件系统、终端和离线模型选择。未复现偶发 1.6 s 首键与 6.18 s 首屏，原因待异常当轮分段数据。 |
 | 23 | P | #13061。[内置 Box 跳过背景采样，消除重复测宽](evidence/sp110-23-box-background.md)。保留第三方动态背景，验证隐藏面板、预览失败、启动回调和主题变更。 |
 | 24 | P | #13060。[Spacer 与工具自绘复用稳定结果](evidence/sp110-24-stable-tool-rows.md)。保留普通 Container 返回新数组的约定，验证可变子行、进度、图片、异常及释放。 |
-| 25 | V | 区分内置 Footer 与 statusline。若实际路径受影响，按分支、压缩与模型变更缓存上下文用量。 |
+| 25 | P | [内置 Footer 查询消除逐帧分支复制](evidence/sp110-25-context-usage.md)。按分支和压缩代次复用位置，核对当前模型和消息身份。statusline 按事件读数。 |
 | 26 | V | 测 statusline、spinner 和扩展空闲唤醒频率，检查输入和 IME 干扰，按证据减帧。 |
 | 27 | V | 长会话持续运行，记录清空、取消、换会话、主题及 reload 前后引用和受控 GC 后驻留。 |
 
