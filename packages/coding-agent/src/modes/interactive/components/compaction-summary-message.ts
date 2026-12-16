@@ -14,7 +14,7 @@ export class CompactionSummaryMessageComponent extends Box {
 	private markdownTheme: MarkdownTheme;
 
 	constructor(message: CompactionSummaryMessage, markdownTheme: MarkdownTheme = getMarkdownTheme(), outputPad = 1) {
-		super(outputPad, 1, (t) => theme.bg("customMessageBg", t));
+		super(outputPad, 1, (t) => theme.bg("customMessageBg", t), "invalidate");
 		this.message = message;
 		this.markdownTheme = markdownTheme;
 		this.updateDisplay();

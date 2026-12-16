@@ -800,11 +800,11 @@ test("UI allocation source audit executes the selected production chain and lock
 	assert.equal(audit.registryHardCap, 128);
 	assert.equal(audit.rebuildCandidateHardCap, 256);
 	assert.equal(audit.canonicalIndexHardCap, 65_536);
-	assert.equal(audit.resultRenderingArrayMaterializationSites, 38);
+	assert.equal(audit.resultRenderingArrayMaterializationSites, 40);
 	assert.equal(audit.resultRenderingArrayLiteralSites, 30, "long-word wrapping no longer builds a per-grapheme record array");
 	assert.equal(audit.resultRenderingArraySpreadSites, 3);
 	assert.equal(audit.resultRenderingCallSpreadSites, 3);
-	assert.equal(audit.resultRenderingArrayProducingCallSites, 5);
+	assert.equal(audit.resultRenderingArrayProducingCallSites, 7, "Box copies its prior prefix only on change or shrink");
 	assert.equal(
 		audit.widthMeasurementStringProducingCallSites,
 		3,

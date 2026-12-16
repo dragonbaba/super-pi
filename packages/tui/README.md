@@ -344,6 +344,11 @@ box.addChild(new Text("Content"));
 box.setBgFn((text) => chalk.bgBlue(text));  // Change background dynamically
 ```
 
+By default a Box samples the background function on each render so it can follow
+mutable colors. Pass `"invalidate"` as the fourth constructor argument to skip
+sampling when the owner handles color changes. Call `box.invalidate()` after a
+theme change or `box.setBgFn(fn)` to repaint, even for the same function.
+
 ### Text
 
 Displays multi-line text with word wrapping and padding.

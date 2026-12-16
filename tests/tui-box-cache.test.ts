@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Box } from "../packages/tui/src/components/box.ts";
-import type { Component } from "../packages/tui/src/tui.ts";
+import { type Component, releaseComponentRenderCaches } from "../packages/tui/src/tui.ts";
 
 class MutableLines implements Component {
 	lines: string[];
@@ -45,6 +45,39 @@ test("Box cache preserves hit identity and misses on content, length, width, and
 	const backgroundMiss = box.render(13);
 	assert.notEqual(backgroundMiss, widthMiss);
 	assert.equal(box.render(13), backgroundMiss);
+});
+
+test("explicit Box invalidation avoids sampling and preserves snapshots of mutable child rows", () => {
+	let calls = 0, background = "a";
+	const paint = (text: string) => { calls++; return background + text; };
+	const child = new MutableLines("中", "second");
+	const box = new Box(1, 1, paint, "invalidate");
+	box.addChild(new MutableLines("one"));
+	box.addChild(child);
+	const initial = box.render(8);
+	assert.deepEqual(initial, ["a        ", "a one    ", "a 中     ", "a second ", "a        "]);
+	for (let i = 0; i < 500; i++) assert.equal(box.render(8), initial);
+	assert.equal(calls, 5);
+	child.lines[1] = "two";
+	assert.equal(box.render(8)[3], "a two    ");
+	assert.equal(initial[3], "a second ");
+	child.lines.pop();
+	assert.equal(box.render(8).length, 4);
+	background = "b";
+	box.setBgFn(paint);
+	assert.equal(box.render(8)[1], "b one    ");
+	background = "c";
+	box.invalidate();
+	assert.equal(box.render(8)[1], "c one    ");
+	box.setBgFn(undefined);
+	assert.equal(box.render(8)[1], " one    ");
+	const state = box as unknown as { cache?: { childLines: string[] } };
+	const snapshot = state.cache!.childLines;
+	box.render(8);
+	box.render(9);
+	assert.equal(state.cache!.childLines, snapshot);
+	releaseComponentRenderCaches(box);
+	assert.equal(state.cache, undefined);
 });
 
 test("Box empty-child and padded output remain byte-for-byte golden", () => {
