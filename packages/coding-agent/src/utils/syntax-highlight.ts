@@ -19,6 +19,7 @@ import rust from "highlight.js/lib/languages/rust.js";
 import scala from "highlight.js/lib/languages/scala.js";
 import swift from "highlight.js/lib/languages/swift.js";
 import typescript from "highlight.js/lib/languages/typescript.js";
+import { loadHighlightLanguages } from "./highlight-languages.ts";
 import { decodeHtmlEntityAt } from "./html.ts";
 import { HIGHLIGHT_CLASS_ATTRIBUTE_PATTERN } from "./syntax-highlight-regex.ts";
 
@@ -60,10 +61,7 @@ function ignoreHighlightLanguageImport(): void {
 
 export function loadAllHighlightLanguages(): Promise<void> {
 	if (!allLanguagesPromise) {
-		allLanguagesPromise = import("highlight.js/lib/index.js").then(
-			ignoreHighlightLanguageImport,
-			ignoreHighlightLanguageImport,
-		);
+		allLanguagesPromise = loadHighlightLanguages().catch(ignoreHighlightLanguageImport);
 	}
 	return allLanguagesPromise;
 }
