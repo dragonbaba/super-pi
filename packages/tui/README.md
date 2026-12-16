@@ -375,6 +375,8 @@ const truncated = new TruncatedText(
 
 Single-line text input with horizontal scrolling.
 
+Each Input or Editor keeps up to 1,000 undo steps with an estimated 16 MiB history budget including hidden pastes. Older steps expire first. If a single edit exceeds that budget, only its most recent snapshot is retained so you can still undo the edit. Calling `Input.setValue()` or submitting an Editor clears its undo history.
+
 ```typescript
 const input = new Input();
 input.onSubmit = (value) => console.log(value);

@@ -14,7 +14,7 @@ import {
 	TAB_PATTERN,
 } from "../regex.ts";
 import { type Component, CURSOR_MARKER, type Focusable, renderFakeCursor, type TUI } from "../tui.ts";
-import { UndoStack } from "../undo-stack.ts";
+import { editorUndoBytes, UndoStack } from "../undo-stack.ts";
 import { RELEASE_COMPONENT_RENDER_CACHE } from "../component-cache.ts";
 import {
 	cjkBreakRegex,
@@ -2090,7 +2090,10 @@ export class Editor implements Component, Focusable {
 	}
 
 	private pushUndoSnapshot(): void {
-		this.undoStack.push({ state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter });
+		this.undoStack.push(
+			{ state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter },
+			editorUndoBytes(this.state.lines, this.pastes),
+		);
 	}
 
 	private undo(): void {
