@@ -104,6 +104,51 @@ test("all box-drawing characters use exact scalar widths and preserve Unicode bo
 	}
 });
 
+test("common BMP text including CJK punctuation has exact widths without segmentation", () => {
+	const punctuation: string[] = [];
+	for (let code = 0x3000; code <= 0x303f; code++) {
+		if (code < 0x302a || code > 0x302f) punctuation.push(String.fromCharCode(code));
+	}
+	const inputs = [];
+	for (const left of punctuation) {
+		for (const right of punctuation) {
+			const pair = left + right;
+			assert.equal([...segmenter.segment(pair)].length, 2);
+			inputs.push(pair);
+		}
+	}
+	assert.equal(inputs.length, 3364);
+	// Check every table range against the Unicode oracle, including nonuniform
+	// widths such as U+303F and edge characters around combining marks.
+	for (const [start, end] of [
+		[0x0370, 0x0377], [0x037a, 0x037f], [0x0384, 0x038a], [0x038c, 0x038c], [0x038e, 0x03a1],
+		[0x03a3, 0x0482], [0x048a, 0x052f], [0x2500, 0x259f], [0x3041, 0x3096],
+		[0x309b, 0x30ff], [0x3400, 0x4dbf], [0x4e00, 0x9fff], [0xac00, 0xd7a3], [0xff01, 0xff60],
+	]) {
+		for (let code = start; code <= end; code++) inputs.push(String.fromCharCode(code));
+	}
+	inputs.push("\x1b[34m《中文》。、\t│█한글カナΕλλάδαРусский\x1b[0m",
+		"\x1b]8;;https://example.test/😀\x07【链接】\x1b]8;;\x1b\\\x1b_cursor\x07");
+	const expected = inputs.map(fullWidth);
+	Intl.Segmenter.prototype.segment = observeSegment;
+	segmentCalls = 0;
+	try {
+		for (let i = 0; i < inputs.length; i++) assert.equal(visibleWidth(inputs[i]!), expected[i]);
+		assert.equal(segmentCalls, 0);
+	} finally { Intl.Segmenter.prototype.segment = originalSegment; }
+});
+
+test("non-standalone units fall back across ANSI boundaries and cached prefixes", () => {
+	for (const base of ["。", "あ", "한", "中", "А", "Ω", "█", "１"]) {
+		for (const neighbor of ["\u302a", "\u302b", "\u302c", "\u302d", "\u302e", "\u302f", "\u3099", "\u309a",
+			"\u0483", "\u0489", "\u0301", "\u0600", "\ufe0f", "\u200d", "\u1100", "\u11a8", "👩🏽‍💻", "\ud800"]) {
+			for (const text of [base + neighbor, base + "\x1b[0m" + neighbor, neighbor + "\x1b[1m" + base]) {
+				assert.equal(visibleWidth(text), fullWidth(text), JSON.stringify(text));
+			}
+		}
+	}
+});
+
 test("Unicode width cache retains at most the existing 512 cores", () => {
 	Intl.Segmenter.prototype.segment = observeSegment;
 	try {
@@ -125,7 +170,7 @@ test("Unicode width cache retains at most the existing 512 cores", () => {
 test("oversized lines keep exact widths without evicting resident short Unicode keys", () => {
 	Intl.Segmenter.prototype.segment = observeSegment;
 	try {
-		const short = "保留宽度";
+		const short = "保留宽度👩🏽‍💻";
 		const expected = visibleWidth(short);
 		for (let i = 0; i < 600; i++) {
 			const prefix = String(i);
@@ -135,7 +180,7 @@ test("oversized lines keep exact widths without evicting resident short Unicode 
 		segmentCalls = 0;
 		assert.equal(visibleWidth(short), expected);
 		assert.equal(segmentCalls, 0);
-		const largeCore = "中".repeat(2048);
+		const largeCore = "中".repeat(2048) + "👩🏽‍💻";
 		const expectedLarge = fullWidth(largeCore);
 		segmentCalls = 0;
 		assert.equal(visibleWidth(largeCore), expectedLarge);
