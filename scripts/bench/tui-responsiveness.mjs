@@ -11,16 +11,18 @@ const require = createRequire(import.meta.url);
 const { spawn } = require("node-pty");
 const { Terminal } = require("@xterm/headless");
 assert.equal(process.platform, "win32", "requires Windows ConPTY");
-const { values: { heavy, slow, gate } } = parseArgs({ options: {
+const { values: { heavy, slow, gate, startup, bundled, traceFs } } = parseArgs({ options: {
 	heavy: { type: "boolean", default: false }, slow: { type: "boolean", default: false }, gate: { type: "boolean", default: false },
+	startup: { type: "boolean" }, bundled: { type: "boolean" }, traceFs: { type: "boolean" },
 } });
-const cli = path.resolve("packages/coding-agent/dist/cli.js");
+assert.ok(startup ? !heavy && !slow && !gate : !bundled && !traceFs, "use --bundled and --traceFs with --startup only");
+const cli = path.resolve(bundled ? "scripts/superpi.mjs" : "packages/coding-agent/dist/cli.js");
 const fixture = path.resolve("tests/fixtures/tui-responsiveness-provider.mjs");
 assert.ok(fs.existsSync(cli) && fs.existsSync(fixture), "Run from the repository root after build:offline");
 const root = path.resolve(".task-tmp");
 fs.mkdirSync(root, { recursive: true });
 assert.equal(path.relative(root, fs.realpathSync(root)), "");
-const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+let term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
 const cwd = fs.mkdtempSync(path.join(root, "tui-responsiveness-"));
 const initialLines = heavy ? 1600 : 60;
 let child, exitCode, observer, bytes = 0;
@@ -77,7 +79,7 @@ function until(label, matches, data) {
 	});
 }
 
-function start() {
+function start(origin) {
 	const agent = path.join(cwd, "agent");
 	fs.mkdirSync(path.join(agent, "config"), { recursive: true });
 	fs.writeFileSync(path.join(agent, "config", "settings.json"), JSON.stringify({ theme: "dark", enableInstallTelemetry: false }));
@@ -90,17 +92,66 @@ function start() {
 	for (const name of ["Path", "PATH", "SystemRoot", "ComSpec", "PATHEXT", "WINDIR", "SystemDrive"]) {
 		if (process.env[name]) env[name] = process.env[name];
 	}
-	child = spawn(process.execPath, [cli, "--offline", "--no-session", "--no-extensions", "--no-tools", "--no-mcp",
+	const preload = [];
+	if (startup) {
+		env.SP_TIMING = "1";
+		env.SP_BENCH_START_NS = String(origin);
+		env.SP_BENCH_FS = traceFs ? "1" : "0";
+		preload.push("--import", new URL("../../tests/fixtures/tui-startup-timing.mjs", import.meta.url).href);
+	}
+	child = spawn(process.execPath, [...preload, cli, "--offline", "--no-session", ...(bundled ? [] : ["--no-extensions"]), "--no-tools", "--no-mcp",
 		"--no-context-files", "--no-skills", "--no-prompt-templates", "--provider", "responsiveness-fixture",
 		"--model", "fixture", "-e", fixture], { cwd, env, cols: term.cols, rows: term.rows, name: "xterm-256color" });
-	child.onExit(e => { exitCode = e.exitCode; });
+	const active = child;
+	child.onExit(e => { if (active === child) exitCode = e.exitCode; });
 	child.onData(data => {
+		if (active !== child) return;
 		bytes += Buffer.byteLength(data);
 		term.write(data, painted);
 	});
 }
 
+async function exitFixture() {
+	await until("exit command", text => text.includes("/endcheck"), "/endcheck");
+	child.write("\r");
+	for (let n = 0; n < 200 && exitCode === undefined; n++) await wait(50);
+	assert.equal(exitCode, 0);
+	return JSON.parse(fs.readFileSync(path.join(cwd, "outcomes.json"), "utf8"));
+}
+
+async function startupPair() {
+	const results = [];
+	for (const phase of ["cold", "warm"]) {
+		const origin = process.hrtime.bigint();
+		start(origin);
+		const spawnMs = Number(process.hrtime.bigint() - origin) / 1e6;
+		await until("initial footer", text => text.includes("沙箱读写"));
+		const firstScreenMs = Number(process.hrtime.bigint() - origin) / 1e6;
+		const firstKeyMs = await until("first key", text => text.includes("Ω"), "Ω");
+		await until("clear draft", text => !text.includes("Ω"), "\x15");
+		assert.deepEqual(await exitFixture(), []);
+		const file = path.join(cwd, "startup.json");
+		const stages = JSON.parse(fs.readFileSync(file, "utf8"));
+		assert.ok(stages.factories >= 1 && stages.mainMs >= 0 && stages.extensionsMs >= 0 && stages.modelSelectionMs >= 0);
+		assert.equal(stages.compileCache, true);
+		assert.equal(stages.factories > 1, !!bundled);
+		assert.equal(stages.operations > 0, !!traceFs);
+		results.push({ phase, spawnMs, ...stages, firstScreenMs, firstKeyMs, exitCode });
+		if (phase === "cold") {
+			fs.unlinkSync(file);
+			fs.unlinkSync(path.join(cwd, "outcomes.json"));
+			child = undefined;
+			exitCode = undefined;
+			term.dispose();
+			term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+		}
+	}
+	return { commit: currentCommit(), modifiedInputs: benchmarkInputsModified(), node: process.version,
+		bundled: !!bundled, traceFs: !!traceFs, results };
+}
+
 async function run() {
+	if (startup) return startupPair();
 	const startTime = performance.now();
 	start();
 	await until("initial footer", text => text.includes("沙箱读写"));
@@ -146,11 +197,7 @@ async function run() {
 	const cancelMs = await until("cancellation", text => text.includes("TURN_1_aborted"), "\x1b");
 	await until("next prompt", text => text.includes("nextcheck"), "nextcheck");
 	const finalMs = await until("next complete turn", text => text.includes("TURN_2_stop") && text.includes("F00080"), "\r");
-	await until("exit command", text => text.includes("/endcheck"), "/endcheck");
-	child.write("\r");
-	for (let n = 0; n < 200 && exitCode === undefined; n++) await wait(50);
-	assert.equal(exitCode, 0);
-	const requests = JSON.parse(fs.readFileSync(path.join(cwd, "outcomes.json"), "utf8"));
+	const requests = await exitFixture();
 	assert.deepEqual(requests.map(r => r.outcome), ["aborted", "stop"]);
 	assert.equal(requests[1].deltas, 40);
 	if (gate) assert.ok(requests[0].bufferedWindows > 0, "no writes held");

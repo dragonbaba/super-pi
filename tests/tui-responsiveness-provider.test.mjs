@@ -1,7 +1,48 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { getEventListeners } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import register from "./fixtures/tui-responsiveness-provider.mjs";
+
+test("startup preload aggregates timing groups without emitting paths or changing unrelated diagnostics", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "startup-timing-"));
+	try {
+		const preload = new URL("./fixtures/tui-startup-timing.mjs", import.meta.url).href;
+		const child = spawnSync(process.execPath, ["--import", preload, "--input-type=module", "-e", `
+			import { statSync } from "node:fs";
+			try { statSync("missing-file"); } catch {}
+			console.error("--- Startup Timings: main ---");
+			console.error("  createAgentSessionRuntime: 12ms");
+			console.error("  TOTAL: 20ms");
+			console.error("--------------");
+			console.error("--- Startup Timings: extensions ---");
+			console.error("  example-path module import: 3ms");
+			console.error("  example-path factory: 1ms");
+			console.error("  TOTAL: 4ms");
+			console.error("--------------");
+			console.error("other diagnostic");
+			performance.mark("fixture-model-start");
+			performance.mark("fixture-model-selected");
+		`], { cwd, encoding: "utf8", env: { ...process.env, SP_BENCH_START_NS: String(process.hrtime.bigint()), SP_BENCH_FS: "1" } });
+		assert.equal(child.status, 0, child.stderr);
+		assert.equal(child.stderr.trim(), "other diagnostic");
+		const raw = readFileSync(join(cwd, "startup.json"), "utf8");
+		assert.doesNotMatch(raw, /example-path|missing-file/);
+		const stages = JSON.parse(raw);
+		assert.equal(stages.createAgentSessionRuntime, 12);
+		assert.equal(stages.mainMs, 20);
+		assert.equal(stages.extensionsMs, 4);
+		assert.equal(stages.imports, 1);
+		assert.equal(stages.factories, 1);
+		assert.ok(stages.missing >= 1 && stages.operations >= stages.missing && stages.maxFsMs <= stages.fsMs);
+		assert.ok(stages.preloadMs >= 0 && stages.modelStartMs >= stages.beforeInteractiveMs && stages.modelSelectionMs >= 0);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
 
 test("responsiveness fixture stops its producer on cancel and completes the next request", async t => {
 	t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
