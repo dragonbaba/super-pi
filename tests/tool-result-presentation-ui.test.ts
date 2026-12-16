@@ -800,11 +800,11 @@ test("UI allocation source audit executes the selected production chain and lock
 	assert.equal(audit.registryHardCap, 128);
 	assert.equal(audit.rebuildCandidateHardCap, 256);
 	assert.equal(audit.canonicalIndexHardCap, 65_536);
-	assert.equal(audit.resultRenderingArrayMaterializationSites, 40);
-	assert.equal(audit.resultRenderingArrayLiteralSites, 30, "long-word wrapping no longer builds a per-grapheme record array");
+	assert.equal(audit.resultRenderingArrayMaterializationSites, 42);
+	assert.equal(audit.resultRenderingArrayLiteralSites, 29);
 	assert.equal(audit.resultRenderingArraySpreadSites, 3);
-	assert.equal(audit.resultRenderingCallSpreadSites, 3);
-	assert.equal(audit.resultRenderingArrayProducingCallSites, 7, "Box copies its prior prefix only on change or shrink");
+	assert.equal(audit.resultRenderingCallSpreadSites, 0, "tool rows never spread unbounded arguments");
+	assert.equal(audit.resultRenderingArrayProducingCallSites, 9, "two mutually exclusive self-row prefix slices");
 	assert.equal(
 		audit.widthMeasurementStringProducingCallSites,
 		3,
@@ -815,7 +815,7 @@ test("UI allocation source audit executes the selected production chain and lock
 		15,
 		"12 existing preview/wrapping sites plus 3 exact-width slice sites",
 	);
-	assert.equal(audit.resultRenderingArrayConstructorSites, 0);
+	assert.equal(audit.resultRenderingArrayConstructorSites, 1, "Spacer creates a sized array on cache miss");
 	assert.equal(audit.resultRenderingStringAppendSites, 29);
 	assert.equal(audit.resultRenderingNumericAppendSites, 15, "includes the total width-cache key length");
 	assert.equal(audit.resultRenderingUnclassifiedAppendSites, 0);

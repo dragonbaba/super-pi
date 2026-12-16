@@ -451,6 +451,7 @@ export function auditToolResultPresentationUiSources(): ToolResultPresentationUi
 		checker,
 	);
 	const toolResultRenderingNodes = [
+		...selectNamedDeclarations(toolComponent, ["collectSelfRows", "canKeepSelfRows"]),
 		...selectNamedDeclarations(toolComponent, [
 			"createToolResultDiscovery",
 			"formatToolResultDiscovery",

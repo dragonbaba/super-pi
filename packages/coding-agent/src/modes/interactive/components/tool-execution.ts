@@ -760,12 +760,56 @@ export interface ToolExecutionAllocationMetrics {
 	imageConversionRejections?: number;
 }
 
+// Retain only small tool cards. Larger results still render in full.
+const MAX_SELF_ROWS = 1024;
+const MAX_SELF_CODE_UNITS = 64 * 1024;
+
+// As in Container, flatten ordinary nested containers but respect render overrides.
+// A number tracks the matching prefix (including the initial spacer). On the first
+// changed row switch to a fresh array, never mutating a previously published frame.
+function collectSelfRows(
+	container: Container, width: number, previous: string[] | undefined, output: number | string[],
+): number | string[] {
+	for (let i = 0; i < container.children.length; i++) {
+		const child = container.children[i]!;
+		if (child instanceof Container && child.render === Container.prototype.render) {
+			output = collectSelfRows(child, width, previous, output);
+			continue;
+		}
+		const rows = child.render(width);
+		for (let j = 0; j < rows.length; j++) {
+			const row = rows[j]!;
+			if (typeof output === "number") {
+				if (previous && output < previous.length && previous[output] === row) {
+					output++;
+					continue;
+				}
+				output = previous && output > 1 ? previous.slice(0, output) : [""];
+			}
+			output.push(row);
+		}
+	}
+	return output;
+}
+
+function canKeepSelfRows(rows: string[]): boolean {
+	if (rows.length > MAX_SELF_ROWS) return false;
+	let remaining = MAX_SELF_CODE_UNITS;
+	for (let i = 1; i < rows.length; i++) {
+		remaining -= rows[i]!.length;
+		if (remaining < 0) return false;
+	}
+	return true;
+}
+
 export class ToolExecutionComponent extends Container {
 	private codemodeTree?: CodemodeTreeComponent;
 	private codemodeDiscovery?: Text;
 	private contentBox: Box;
 	private contentText?: Text;
 	private selfRenderContainer?: Container;
+	private selfRows?: string[];
+	private selfWidth = 0;
 	private callRendererComponent?: Component;
 	private resultRendererComponent?: Component;
 	private rendererState: any = {};
@@ -1320,6 +1364,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	override invalidate(): void {
+		this.selfRows = undefined;
 		super.invalidate();
 		if (this.toolDefinition?.collapseCallOnResult && this.result && !this.isPartial && !this.expanded) {
 			this.callRendererComponent?.invalidate();
@@ -1335,6 +1380,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	[RELEASE_COMPONENT_RENDER_CACHE](): void {
+		this.selfRows = undefined;
 		this.renderLifecycleGeneration++;
 		this.undispatchedLabel?.[RELEASE_COMPONENT_RENDER_CACHE]();
 		const lifecycleState = this.rendererState as ToolRenderLifecycleState;
@@ -1413,6 +1459,7 @@ export class ToolExecutionComponent extends Container {
 		};
 	}
 
+	/** Self-rendered rows are component-owned and may be shared across frames. */
 	override render(width: number): string[] {
 		if (this.undispatchedLabel) return this.undispatchedLabel.render(width);
 		if (this.hideComponent) {
@@ -1420,25 +1467,24 @@ export class ToolExecutionComponent extends Container {
 		}
 
 		if (this.selfRenderContainer && this.getRenderShell() === "self") {
-			const contentLines = this.selfRenderContainer.render(width);
-			if (contentLines.length === 0 && this.imageComponents.length === 0) {
-				return [];
-			}
-
-			const lines: string[] = [];
-			if (contentLines.length > 0) {
-				lines.push("");
-				lines.push(...contentLines);
+			const previous = this.selfWidth === width ? this.selfRows : undefined;
+			this.selfWidth = width;
+			this.selfRows = undefined;
+			const result = collectSelfRows(this.selfRenderContainer, width, previous, 1);
+			let lines: string[];
+			if (typeof result !== "number") lines = result;
+			else if (!previous || result === 1) lines = [];
+			else if (result === previous.length && this.imageComponents.length === 0) lines = previous;
+			else lines = previous.slice(0, result);
+			if (this.imageComponents.length === 0) {
+				if (lines.length && (lines === previous || canKeepSelfRows(lines))) this.selfRows = lines;
+				return lines;
 			}
 			for (let i = 0; i < this.imageComponents.length; i++) {
-				const spacer = this.imageSpacers[i];
-				if (spacer) {
-					lines.push(...spacer.render(width));
-				}
-				const imageComponent = this.imageComponents[i];
-				if (imageComponent) {
-					lines.push(...imageComponent.render(width));
-				}
+				const spacer = this.imageSpacers[i]!.render(width);
+				for (let j = 0; j < spacer.length; j++) lines.push(spacer[j]!);
+				const image = this.imageComponents[i]!.render(width);
+				for (let j = 0; j < image.length; j++) lines.push(image[j]!);
 			}
 			return lines;
 		}
@@ -1447,6 +1493,7 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	private updateDisplay(): void {
+		this.selfRows = undefined;
 		if (this.allocationMetrics) this.allocationMetrics.updateDisplayCalls++;
 		if (this.result === UNDISPATCHED_TOOL_CALL) {
 			this.undispatchedLabel ??= new Text("", this.outputPad, 0);
