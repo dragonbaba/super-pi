@@ -61,6 +61,8 @@ const widthCache = new Map<string, number>();
 // include units that cannot combine with any other admitted unit. In particular
 // keep Cyrillic marks, CJK tone marks, combining kana marks and jamo out.
 const standaloneWidths = new Uint8Array(0x10000);
+standaloneWidths[0x09] = 3; // tabs expand to three spaces before segmentation
+standaloneWidths.fill(1, 0x20, 0x7f);
 standaloneWidths.fill(1, 0x0370, 0x0378); // Greek, excluding unassigned code points
 standaloneWidths.fill(1, 0x037a, 0x0380);
 standaloneWidths.fill(1, 0x0384, 0x038b);
@@ -390,18 +392,15 @@ function terminalSimpleWidth(str: string): number {
 	let width = 0;
 	for (let index = 0; index < str.length; index++) {
 		const code = str.charCodeAt(index);
-		if (code >= 0x20 && code <= 0x7e) {
-			width++;
-		} else if (code === 0x09) {
-			width += 3;
+		const cells = standaloneWidths[code];
+		if (cells) {
+			width += cells;
 		} else if (code === 0x1b) {
 			const end = findTerminalSequenceEnd(str, index);
 			if (end === 0) return -1;
 			index = end - 1;
 		} else {
-			const cells = standaloneWidths[code];
-			if (!cells) return -1;
-			width += cells;
+			return -1;
 		}
 	}
 	return width;
