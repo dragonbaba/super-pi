@@ -13,7 +13,7 @@ import {
 	wrapExtensionStatusline,
 } from "./extension-status.js";
 import { formatGitBranchValue, type GitStatusSummary } from "./git-status.js";
-import { renderPowerlineStatuslineLines } from "./powerline.js";
+import { type FittedClock, renderPowerlineStatuslineLines } from "./powerline.js";
 import {
 	APPROVED_STATUS_PATTERN,
 	CHECKS_PASSING_PATTERN,
@@ -44,7 +44,7 @@ import {
 import type { FooterUsageSummary } from "./usage.js";
 
 type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
-export interface RuntimeState extends ExtensionStatusRuntime {
+export interface RuntimeState extends ExtensionStatusRuntime, FittedClock {
 	turnCount: number;
 	contextUsage: ReturnType<ExtensionContext["getContextUsage"]>;
 	compactionPending: boolean;
@@ -72,6 +72,7 @@ export function renderStatuslineLines(
 	config: StatuslineConfig,
 	runtime: RuntimeState,
 ): string[] {
+	runtime.visibleMinute = undefined;
 	if (width <= 0) return [];
 
 	const usageSummary = runtime.usageSummary;
@@ -100,7 +101,7 @@ export function renderStatuslineLines(
 		renderedRowCount += 1;
 	}
 
-	return renderPowerlineStatuslineLines(width, segments, config);
+	return renderPowerlineStatuslineLines(width, segments, config, runtime);
 }
 
 export function renderStatusline(
@@ -264,8 +265,11 @@ function buildSegment(
 			return runtime.tokenSpeed === undefined
 				? undefined
 				: segment(name, formatTokenSpeed(runtime.tokenSpeed), config, "accent", "meter");
-		case "time":
-			return segment(name, formatTime(), config, "accent", "meter");
+		case "time": {
+			const nowMs = Date.now();
+			runtime.visibleMinute = clockMinute(nowMs);
+			return segment(name, formatTime(nowMs, runtime.visibleMinute), config, "accent", "meter");
+		}
 		case "turn":
 			return segment(name, `${runtime.turnCount}`, config, "accent", "meter");
 	}
@@ -393,9 +397,11 @@ export function formatCount(value: number): string {
 let cachedTimeMinute = -1;
 let cachedTime = "";
 
-function formatTime(): string {
-	const nowMs = Date.now();
-	const minute = Math.floor(nowMs / 60_000);
+export function clockMinute(nowMs: number): number {
+	return Math.floor(nowMs / 60_000);
+}
+
+function formatTime(nowMs: number, minute: number): string {
 	if (minute === cachedTimeMinute) return cachedTime;
 
 	const now = new Date(nowMs);

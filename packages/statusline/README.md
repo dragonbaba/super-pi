@@ -65,7 +65,12 @@ context model branch tools cwd thinking cost speed provider cache tokens time tu
 ```
 
 Explicit `line_break` entries remain row boundaries. A single segment that is still too wide is
-ANSI-safely truncated.
+omitted.
+
+Git polling keeps its 30-second cadence when `branch` is configured. An unchanged poll alone
+does not request a redraw. The same timer refreshes a visible clock when the minute changes.
+If fitting hides the clock, the next wider render picks up the current time. A footer configured
+without both periodic segments needs no interval.
 
 ### Activity, Git, and PR state
 

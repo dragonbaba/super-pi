@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -11,18 +12,22 @@ const require = createRequire(import.meta.url);
 const { spawn } = require("node-pty");
 const { Terminal } = require("@xterm/headless");
 assert.equal(process.platform, "win32", "requires Windows ConPTY");
-const { values: { heavy, slow, gate, startup, bundled, traceFs } } = parseArgs({ options: {
+const { values: { heavy, slow, gate, startup, bundled, traceFs, idle: idleProbe, wide } } = parseArgs({ options: {
 	heavy: { type: "boolean", default: false }, slow: { type: "boolean", default: false }, gate: { type: "boolean", default: false },
-	startup: { type: "boolean" }, bundled: { type: "boolean" }, traceFs: { type: "boolean" },
+	startup: { type: "boolean" }, bundled: { type: "boolean" }, traceFs: { type: "boolean" }, idle: { type: "boolean" },
+	wide: { type: "boolean" },
 } });
-assert.ok(startup ? !heavy && !slow && !gate : !bundled && !traceFs, "use --bundled and --traceFs with --startup only");
+assert.ok(!traceFs || startup, "use --traceFs with --startup only");
+assert.ok(!wide || idleProbe, "use --wide with --idle only");
+assert.ok(!(startup && idleProbe) && (startup || idleProbe ? !heavy && !slow && !gate : !bundled));
+const idleFromMs = 5000, idleToMs = 67000;
 const cli = path.resolve(bundled ? "scripts/superpi.mjs" : "packages/coding-agent/dist/cli.js");
 const fixture = path.resolve("tests/fixtures/tui-responsiveness-provider.mjs");
 assert.ok(fs.existsSync(cli) && fs.existsSync(fixture), "Run from the repository root after build:offline");
 const root = path.resolve(".task-tmp");
 fs.mkdirSync(root, { recursive: true });
 assert.equal(path.relative(root, fs.realpathSync(root)), "");
-let term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+let term = new Terminal({ cols: wide ? 180 : 80, rows: 24, allowProposedApi: true });
 const cwd = fs.mkdtempSync(path.join(root, "tui-responsiveness-"));
 const initialLines = heavy ? 1600 : 60;
 let child, exitCode, observer, bytes = 0;
@@ -93,6 +98,15 @@ function start(origin) {
 		if (process.env[name]) env[name] = process.env[name];
 	}
 	const preload = [];
+	if (idleProbe) {
+		// Keep the enclosing worktree's changes out of periodic git status.
+		execFileSync("git", ["init", "--quiet", "--template=", "--initial-branch=fixture"], { cwd, env, windowsHide: true });
+		fs.writeFileSync(path.join(cwd, ".gitignore"), "*\n");
+		env.SP_BENCH_START_NS = String(origin);
+		env.SP_BENCH_FROM_MS = String(idleFromMs);
+		env.SP_BENCH_TO_MS = String(idleToMs);
+		preload.push("--import", new URL("../../tests/fixtures/tui-idle-counts.mjs", import.meta.url).href);
+	}
 	if (startup) {
 		env.SP_TIMING = "1";
 		env.SP_BENCH_START_NS = String(origin);
@@ -150,7 +164,26 @@ async function startupPair() {
 		bundled: !!bundled, traceFs: !!traceFs, results };
 }
 
+async function idleRun() {
+	const origin = process.hrtime.bigint();
+	const elapsed = () => Number(process.hrtime.bigint() - origin) / 1e6;
+	start(origin);
+	await until("initial footer", text => text.includes("沙箱读写"));
+	await until("draft", text => text.includes("Ω"), "Ω");
+	assert.ok(elapsed() < idleFromMs, "first input missed the warmup window");
+	const clockVisible = /\d\d:\d\d/.test(screen().split("\n").slice(-4).join("\n"));
+	await wait(idleToMs - elapsed() + 100);
+	const keyMs = await until("committed input", text => text.includes("Ω中"), "中");
+	await until("clear draft", text => !text.includes("Ω中"), "\x15");
+	assert.deepEqual(await exitFixture(), []);
+	const counts = JSON.parse(fs.readFileSync(path.join(cwd, "idle-counts.json"), "utf8"));
+	assert.ok(counts.active);
+	return { commit: currentCommit(), modifiedInputs: benchmarkInputsModified(), node: process.version,
+		bundled: !!bundled, columns: term.cols, clockVisible, durationMs: idleToMs - idleFromMs, counts, keyMs, exitCode };
+}
+
 async function run() {
+	if (idleProbe) return idleRun();
 	if (startup) return startupPair();
 	const startTime = performance.now();
 	start();

@@ -12,7 +12,7 @@ import {
 	readInstalledExtensionPackages,
 } from "./extension-status.js";
 import { type GitStatusSummary, gitStatusSummaryEqual, readGitStatus } from "./git-status.js";
-import { ExtensionStatusRows, type RuntimeState, renderStatuslineLines } from "./render.js";
+import { clockMinute, ExtensionStatusRows, type RuntimeState, renderStatuslineLines } from "./render.js";
 import {
 	consumeStatuslineSettingsNotice,
 	type LoadedStatuslineSettings,
@@ -133,6 +133,7 @@ export function registerStatusline(pi: ExtensionAPI) {
 		clearGitStatusDebounce();
 		activeGitStatusTarget = ctx.mode === "tui" ? { cwd, generation } : undefined;
 		runtime.gitStatus = undefined;
+		runtime.visibleMinute = undefined;
 		runtime.duplicateExtensions = [];
 		runtime.extensionStatusIconAliases = EMPTY_EXTENSION_STATUS_ICON_ALIASES;
 		ctx.ui.setStatus(STATUSLINE_KEY, undefined);
@@ -142,39 +143,38 @@ export function registerStatusline(pi: ExtensionAPI) {
 		});
 		runtime.duplicateExtensions = findDuplicateExtensions(installedPackages);
 		runtime.extensionStatusIconAliases = buildExtensionStatusIconAliases(installedPackages);
+		const showsBranch = loaded.config.segments.includes("branch");
+		const showsTime = loaded.config.segments.includes("time");
 		ctx.ui.setFooter((tui, theme, footerData) => {
 			const statusRows = new ExtensionStatusRows();
 			runtime.requestRender = () => tui.requestRender();
 
 			const refreshFooterGitStatus = () => refreshGitStatus(cwd, generation);
 			const branchUnsubscribe = footerData.onBranchChange(() => {
-				if (!loaded?.config.segments.includes("branch")) return;
+				if (!showsBranch || !isActiveGitStatusTarget(cwd, generation)) return;
 				runtime.gitStatus = undefined;
 				clearGitStatusDebounce();
 				refreshFooterGitStatus();
 				tui.requestRender();
 			});
-			const clock = setInterval(() => {
-				const segments = loaded?.config.segments ?? [];
-				const showsBranch = segments.includes("branch");
-				const showsTime = segments.includes("time");
-
-				// Avoid idle footer redraws when no periodically changing segment is visible.
-				// Periodic full-TUI renders can interrupt Windows IME pre-edit text and make
-				// Pinyin input flicker even though the displayed footer has not changed.
-				if (!showsBranch && !showsTime) return;
+			const clock = showsBranch || showsTime ? setInterval(() => {
+				if (!isActiveGitStatusTarget(cwd, generation)) return;
 				if (showsBranch) {
 					clearGitStatusDebounce();
 					refreshFooterGitStatus();
 				}
-				tui.requestRender();
-			}, GIT_STATUS_REFRESH_INTERVAL_MS);
+				// Git results request their own redraw only on change. An intervening
+				// input frame may already have updated or hidden the clock.
+				if (runtime.visibleMinute !== undefined && runtime.visibleMinute !== clockMinute(Date.now())) {
+					tui.requestRender();
+				}
+			}, GIT_STATUS_REFRESH_INTERVAL_MS) : undefined;
 
 			return {
 				dispose() {
 					statusRows.clear();
 					branchUnsubscribe();
-					clearInterval(clock);
+					if (clock !== undefined) clearInterval(clock);
 					if (isActiveGitStatusTarget(cwd, generation)) {
 						activeGitStatusTarget = undefined;
 						clearGitStatusDebounce();
@@ -197,7 +197,7 @@ export function registerStatusline(pi: ExtensionAPI) {
 				},
 			};
 		});
-		if (loaded.config.segments.includes("branch")) refreshGitStatus(cwd, generation);
+		if (showsBranch) refreshGitStatus(cwd, generation);
 	};
 
 	let usageCursor = 0;
