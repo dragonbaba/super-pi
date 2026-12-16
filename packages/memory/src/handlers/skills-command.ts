@@ -1014,6 +1014,7 @@ export class SkillsManagerModal implements Focusable {
 
   readonly selectionPaging = true;
   readonly guardPasteKeys = true;
+  get batchEdits(): boolean { return this.focusArea === "search" && !this.pendingDeleteConfirm; }
   private readonly paste = new PasteBuffer();
 
   acceptPaste(text: string): void {

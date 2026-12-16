@@ -267,6 +267,8 @@ export class MenuPanel {
 
 	readonly selectionPaging = true;
 	readonly guardPasteKeys = true;
+	get batchEdits(): boolean { return !!this.input; }
+	get batchViMotion(): boolean { return !this.input; }
 	private readonly paste = new PasteBuffer();
 
 	acceptPaste(text: string): void {

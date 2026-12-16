@@ -270,6 +270,7 @@ export class BoundedMemorySelector<T> {
 
   readonly selectionPaging = true;
   readonly guardPasteKeys = true;
+  readonly batchViMotion = true;
   private readonly paste = new PasteBuffer();
 
   acceptPaste(_text: string): void {
@@ -285,14 +286,14 @@ export class BoundedMemorySelector<T> {
     const repeated = isKeyRepeat(data);
     if (this.keybindings.matches(data, "tui.select.cancel")) { this.finish(undefined); return; }
     const rows = Math.max(0, Math.floor(this.getAvailableRows?.() ?? 0));
-    if (rows !== this.renderedRows || !this.actionPainted) return;
-    if (!repeated && this.keybindings.matches(data, "tui.input.tab") && this.browse.length > 0) {
+    if (rows !== this.renderedRows) return;
+    if (this.actionPainted && !repeated && this.keybindings.matches(data, "tui.input.tab") && this.browse.length > 0) {
       this.focus = this.focus === "browse" ? "actions" : "browse";
       this.resetAction();
       this.detailOffset = 0;
       return;
     }
-    if (!repeated && (this.keybindings.matches(data, "tui.editor.cursorLeft") || this.keybindings.matches(data, "tui.editor.cursorRight"))) {
+    if (this.actionPainted && !repeated && (this.keybindings.matches(data, "tui.editor.cursorLeft") || this.keybindings.matches(data, "tui.editor.cursorRight"))) {
       this.detailsExpanded = !this.detailsExpanded;
       this.detailOffset = 0;
       this.actionPainted = false;
@@ -310,6 +311,7 @@ export class BoundedMemorySelector<T> {
       this.detailOffset = 0;
       return;
     }
+    if (!this.actionPainted) return;
     if (this.keybindings.matches(data, "tui.select.pageUp")) { this.detailOffset = Math.max(0, this.detailOffset - this.detailRows); return; }
     if (this.keybindings.matches(data, "tui.select.pageDown")) { this.detailOffset += this.detailRows; return; }
     if (this.submitChecked) {

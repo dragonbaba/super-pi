@@ -222,6 +222,7 @@ test("session selector hot methods keep callbacks and I/O outside rendering", ()
 	checkMethods("packages/coding-agent/src/modes/interactive/components/bounded-selector.ts",
 		["render", "line", "separator", "hint", "resetAction", "invalidate", "handleInput", "acceptPaste"]);
 	checkMethods("packages/tui/src/paste.ts", ["append", "key", "clear", "ignore"]);
+	checkMethods("packages/tui/src/tui.ts", ["focusedOverlay", "focusIsVisible", "containsComponent"], "TuiBase");
 	checkMethods("packages/tui/src/stdin-buffer.ts", ["process", "acceptPaste", "emitDataSequence"]);
 });
 
@@ -245,6 +246,7 @@ test("module-level input, rendering and search helpers use stable callbacks", ()
 	checkFunctions(dir + "session-selector-search.ts", ["filterAndSortSessions", "compareSessions", "matchSession", "parseSearchQuery"]);
 	checkFunctions(dir + "menu-panel.ts", ["panelRow", "metadataSpace", "labelSpace", "panelTitle", "panelHint"]);
 	checkFunctions(dir + "selector-text.ts", ["hasChoiceText"]);
+	checkFunctions("packages/coding-agent/src/modes/interactive/theme/theme.ts", ["restoreSelection"]);
 	checkFunctions("packages/memory/src/handlers/skills-command.ts", ["filterSkillRows", "skillSearchText"]);
 	checkFunctions("packages/tui/src/stdin-buffer.ts", ["compoundRead", "readText", "extractCompleteSequences"]);
 	checkFunctions("packages/tui/src/components/editor.ts", ["decodePastedControl"]);

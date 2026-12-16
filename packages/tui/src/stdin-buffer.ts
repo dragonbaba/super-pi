@@ -18,9 +18,9 @@
  */
 
 import { EventEmitter } from "events";
-import { decodeTextInput, isKeyRelease } from "./keys.ts";
-import { PasteBuffer, PASTE_END, PASTE_START, type PasteIssue } from "./paste.ts";
-import { SGR_MOUSE_PAYLOAD_PATTERN, TEXT_CONTROL_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN } from "./regex.ts";
+import { decodeTextInput, isKeyRelease, parseKey } from "./keys.ts";
+import { PasteBuffer, PASTE_START, type PasteIssue } from "./paste.ts";
+import { MOTION_REPORT, SGR_MOUSE_PAYLOAD_PATTERN, TEXT_CONTROL_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN } from "./regex.ts";
 
 const ESC = "\x1b";
 const DEFAULT_SEQUENCE_TIMEOUT_MS = 50;
@@ -244,19 +244,35 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 	return { sequences, remainder: "" };
 }
 
-// A read can contain several reports for one physical key. Key-up
-// reports are not additional actions. Allow ordinary arrow navigation.
-function compoundRead(sequences: readonly string[]): boolean {
-	if (sequences.length < 2) return false;
+export type KeyBatch = "motion" | "edit" | "vi" | "mixed";
+
+// Only unmodified navigation and editing batches may be dispatched as
+// individual keys. Delete and j/k have different meanings across panels.
+function compoundRead(sequences: readonly string[]): KeyBatch | undefined {
+	if (sequences.length < 2) return undefined;
 	let presses = 0;
-	let navigation = true;
+	let batch: KeyBatch | undefined;
 	for (const key of sequences) {
 		if (isKeyRelease(key)) continue;
 		presses++;
-		if (key !== "\x1b[A" && key !== "\x1b[B" && key !== "\x1b[C" && key !== "\x1b[D") navigation = false;
-		if (!navigation && presses > 1) return true;
+		if (batch === "mixed") return batch;
+		let kind: KeyBatch;
+		if (key === "j" || key === "k") kind = "vi";
+		else if (key === "\x7f" || key === "\x1b[3~") kind = "edit";
+		else if (key.charCodeAt(0) !== 27 && key !== "\b") kind = "mixed";
+		else if (MOTION_REPORT.test(key)) kind = "motion";
+		else {
+			const id = parseKey(key);
+			if (id === "delete" || id === "backspace") kind = "edit";
+			else if (id === "up" || id === "down" || id === "left" || id === "right" ||
+				id === "pageUp" || id === "pageDown" || id === "home" || id === "end") kind = "motion";
+			else kind = "mixed";
+		}
+		if (!batch || batch === kind) batch = kind;
+		else if ((kind === "motion" && batch === "edit") || (kind === "edit" && batch === "motion")) batch = "edit";
+		else batch = "mixed";
 	}
-	return false;
+	return presses > 1 ? batch : undefined;
 }
 
 // Keep coalesced printable Kitty presses editable, without dispatching a
@@ -311,10 +327,12 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	compoundText?: string;
 	private lateSuffix = "";
 	private candidate = "";
-	private mixedTail = false;
+	/** Undefined for a clean boundary, empty for a mixed one, otherwise a possible paired press. */
+	private mixedTail?: string;
+	batch?: KeyBatch;
 	private readonly flushPending = (): void => {
 		this.timeout = null;
-		this.mixedTail = false;
+		this.mixedTail = undefined;
 		if (this.lateSuffix) {
 			const literal = this.candidate;
 			this.lateSuffix = this.candidate = "";
@@ -368,19 +386,24 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		}
 
 		if (this.lateSuffix) {
-			str = this.candidate + str;
-			// A fast literal "[200~" after Escape is ambiguous too. Hold only
-			// a small printable lookahead until the original grace deadline.
-			if (this.lateSuffix.startsWith(str) || (str.length <= LATE_MARKER_LOOKAHEAD &&
-				str.startsWith(this.lateSuffix) && !str.includes(PASTE_END))) {
-				this.candidate = str;
+			const tentative = this.candidate + str;
+			// Only printable lookahead is ambiguous. Once a late marker is
+			// followed by controls, quarantine it even across arbitrarily slow reads.
+			if (this.lateSuffix.startsWith(tentative) || (tentative.length <= LATE_MARKER_LOOKAHEAD &&
+				tentative.startsWith(this.lateSuffix) && !TEXT_CONTROL_PATTERN.test(tentative))) {
+				this.candidate = tentative;
 				return;
 			}
-			if (str.startsWith(this.lateSuffix)) {
-				this.paste.ignore();
-				str = str.slice(this.lateSuffix.length);
-			}
+			const suffix = this.lateSuffix;
+			const literal = this.candidate;
 			this.lateSuffix = this.candidate = "";
+			if (tentative.startsWith(suffix)) {
+				this.paste.ignore();
+				str = tentative.slice(suffix.length);
+			} else if (literal) {
+				// The lookahead and the mismatching key were separate reads.
+				this.process(literal);
+			}
 		}
 		if (this.timeout) {
 			clearTimeout(this.timeout);
@@ -397,25 +420,35 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				}
 				const start = rest.indexOf(PASTE_START);
 				const result = extractCompleteSequences(start < 0 ? rest : rest.slice(0, start));
-				// A decision CSI can begin in a mixed read and finish in a later
-				// chunk. Keep its origin through all fragments, but do not let
-				// a partial Kitty release poison the next independent press.
-				if (this.mixedTail && result.sequences.length && !isKeyRelease(result.sequences[0]!)) this.compound = true;
-				if (!result.remainder || start >= 0) this.mixedTail = false;
-				else if (!this.mixedTail) {
-					for (const key of result.sequences) {
-						if (!isKeyRelease(key)) { this.mixedTail = true; break; }
+				// A release can precede another press in the same read. Only
+				// exempt a split release paired to a single clean key-down.
+				const keys = result.sequences;
+				const first = keys[0];
+				if (this.mixedTail !== undefined && first) {
+					const paired = this.mixedTail && isKeyRelease(first) && parseKey(first) === this.mixedTail;
+					if (!paired) this.compound = true;
+					this.mixedTail = undefined;
+				}
+				if (!this.compound && start < 0) {
+					this.batch = compoundRead(keys);
+					if (this.batch) {
+						this.compound = true;
+						if (this.batch === "mixed" || this.batch === "vi") {
+							this.compoundText = readText(rest, keys, this.pendingKittyPrintableCodepoint);
+						}
 					}
 				}
-				if (!this.compound && start < 0 && compoundRead(result.sequences)) {
-					this.compound = true;
-					this.compoundText = readText(rest, result.sequences, this.pendingKittyPrintableCodepoint);
-				}
 				this.compound ||= start >= 0;
-				for (const sequence of result.sequences) {
-					this.emitDataSequence(sequence);
-					this.compoundText = undefined;
+				if (start >= 0 || !result.remainder) this.mixedTail = undefined;
+				else if (this.compound) this.mixedTail = "";
+				else {
+					for (const key of keys) {
+						if (isKeyRelease(key)) continue;
+						this.mixedTail = key.startsWith(ESC) ? parseKey(key) ?? "" : "";
+						break;
+					}
 				}
+				for (const sequence of keys) this.emitDataSequence(sequence);
 				if (start < 0) {
 					this.buffer = result.remainder;
 					break;
@@ -427,6 +460,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			}
 		} finally {
 			this.compound = false;
+			this.batch = undefined;
 			this.compoundText = undefined;
 		}
 		if (this.buffer) this.timeout = setTimeout(this.flushPending, this.buffer === ESC ? this.escapeTimeoutMs : this.timeoutMs);
@@ -441,10 +475,11 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 
 		this.pendingKittyPrintableCodepoint = parseUnmodifiedKittyPrintableCodepoint(sequence);
 		this.emit("data", sequence);
+		this.compoundText = undefined;
 	}
 
 	flush(): string[] {
-		this.mixedTail = false;
+		this.mixedTail = undefined;
 		if (this.timeout) {
 			clearTimeout(this.timeout);
 			this.timeout = null;
@@ -470,7 +505,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		}
 		this.buffer = "";
 		this.paste.clear();
-		this.mixedTail = false;
+		this.mixedTail = undefined;
 		this.lateSuffix = this.candidate = "";
 		this.pendingKittyPrintableCodepoint = undefined;
 	}

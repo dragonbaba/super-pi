@@ -456,3 +456,28 @@ test("session paths keep selection coverage and settings ellipses keep foregroun
 		term.dispose();
 	}
 });
+
+test("selected background respects explicit RGB, palette indices and the last background in each SGR", async () => {
+	const { Terminal } = createRequire(import.meta.url)("@xterm/headless");
+	const term = new Terminal({ cols: 90, rows: 5, allowProposedApi: true });
+	const bg = theme.getBgAnsi("selectedBg");
+	const nested = "\x1b[48;2;0;100;200mA\x1b[48;5;49mB\x1b[0;44mC\x1b[49mD\x1b[48;5;0;49mE";
+	try {
+		await new Promise<void>(resolve => term.write(theme.bg("selectedBg", "X" + nested) + "Y", resolve));
+		const row = term.buffer.active.getLine(0);
+		assert.ok(row.getCell(1).isBgRGB());
+		assert.equal(row.getCell(1).getBgColor(), 0x0064c8);
+		assert.ok(row.getCell(2).isBgPalette());
+		assert.equal(row.getCell(2).getBgColor(), 49);
+		assert.equal(row.getCell(3).getBgColor(), 4);
+		for (const column of [4, 5]) assert.equal(row.getCell(column).getBgColor(), row.getCell(0).getBgColor());
+		assert.ok(row.getCell(6).isBgDefault());
+		for (const text of [theme.fg("warning", "X"), "\x1b[38;2;0;49;0mX", "\x1b[58;5;49mX", "\x1b[48:2::0:49:0mX",
+			"\x1b[0;48;2;0;49;0mX", "\x1b[49;101mX", "\x1b[0;48:5:49mX"]) {
+			assert.equal(theme.bg("selectedBg", text), bg + text + "\x1b[49m");
+		}
+		for (const reset of ["\x1b[m", "\x1b[;1m", "\x1b[039;049m", "\x1b[43;0m", "\x1b[0;38;2;49;0;0m"]) {
+			assert.equal(theme.bg("selectedBg", reset + "X"), bg + reset + bg + "X\x1b[49m");
+		}
+	} finally { term.dispose(); }
+});

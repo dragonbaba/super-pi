@@ -101,6 +101,7 @@ export class ExtensionInputComponent extends Container implements Focusable {
 
 	readonly selectionPaging = true;
 	readonly guardPasteKeys = true;
+	readonly batchEdits = true;
 	private readonly paste = new PasteBuffer();
 
 	acceptPaste(text: string): void {

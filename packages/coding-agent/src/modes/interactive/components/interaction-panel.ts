@@ -1,10 +1,10 @@
 import { PasteBuffer, RELEASE_COMPONENT_RENDER_CACHE } from "@super-pi/tui";
-import { getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type TUI } from "@super-pi/tui";
+import { getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type TUI } from "@super-pi/tui";
 import type { QuestionPage, QuestionPageResult } from "../../../core/extensions/types.ts";
 import { MAX_QUESTION_ANSWER_LENGTH } from "../../../core/tools/question-dialogs.ts";
 import { hasChoiceText, sanitizeDialogChoice, sanitizeDialogText } from "./selector-text.ts";
 import { theme } from "../theme/theme.ts";
-import { menuHeight, panelRule } from "./menu-panel.ts";
+import { CONTENT_COLUMNS, menuHeight, panelRule } from "./menu-panel.ts";
 
 import { keyHint, rawKeyHint } from "./keybinding-hints.ts";
 
@@ -31,6 +31,7 @@ export class InteractionPanel {
 	private get contentRows(): number {
 		return Math.max(0, this.height - (this.height >= 4 ? 2 : 1) - (this.editing ? 1 : 0));
 	}
+	private questionRow = -1;
 	private starts: number[] = [];
 	private lines: string[] = [];
 	private frame: string[] | undefined;
@@ -41,12 +42,13 @@ export class InteractionPanel {
 	private heightForTerminal(): number {
 		return this.menuDetail ? menuHeight(this.terminal.rows) : Math.max(1, this.terminal.rows);
 	}
+	private progress = "";
 	private heading?: string;
 	private description?: string;
 	private formatQuestion(): void {
 		const page = this.page;
-		const progress = page && page.count > 1 ? theme.fg("dim", (page.index + 1) + "/" + page.count + "  ") : "";
-		this.body = progress + theme.fg("accent", theme.bold(this.heading!));
+		this.progress = page && page.count > 1 ? (page.index + 1) + "/" + page.count + "  " : "";
+		this.body = (this.progress ? theme.fg("dim", this.progress) : "") + theme.fg("accent", theme.bold(this.heading!));
 		if (this.description) this.body += "\n" + theme.fg("muted", this.description);
 	}
 
@@ -104,12 +106,23 @@ export class InteractionPanel {
 		this.frame = undefined;
 	}
 
-	render(width: number): string[] {
+	render(panelWidth: number): string[] {
 		if (!this.done) return this.lines;
+		const width = this.menuDetail ? Math.min(panelWidth, CONTENT_COLUMNS) : panelWidth;
 		const height = this.heightForTerminal();
 		if (width !== this.width) {
 			this.width = width;
 			this.lines = wrapTextWithAnsi(this.body, Math.max(1, width - 2));
+			this.questionRow = -1;
+			if (this.page) {
+				for (let row = 0; row < this.lines.length; row++) {
+					const plain = stripTerminalSequences(this.lines[row]!);
+					if (hasChoiceText(row ? plain : plain.slice(this.progress.length))) {
+						this.questionRow = row;
+						break;
+					}
+				}
+			}
 			this.starts.length = 0;
 			if (this.choices.length) this.lines.push("");
 			for (let i = 0; i < this.choices.length; i++) {
@@ -134,13 +147,13 @@ export class InteractionPanel {
 		}
 		this.top = Math.max(0, Math.min(this.top, this.lines.length - available));
 		const frame: string[] = [];
-		const pinQuestion = this.editing && height >= 5 && this.top > 0;
-		if (height >= 4) frame.push(pinQuestion ? " " + this.lines[0]! : panelRule(width));
+		const pinQuestion = this.editing && height >= 5 && this.questionRow >= 0 && this.top > this.questionRow;
+		if (height >= 4) frame.push(pinQuestion ? " " + this.lines[this.questionRow]! : panelRule(panelWidth));
 		const firstChoice = this.starts[0] ?? this.lines.length;
 		const selectedStart = this.starts[this.selected] ?? this.lines.length;
 		const selectedEnd = this.starts[this.selected + 1] ?? this.lines.length;
 		const choice = this.choices[this.selected];
-		const questionVisible = pinQuestion || this.top < firstChoice - Number(this.choices.length > 0);
+		const questionVisible = pinQuestion || (this.questionRow >= this.top && this.questionRow < this.top + available);
 		const readable = choice === undefined ? this.editing && questionVisible
 			: (!this.editing || questionVisible) && selectedStart >= this.top && selectedEnd <= this.top + available
 				&& hasChoiceText(choice) && visibleWidth(choice) > 0;
@@ -183,6 +196,7 @@ export class InteractionPanel {
 
 	readonly selectionPaging = true;
 	readonly guardPasteKeys = true;
+	get batchEdits(): boolean { return this.editing; }
 	private readonly paste = new PasteBuffer();
 
 	acceptPaste(text: string): void {

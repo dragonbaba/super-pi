@@ -178,7 +178,7 @@ test("question cache never arms choices outside the resized terminal", () => {
 
 test("blank graphemes cannot authorize choices even with spaces and invisible modifiers", () => {
 	const terminal = new FakeTerminal(40, 10);
-	for (const label of [" \u200b", "\u0301 ", " \u{E0001}", " \ufe0f", "\u2800", "\u2800 \u200b"]) {
+	for (const label of [" \u200b", "\u0301 ", " \u{E0001}", " \ufe0f", "\u2800", "\u2800 \u200b", "\ud800", "\uffff"]) {
 		const panel = new ExtensionSelectorComponent("request", [label], () => assert.fail(label), () => {},
 			{ tui: { terminal } as never, details: "operation" });
 		const question = new InteractionPanel("request", [label], terminal, () => assert.fail(label));
@@ -246,4 +246,29 @@ test("a long option list keeps a question visible beside the custom answer", () 
 	assert.match(frame.join("\n"), /Review[\s\S]*自定义回答/);
 	panel.handleInput("\r");
 	assert.deepEqual(answers, [{ back: false, selected: 12, text: "ready" }]);
+});
+
+test("custom answers pin the first readable question line, never blank padding or a page number", () => {
+	const options = Array.from({ length: 12 }, (_, i) => "item " + i);
+	for (const title of ["\n\n Review this?", "\u2800\n Review this?", "\n\u200b"]) {
+		const answers: unknown[] = [];
+		const panel = InteractionPanel.forQuestion({ title, options, selected: 11, text: "ok", index: 0, count: 2 },
+			new FakeTerminal(40, 8), value => answers.push(value));
+		panel.render(40);
+		panel.handleInput("\x1b[B");
+		const frame = panel.render(40);
+		if (title.includes("Review")) assert.match(strip(frame[0]!), /Review this/);
+		panel.handleInput("\r");
+		assert.equal(answers.length, title.includes("Review") ? 1 : 0);
+		panel.dispose();
+	}
+});
+
+test("menu details use the same 96-column content limit as their parent menu", () => {
+	const terminal = new FakeTerminal(160, 20);
+	const panel = new InteractionPanel("text ".repeat(45), ["done"], terminal, () => {}, true);
+	const rows = panel.render(160);
+	assert.ok(rows.slice(1).every(row => visibleWidth(row) <= 96));
+	assert.ok(rows.slice(1).some(row => visibleWidth(row) > 85));
+	panel.dispose();
 });

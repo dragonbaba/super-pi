@@ -554,6 +554,7 @@ class SessionList implements Component, Focusable {
 
 	readonly selectionPaging = true;
 	readonly guardPasteKeys = true;
+	get batchEdits(): boolean { return this.confirmingDeletePath === null; }
 	private readonly paste = new PasteBuffer();
 
 	acceptPaste(text: string): void {
@@ -686,6 +687,7 @@ type SessionsLoader = (onProgress?: SessionListProgress) => Promise<SessionInfo[
 export class SessionSelectorComponent extends PickerPanel implements Focusable {
 	readonly selectionPaging = true;
 	readonly guardPasteKeys = true;
+	get batchEdits(): boolean { return this.mode === "rename" || this.sessionList.batchEdits; }
 	acceptPaste(text: string): void {
 		if (this.mode === "rename") this.renameInput.acceptPaste(text);
 		else this.sessionList.acceptPaste(text);

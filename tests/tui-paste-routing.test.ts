@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
-import { CURSOR_MARKER, DialogPages, detailWindowBoundary, Input, MAX_PASTE_UNITS, PasteBuffer, ProcessTerminal, StdinBuffer, TuiAltScreen, type Component } from "@super-pi/tui";
+import {
+	Container, CURSOR_MARKER, DialogPages, detailWindowBoundary, getKeybindings, Input, KeybindingsManager,
+	MAX_PASTE_UNITS, PasteBuffer, ProcessTerminal, setKeybindings, StdinBuffer, TUI_KEYBINDINGS, TuiAltScreen, type Component,
+} from "@super-pi/tui";
 import { ExtensionSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
 import { ExtensionInputComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-input.ts";
 import { MenuPanel } from "../packages/coding-agent/src/modes/interactive/components/menu-panel.ts";
-import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { BoundedMemorySelector } from "../packages/coding-agent/src/modes/interactive/components/bounded-selector.ts";
+import { InteractionPanel } from "../packages/coding-agent/src/modes/interactive/components/interaction-panel.ts";
+import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 
 initTheme("dark", false);
 const start = "\x1b[200~", end = "\x1b[201~";
@@ -324,7 +329,207 @@ test("fast bracket literals are released after the grace window and clear cancel
 		await new Promise(resolve => setTimeout(resolve, 15));
 		buffer.process("[200~\r");
 		await new Promise(resolve => setTimeout(resolve, 65));
+		// Unlike "[200~z", the control-bearing candidate is quarantined
+		// through its terminator, even after the grace deadline.
+		buffer.process("discard\r");
+		assert.equal(input.getValue(), "[200~zab");
+		buffer.process(end);
 		buffer.process("c");
 		assert.equal(input.getValue(), "[200~zabc");
 	} finally { buffer.destroy(); }
 });
+
+async function withTerminal(run: (input: PassThrough, ui: TuiAltScreen) => void | Promise<void>) {
+	const input = new PassThrough();
+	const sink = Object.assign(new Writable({ write(_d, _e, done) { done(); } }), { rows: 14, columns: 60 });
+	const terminal = new ProcessTerminal(sink as never, { input, resizeSource: sink } as never);
+	const ui = new TuiAltScreen(terminal);
+	ui.start();
+	try {
+		await run(input, ui);
+	} finally {
+		await ui.stop({ preserveScreen: true });
+		terminal.dispose();
+	}
+	assert.equal(input.listenerCount("data"), 0);
+}
+
+test("a release finishing a mixed read cannot authorize the next press in the same chunk", () => withTerminal(async (input, ui) => {
+	const choices: string[] = [];
+	const panel = new ExtensionSelectorComponent("title", ["allow", "deny"], value => choices.push(value),
+		ignore, { details: "scope", tui: ui });
+	ui.showOverlay(panel, { anchor: "bottom-left", width: "100%" });
+	await new Promise(resolve => setImmediate(resolve));
+	ui.renderNow();
+	const release = "\x1b[13;1:3u";
+	for (let split = 1; split < release.length; split++) {
+		input.write("foo" + release.slice(0, split));
+		input.write(release.slice(split) + "\r");
+		assert.deepEqual(choices, [], "split " + split);
+	}
+	input.write(release + "x\x1b[13;1:");
+	input.write("3u\r");
+	input.write("x\x1b[13;1:");
+	input.write("3u" + release + "\x1b[13u");
+	assert.deepEqual(choices, []);
+	input.write("\r");
+	assert.deepEqual(choices, ["allow"]);
+}));
+
+test("coalesced backspace and delete remain edits in a guarded field", () => withTerminal((input, ui) => {
+	const values: string[] = [];
+	const panel = new ExtensionInputComponent("title", "", value => values.push(value), ignore);
+	ui.showOverlay(panel);
+	ui.renderNow();
+	input.write("abcdef");
+	input.write("\x7f\x7f");
+	input.write("\x1b[D\x1b[D");
+	input.write("\x1b[3~\x1b[3~");
+	input.write("\r");
+	assert.deepEqual(values, ["ab"]);
+}));
+
+test("a suppressed Windows echo must not consume the following text batch", () => withTerminal((input, ui) => {
+	const values: string[] = [];
+	const panel = new ExtensionInputComponent("title", "", value => values.push(value), ignore);
+	ui.showOverlay(panel);
+	ui.renderNow();
+	input.write("\x1b[97u");
+	input.write("abc");
+	input.write("\r");
+	assert.deepEqual(values, ["abc"]);
+}));
+
+test("coalesced SS3, Kitty repeat and page navigation reach guarded menus", () => withTerminal((input, ui) => {
+	const choices = Array.from({ length: 80 }, (_, i) => "row " + i);
+	const menu = new MenuPanel("title", choices, {}, ui.terminal, () => assert.fail());
+	ui.showOverlay(menu, { width: "100%" });
+	ui.renderNow();
+	const frame = () => menu.render(60).join("");
+	input.write("\x1bOB\x1bOB");
+	assert.match(frame(), /› row 2\b/);
+	input.write("\x1b[1;1:2B\x1b[1;1:2B");
+	assert.match(frame(), /› row 4\b/);
+	input.write("\x1b[6~\x1b[6~");
+	const paged = frame();
+	input.write("\x1b[5~");
+	assert.notEqual(frame(), paged);
+	assert.doesNotMatch(frame(), /› row 4\b/);
+	input.write("\x1b[5~");
+	assert.match(frame(), /› row 4\b/);
+}));
+
+test("memory selection distinguishes repeated motion from a real paste and a mixed decision", () => withTerminal((input, ui) => {
+	const items = ["one", "two", "three"].map(label => ({ label, value: label }));
+	const panel = new BoundedMemorySelector("memory", items, theme, getKeybindings(), () => assert.fail(), () => 13);
+	ui.showOverlay(panel, { width: "100%" });
+	ui.renderNow();
+	input.write("jj");
+	assert.match(panel.render(60).join(""), /› three/);
+	input.write(start + "kk" + end);
+	assert.match(panel.render(60).join(""), /› one/);
+	input.write("jj\r");
+	assert.match(panel.render(60).join(""), /› one/);
+}));
+
+test("an Escape lookahead mismatch preserves the earlier literal and the next edit or submit", () => withTerminal(async (input, ui) => {
+	const values: unknown[] = [];
+	const panel = InteractionPanel.forQuestion({ title: "first", options: [], selected: 0, text: "a", index: 0, count: 2 },
+		ui.terminal, value => values.push(value));
+	ui.showOverlay(panel);
+	ui.renderNow();
+	const delivered: string[] = [];
+	ui.addInputListener(key => { delivered.push(key); return undefined; });
+	for (const next of ["\x7f", "\r"]) {
+		input.write("\x1b");
+		await new Promise(resolve => setTimeout(resolve, 22));
+		input.write("[");
+		input.write(next);
+		ui.renderNow();
+	}
+	assert.deepEqual(delivered, ["\x1b", "[", "\x7f", "\x1b", "[", "\r"]);
+	// Enter reached the panel, but the held literal just changed the answer.
+	// Only a subsequent Enter after paint may commit it.
+	assert.deepEqual(values, []);
+	input.write("\r");
+	assert.deepEqual(values, [{ back: false, text: "a[", selected: 0 }]);
+}));
+
+test("a late paste with control bytes stays quarantined through slow chunks", () => withTerminal(async (input, ui) => {
+	const answers: unknown[] = [];
+	const panel = InteractionPanel.forQuestion({ title: "first", options: [], selected: 0, text: "a", index: 0, count: 2 },
+		ui.terminal, value => answers.push(value));
+	ui.showOverlay(panel);
+	ui.renderNow();
+	input.write("\x1b");
+	await new Promise(resolve => setTimeout(resolve, 22));
+	input.write("[200~hello\r");
+	await new Promise(resolve => setTimeout(resolve, 80));
+	input.write("\r");
+	input.write(end);
+	assert.deepEqual(answers, []);
+	ui.renderNow();
+	input.write("\r");
+	assert.deepEqual(answers, [{ back: false, text: "a", selected: 0 }]);
+}));
+
+test("a focused descendant of a visible overlay owns its page keys", () => withTerminal((input, ui) => {
+	const keys: string[] = [];
+	const child = { render: () => ["child"], invalidate: ignore, handleInput: (key: string) => keys.push(key) };
+	const root = new Container();
+	root.addChild(child);
+	const handle = ui.showOverlay(root);
+	ui.setFocus(child);
+	ui.renderNow();
+	assert.ok(handle.isFocused());
+	input.write("\x1b[6~");
+	assert.deepEqual(keys, ["\x1b[6~"]);
+	handle.hide();
+	assert.notEqual(ui.getFocusedComponent(), child);
+	input.write("\x1b[6~");
+	assert.deepEqual(keys, ["\x1b[6~"]);
+}));
+
+test("a real Delete batch cannot submit checked memory items", () => withTerminal(async (input, ui) => {
+	const results: unknown[] = [];
+	const panel = new BoundedMemorySelector("memory", [{ label: "one", value: "id", checked: true }],
+		theme, getKeybindings(), undefined, () => 13);
+	panel.enableMultiSelect(values => results.push(values), () => true);
+	ui.showOverlay(panel, { width: "100%" });
+	await new Promise(resolve => setTimeout(resolve, 270));
+	ui.renderNow();
+	input.write("\x1b[3~\x1b[3~");
+	assert.deepEqual(results, []);
+	input.write("\x1b[3~");
+	assert.deepEqual(results, [["id"]]);
+}));
+
+test("a batch cannot act as a remapped or listener-rewritten confirmation", () => withTerminal((input, ui) => {
+	const original = getKeybindings();
+	const choices: string[] = [];
+	try {
+		setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.confirm": ["backspace", "enter"] }));
+		const field = new ExtensionInputComponent("title", "", value => choices.push(value), ignore);
+		ui.showOverlay(field);
+		ui.renderNow();
+		input.write("\x7f\x7f");
+		const remove = ui.addInputListener(() => ({ data: "\r" }));
+		input.write("\x1b[B\x1b[B");
+		remove();
+		assert.deepEqual(choices, []);
+		input.write("\x7f");
+		assert.deepEqual(choices, [""]);
+	} finally {
+		setKeybindings(original);
+	}
+}));
+
+test("printable j/k batches remain searchable and repeated edits restore the menu", () => withTerminal((input, ui) => {
+	const menu = new MenuPanel("title", ["other", "jj"], { searchable: true }, ui.terminal, () => assert.fail());
+	ui.showOverlay(menu, { width: "100%" });
+	ui.renderNow();
+	input.write("jj");
+	assert.match(menu.render(60).join(""), /› jj/);
+	input.write("\x7f\x7f");
+	assert.match(menu.render(60).join(""), /› other/);
+}));
