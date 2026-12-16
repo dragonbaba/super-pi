@@ -230,6 +230,12 @@ const markdownTokenizer = new StrictStrikethroughTokenizer();
 const MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH = 256 * 1024;
 const MAX_INCREMENTAL_MARKDOWN_TOKENS = 8192;
 const MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS = 4 * 1024 * 1024;
+// Completed messages can live for a whole session. Keep only one small tree
+// and charge every unwrapped code row at least one unit, even when empty.
+const MAX_RESIZE_SOURCE_UNITS = 16 * 1024;
+const MAX_RESIZE_TOKENS = 512;
+const MAX_RESIZE_CODE_UNITS = 64 * 1024;
+type ResizeCode = Tokens.Code & { resizeLines?: string[] };
 const MAX_INCREMENTAL_PLAIN_TAIL_CODE_UNITS = 4 * 1024;
 const MAX_INCREMENTAL_LEXICAL_PREFIX_CODE_UNITS = 7;
 const MIN_INCREMENTAL_PLAIN_CONTENT_WIDTH = 2;
@@ -548,6 +554,8 @@ export interface MarkdownOptions {
 	renderLatex?: boolean;
 	/** Reuse unchanged token rendering while streaming append-only Markdown. */
 	incrementalRenderCache?: boolean;
+	/** For completed content with stable styling. Invalidate on paint, grammar or theme changes. */
+	resizeRenderCache?: boolean;
 }
 
 function identityText(text: string): string { return text; }
@@ -592,6 +600,8 @@ export class Markdown implements Component {
 	private cachedText?: string;
 	private cachedWidth?: number;
 	private cachedLines?: string[];
+	private resizeTokens?: Token[];
+	private resizeCodeBudget = 0;
 	private incrementalNormalizedText?: string;
 	private incrementalWidth?: number;
 	private incrementalInlineQueue?: Lexer["inlineQueue"];
@@ -664,6 +674,7 @@ export class Markdown implements Component {
 			!text.startsWith(this.text)) this.clearIncrementalCache();
 		this.incrementalAppendCandidate = text.length > this.text.length;
 		this.text = text;
+		this.resizeTokens = undefined;
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
@@ -687,6 +698,8 @@ export class Markdown implements Component {
 
 	private clearRenderCache(): void {
 		this.blockReflow?.reset();
+		this.resizeTokens = undefined;
+		this.resizeCodeBudget = 0;
 		this.cachedText = undefined;
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
@@ -731,7 +744,14 @@ export class Markdown implements Component {
 
 		// Calculate available width for content (subtract horizontal padding)
 		const contentWidth = Math.max(1, width - this.paddingX * 2);
-		const text = this.options.transform?.(this.text, contentWidth) ?? this.text;
+		// Detach before calling extension code. Only a successful layout can
+		// publish the tree again. Never retain an extension's transformed slice.
+		const previousTree = this.resizeTokens;
+		this.resizeTokens = undefined;
+		const transformed = this.options.transform?.(this.text, contentWidth);
+		const original = transformed == null || transformed === this.text;
+		const text = original ? this.text : transformed;
+		const tree = original ? previousTree : undefined;
 		let syntaxTransitionFallback = false;
 		if (
 			this.options.incrementalRenderCache === true &&
@@ -762,8 +782,10 @@ export class Markdown implements Component {
 		// Replace tabs with 3 spaces for consistent rendering
 		const normalizedText = text.replace(TAB_PATTERN, "   ");
 		if (this.incrementalMetrics) {
-			this.incrementalMetrics.fullFallbacks++;
-			this.incrementalMetrics.sourceCharactersReparsed += normalizedText.length;
+			if (!tree) {
+				this.incrementalMetrics.fullFallbacks++;
+				this.incrementalMetrics.sourceCharactersReparsed += normalizedText.length;
+			}
 			this.incrementalMetrics.sourceCharactersRewrapped += normalizedText.length;
 		}
 
@@ -777,10 +799,14 @@ export class Markdown implements Component {
 			if (!continuing) block.reset();
 			block.start = block.afterLines = block.wrappedRows = block.childRows = block.nextChild = 0;
 		}
-		const lexer = lexMarkdown(normalizedText, this.options.incrementalRenderCache === true, previousInline, block);
-		const tokens = lexer.tokens;
+		const lexer = tree ? undefined : lexMarkdown(normalizedText, this.options.incrementalRenderCache === true, previousInline, block);
+		const tokens = tree ?? lexer!.tokens;
 		this.lastParserTokenCount = tokens.length;
-		trimPartialClosingFences(tokens);
+		if (!tree) trimPartialClosingFences(tokens);
+		const saveTree = !tree && this.options.resizeRenderCache && !this.options.incrementalRenderCache &&
+			original && normalizedText.length <= MAX_RESIZE_SOURCE_UNITS &&
+			remainingTokenBudget(tokens, MAX_RESIZE_TOKENS) >= 0;
+		this.resizeCodeBudget = saveTree ? MAX_RESIZE_CODE_UNITS : 0;
 
 		const incrementalEligible = this.options.incrementalRenderCache === true &&
 			normalizedText.length <= MAX_INCREMENTAL_MARKDOWN_TEXT_LENGTH &&
@@ -851,8 +877,9 @@ export class Markdown implements Component {
 		}
 		this.lastIncrementalReuseCount = reuseCount;
 		if (this.incrementalMetrics) {
-			this.incrementalMetrics.parserTokensReused += reuseCount;
-			this.incrementalMetrics.parserTokensRebuilt += tokens.length - reuseCount;
+			const reused = tree ? tokens.length : reuseCount;
+			this.incrementalMetrics.parserTokensReused += reused;
+			this.incrementalMetrics.parserTokensRebuilt += tokens.length - reused;
 		}
 		const leftMargin = " ".repeat(this.paddingX);
 		const rightMargin = " ".repeat(this.paddingX);
@@ -956,7 +983,7 @@ export class Markdown implements Component {
 				renderedCharacterCount,
 			);
 		} else if (cacheBlocks && renderedCharacterCount <= MAX_INCREMENTAL_MARKDOWN_RENDERED_CHARACTERS) {
-			if (lexer.inlineQueue.length) this.incrementalInlineQueue = lexer.inlineQueue;
+			if (lexer?.inlineQueue.length) this.incrementalInlineQueue = lexer.inlineQueue;
 			this.incrementalNormalizedText = normalizedText;
 			this.incrementalWidth = width;
 			// Retain a lone container only when it has reusable children.
@@ -985,6 +1012,7 @@ export class Markdown implements Component {
 		this.updateIncrementalCacheMetrics();
 
 		// Update cache
+		if (tree || (saveTree && this.resizeCodeBudget >= 0)) this.resizeTokens = tokens;
 		this.cachedText = this.text;
 		this.cachedWidth = width;
 		this.cachedLines = result;
@@ -1642,6 +1670,10 @@ export class Markdown implements Component {
 		styleContext?: InlineStyleContext,
 		reflow?: BlockReflow,
 	): string[] {
+		if (token.type === "code") {
+			const previous = (token as ResizeCode).resizeLines;
+			if (previous) return previous;
+		}
 		const lines: string[] = [];
 
 		switch (token.type) {
@@ -1725,6 +1757,13 @@ export class Markdown implements Component {
 				lines.push(this.theme.codeBlockBorder("```"));
 				if (nextTokenType && nextTokenType !== "space") {
 					lines.push(""); // Add spacing after code blocks (unless space token follows)
+				}
+				// These are our own rows, before list/quote wrapping and margins.
+				// An undefined highlighter result can mean paint is still pending.
+				if (highlight && !highlightedLines) this.resizeCodeBudget = -1;
+				else if (highlightedLines && this.resizeCodeBudget > 0) {
+					for (let i = 0; i < lines.length; i++) this.resizeCodeBudget -= lines[i].length + 1;
+					if (this.resizeCodeBudget >= 0) (token as ResizeCode).resizeLines = lines;
 				}
 				break;
 			}
