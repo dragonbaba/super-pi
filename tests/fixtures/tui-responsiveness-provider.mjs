@@ -87,8 +87,10 @@ export default function responsivenessProvider(pi) {
 		},
 	});
 	pi.on("session_start", async (_event, ctx) => {
+		if (process.env.SP_BENCH_START_NS) performance.mark("fixture-model-start");
 		const model = ctx.modelRegistry.find(provider, "fixture");
 		if (!model || !await pi.setModel(model)) throw new Error("Offline fixture model unavailable");
+		if (process.env.SP_BENCH_START_NS) performance.mark("fixture-model-selected");
 	});
 	pi.on("agent_end", (_event, ctx) => {
 		ctx.ui.notify("TURN_" + requests.length + "_" + requests.at(-1).outcome, "info");
