@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { compactionEpochFixture, EPOCH_MODEL, epochAssistant } from "./helpers/compaction-epoch-fixture.ts";
+
+test("built-in footer reads append tails and committed usage without copying the active branch", async t => {
+	const f = await compactionEpochFixture();
+	t.after(() => f.release());
+	const manager = f.sessionManager;
+	const current = epochAssistant(1200);
+	manager.appendMessage(current);
+	for (let i = 0; i < 5000; i++) manager.appendCustomEntry("noise");
+	f.session.agent.state.messages = manager.buildSessionContext().messages;
+	const footer = f.internal.footer;
+	const before = footer.render(160);
+	const paths = t.mock.method(manager, "getBranch");
+	const gets = t.mock.method(manager, "getEntry");
+	for (let i = 0; i < 20; i++) assert.deepEqual(footer.render(160), before);
+	manager.appendCustomEntry("tail");
+	assert.equal(f.session.getContextUsage()?.tokens, 1200);
+	assert.equal(paths.mock.callCount(), 0);
+	assert.ok(gets.mock.callCount() < 50);
+	current.usage.totalTokens = current.usage.input = 3200;
+	assert.equal(f.session.getContextUsage()?.tokens, 3200);
+	const messages = f.session.agent.state.messages;
+	messages[messages.length - 1] = structuredClone(current);
+	assert.equal(f.session.getContextUsage()?.source, "materialized");
+	messages[messages.length - 1] = current;
+	assert.equal(f.session.getContextUsage()?.tokens, 3200);
+});
+
+test("context display follows paid boundaries, model changes, append, branch and reset", async t => {
+	const f = await compactionEpochFixture();
+	t.after(() => f.release());
+	const manager = f.sessionManager;
+	const checkpoint = manager.getLeafId()!;
+	const current = epochAssistant(7800);
+	const id = manager.appendMessage(current);
+	const data = { schemaVersion: 2, component: "remote_compaction", status: "provider_completed",
+		model: EPOCH_MODEL.provider + "/" + EPOCH_MODEL.id, operationId: "pending" };
+	manager.appendCustomEntry("compaction-usage-ledger-v2", data);
+	const pending = manager.appendCustomEntry("compaction-usage-ledger-v2", { ...data, model: "other/fixture" });
+	f.session.agent.state.messages = manager.buildSessionContext().messages;
+	const usage = () => f.session.getContextUsage()!;
+	assert.equal(usage().automaticCompactionBlocked, "paid-boundary-uncommitted");
+	f.session.agent.state.model = { ...EPOCH_MODEL, id: "different" };
+	assert.equal(usage().source, "materialized");
+	assert.equal(usage().automaticCompactionBlocked, undefined);
+	f.session.agent.state.model = EPOCH_MODEL;
+	assert.equal(usage().tokens, 7800);
+	manager.appendCompaction("next checkpoint", id, 7800);
+	assert.equal(usage().source, "materialized");
+	assert.equal(usage().automaticCompactionBlocked, undefined);
+	manager.branch(pending);
+	assert.equal(usage().automaticCompactionBlocked, "paid-boundary-uncommitted");
+	manager.branchWithSummary(checkpoint, "alternate");
+	assert.equal(usage().source, "materialized");
+	assert.equal(usage().automaticCompactionBlocked, undefined);
+	manager.resetLeaf();
+	f.session.agent.state.messages = [];
+	assert.equal(usage().tokens, 0);
+	manager.appendMessage(epochAssistant(3300));
+	f.session.agent.state.messages = manager.buildSessionContext().messages;
+	assert.equal(usage().tokens, 3300);
+	manager.newSession();
+	f.session.agent.state.messages = [];
+	assert.equal(usage().tokens, 0);
+});

@@ -77,8 +77,9 @@ test("resume keeps confirmation visible, drops stale deletion on refresh and res
 });
 
 test("session search reuses only flat rows and leaves source sessions untouched", async () => {
+	// Clearing search restores activity order. Keep ties stable even across a clock tick.
 	const items = Array.from({length: 50}, (_, i) => ({ path: "session-" + i, id: "" + i, cwd: "",
-		name: "pick-" + i, firstMessage: "", created: new Date(), modified: new Date(), messageCount: 1 }));
+		name: "pick-" + i, firstMessage: "", created: new Date(0), modified: new Date(0), messageCount: 1 }));
 	const load = async () => items;
 	const picker = new SessionSelectorComponent(load, load, () => {}, assert.fail, assert.fail, () => {}, { keybindings });
 	try {

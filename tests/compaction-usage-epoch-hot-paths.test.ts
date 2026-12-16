@@ -16,7 +16,10 @@ test("compaction epoch lookup adds no callbacks, promises, controllers or histor
     if (ts.isCallExpression(node)) assert.ok(!MATERIALIZING_CALL.test(node.expression.getText(source)));
     ts.forEachChild(node, visit);
   }
-  for (const name of ["estimateCompactionAwareContextTokens", "isPostCompactionMessage"]) {
+  const cursor = source.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === "ContextUsageCursor");
+  assert.ok(cursor && ts.isClassDeclaration(cursor));
+  ts.forEachChild(cursor, visit);
+  for (const name of ["estimateCompactionAwareContextTokens", "isPostCompactionMessage", "isPendingPaidEntry", "hasPendingPaidCompactionBoundary"]) {
     const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(declaration && ts.isFunctionDeclaration(declaration));
     ts.forEachChild(declaration, visit);
