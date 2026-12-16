@@ -163,7 +163,8 @@ function createMarkdownMetrics(): MarkdownIncrementalMetrics {
 interface MarkdownRawCache {
 	cachedLines?: string[];
 	incrementalNormalizedText?: string;
-	incrementalTokenSignatures?: Array<string | undefined>;
+	incrementalTokens?: unknown[];
+	incrementalInlineQueue?: unknown[];
 	incrementalTokenContentLines?: string[][];
 	incrementalPlainContentLines?: string[];
 }
@@ -427,7 +428,7 @@ test("final disposal releases Markdown Text and Image derived caches while prese
 	tui.addChild(root);
 	tui.start();
 	tui.renderNow();
-	markdown.setText("stream 中文 😀 e\u0301 append");
+	markdown.setText("stream 中文 😀 e\u0301 append\n\n**second**");
 	tui.renderNow();
 
 	const markdownRaw = markdown as unknown as MarkdownRawCache;
@@ -435,6 +436,8 @@ test("final disposal releases Markdown Text and Image derived caches while prese
 	const imageRaw = image as unknown as ImageRawCache;
 	assert.ok((markdownRaw.cachedLines?.length ?? 0) > 0);
 	assert.ok((markdownRaw.incrementalNormalizedText?.length ?? 0) > 0);
+	assert.ok(markdownRaw.incrementalTokens?.length);
+	assert.ok(markdownRaw.incrementalInlineQueue?.length);
 	assert.ok(metrics.cachedSourceCharacters > 0);
 	assert.ok((textRaw.cachedLines?.length ?? 0) > 0);
 	assert.ok((imageRaw.cachedLines?.length ?? 0) > 0);
@@ -443,7 +446,8 @@ test("final disposal releases Markdown Text and Image derived caches while prese
 	await tui.dispose({ preserveScreen: true });
 	assert.equal(markdownRaw.cachedLines, undefined);
 	assert.equal(markdownRaw.incrementalNormalizedText, undefined);
-	assert.equal(markdownRaw.incrementalTokenSignatures, undefined);
+	assert.equal(markdownRaw.incrementalTokens, undefined);
+	assert.equal(markdownRaw.incrementalInlineQueue, undefined);
 	assert.equal(markdownRaw.incrementalTokenContentLines, undefined);
 	assert.equal(markdownRaw.incrementalPlainContentLines, undefined);
 	assert.equal(metrics.cachedTokenCount, 0);
@@ -454,7 +458,7 @@ test("final disposal releases Markdown Text and Image derived caches while prese
 	assert.equal(imageRaw.base64Data, imageSource);
 	assert.equal(imageRaw.imageId, imageId);
 
-	const referenceMarkdown = new Markdown("stream 中文 😀 e\u0301 append", 0, 0, MARKDOWN_THEME, undefined, {
+	const referenceMarkdown = new Markdown("stream 中文 😀 e\u0301 append\n\n**second**", 0, 0, MARKDOWN_THEME, undefined, {
 		incrementalRenderCache: true,
 	});
 	assert.deepEqual(markdown.render(80), referenceMarkdown.render(80));
