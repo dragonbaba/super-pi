@@ -94,3 +94,20 @@ Windows x64, Node 26.13.0. Baseline runtime `197a37456` and the subsequent panel
 The 10,000-entry scroll controls each shifted the viewport 1,000 times. Filtering alternated inserting and deleting 9 for 1,000 changes. Each measured action produced a write. Totals were equal within each pair and all observed panel references cleared after disposal and GC. `sliceColumns` remained a major allocation site. Filtering had fewer sampled bytes while its worst observed delay increased. MCP and fork CPU increased. The 16-server spike and higher skill peak remain visible. No general latency improvement is established.
 
 The separate permission fixture exercises a 1 MiB synthetic request through the hook and overlay without executing writes. With 10 warmups and 100 approvals, 2,310 renders and 220 cache builds including warmup, unsampled elapsed time was 670 → 688 ms, CPU 703 → 687 ms and peak RSS 258,536 → 260,804 KiB. Separate collected samples gave 6.47 → 6.52 MB per approval, led by authorization, character scanning and column slicing. Post-GC sampled heap delta was +1.09 → +1.17 MB. No pending timers or live weak references remained. Earlier profiler-on timing comparisons are retired.
+
+### Guarded input follow-up
+
+The same Windows machine and Node version ran the commands above on `48d626c26` and `cf6761558`. Both used compiled packages with clean benchmark inputs. Each row covers 1,000 writes per revision. The menu, skill and fork scroll cases each changed the viewport 1,000 times. Filtering made 1,000 edits. Timings and collected heap samples came from separate processes.
+
+| Workload | p95 µs | Maximum ms | CPU ms | Sampled B/action | Peak heap MB | After GC MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MCP 2, first two rows | 94.7 → 100.1 | 1.13 → 1.29 | 78 → 78 | 47,758 → 45,875 | 80.61 → 80.56 | 47.16 → 47.11 |
+| MCP 16, first two rows | 213.4 → 205.4 | 10.00 → 9.08 | 172 → 187 | 99,739 → 99,470 | 80.74 → 80.62 | 47.31 → 47.26 |
+| Menu 10k scroll | 238.3 → 239.2 | 8.89 → 8.82 | 250 → 188 | 136,674 → 137,411 | 85.10 → 85.10 | 47.37 → 47.38 |
+| Menu 10k filter | 386.6 → 398.6 | 9.57 → 9.29 | 328 → 328 | 129,155 → 130,448 | 83.62 → 83.63 | 47.33 → 47.34 |
+| Skills 10k scroll | 245.5 → 244.8 | 4.40 → 4.00 | 234 → 235 | 142,674 → 143,191 | 89.81 → 89.78 | 47.46 → 47.42 |
+| Fork 10k scroll | 132.7 → 134.3 | 2.45 → 2.18 | 109 → 110 | 57,261 → 58,103 | 82.43 → 82.35 | 47.12 → 47.04 |
+
+All observed panel references cleared. Column slicing led the samples except in fork, where truncation led. The 100-approval run took 688 → 694 ms with 781 → 797 ms CPU, 259,072 → 259,468 KiB peak RSS and 6.50 → 6.50 MB sampled per approval. No tracked timers or live references remained. The higher menu filter p95 and MCP 16 CPU illustrate why a single pair of runs cannot establish a general speedup.
+
+The input tests use a real ProcessTerminal with in-memory streams so read boundaries are deterministic. The ConPTY runs exercise the compiled CLI. Windows can combine or split writes, so the ConPTY driver alone cannot prove a particular split reached the parser.

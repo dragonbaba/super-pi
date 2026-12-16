@@ -244,6 +244,8 @@ interface Component {
   handleInput?(data: string): void;
   acceptPaste?(text: string): void;
   guardPasteKeys?: boolean;
+  batchEdits?: boolean;
+  batchViMotion?: boolean;
   selectionPaging?: boolean;
   invalidate?(): void;
 }
@@ -255,7 +257,9 @@ interface Component {
 | `handleInput?(data)` | Called when the component has focus and receives keyboard input. The `data` string contains raw terminal input (may include ANSI escape sequences). |
 | `acceptPaste?(text)` | Insert a completed paste as text. Decision-only panels should ignore this event. Legacy components receive bracketed input. |
 | `guardPasteKeys` | Treat printable batches as a single edit and suppress mixed decision reads. A Kitty key release does not count as a second action. |
-| `selectionPaging` | Route selection paging to the focused inline component. |
+| `batchEdits` | Allow repeated Backspace and Delete in guarded text fields. Disable this when Delete can act on a record. |
+| `batchViMotion` | Interpret a batch of j/k keys as movement in a guarded list. Leave this disabled during text entry. |
+| `selectionPaging` | Route selection paging to the focused inline component. Visible overlays also receive page keys through registered children. |
 | `invalidate?()` | Called to clear any cached render state. Components should re-render from scratch on the next `render()` call. |
 
 The TUI appends a full SGR reset and OSC 8 reset at the end of each rendered line. Styles do not carry across lines. If you emit multi-line text with styling, reapply styles per line or use `wrapTextWithAnsi()` so styles are preserved for each wrapped line.
