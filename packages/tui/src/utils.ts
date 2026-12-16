@@ -1002,13 +1002,17 @@ function splitIntoTokensWithAnsi(text: string): string[] {
  * @param width - Maximum visible width per line
  * @returns Array of wrapped lines (NOT padded to width)
  */
-export function wrapTextWithAnsi(text: string, width: number): string[] {
+export function wrapTextWithAnsi(
+	text: string,
+	width: number,
+	boundary?: { afterLines: number; wrappedRows: number },
+): string[] {
 	if (!text) {
 		return [""];
 	}
 
 	// Single lines need only the soft-wrap tracker, with no cross-line state.
-	if (!LINE_BREAK_PATTERN.test(text)) return wrapSingleLine(text, width);
+	if (!LINE_BREAK_PATTERN.test(text) && !boundary) return wrapSingleLine(text, width);
 
 	// Handle newlines by processing each line separately
 	// Track ANSI state across lines so styles carry over after literal newlines
@@ -1025,7 +1029,9 @@ export function wrapTextWithAnsi(text: string, width: number): string[] {
 			result.push(wrappedLine);
 		}
 		// Update tracker with codes from this line for next iteration
-		if (index + 1 < inputLines.length) updateTrackerFromText(inputLine, tracker);
+		const atBoundary = index + 1 === boundary?.afterLines;
+		if (index + 1 < inputLines.length || atBoundary) updateTrackerFromText(inputLine, tracker);
+		if (atBoundary && !tracker.hasActiveCodes()) boundary.wrappedRows = result.length;
 	}
 
 	return result.length > 0 ? result : [""];

@@ -270,6 +270,63 @@ test("streaming compares rendered tokens without serializing nested trees or lin
 	}
 });
 
+test("dense paragraph appends lex and wrap only new complete lines and the pending line", (t) => {
+	const metrics = createMetrics();
+	const md = new Markdown("", 1, 1, ANSI_THEME, undefined, { incrementalRenderCache: true }, metrics);
+	const original = Lexer.prototype.inlineTokens;
+	let longest = 0;
+	t.mock.method(Lexer.prototype, "inlineTokens", function (this: Lexer, ...args: Parameters<Lexer["inlineTokens"]>) {
+		longest = Math.max(longest, args[0].length);
+		return original.apply(this, args);
+	});
+	let source = "";
+	for (let frame = 0; frame < 50; frame++) {
+		source += "新**中文**测试 `code-" + frame + "` 说明。\n";
+		if (frame % 2) source += "more ";
+		md.setText(source);
+		longest = 0;
+		const actual = md.render(18);
+		assert.ok(longest < 64, String(longest));
+		assert.deepEqual(actual, new Markdown(source, 1, 1, ANSI_THEME).render(18));
+	}
+	assert.ok(metrics.renderedPrefixLinesReused >= 49 * 50 / 2);
+	md.invalidate();
+	assert.deepEqual(md.render(18), new Markdown(source, 1, 1, ANSI_THEME).render(18));
+});
+
+test("paragraph boundaries preserve cross-line syntax and active ANSI state", () => {
+	for (const opener of ["**open", "`open", "[label", "<a>", "a  ", "~~open", "$x", "x\\", "**a** \r"]) {
+		const a = "first **line**\n";
+		const b = a + opener + "\n";
+		const c = b + "end** ` ](url) ~~ $x";
+		assertStreamingGolden([a, b, c, c + "\n---", c + "\n\n[label]: /path", a + "replacement"], 24, ANSI_THEME);
+	}
+	const unclosed = { ...PLAIN_THEME, bold: (text: string) => "\x1b[1m" + text };
+	assertStreamingGolden(["**on**\n", "**on**\nnext", "**on**\nnext\nagain"], 40, unclosed);
+	assertStreamingGolden(["**on**\n", "**on**\n\x1b_Gabc\x1b\\"], 40, ANSI_THEME);
+	assertStreamingGolden(["first **test**\n", "first **test**\na\\😀"], 12, ANSI_THEME);
+});
+
+test("growing lists and multi-block quotes reuse child layout and recheck nested syntax", () => {
+	for (const prefix of ["- ", "> "]) {
+		const metrics = createMetrics();
+		const md = new Markdown("", 1, 0, ANSI_THEME, undefined, { incrementalRenderCache: true }, metrics);
+		let source = "";
+		for (let i = 0; i < 30; i++) {
+			source += prefix + "item **" + i + "** [x][id]\n" + (prefix === "> " ? ">\n" : "");
+			md.setText(source);
+			assert.deepEqual(md.render(44), new Markdown(source, 1, 0, ANSI_THEME).render(44));
+		}
+		assert.ok(metrics.renderedPrefixLinesReused > 200, prefix);
+		for (const value of [source + "\n[id]: /target", source + "\n  - nested", source.replace("item", "edited")]) {
+			for (const width of [44, 16, 44]) {
+				md.setText(value);
+				assert.deepEqual(md.render(width), new Markdown(value, 1, 0, ANSI_THEME).render(width));
+			}
+		}
+	}
+});
+
 test("append-only plain Markdown reuses parser and rendered prefix work", () => {
 	const metrics = createMetrics();
 	const markdown = new Markdown("x", 0, 0, PLAIN_THEME, undefined, { incrementalRenderCache: true }, metrics);
@@ -816,7 +873,7 @@ test("incremental Markdown and wrapping hot functions do not add closures maps s
 		"scanIncrementalPlainTail",
 		"consumeIncrementalPlainToken",
 	]);
-	const functionNames = new Set(["sameCells", "sameTokens", "sameRenderedToken", "remainingTokenBudget",
+	const functionNames = new Set(["canResumeParagraph", "closedParagraphEnd", "matchingChildren", "sameCells", "sameTokens", "sameRenderedToken", "remainingTokenBudget",
 		"lexMarkdown", "lexQueuedInline", "ownedTerminalFragment",
 		"findLatexBlockStart", "splitIntoTokensWithAnsi", "breakLongWord", "wrapSingleLine", "isPrintableAscii",
 		"findTerminalSequenceEnd", "isStandaloneRun", "terminalGraphemes", "terminalPartWidth", "updateTrackerFromText"]);
