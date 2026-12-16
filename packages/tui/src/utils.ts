@@ -282,6 +282,45 @@ export function isStandaloneRun(text: string, start: number, end: number): boole
 	return true;
 }
 
+/**
+ * Count the rows of a plain single line without materializing its tokens.
+ * Follow splitIntoTokensWithAnsi's space/word/CJK boundaries. Defer escapes,
+ * hard breaks, complex clusters, special whitespace and long tokens to the
+ * real wrapper. The caller has already excluded blank content.
+ */
+export function simpleWrappedHeight(text: string, width: number): number | undefined {
+	let rows = 0;
+	let used = 0;
+	let i = 0;
+	while (i < text.length) {
+		const space = text.charCodeAt(i) === 32;
+		let cells = 0;
+		do {
+			const code = text.charCodeAt(i);
+			const size = standaloneWidths[code];
+			if (!size || code === 9 || code === 0x3000) return undefined;
+			if ((code === 32) !== space) break;
+			// Han ideographs are always separate tokens. Other supported
+			// non-ASCII units use the same script test as the wrapper.
+			if (code > 127 && ((code >= 0x4e00 && code <= 0x9fff) || cjkBreakRegex.test(text[i]!))) {
+				if (!cells) {
+					cells = size;
+					i++;
+				}
+				break;
+			}
+			cells += size;
+			i++;
+		} while (i < text.length);
+		if (cells > width) return undefined;
+		if (used + cells > width) {
+			rows++;
+			used = space ? 0 : cells;
+		} else used += cells;
+	}
+	return rows + (used ? 1 : 0);
+}
+
 // Truncation stops at the first overflow. Every admitted unit takes at least
 // one column, so checking one unit beyond that overflow also proves its right
 // boundary. Avoid scanning a multi-megabyte tail for a tiny label.
