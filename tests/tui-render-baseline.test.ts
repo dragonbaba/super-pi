@@ -34,6 +34,7 @@ test("TUI baseline checks visible output and distinguishes expanded editing from
 	assert.equal(byName["editor-history-20"].units, byName["editor-setText-20"].displayedUnits);
 	assert.ok(byName["editor-paste-20"].displayedUnits < byName["editor-paste-20"].units);
 	assert.equal(byName["resize-markdown-10"].resize.count, 2);
+	assert.equal(byName["resize-markdown-10"].highlight.calls, 0);
 	assert.match(byName["resize-text-80"].scrollHash, /^[a-f0-9]{64}$/);
 });
 

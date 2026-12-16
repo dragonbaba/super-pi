@@ -228,6 +228,7 @@ export class AssistantMessageComponent extends Container {
 						transform: createMarkdownTransform("assistant", this.isStreaming, this.markdownTransformers),
 						highlightCode: this.codePaint?.highlight,
 						incrementalRenderCache: this.isStreaming && nextMarkdownSlots.size < this.maxStreamingMarkdownSlots,
+						resizeRenderCache: !this.isStreaming && nextMarkdownSlots.size < this.maxStreamingMarkdownSlots,
 					});
 				}
 				if (nextMarkdownSlots.size < this.maxStreamingMarkdownSlots) {
@@ -310,6 +311,7 @@ export class AssistantMessageComponent extends Container {
 								),
 								highlightCode: this.codePaint?.highlight,
 								incrementalRenderCache: this.isStreaming && nextMarkdownSlots.size < this.maxStreamingMarkdownSlots,
+								resizeRenderCache: !this.isStreaming && nextMarkdownSlots.size < this.maxStreamingMarkdownSlots,
 							},
 						);
 					}

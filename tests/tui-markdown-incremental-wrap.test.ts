@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { Lexer } from "marked";
+import { RELEASE_COMPONENT_RENDER_CACHE } from "../packages/tui/src/component-cache.ts";
 import ts from "typescript";
 import {
 	Markdown,
@@ -185,6 +186,90 @@ function createMetrics(): MarkdownIncrementalMetrics {
 		lastFallbackReason: "none",
 	};
 }
+
+test("completed Markdown reuses its parse and code across widths, including lists and quotes", () => {
+	const source = "## 标题\n\n- 项目\n\n  ```js\n  long\tline。\n  ```\n\n> ```py\n> print(1)\n> ```\n\n---\n\n```js\nlet x = 2;\n```";
+	let calls = 0;
+	let color = "A";
+	const scratch: string[] = [];
+	const theme = { ...PLAIN_THEME, highlightCode(code: string, lang?: string) {
+		calls++;
+		scratch[0] = color + lang + code;
+		return scratch;
+	} };
+	const metrics = createMetrics();
+	const doc = new Markdown(source, 1, 1, theme, undefined, { resizeRenderCache: true }, metrics);
+	function check(width: number, count: number) {
+		const actual = doc.render(width);
+		assert.equal(calls, count);
+		assert.deepEqual(actual, new Markdown(source, 1, 1, theme).render(width));
+		calls = 0;
+	}
+	check(80, 3);
+	for (const width of [8, 20, 3, 81, 80]) check(width, 0);
+	assert.equal(metrics.fullFallbacks, 1);
+	color = "B";
+	doc.invalidate();
+	check(8, 3);
+	doc[RELEASE_COMPONENT_RENDER_CACHE]();
+	assert.equal((doc as unknown as { resizeTokens?: object }).resizeTokens, undefined);
+	check(9, 3);
+	doc.setText(source);
+	check(12, 3);
+	assert.equal(metrics.fullFallbacks, 4);
+});
+
+test("completed Markdown retries deferred paint and never shares the resize tree with streaming", () => {
+	let calls = 0;
+	const code = "```python\nprint(1)\n```";
+	const options = { resizeRenderCache: true, highlightCode() {
+		calls++;
+		return calls === 1 ? undefined : ["painted"];
+	} };
+	const doc = new Markdown(code, 0, 0, PLAIN_THEME, undefined, options);
+	assert.match(doc.render(80).join(""), /print/);
+	assert.match(doc.render(79).join(""), /painted/);
+	assert.match(doc.render(81).join(""), /painted/);
+	assert.equal(calls, 2);
+	const stream = new Markdown(code, 0, 0, PLAIN_THEME, undefined, { ...options, incrementalRenderCache: true });
+	stream.render(80);
+	stream.render(79);
+	assert.equal(calls, 4);
+});
+
+test("completed Markdown rechecks transformations, errors and cache budgets", () => {
+	const code = "```js\nx\n```";
+	let calls = 0;
+	let fail = false;
+	let result = "x";
+	const theme = { ...PLAIN_THEME, highlightCode() {
+		calls++;
+		if (fail) throw Error("test highlight");
+		return [result];
+	} };
+	const options = { resizeRenderCache: true, transform: (text: string, width: number) => width < 5 ? "small" : text };
+	const doc = new Markdown(code, 0, 0, theme, undefined, options);
+	doc.render(20);
+	assert.deepEqual(doc.render(4), new Markdown("small", 0, 0, theme).render(4));
+	fail = true;
+	assert.throws(() => doc.render(30), /test highlight/);
+	fail = false;
+	doc.render(31);
+	doc.render(32);
+	assert.equal(calls, 3);
+	for (const source of [code + "\n\n" + "a".repeat(16385), code + "\n\n" + "**b** ".repeat(513)]) {
+		doc.setText(source);
+		doc.render(31);
+		doc.render(32);
+		assert.equal((doc as unknown as { resizeTokens?: object }).resizeTokens, undefined);
+	}
+	assert.equal(calls, 7);
+	doc.setText(code);
+	result = "a".repeat(65537);
+	doc.render(100);
+	doc.render(101);
+	assert.equal(calls, 9);
+});
 
 function assertStreamingGolden(
 	steps: readonly string[],
