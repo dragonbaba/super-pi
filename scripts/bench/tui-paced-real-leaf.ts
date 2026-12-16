@@ -512,10 +512,4 @@ process.stdout.write(`${JSON.stringify({
 	deliveries,
 	historyItems,
 	fixtures,
-	sourceInvariant: {
-		builtInOrdinaryDeliveryPromises: 0,
-		inlineClosures: 0,
-		promiseTails: 0,
-		promiseArrays: 0,
-	},
 }, null, 2)}\n`);

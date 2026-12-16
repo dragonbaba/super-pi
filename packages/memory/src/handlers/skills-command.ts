@@ -385,10 +385,14 @@ export function buildUnifiedSkillRows(
   return [...managedRows, ...externalRows].sort((a, b) => compareSkillRows(a, b, sortMode));
 }
 
+function skillSearchText(row: SkillModalRow): string {
+  return row.searchText;
+}
+
 export function filterSkillRows(rows: SkillModalRow[], query: string): SkillModalRow[] {
   const trimmed = query.trim();
   if (!trimmed) return rows;
-  return fuzzyFilter(rows, trimmed, (row) => row.searchText);
+  return fuzzyFilter(rows, trimmed, skillSearchText);
 }
 
 export function getSelectedSkillIds(rows: SkillModalRow[]): string[] {

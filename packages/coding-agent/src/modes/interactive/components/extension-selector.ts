@@ -12,7 +12,7 @@ import {
 import { MenuPanel, panelRule, panelTitle, panelRow, panelHint } from "./menu-panel.ts";
 import { theme } from "../theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
-import { sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
+import { hasChoiceText, sanitizeDialogText, sanitizeDialogChoice } from "./selector-text.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
 
 const MIN_DIALOG_COLUMNS = 24;
@@ -124,14 +124,15 @@ export class ExtensionSelectorComponent extends Container {
 		const label = this.detailChoices[this.selectedIndex] ?? "";
 		const compact = rows < this.options.length + 5;
 		const chrome = compact ? 2 : 3;
-		const choiceSpace = compact ? rows - chrome - 2 : rows - this.options.length - chrome;
+		// Reserve detail rows first. Other choices can scroll out of view.
+		const choiceSpace = rows - chrome - 2;
 		if (this.expandedIndex !== this.selectedIndex || this.expandedWidth !== width || this.expandedSpace !== choiceSpace) {
 			this.expandedSpace = choiceSpace;
 			this.expandedIndex = this.selectedIndex;
 			this.expandedWidth = width;
 			const labelWidth = visibleWidth(label);
 			const room = width - 3;
-			this.expanded = !label.trim() || labelWidth === 0 || labelWidth > room * choiceSpace ? []
+			this.expanded = !hasChoiceText(label) || labelWidth === 0 || labelWidth > room * choiceSpace ? []
 				: labelWidth <= room ? [label] : wrapTextWithAnsi(label, room);
 			for (let i = 0; i < this.expanded.length; i++) {
 				if (visibleWidth(this.expanded[i]!) > room) {

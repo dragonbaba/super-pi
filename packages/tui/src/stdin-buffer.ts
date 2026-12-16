@@ -18,12 +18,14 @@
  */
 
 import { EventEmitter } from "events";
-import { SGR_MOUSE_PAYLOAD_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN } from "./regex.ts";
+import { decodeTextInput, isKeyRelease } from "./keys.ts";
+import { PasteBuffer, PASTE_END, PASTE_START, type PasteIssue } from "./paste.ts";
+import { SGR_MOUSE_PAYLOAD_PATTERN, TEXT_CONTROL_PATTERN, UNMODIFIED_KITTY_PRINTABLE_PATTERN } from "./regex.ts";
 
 const ESC = "\x1b";
 const DEFAULT_SEQUENCE_TIMEOUT_MS = 50;
 const DEFAULT_ESCAPE_TIMEOUT_MS = 10;
-import { PasteBuffer, PASTE_START, type PasteIssue } from "./paste.ts";
+const LATE_MARKER_LOOKAHEAD = 64;
 
 /**
  * Check if a string is a complete escape sequence or needs more data
@@ -242,6 +244,40 @@ function extractCompleteSequences(buffer: string): { sequences: string[]; remain
 	return { sequences, remainder: "" };
 }
 
+// A read can contain several reports for one physical key. Key-up
+// reports are not additional actions. Allow ordinary arrow navigation.
+function compoundRead(sequences: readonly string[]): boolean {
+	if (sequences.length < 2) return false;
+	let presses = 0;
+	let navigation = true;
+	for (const key of sequences) {
+		if (isKeyRelease(key)) continue;
+		presses++;
+		if (key !== "\x1b[A" && key !== "\x1b[B" && key !== "\x1b[C" && key !== "\x1b[D") navigation = false;
+		if (!navigation && presses > 1) return true;
+	}
+	return false;
+}
+
+// Keep coalesced printable Kitty presses editable, without dispatching a
+// shortcut per character. Mirror the raw printable echo suppression below.
+function readText(raw: string, keys: readonly string[], pending?: number): string | undefined {
+	if (!pending && !TEXT_CONTROL_PATTERN.test(raw)) return raw;
+	let text = "";
+	for (const key of keys) {
+		if (key.length === 1 && key.codePointAt(0) === pending) {
+			pending = undefined;
+			continue;
+		}
+		pending = parseUnmodifiedKittyPrintableCodepoint(key);
+		if (isKeyRelease(key)) continue;
+		const value = decodeTextInput(key);
+		if (!value) return undefined;
+		text += value;
+	}
+	return text;
+}
+
 export type StdinBufferOptions = {
 	/**
 	 * Maximum time to wait for an incomplete sequence such as CSI or mouse (default: 50ms).
@@ -271,12 +307,32 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	/** True during synchronous dispatch of ambiguous compound reads. */
 	compound = false;
 	private readonly onPasteIssue = (reason: PasteIssue): void => { this.emit("pasteIssue", reason); };
-	private expiredMarker = "";
+	/** Only present on the first dispatch of a plain multi-character read. */
+	compoundText?: string;
+	private lateSuffix = "";
+	private candidate = "";
+	private mixedTail = false;
 	private readonly flushPending = (): void => {
-		// A lone Escape still cancels on time. If a delayed continuation completes
-		// a paste start, discard that paste: its original focus may already be gone.
-		this.expiredMarker = PASTE_START.startsWith(this.buffer) ? this.buffer : "";
-		for (const sequence of this.flush()) this.emitDataSequence(sequence);
+		this.timeout = null;
+		this.mixedTail = false;
+		if (this.lateSuffix) {
+			const literal = this.candidate;
+			this.lateSuffix = this.candidate = "";
+			// Never replay decision bytes from a possible stale paste.
+			if (literal && !TEXT_CONTROL_PATTERN.test(literal)) this.process(literal);
+			return;
+		}
+		// Deliver Escape once. Allow one bounded grace period for a delayed
+		// paste marker, but return all tentative text on mismatch or timeout.
+		const pending = this.buffer;
+		this.buffer = "";
+		this.pendingKittyPrintableCodepoint = undefined;
+		if (pending && PASTE_START.startsWith(pending)) {
+			this.lateSuffix = PASTE_START.slice(pending.length);
+			this.timeout = setTimeout(this.flushPending, this.timeoutMs);
+		}
+		// An expired partial CSI must not re-arm a legacy component parser.
+		if (pending === ESC || !this.lateSuffix) this.emitDataSequence(pending);
 	};
 
 	acceptPaste(value: string): void {
@@ -292,12 +348,6 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	}
 
 	public process(data: string | Buffer): void {
-		// Clear any pending timeout
-		if (this.timeout) {
-			clearTimeout(this.timeout);
-			this.timeout = null;
-		}
-
 		// Handle high-byte conversion (for compatibility with parseKeypress)
 		// If buffer has single byte > 127, convert to ESC + (byte - 128)
 		let str: string;
@@ -317,16 +367,24 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			return;
 		}
 
-		if (this.expiredMarker) {
-			const suffix = PASTE_START.slice(this.expiredMarker.length);
-			if (str.startsWith(suffix)) {
-				this.paste.ignore();
-				str = str.slice(suffix.length);
-			} else if (suffix.startsWith(str)) {
-				this.expiredMarker += str;
+		if (this.lateSuffix) {
+			str = this.candidate + str;
+			// A fast literal "[200~" after Escape is ambiguous too. Hold only
+			// a small printable lookahead until the original grace deadline.
+			if (this.lateSuffix.startsWith(str) || (str.length <= LATE_MARKER_LOOKAHEAD &&
+				str.startsWith(this.lateSuffix) && !str.includes(PASTE_END))) {
+				this.candidate = str;
 				return;
 			}
-			this.expiredMarker = "";
+			if (str.startsWith(this.lateSuffix)) {
+				this.paste.ignore();
+				str = str.slice(this.lateSuffix.length);
+			}
+			this.lateSuffix = this.candidate = "";
+		}
+		if (this.timeout) {
+			clearTimeout(this.timeout);
+			this.timeout = null;
 		}
 		let rest = this.buffer ? this.buffer + str : str;
 		this.buffer = "";
@@ -339,9 +397,25 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 				}
 				const start = rest.indexOf(PASTE_START);
 				const result = extractCompleteSequences(start < 0 ? rest : rest.slice(0, start));
-				this.compound ||= start >= 0 || (result.sequences.length > 1 &&
-					(rest.includes("\r") || rest.includes("\n") || rest.includes("\t") || rest.includes("\x1b[13;") || rest.includes("\x1b[13u")));
-				for (const sequence of result.sequences) this.emitDataSequence(sequence);
+				// A decision CSI can begin in a mixed read and finish in a later
+				// chunk. Keep its origin through all fragments, but do not let
+				// a partial Kitty release poison the next independent press.
+				if (this.mixedTail && result.sequences.length && !isKeyRelease(result.sequences[0]!)) this.compound = true;
+				if (!result.remainder || start >= 0) this.mixedTail = false;
+				else if (!this.mixedTail) {
+					for (const key of result.sequences) {
+						if (!isKeyRelease(key)) { this.mixedTail = true; break; }
+					}
+				}
+				if (!this.compound && start < 0 && compoundRead(result.sequences)) {
+					this.compound = true;
+					this.compoundText = readText(rest, result.sequences, this.pendingKittyPrintableCodepoint);
+				}
+				this.compound ||= start >= 0;
+				for (const sequence of result.sequences) {
+					this.emitDataSequence(sequence);
+					this.compoundText = undefined;
+				}
 				if (start < 0) {
 					this.buffer = result.remainder;
 					break;
@@ -353,6 +427,7 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			}
 		} finally {
 			this.compound = false;
+			this.compoundText = undefined;
 		}
 		if (this.buffer) this.timeout = setTimeout(this.flushPending, this.buffer === ESC ? this.escapeTimeoutMs : this.timeoutMs);
 	}
@@ -369,14 +444,18 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 	}
 
 	flush(): string[] {
+		this.mixedTail = false;
 		if (this.timeout) {
 			clearTimeout(this.timeout);
 			this.timeout = null;
 		}
 
-		if (this.buffer.length === 0) {
-			return [];
+		if (this.lateSuffix) {
+			const literal = this.candidate;
+			this.lateSuffix = this.candidate = "";
+			return literal && !TEXT_CONTROL_PATTERN.test(literal) ? [literal] : [];
 		}
+		if (!this.buffer) return [];
 
 		const sequences = [this.buffer];
 		this.buffer = "";
@@ -391,7 +470,8 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 		}
 		this.buffer = "";
 		this.paste.clear();
-		this.expiredMarker = "";
+		this.mixedTail = false;
+		this.lateSuffix = this.candidate = "";
 		this.pendingKittyPrintableCodepoint = undefined;
 	}
 

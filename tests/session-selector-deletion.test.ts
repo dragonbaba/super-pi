@@ -54,6 +54,10 @@ test('selector deletion checks activation after confirmation in default and expl
       lease = createSessionLease(root, file, info.id);
       const beforeLoads = loads, beforeTrash = trashCalls, beforeUnlinks = unlinks;
       selector.handleInput('y'); assert.equal(deleting, undefined, 'unpainted deletion');
+      selector.terminal = { rows: 24, columns: 40 };
+      selector.render(100); selector.handleInput('y'); assert.equal(deleting, undefined, 'overwide target');
+      selector.handleInput('N'); assert.equal(list.confirmingDeletePath, null);
+      selector.handleInput('\u0004');
       selector.terminal = { rows: 4 };
       selector.render(80); selector.handleInput('y'); assert.equal(deleting, undefined, 'hidden target');
       selector.terminal = { rows: 24 };

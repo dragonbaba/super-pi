@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripVTControlCharacters as strip } from "node:util";
-import { visibleWidth } from "@super-pi/tui";
+import { getKeybindings, setKeybindings, TUI_KEYBINDINGS, KeybindingsManager, visibleWidth } from "@super-pi/tui";
 import { ExtensionSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/extension-selector.ts";
 import { TrustSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/trust-selector.ts";
 import { InteractionPanel } from "../packages/coding-agent/src/modes/interactive/components/interaction-panel.ts";
@@ -174,4 +174,76 @@ test("question cache never arms choices outside the resized terminal", () => {
 	panel.render(40);
 	panel.handleInput("\r");
 	assert.deepEqual(events, [0]);
+});
+
+test("blank graphemes cannot authorize choices even with spaces and invisible modifiers", () => {
+	const terminal = new FakeTerminal(40, 10);
+	for (const label of [" \u200b", "\u0301 ", " \u{E0001}", " \ufe0f", "\u2800", "\u2800 \u200b"]) {
+		const panel = new ExtensionSelectorComponent("request", [label], () => assert.fail(label), () => {},
+			{ tui: { terminal } as never, details: "operation" });
+		const question = new InteractionPanel("request", [label], terminal, () => assert.fail(label));
+		for (const owner of [panel, question]) {
+			owner.render(40);
+			owner.handleInput("\r");
+			owner.dispose();
+		}
+	}
+});
+
+test("protected choices stay visible as a compact trust window grows", () => {
+	const terminal = new FakeTerminal(40, 8);
+	const label = "a".repeat(85);
+	for (let rows = 8; rows <= 16; rows++) {
+		terminal.rows = rows;
+		let chosen: string | undefined;
+		const panel = new ExtensionSelectorComponent("request", [label, "b", "c", "d", "e"], v => { chosen = v; }, () => {},
+			{ tui: { terminal } as never, details: "operation\nscope" });
+		const frame = panel.render(40);
+		assert.ok(frame.length <= rows);
+		panel.handleInput("\r");
+		assert.equal(chosen, label, String(rows));
+	}
+});
+
+test("custom text needs a visible question even on a page with preset choices", () => {
+	const terminal = new FakeTerminal(40, 3);
+	const answers: unknown[] = [];
+	const panel = InteractionPanel.forQuestion({ title: "pick", options: ["first"], index: 0, count: 1,
+		selected: 0, text: "answer" }, terminal, result => answers.push(result));
+	panel.render(40);
+	panel.handleInput("\x1b[B");
+	panel.render(40);
+	panel.handleInput("\r");
+	assert.deepEqual(answers, []);
+	terminal.rows = 12;
+	assert.match(panel.render(40).map(strip).join(""), /pick/);
+	panel.handleInput("\r");
+	assert.deepEqual(answers, [{ back: false, selected: 1, text: "answer" }]);
+});
+
+test("an esc-only binding can cancel the first question", () => {
+	const previous = getKeybindings();
+	try {
+		setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.cancel": ["esc"] }));
+		const answers: unknown[] = [];
+		const panel = InteractionPanel.forQuestion({ title: "first", options: [], selected: 0, text: "", index: 0, count: 2 },
+			new FakeTerminal(60, 10), value => answers.push(value));
+		assert.match(strip(panel.render(60).join("")), /取消/);
+		panel.handleInput("\x1b");
+		assert.deepEqual(answers, [undefined]);
+	} finally { setKeybindings(previous); }
+});
+
+test("a long option list keeps a question visible beside the custom answer", () => {
+	const answers: unknown[] = [];
+	const options = Array.from({ length: 12 }, (_, i) => "option " + i);
+	const panel = InteractionPanel.forQuestion({ title: "Review", options, selected: 11, text: "ready", index: 0, count: 1 },
+		new FakeTerminal(40, 8), value => answers.push(value));
+	panel.render(40);
+	panel.handleInput("\x1b[B");
+	const frame = panel.render(40).map(strip);
+	assert.ok(frame.length <= 8);
+	assert.match(frame.join("\n"), /Review[\s\S]*自定义回答/);
+	panel.handleInput("\r");
+	assert.deepEqual(answers, [{ back: false, selected: 12, text: "ready" }]);
 });

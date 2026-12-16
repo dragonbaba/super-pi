@@ -2636,7 +2636,6 @@ test("Bounded Agent observer and session delivery preserve synchronous UI lanes"
 				name: string;
 				updates: number;
 				metrics: Record<string, number>;
-				sourceInvariant: Record<string, number>;
 			}>;
 		}>;
 	};
@@ -2649,11 +2648,7 @@ test("Bounded Agent observer and session delivery preserve synchronous UI lanes"
 		assert.equal(entry.metrics.builtInListenerPromisesPerUpdate, 0);
 		assert.equal(entry.metrics.programStatusReportsPerUpdate, 0);
 		assert.equal(entry.metrics.rejectionObserversPerUpdate, 0);
-		assert.equal(entry.sourceInvariant.toolWrapperObjectsPerUpdate, 0);
-		assert.equal(entry.sourceInvariant.inlineClosuresPerUpdate, 0);
-		assert.equal(entry.sourceInvariant.promiseTailsPerUpdate, 0);
-		assert.equal(entry.sourceInvariant.promiseArraysPerUpdate, 0);
-		assert.equal(entry.sourceInvariant.arraysPerUpdate, 0);
+		assert.equal(Object.hasOwn(entry, "sourceInvariant"), false);
 		assert.equal(entry.metrics.finalUpdateCorrect, 1);
 		assert.ok(entry.metrics.sampledAllocationBytesPerUpdate >= 0);
 		assert.ok(entry.metrics.cpuP95MsPerUpdate >= entry.metrics.cpuP50MsPerUpdate);
@@ -2672,7 +2667,7 @@ test("Bounded Agent observer and session delivery preserve synchronous UI lanes"
 	assert.equal(fullChain.metrics.builtInInteractivePromisesPerDelivery, 0);
 	assert.equal(fullChain.metrics.programStatusReportsPerDelivery, 0);
 	assert.equal(fullChain.metrics.rejectionObserversPerDelivery, 0);
-	assert.equal(fullChain.sourceInvariant.toolWrapperObjectsPerUpdate, 0);
+	assert.equal(Object.hasOwn(fullChain, "sourceInvariant"), false);
 	assert.equal(fullChain.metrics.finalUpdateCorrect, 1);
 	assert.ok(fullChain.metrics.sampledAllocationBytesPerRawUpdate >= 0);
 	assert.ok(fullChain.metrics.sampledAllocationBytesPerDelivery >= 0);

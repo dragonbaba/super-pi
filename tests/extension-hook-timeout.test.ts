@@ -420,3 +420,20 @@ test("AgentSession routes high-frequency display events through subscribeObserve
 	assert.match(source, /hasObservers\(event\.type\)/);
 	assert.doesNotMatch(source, /agent\.subscribe\(this\._handleAgentEvent\);/);
 });
+
+test("tool call selections reject malformed dialog kinds and preserve explicit questions", async () => {
+	const kinds: unknown[] = [];
+	const runner = await createRunner(pi => {
+		pi.on("tool_call", async (_event, ctx) => {
+			for (const kind of [undefined, "", "custom", "question", "permission"]) {
+				await ctx.ui.select("Operation", ["allow", "deny"], { kind: kind as never });
+			}
+		});
+	});
+	runner.setUIContext({ ...runner.getUIContext(), select: async (_title, _values, opts) => {
+		kinds.push(opts?.kind);
+		return "deny";
+	} }, "tui");
+	await runner.emitToolCall({ type: "tool_call", toolName: "read", toolCallId: "one", input: {} });
+	assert.deepEqual(kinds, ["permission", "permission", "permission", "question", "permission"]);
+});

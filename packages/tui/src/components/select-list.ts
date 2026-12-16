@@ -1,6 +1,6 @@
 import { getKeybindings } from "../keybindings.ts";
 import type { Component } from "../tui.ts";
-import { truncateToWidth, visibleWidth } from "../utils.ts";
+import { truncatePanelText, truncateToWidth, visibleWidth } from "../utils.ts";
 
 const DEFAULT_PRIMARY_COLUMN_WIDTH = 32;
 const PRIMARY_COLUMN_GAP = 2;
@@ -222,7 +222,7 @@ export class SelectList implements Component {
 			const remainingWidth = width - descriptionStart - 2; // -2 for safety
 
 			if (remainingWidth > MIN_DESCRIPTION_WIDTH) {
-				const truncatedDesc = truncateToWidth(descriptionSingleLine, remainingWidth, "");
+				const truncatedDesc = truncatePanelText(descriptionSingleLine, remainingWidth, "");
 				if (isSelected) {
 					return this.theme.selectedText(`${prefix}${truncatedValue}${spacing}${truncatedDesc}`);
 				}
@@ -260,9 +260,9 @@ export class SelectList implements Component {
 					item,
 					isSelected,
 				})
-			: truncateToWidth(displayValue, maxWidth, "");
+			: truncatePanelText(displayValue, maxWidth, "");
 
-		return truncateToWidth(truncatedValue, maxWidth, "");
+		return truncatePanelText(truncatedValue, maxWidth, "");
 	}
 
 	private getDisplayValue(item: SelectItem): string {

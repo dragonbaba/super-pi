@@ -688,7 +688,7 @@ test("Alt allocation benchmark uses the production fixture and reports dynamic l
 	assert.match(benchmark, /layoutRenderCacheIndexActivationsPerFrame/);
 	assert.match(benchmark, /layoutCachedSourceCodeUnitsPerFrame/);
 	assert.match(benchmark, /layoutRowCacheRejectedBySizePerFrame/);
-	assert.match(benchmark, /sourceInvariantNestedRenderCacheMapsPerFrame/);
+	assert.doesNotMatch(benchmark, /sourceInvariantNestedRenderCacheMapsPerFrame/);
 	assert.match(benchmark, /completedItemRendersPerFrame/);
 	assert.match(benchmark, /terminalFrameQueueHighWaterMark/);
 	assert.match(benchmark, /lifecycleHeapSlopeBytesPerCycle/);

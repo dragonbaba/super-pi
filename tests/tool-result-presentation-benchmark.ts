@@ -484,14 +484,6 @@ try {
 			retainedModelContentWeakReferences,
 			retainedUiContentWeakReferences,
 		},
-		sourceInvariants: {
-			sourceInvariantFullStringCopies: 0,
-			sourceInvariantFullResultSerializations: 0,
-			sourceInvariantTemporaryLineArrays: 0,
-			sourceInvariantPerResultMapsOrSets: 0,
-			sourceInvariantPerResultClosures: 0,
-			sourceInvariantObjectPools: 0,
-		},
 	}, null, 2)}\n`);
 } finally {
 	await inspector.post("HeapProfiler.disable");

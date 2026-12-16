@@ -701,15 +701,23 @@ export abstract class TuiBase extends Container implements TUI {
 		}
 	};
 
-	protected focusIsVisible(): boolean {
+	protected focusIsVisible(requireOverlay = false): boolean {
 		for (const entry of this.overlayStack) {
 			if (entry.component === this.focusedComponent) return this.isOverlayVisible(entry);
 		}
-		return true;
+		return !requireOverlay;
 	}
 
-	private readonly onTerminalInput = (data: string, compound?: boolean): void => {
-		if (compound && this.focusedComponent?.guardPasteKeys) return;
+	private readonly onTerminalInput = (data: string, compound?: boolean, compoundText?: string): void => {
+		if (compound && this.focusedComponent?.guardPasteKeys) {
+			// Preserve ordinary multi-character search/edit text as one insertion.
+			// Never interpret its characters as shortcuts or confirmation keys.
+			if (compoundText && this.focusedComponent.acceptPaste) {
+				this.onTerminalPaste("start");
+				this.onTerminalPaste("text", compoundText);
+			}
+			return;
+		}
 		this.handleTerminalInput(data);
 	};
 	private readonly onTerminalResize = (): void => this.requestRender();

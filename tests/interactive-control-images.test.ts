@@ -785,3 +785,18 @@ test("blockImages applies to inspect_image before execution and queue capacity r
 		f.session.clearQueue(); assert.deepEqual(f.session.getQueuedImageSize(), { count: 0, bytes: 0 });
 	} finally { f.close(); }
 });
+
+test("clipboard text bypasses terminal framing and exits editor character jump", async (t) => {
+	const f = await fixture(false, false);
+	const mode = interactive(f.session, t);
+	try {
+		mode.readClipboardImageForPaste = async () => null;
+		mode.readClipboardTextForPaste = async () => "before\x1b[201~middle\x03after";
+		mode.editor.handleInput("\x1d");
+		await mode.handleClipboardPaste();
+		mode.editor.handleInput("Z");
+		assert.match(mode.editor.getText(), /before.*middle.*afterZ/);
+		mode.createExtensionUIContext().pasteToEditor("one\x1b[201~two\x03three");
+		assert.match(mode.editor.getText(), /one.*two.*three/);
+	} finally { mode.imageDraft.clear(); f.close(); }
+});

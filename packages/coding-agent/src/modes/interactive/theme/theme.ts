@@ -338,6 +338,10 @@ function withThemeColorFallbacks(colors: ThemeJson["colors"]): ThemeJson["colors
 // Theme Class
 // ============================================================================
 
+// Reassert a selected row after SGR resets, including empty and compound
+// forms. Keep foreground and emphasis changes made inside the row.
+const SELECTED_RESET = /\x1b\[(?:[0-9:]*;)*(?:0*|0*49)(?:;[0-9:]*)*m/g;
+
 export class Theme {
 	readonly name?: string;
 	readonly sourcePath?: string;
@@ -382,7 +386,7 @@ export class Theme {
 		const ansi = this.bgColors.get(color);
 		if (!ansi) throw new Error(`Unknown theme background color: ${color}`);
 		if (color === "selectedBg" && text.includes("\x1b[")) {
-			text = text.replaceAll("\x1b[0m", "\x1b[0m" + ansi).replaceAll("\x1b[49m", ansi);
+			text = text.replace(SELECTED_RESET, "$&" + ansi);
 		}
 		return `${ansi}${text}\x1b[49m`; // Reset only background color
 	}

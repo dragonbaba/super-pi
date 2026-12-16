@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { stripVTControlCharacters as strip } from "node:util";
-import { Container, getKeybindings, Input, setKeybindings, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@super-pi/tui";
+import { SettingsList, SelectList, Container, getKeybindings, Input, setKeybindings, KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from "@super-pi/tui";
 import { createRequire } from "node:module";
+import { SessionSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/session-selector.ts";
 import { MenuPanel, panelRow } from "../packages/coding-agent/src/modes/interactive/components/menu-panel.ts";
 import { InteractiveMode } from "../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
-import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { TuiAltScreen } from "../packages/tui/src/tui-alt-screen.ts";
 import { FakeTerminal } from "./helpers/runtime-instrumentation.ts";
 
@@ -384,4 +385,74 @@ test("rolling and filtered menu frames agree with uncached rendering and never e
 	menu.handleInput("\x7f"); menu.render(55); menu.handleInput("\r");
 	assert.deepEqual(results, ["row-0"]);
 	assert.equal((menu as any).indices.length, 0);
+});
+
+test("truncated selections keep color through descriptions and nested SGR resets", async () => {
+	const { Terminal } = createRequire(import.meta.url)("@xterm/headless");
+	const term = new Terminal({ cols: 90, rows: 5, allowProposedApi: true });
+	const plain = (s: string) => s;
+	const list = new SelectList([{ value: "long", label: "long".repeat(20), description: "description" }], 4, {
+		selectedText: text => theme.fg("accent", text), description: plain, selectedPrefix: plain, noMatch: plain, scrollInfo: plain,
+	});
+	try {
+		const row = list.render(80)[0]!;
+		const index = strip(row).indexOf("description");
+		assert.ok(index > 0);
+		const nested = theme.bg("selectedBg", "A\x1b[mB\x1b[39;49mC\x1b[38;2;0;49;0mD");
+		await new Promise<void>(resolve => term.write(row + "\r\n" + nested + "X", resolve));
+		const top = term.buffer.active.getLine(0);
+		assert.ok(!top.getCell(0).isFgDefault());
+		assert.equal(top.getCell(index).getFgColor(), top.getCell(0).getFgColor());
+		const second = term.buffer.active.getLine(1);
+		for (let i = 0; i < 4; i++) assert.ok(!second.getCell(i).isBgDefault(), "cell " + i);
+		assert.ok(second.getCell(4).isBgDefault());
+	} finally { term.dispose(); }
+});
+
+test("empty action menus deduplicate shortcuts and narrow menus keep a readable description", () => {
+	const terminal = new FakeTerminal(40, 12);
+	const panel = new MenuPanel("Servers", ["refresh"], { footer: [
+		{ key: "r", index: 0, label: "刷新" }, { key: "r", index: 0, label: "重复" },
+	] }, terminal, () => {});
+	const empty = strip(panel.render(40).join("\n"));
+	assert.match(empty, /R 刷新/);
+	assert.doesNotMatch(empty, /重复|Enter|无匹配/i);
+	panel.dispose();
+	const tools = new MenuPanel("Tools", ["a"], { searchable: true,
+		rows: [{ label: "name", meta: "中文".repeat(24) }] }, terminal, () => {});
+	assert.match(strip(tools.render(40).join("")), /name.*中文.*…/);
+	tools.dispose();
+});
+
+test("session paths keep selection coverage and settings ellipses keep foreground", async () => {
+	const { Terminal } = createRequire(import.meta.url)("@xterm/headless");
+	const term = new Terminal({ cols: 90, rows: 5, allowProposedApi: true });
+	const load = async () => [{ path: "dir/".repeat(24) + "log", id: "test", name: "long".repeat(18), cwd: ".",
+		firstMessage: "test", created: new Date(1), modified: new Date(1), messageCount: 1, allMessagesText: "" }];
+	const empty = () => {};
+	const selector = new SessionSelectorComponent(load, load, empty, empty, empty, empty);
+	const plain = (value: string) => value;
+	const list = new SettingsList([{ id: "test", label: "long".repeat(20), currentValue: "ok" }], 5, {
+		cursor: "› ", label: value => theme.fg("accent", value), value: plain, hint: plain, description: plain,
+	}, empty, empty);
+	try {
+		await new Promise(resolve => setImmediate(resolve));
+		(selector as any).sessionList.showPath = true;
+		for (const width of [16, 40]) {
+			const line = selector.render(width).find(s => strip(s).startsWith("› "))!;
+			assert.equal(visibleWidth(line), width);
+			const setting = list.render(width)[0]!;
+			const dots = strip(setting).indexOf("...");
+			assert.ok(dots > 2);
+			await new Promise<void>(resolve => term.write("\x1b[H" + line + "x\r\n" + setting, resolve));
+			const row = term.buffer.active.getLine(0);
+			for (let i = 0; i < width; i++) assert.ok(!row.getCell(i).isBgDefault(), "column " + i);
+			assert.ok(row.getCell(width).isBgDefault());
+			assert.ok(!row.getCell(strip(line).indexOf("…")).isFgDefault());
+			assert.ok(!term.buffer.active.getLine(1).getCell(dots).isFgDefault());
+		}
+	} finally {
+		selector.dispose();
+		term.dispose();
+	}
 });

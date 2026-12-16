@@ -166,12 +166,15 @@ test("session checkboxes exclude occupied rows and delete only checked values wi
   selector.handleInput("\x1b[3~");
   assert.equal(result, undefined, "empty selection must not delete the cursor row");
   selector.handleInput(" ");
+  selector.handleInput("\x1b[3~");
+  assert.equal(result, undefined, "checkbox change must be rendered before deletion");
   const selectedFrame = selector.render(60);
   for (let frame = 0; frame < 100; frame++) assert.deepEqual(selector.render(60), selectedFrame);
   assert.equal(checks, 1, "render must not query occupancy");
   selector.handleInput("\x1b[B"); selector.render(60); selector.handleInput(" ");
   assert.match(selector.render(60).join("\n"), /使用中.*busy/);
   selector.handleInput("\x1b[B"); selector.render(60); selector.handleInput(" ");
+  selector.render(60);
   occupied.add(2);
   selector.handleInput(" ");
   assert.match(selector.render(60).join("\n"), /已选 1/);

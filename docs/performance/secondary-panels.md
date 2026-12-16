@@ -24,7 +24,7 @@ The old centered picker is preserved at `71ad1159d`. It could block navigation a
 
 The previous queue-only driver submitted a prebuilt string. The frame control painted a static overlay. Neither mounted these panels. Several reported zeros were literals or fields with no increment site. The old claims of measured zero copies, closures, promises, abort controllers and wrappers are withdrawn. The limits in the [allocation contract](hot-path-allocation-contract.md) still apply. Inspect the AST gates, actual queue occupancy and byte counts, lifecycle tests and separate heap samples. Sampling cannot prove absence of an allocation.
 
-Successful final checks can coexist with earlier failures. The [main push after #476](https://github.com/dragonbaba/super-pi/actions/runs/49509165395) had Windows help subprocess timeouts. [The first #478 attempt](https://github.com/dragonbaba/super-pi/actions/runs/49513140544/attempts/1) failed in Windows runner preparation. #482 needed an RPC shutdown rerun and #483 a follow-up commit. RPC tests now retain one 20-second whole-process watchdog and verify shutdown events and cleanup independently of runner speed.
+Successful final checks can coexist with earlier failures. The [main push after #476](https://github.com/dragonbaba/super-pi/actions/runs/49509165395) had Windows help subprocess timeouts. [The first #478 attempt](https://github.com/dragonbaba/super-pi/actions/runs/49513140544/attempts/1) failed in Windows runner preparation. #482 needed an RPC shutdown rerun and #483 a follow-up commit. PR #488 removed the five-second post-readiness watchdog and kept a single 20-second process timeout. The follow-up restores the five-second limit measured from RPC_READY while retaining the whole-process cap. Both are test safeguards. Assertions still check shutdown events and resource cleanup.
 
 ## Shared list host
 
@@ -32,11 +32,11 @@ The popup owns one snapshot. Original options supply return values, while `menu.
 
 ## MCP migration
 
-The [manager](../../packages/mcp-bridge/README.md) reads the current published snapshot on refresh. R refreshes status and Tab opens actions. Browsing never invokes tools. The list has a 32-column preview and searches up to 1,000 sanitized UTF-16 units per description. The manager fixture uses 2 and 16 servers. The [configuration cap](../../packages/mcp-bridge/src/security.js) is 16. Larger lists below are separate controls.
+The [manager](../../packages/mcp-bridge/README.md) reads the current published snapshot on refresh. R refreshes status and Tab opens actions. Browsing never invokes tools. The list has a preview of up to 32 columns that shrinks to keep tool names visible and searches up to 1,000 sanitized UTF-16 units per description. The manager fixture uses 2 and 16 servers. The [configuration cap](../../packages/mcp-bridge/src/security.js) is 16. Larger lists below are separate controls.
 
 ## Ordinary extension dialogs
 
-Focused paging panels receive page keys. The viewport still owns mouse scrolling and selection. Completed terminal pastes pass through input listeners and stay bound to their original focus. The buffer limit is 4,194,304 UTF-16 units. Ctrl+C cancels a paste. After overflow or cancellation, a separate Ctrl+C can recover if the end marker never arrives. Unbracketed text and input arriving independently after a literal end marker can be indistinguishable from typing. Raw terminal input cannot authenticate intent.
+Focused overlays receive selection paging keys. Focused inline components can opt in to the same behavior. The viewport still owns mouse scrolling and selection. Completed terminal pastes pass through input listeners and stay bound to their original focus. The buffer limit is 4,194,304 UTF-16 units. Ctrl+C cancels a paste. After overflow or cancellation, a separate Ctrl+C can recover if the end marker never arrives. A coalesced key press and release count as one action. Guarded panels take a plain text batch as one edit and suppress mixed decision sequences. A delayed marker after Escape has one sequence timeout of grace with up to 64 UTF-16 units of lookahead. Only printable candidates replay on expiry. A complete late paste or a longer recognized payload is quarantined through the paste parser. Input outside this bounded ambiguity window starts a new event. Unbracketed text and input arriving independently after a literal end marker can be indistinguishable from typing. Raw terminal input cannot authenticate intent.
 
 ## Built-in selectors
 
@@ -74,7 +74,7 @@ node scripts/bench/tui-secondary-conpty.cjs dark
 node scripts/bench/tui-secondary-conpty.cjs light
 ```
 
-Replace `--menu` on both scroll commands with `--skills`, `--plain`, `--fork` or `--auth`. Omit both fixture and motion flags for the MCP first-two-row control. The Windows-only ConPTY driver launches the compiled CLI in an isolated offline home. It checks actual selected RGB, page changes, two changed text lines, 40×8 resize, two-page questions, settings, trust, model, resume, tree, empty fork, skills and MCP screens and public exit code. MCP and skills use real UI owners with fixture data. No live provider, OAuth or MCP service is required.
+Replace `--menu` on both scroll commands with `--skills`, `--plain`, `--fork` or `--auth`. Omit both fixture and motion flags for the MCP first-two-row control. The Windows-only ConPTY driver launches the compiled CLI in an isolated offline home. It checks actual selected RGB, page changes, two changed text lines, 40×8 resize, custom answers and backtracking on two-page questions, settings, trust navigation, search and cancellation in empty model/session/tree fixtures, empty fork, skills and MCP details and public exit code. MCP and skills use real UI owners with fixture data. No live provider, OAuth or MCP service is required.
 
 ## Candidate measurements
 

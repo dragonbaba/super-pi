@@ -167,3 +167,38 @@ test("skill viewport reuse respects checks, width, invalidation and final releas
 	assert.equal(picker.lastFrame, undefined);
 	assert.equal(picker.rows.length, 0);
 });
+
+test("multi-select fits the content column budget, and empty search reports once", () => {
+	const options = menuOptions({ kind: "multiSelect", title: "pick", items: [
+		{ id: "a", label: "a" + "中文".repeat(50), selected: false },
+		{ id: "b", label: "短", selected: false },
+	], enableSearch: true }, 16);
+	options.theme = theme;
+	const panel = createMenuScreenComponent(options);
+	for (const width of [120, 40]) {
+		const frame: string[] = panel.render(width);
+		const row = frame.find(line => strip(line).startsWith("›"))!;
+		assert.equal(visibleWidth(row), Math.min(width, 96));
+		assert.ok(frame.every(line => strip(line).startsWith("─") || visibleWidth(line) <= Math.min(width, 96)));
+		assert.ok(strip(row).trimEnd().endsWith("…"));
+	}
+	panel.handleInput("z");
+	const empty = strip(panel.render(40).join("\n"));
+	assert.equal(empty.match(/无匹配/g)?.length, 1);
+	assert.doesNotMatch(empty, /勾选/);
+	panel.dispose();
+});
+
+test("settings cursor motion preserves the current search result", () => {
+	const options = menuOptions({ kind: "settings", title: "settings", items: ["m0", "m1"].map(label =>
+		({ label, id: label, values: ["yes", "no"], currentValue: "yes" })), enableSearch: true }, 16);
+	options.theme = theme;
+	const menu = createMenuScreenComponent(options);
+	menu.handleInput("m");
+	menu.handleInput("down");
+	for (const key of ["\x1b[D", "\x1b[C"]) {
+		menu.handleInput(key);
+		assert.match(strip(menu.render(40).join("\n")), /› .*m1/);
+	}
+	menu.dispose();
+});

@@ -90,7 +90,7 @@ export type TerminalFrameWriteStarted = (generation: number) => void;
 
 export interface Terminal {
 	// Start the terminal with input and resize handlers
-	start(onInput: (data: string, compound?: boolean) => void, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void;
+	start(onInput: (data: string, compound?: boolean, compoundText?: string) => void, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void;
 
 	// Stop the terminal and restore state
 	stop(): void;
@@ -296,7 +296,7 @@ export class ProcessTerminal implements Terminal {
 	};
 	private started = false;
 	private wasRaw = false;
-	private inputHandler?: (data: string, compound?: boolean) => void;
+	private inputHandler?: (data: string, compound?: boolean, compoundText?: string) => void;
 	private pasteHandler?: (event: PasteEvent, text?: string) => void;
 	private resizeHandler?: () => void;
 	private _kittyProtocolActive = false;
@@ -394,7 +394,7 @@ export class ProcessTerminal implements Terminal {
 		return this._modifyOtherKeysActive;
 	}
 
-	start(onInput: (data: string, compound?: boolean) => void, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void {
+	start(onInput: (data: string, compound?: boolean, compoundText?: string) => void, onResize: () => void, onPaste?: (event: PasteEvent, text?: string) => void): void {
 		if (this.disposed) throw new Error("Cannot start a disposed ProcessTerminal");
 		if (this.started) return;
 		this.started = true;
@@ -586,7 +586,7 @@ export class ProcessTerminal implements Terminal {
 			shouldDetectNativeShiftEnter,
 			shouldDetectNativeShiftEnter && isNativeModifierPressed("shift"),
 		);
-		this.inputHandler(input, this.stdinBuffer?.compound);
+		this.inputHandler(input, this.stdinBuffer?.compound, this.stdinBuffer?.compoundText);
 	}
 
 	private enableModifyOtherKeys(): void {

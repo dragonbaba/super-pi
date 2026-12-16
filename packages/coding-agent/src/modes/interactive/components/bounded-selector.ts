@@ -317,6 +317,7 @@ export class BoundedMemorySelector<T> {
       if (matchesKey(data, "space")) {
         const item = this.items[this.actions[this.actionIndex]!];
         if (!item) return;
+        this.actionPainted = false;
         // Disk occupancy is rechecked only for explicit selection, never rendering/navigation.
         item.disabled = !this.canCheck?.(item.value);
         if (item.checked) { item.checked = false; this.checkedCount--; }

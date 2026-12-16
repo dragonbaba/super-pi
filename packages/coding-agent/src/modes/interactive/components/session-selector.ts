@@ -5,6 +5,7 @@ import {
 	type Focusable,
 	getKeybindings,
 	Input,
+	truncatePanelText,
 	truncateToWidth,
 	visibleWidth,
 } from "@super-pi/tui";
@@ -409,25 +410,25 @@ class SessionList implements Component, Focusable {
 	invalidate(): void {}
 
 	private deleteShown = false;
-	private deleteTerminal?: Pick<TUI["terminal"], "rows" | "columns">;
+	private deleteTerminal?: PickerPanel["terminal"];
 	private deleteRows = 0;
 	private deleteColumns = 0;
 
-	beginFrame(terminal?: Pick<TUI["terminal"], "rows">): void {
+	beginFrame(terminal?: PickerPanel["terminal"]): void {
 		this.deleteShown = false;
-		this.deleteTerminal = terminal as typeof this.deleteTerminal;
+		this.deleteTerminal = terminal;
 	}
 
 	render(width: number, height = 12): string[] {
 		if (this.confirmingDeletePath !== null) {
 			const session = this.filteredSessions[this.selectedIndex]?.session;
 			this.deleteShown = false;
-			if (!session || session.path !== this.confirmingDeletePath || height < 2 || width < 32) return [truncateToWidth(" 放大窗口 · Esc 取消", width)];
+			if (!session || session.path !== this.confirmingDeletePath || height < 2 || width < 32 || width > (this.deleteTerminal?.columns ?? width)) return [truncateToWidth(" 放大窗口 · Esc 取消", width)];
 			const name = displayPrefix(session.name || session.firstMessage || session.id, width * 4);
 			const path = session.path.replace(SESSION_DISPLAY_CONTROL_CHARACTER_PATTERN, " ");
 			const rows = wrapTextWithAnsi(path, width - 2);
 			if (rows.length + 1 > height) return [truncateToWidth(" 放大窗口查看待删会话 · Esc 取消", width)];
-			const result = [theme.fg("error", truncateToWidth("› " + name, width))];
+			const result = [theme.fg("error", truncatePanelText("› " + name, width))];
 			for (const row of rows) result.push("  " + row);
 			this.deleteRows = this.deleteTerminal?.rows ?? 0;
 			this.deleteColumns = this.deleteTerminal?.columns ?? 0;
@@ -502,7 +503,7 @@ class SessionList implements Component, Focusable {
 			const rightWidth = visibleWidth(rightPart) + 2; // +2 for spacing
 			const availableForMsg = width - 2 - prefixWidth - rightWidth; // -2 for cursor
 
-			const truncatedMsg = truncateToWidth((isCurrent ? "✓ " : "") + normalizedMessage, Math.max(10, availableForMsg), "…");
+			const truncatedMsg = truncatePanelText((isCurrent ? "✓ " : "") + normalizedMessage, Math.max(10, availableForMsg), "…");
 
 			// Style message
 			let messageColor: "error" | "warning" | "accent" | null = null;
@@ -522,13 +523,15 @@ class SessionList implements Component, Focusable {
 			const leftPart = cursor + theme.fg("dim", prefix) + styledMsg;
 			const leftWidth = visibleWidth(leftPart);
 			const spacing = Math.max(1, width - leftWidth - visibleWidth(rightPart));
-			const styledRight = theme.fg(isConfirmingDelete ? "error" : "dim", rightPart);
-
-			let line = leftPart + " ".repeat(spacing) + styledRight;
+			const remaining = Math.max(0, width - leftWidth - spacing);
+			const right = truncatePanelText(rightPart, remaining);
+			const styledRight = theme.fg(isConfirmingDelete ? "error" : "dim", right);
+			let line = truncateToWidth(leftPart + " ".repeat(spacing) + styledRight, width);
 			if (isSelected) {
-				line = theme.bg("selectedBg", line);
+				const pad = Math.max(0, width - visibleWidth(line));
+				line = theme.bg("selectedBg", line + " ".repeat(pad));
 			}
-			lines.push(truncateToWidth(line, width));
+			lines.push(line);
 		}
 
 		// Add scroll indicator if needed
@@ -577,7 +580,7 @@ class SessionList implements Component, Focusable {
 				void this.onDeleteSession?.(pathToDelete);
 				return;
 			}
-			if (kb.matches(keyData, "tui.select.cancel") || kb.matches(keyData, "tui.select.confirm") || matchesKey(keyData, "n")) {
+			if (kb.matches(keyData, "tui.select.cancel") || kb.matches(keyData, "tui.select.confirm") || matchesKey(keyData, "n") || matchesKey(keyData, "shift+n")) {
 				this.setConfirmingDeletePath(null);
 				return;
 			}

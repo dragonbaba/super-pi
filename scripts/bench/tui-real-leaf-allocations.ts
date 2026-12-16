@@ -377,7 +377,6 @@ async function measureAssistantFixture(
 			productionAgentSessionBridge: true,
 			productionInteractiveModeHandler: true,
 		},
-		sourceInvariant: { inlineClosuresPerUpdate: 0, updateContentMapConstructorCalls: 0 },
 	};
 }
 
@@ -507,9 +506,6 @@ const output = `${JSON.stringify({
 		elapsedMs: structuralElapsedMs,
 		mapIdentityCount: mapIdentitiesStable ? 2 : -1,
 		childrenIdentityStable,
-		sourceInvariant: {
-			updateContentMapConstructorCalls: 0,
-		},
 	},
 	spacerLifecycle: {
 		currentSpacers: spacerLifecycleMetrics.currentSpacers,

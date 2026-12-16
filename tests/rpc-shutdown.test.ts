@@ -31,6 +31,8 @@ for (const kind of ["idle", "startup", "command", "command-error", "custom-flush
     let stdout = "", stderr = "", ready = false, released = false, timedOut = false;
     // Failure containment only; this is not a product shutdown deadline.
     const watchdog = setTimeout(killOwnedChild, 20_000);
+    let shutdownWatchdog: ReturnType<typeof setTimeout> | undefined;
+    function clearWatchdogs() { clearTimeout(watchdog); clearTimeout(shutdownWatchdog); }
     function killOwnedChild() { timedOut = true; child.kill("SIGKILL"); }
     const closed = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
     output.on("data", data => {
@@ -38,7 +40,7 @@ for (const kind of ["idle", "startup", "command", "command-error", "custom-flush
       if (stdout.length > 1024 * 1024) killOwnedChild();
       if (!ready && stdout.includes("RPC_READY")) {
         ready = true;
-        // Keep the single process watchdog. Slow Windows workers may need more than five seconds after readiness.
+        shutdownWatchdog = setTimeout(killOwnedChild, 5_000);
         if (kind === "eof") input.end();
         else if (hasStream || kind === "preflight-error" || hasCommand) input.write(JSON.stringify({ id: "fixture-prompt", type: "prompt", message: hasCommand ? "/fixture-shutdown" : "fixture" }) + "\n");
       }
@@ -56,15 +58,15 @@ for (const kind of ["idle", "startup", "command", "command-error", "custom-flush
       }
     }
     t.after(async () => {
-      clearTimeout(watchdog);
+      clearWatchdogs();
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       await closed;
       removeOwnedFixture(root);
     });
     const code = await closed;
-    clearTimeout(watchdog);
+    clearWatchdogs();
     assert.ok(ready, stderr);
-    assert.equal(timedOut, false, `RPC stayed alive without further stdin; ${stderr}`);
+    assert.equal(timedOut, false, `RPC ${kind} timed out (ready=${ready}, released=${released}); ${stderr}`);
     assert.equal(code, 0, stderr);
     const events = stdout.trim().split("\n").map(line => JSON.parse(line));
     const exit = JSON.parse(stderr.split("\n").find(line => line.startsWith("RPC_EXIT:"))!.slice("RPC_EXIT:".length));

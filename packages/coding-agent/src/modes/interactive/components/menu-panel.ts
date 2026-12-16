@@ -49,27 +49,37 @@ export function panelTitle(title: string, position: string, width: number): stri
 		(right ? " ".repeat(Math.max(0, room - visibleWidth(left) - visibleWidth(right))) + theme.fg("muted", right) : "");
 }
 
+function metadataSpace(room: number, columns: number): number {
+	// Keep at least eight columns for the label and two for the gap.
+	if (!columns || room < 20) return 0;
+	return Math.min(Math.max(12, columns + 2), room - 8);
+}
+
 function labelSpace(width: number, status: string, meta: string): number {
 	const room = width - 3;
 	const statusWidth = status ? visibleWidth(status) + 2 : 0;
 	const afterStatus = room - (statusWidth + 8 <= room ? statusWidth : 0);
-	const metaWidth = meta ? Math.max(12, visibleWidth(meta) + 2) : 0;
-	return afterStatus - (metaWidth + 8 <= afterStatus ? metaWidth : 0);
+	return afterStatus - metadataSpace(afterStatus, meta ? visibleWidth(meta) : 0);
 }
 
 export function panelRow(label: string, active: boolean, width: number, status = "", meta = "", tone: Row["tone"] = "muted"): string {
 	const room = width - 3;
-	const metaWidth = meta ? Math.max(12, visibleWidth(meta) + 2) : 0;
 	const statusWidth = status ? visibleWidth(status) + 2 : 0;
 	const showStatus = statusWidth > 0 && statusWidth + 8 <= room;
-	const showMeta = metaWidth > 0 && metaWidth + (showStatus ? statusWidth : 0) + 8 <= room;
+	let metaColumns = meta ? visibleWidth(meta) : 0;
+	const metaWidth = metadataSpace(room - (showStatus ? statusWidth : 0), metaColumns);
+	const showMeta = metaWidth > 0;
+	if (showMeta && metaColumns > metaWidth - 2) {
+		meta = truncatePanelText(meta, metaWidth - 2, "…");
+		metaColumns = visibleWidth(meta);
+	}
 	const text = truncatePanelText(label, Math.max(0, room - (showStatus ? statusWidth : 0) - (showMeta ? metaWidth : 0)));
 	let line = (active ? "› " : "  ") + text;
 	if (showStatus || showMeta || active) {
 		line += " ".repeat(Math.max(0, room - visibleWidth(text) - (showStatus ? visibleWidth(status) : 0) - (showMeta ? metaWidth : 0)));
 	}
 	if (showStatus) line += active ? status : theme.fg(tone === "success" || tone === "warning" || tone === "error" ? tone : "muted", status);
-	if (showMeta) line += " ".repeat(metaWidth - visibleWidth(meta)) + (active ? meta : theme.fg("muted", meta));
+	if (showMeta) line += " ".repeat(metaWidth - metaColumns) + (active ? meta : theme.fg("muted", meta));
 	return active ? theme.bg("selectedBg", line + " ") : line;
 }
 
@@ -80,6 +90,7 @@ export function panelHint(width: number, confirm: string, cancel: string, extra 
 	const enter = keyDisplayText("tui.select.confirm") + " " + confirm;
 	const keys = keyDisplayText("tui.select.cancel");
 	const back = (keys === "Escape/Ctrl+C" ? "Esc" : keys) + " " + cancel;
+	if (!confirm) return theme.fg("dim", truncatePanelText(" " + (extra ? extra + "  " : "") + back, width));
 	const actions = enter + (extra ? "   " + extra : "") + "   " + back;
 	const full = move + " 选择   " + actions;
 	const compact = enter + "  " + (extra ? extra + "  " : "") + back;
@@ -134,6 +145,7 @@ export class MenuPanel {
 		else if (menu.footer) {
 			for (const item of menu.footer) {
 				if (!Number.isInteger(item.index) || item.index < 0 || item.index >= values.length) continue;
+				if (item.key === "tab" ? this.tab >= 0 : item.key !== "r" || this.refresh >= 0) continue;
 				const key = item.key === "tab" ? keyDisplayText("tui.input.tab") : "R";
 				if (!key) continue;
 				if (item.key === "tab") this.tab = item.index;
@@ -233,7 +245,7 @@ export class MenuPanel {
 			frame.push(previous?.[frame.length] ?? theme.fg("muted", truncateToWidth(" " + this.prompt.lines[line]!, content)));
 		}
 		if (this.input) frame.push(previous?.[frame.length] ?? this.input.render(content)[0]!);
-		if (!count) frame.push(theme.fg("muted", "  无匹配"));
+		if (!count) frame.push(theme.fg("muted", this.input ? "  无匹配" : "  暂无选项"));
 		for (let i = this.top; i < end; i++) {
 			if (priorFrame && i >= this.first && i < this.first + this.capacity && i !== this.selected && i !== this.painted) {
 				frame.push(priorFrame[frame.length + this.top - this.first]!);
@@ -246,7 +258,7 @@ export class MenuPanel {
 		const inspectable = !this.input && !!current &&
 			(visibleWidth(current.label) > labelSpace(content, current.status ?? "", current.meta ?? "") || this.clippedTitle);
 		if (footer) frame.push(previous && inspectable === this.inspectable ? previous[frame.length]!
-			: panelHint(content, this.confirm, this.back, inspectable ? (this.shortcuts ? this.shortcuts + "  " : "") + "→ 详情" : this.shortcuts));
+			: panelHint(content, count ? this.confirm : "", this.back, inspectable ? (this.shortcuts ? this.shortcuts + "  " : "") + "→ 详情" : this.shortcuts));
 		this.inspectable = inspectable;
 		this.painted = this.selected;
 		this.first = this.top;

@@ -365,6 +365,6 @@ test("Alt overlay-selection benchmark exposes production controls and truthful c
 	]) {
 		assert.match(benchmark, new RegExp(`\\b${metric}\\b`));
 	}
-	assert.match(benchmark, /sourceInvariantOverlayTemporaryArraysPerFrame/);
-	assert.match(benchmark, /sourceInvariantSelectionTemporaryArraysPerFrame/);
+	assert.doesNotMatch(benchmark, /sourceInvariantOverlayTemporaryArraysPerFrame/);
+	assert.doesNotMatch(benchmark, /sourceInvariantSelectionTemporaryArraysPerFrame/);
 });

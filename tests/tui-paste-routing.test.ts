@@ -235,3 +235,96 @@ test("page cuts retain flag pairing across long odd and even regional-indicator 
 		}
 	}
 });
+
+test("a delivered Escape cannot steal later text or synthesize a cursor key", async () => {
+	const buffer = new StdinBuffer({ escapeTimeout: 1, timeout: 40 });
+	const input = new Input();
+	buffer.on("data", key => input.handleInput(key));
+	try {
+		for (const value of ["[foo]", "[A", "[200~"]) {
+			buffer.process("\x1b");
+			await new Promise(resolve => setTimeout(resolve, value === "[200~" ? 80 : 20));
+			for (const char of value) buffer.process(char);
+		}
+		buffer.process("z");
+		assert.equal(input.getValue(), "[foo][A[200~z");
+	} finally { buffer.destroy(); }
+});
+
+test("legacy Escape is a complete key and never the start of a second event", () => {
+	const input = new Input();
+	for (const key of ["\x1b", "[foo]", "\x1b", "[", "A"]) input.handleInput(key);
+	assert.equal(input.getValue(), "[foo][A");
+});
+
+test("guarded terminal input accepts one Kitty press with releases and isolates compound decisions", async () => {
+	const input = new PassThrough();
+	const sink = Object.assign(new Writable({ write(_d, _e, done) { done(); } }), { rows: 12, columns: 60 });
+	const terminal = new ProcessTerminal(sink as never, { input, resizeSource: sink } as never);
+	const ui = new TuiAltScreen(terminal);
+	ui.start();
+	try {
+		for (const press of ["\x1b[13u", "\x1b[13;1:1u", "\r"]) {
+			const choices: string[] = [];
+			const panel = new ExtensionSelectorComponent("title", ["allow", "deny"], value => choices.push(value),
+				ignore, { details: "scope", tui: ui });
+			const overlay = ui.showOverlay(panel, { anchor: "bottom-left", width: "100%" });
+			await new Promise(resolve => setImmediate(resolve));
+			ui.renderNow();
+			for (const key of ["foo\x1b[57414u", "foo\x1b[13:1u", "foo\r", "\r\r", "\x1b[13;1:2u\x1b[13;1:3u"]) input.write(key);
+			for (const key of ["\x1b[13:1u", "\x1b[57414u", "\x1b[13u"]) {
+				for (let split = 1; split < key.length; split++) {
+					input.write("foo" + key.slice(0, split));
+					for (const char of key.slice(split)) input.write(char);
+				}
+			}
+			assert.deepEqual(choices, []);
+			input.write(press + "\x1b[13;1:3u");
+			assert.deepEqual(choices, ["allow"], JSON.stringify(press));
+			overlay.hide();
+		}
+		const keys: string[] = [], text: string[] = [];
+		const overlay = ui.showOverlay({ guardPasteKeys: true, render: () => ["test"], invalidate: ignore,
+			handleInput: key => keys.push(key), acceptPaste: value => text.push(value) });
+		ui.renderNow();
+		input.write("hello y");
+		input.write("\x1b[97u\x1b[97;1:3u\x1b[98u\x1b[98;1:3u");
+		input.write("\x1b[9u\x1b[9;1:");
+		input.write("3u\x1b[9u\x1b[9;1:3u");
+		input.write("\x1b[6~");
+		assert.deepEqual(keys, ["\x1b[9u", "\x1b[9u", "\x1b[6~"]);
+		assert.equal(text.join(""), "hello yab");
+		overlay.hide();
+	} finally {
+		await ui.stop({ preserveScreen: true });
+		terminal.dispose();
+	}
+});
+
+test("fast bracket literals are released after the grace window and clear cancels pending text", async () => {
+	const buffer = new StdinBuffer({ escapeTimeout: 1, timeout: 40 });
+	const input = new Input();
+	buffer.on("data", key => input.handleInput(key));
+	try {
+		buffer.process("\x1b");
+		await new Promise(resolve => setTimeout(resolve, 15));
+		buffer.process("[200~z");
+		await new Promise(resolve => setTimeout(resolve, 65));
+		buffer.process("a");
+		assert.equal(input.getValue(), "[200~za");
+		buffer.process("\x1b");
+		await new Promise(resolve => setTimeout(resolve, 15));
+		buffer.process("[20");
+		buffer.clear();
+		buffer.process("b");
+		await new Promise(resolve => setTimeout(resolve, 65));
+		assert.equal(input.getValue(), "[200~zab");
+		input.onSubmit = () => assert.fail("ambiguous enter");
+		buffer.process("\x1b");
+		await new Promise(resolve => setTimeout(resolve, 15));
+		buffer.process("[200~\r");
+		await new Promise(resolve => setTimeout(resolve, 65));
+		buffer.process("c");
+		assert.equal(input.getValue(), "[200~zabc");
+	} finally { buffer.destroy(); }
+});

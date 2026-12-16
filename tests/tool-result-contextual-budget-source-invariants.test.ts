@@ -107,6 +107,8 @@ test("contextual benchmark stamps exact revision, profiles 1/2/4/8 results, and 
 	assert.match(source, /HeapProfiler\.startSampling/);
 	assert.match(source, /new WeakRef\(providerMessages\)/);
 	assert.match(source, /controlledGcSlopeBytesPerCycle/);
-	assert.match(source, /fullResultCopies: 0/);
-	assert.match(source, /fullResultSerializations: 0/);
+	assert.doesNotMatch(source, /fullResultCopies:\s*0/);
+	assert.doesNotMatch(source, /fullResultSerializations:\s*0/);
+	assert.match(source, /activeAfterDispose: lifecycle\.activeAfterDispose/);
+	assert.match(source, /retainedWeakReferences/);
 });

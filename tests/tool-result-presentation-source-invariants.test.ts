@@ -158,10 +158,7 @@ test("budgeted model-view benchmark retains the Candidate Gate fixtures and life
 	assert.match(source, /heapUsedDelta/);
 	assert.match(source, /externalDelta/);
 	assert.match(source, /arrayBuffersDelta/);
-	assert.match(source, /sourceInvariantFullStringCopies: 0/);
-	assert.match(source, /sourceInvariantFullResultSerializations: 0/);
-	assert.match(source, /sourceInvariantTemporaryLineArrays: 0/);
-	assert.match(source, /sourceInvariantObjectPools: 0/);
+	assert.doesNotMatch(source, /sourceInvariant\w*:\s*0\b/);
 });
 
 test("budgeted model-view benchmark command and output stamp the exact measured revision", () => {
@@ -185,5 +182,5 @@ test("budgeted model-view benchmark command and output stamp the exact measured 
 	assert.match(source, /parallelScopes/);
 	assert.match(source, /artifactLifecycle/);
 	assert.match(source, /lifecycle/);
-	assert.match(source, /sourceInvariants/);
+	assert.doesNotMatch(source, /sourceInvariants:/);
 });

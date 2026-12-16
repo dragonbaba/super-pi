@@ -30,6 +30,7 @@ export const PASTE_MARKER_PATTERN = /\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]
 export const PASTE_MARKER_EXACT_PATTERN = /^\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]$/;
 export const REGEX_CHARACTER_CLASS_ESCAPE_PATTERN = /[\\^$.*+?()[\]{}|-]/g;
 export const CTRL_MODIFIED_CODEPOINT_PATTERN = /\x1b\[(\d+);5u/g;
+export const PASTED_CONTROL_PATTERN = /[\x00-\x09\x0b-\x1f]/g;
 export const TEXT_CONTROL_PATTERN = /[\x00-\x1f\x7f-\x9f]/;
 
 export const KITTY_CSI_U_PATTERN = /^\x1b\[(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/;

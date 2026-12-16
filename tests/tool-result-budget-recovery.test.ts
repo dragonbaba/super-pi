@@ -205,7 +205,8 @@ test("request planning measurement child", {skip:process.env.PI_BUDGET_MEASUREME
  for(let i=0;i<3;i++){await new Promise<void>(resolve=>setImmediate(resolve));global.gc!();}
  assert.equal(owner.counters.contextualContextScans,warmup+samples);
  assert.equal(owner.counters.activeContextualCoordinators,0);assert.equal(owner.counters.projectionRecordEntries,0);
- assert.equal(refs.filter(ref=>ref.deref()!==undefined).length,0);
+ const retainedResultReferences=refs.filter(ref=>ref.deref()!==undefined).length;
+ assert.equal(retainedResultReferences,0);
  assert.ok(bytes>0&&bytes<8*1024*1024,"bounded paired preparation sample exceeded gross allocation ceiling");
- t.diagnostic(JSON.stringify({platform:process.platform,node:process.version,warmup,samples,sampledBytes:bytes,projectionScans:owner.counters.contextualContextScans,projectionPasses:owner.counters.contextualProjectionPasses,activeCoordinators:0,retainedResultReferences:0,fullResultCopies:0,scope:"projection plus actual cap estimator; sampled allocation is not total heap"}));
+ t.diagnostic(JSON.stringify({platform:process.platform,node:process.version,warmup,samples,sampledBytes:bytes,projectionScans:owner.counters.contextualContextScans,projectionPasses:owner.counters.contextualProjectionPasses,activeCoordinators:owner.counters.activeContextualCoordinators,retainedResultReferences,scope:"projection plus actual cap estimator; sampled allocation is not total heap"}));
 });

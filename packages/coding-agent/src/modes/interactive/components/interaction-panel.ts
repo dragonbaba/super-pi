@@ -2,9 +2,9 @@ import { PasteBuffer, RELEASE_COMPONENT_RENDER_CACHE } from "@super-pi/tui";
 import { getKeybindings, Input, isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type TUI } from "@super-pi/tui";
 import type { QuestionPage, QuestionPageResult } from "../../../core/extensions/types.ts";
 import { MAX_QUESTION_ANSWER_LENGTH } from "../../../core/tools/question-dialogs.ts";
-import { sanitizeDialogChoice, sanitizeDialogText } from "./selector-text.ts";
+import { hasChoiceText, sanitizeDialogChoice, sanitizeDialogText } from "./selector-text.ts";
 import { theme } from "../theme/theme.ts";
-import { panelRule } from "./menu-panel.ts";
+import { menuHeight, panelRule } from "./menu-panel.ts";
 
 import { keyHint, rawKeyHint } from "./keybinding-hints.ts";
 
@@ -35,6 +35,12 @@ export class InteractionPanel {
 	private lines: string[] = [];
 	private frame: string[] | undefined;
 	private body: string;
+	private readonly menuDetail: boolean;
+	private formatBody?: () => string;
+	private dimColor = "";
+	private heightForTerminal(): number {
+		return this.menuDetail ? menuHeight(this.terminal.rows) : Math.max(1, this.terminal.rows);
+	}
 	private heading?: string;
 	private description?: string;
 	private formatQuestion(): void {
@@ -53,8 +59,14 @@ export class InteractionPanel {
 	private readonly terminal: TUI["terminal"];
 	private done: ((index?: number) => void) | undefined;
 
-	constructor(body: string, choices: readonly string[], terminal: TUI["terminal"], done: (index?: number) => void) {
-		this.body = body;
+	constructor(body: string | (() => string), choices: readonly string[], terminal: TUI["terminal"],
+		done: (index?: number) => void, menuDetail = false) {
+		this.menuDetail = menuDetail;
+		if (typeof body === "function") {
+			this.formatBody = body;
+			this.dimColor = theme.getFgAnsi("dim");
+			this.body = body();
+		} else this.body = body;
 		this.choices = choices;
 		this.terminal = terminal;
 		this.done = done;
@@ -83,6 +95,10 @@ export class InteractionPanel {
 
 	invalidate(): void {
 		if (this.heading !== undefined) this.formatQuestion();
+		if (this.formatBody && this.dimColor !== theme.getFgAnsi("dim")) {
+			this.dimColor = theme.getFgAnsi("dim");
+			this.body = this.formatBody();
+		}
 		this.width = -1;
 		this.painted = -1;
 		this.frame = undefined;
@@ -90,7 +106,7 @@ export class InteractionPanel {
 
 	render(width: number): string[] {
 		if (!this.done) return this.lines;
-		const height = Math.max(1, this.terminal.rows);
+		const height = this.heightForTerminal();
 		if (width !== this.width) {
 			this.width = width;
 			this.lines = wrapTextWithAnsi(this.body, Math.max(1, width - 2));
@@ -118,13 +134,16 @@ export class InteractionPanel {
 		}
 		this.top = Math.max(0, Math.min(this.top, this.lines.length - available));
 		const frame: string[] = [];
-		if (height >= 4) frame.push(panelRule(width));
+		const pinQuestion = this.editing && height >= 5 && this.top > 0;
+		if (height >= 4) frame.push(pinQuestion ? " " + this.lines[0]! : panelRule(width));
 		const firstChoice = this.starts[0] ?? this.lines.length;
 		const selectedStart = this.starts[this.selected] ?? this.lines.length;
 		const selectedEnd = this.starts[this.selected + 1] ?? this.lines.length;
 		const choice = this.choices[this.selected];
-		const readable = choice === undefined ? this.editing && this.top < firstChoice
-			: selectedStart >= this.top && selectedEnd <= this.top + available && !!choice.trim() && visibleWidth(choice) > 0;
+		const questionVisible = pinQuestion || this.top < firstChoice - Number(this.choices.length > 0);
+		const readable = choice === undefined ? this.editing && questionVisible
+			: (!this.editing || questionVisible) && selectedStart >= this.top && selectedEnd <= this.top + available
+				&& hasChoiceText(choice) && visibleWidth(choice) > 0;
 		if (width >= 8 && width <= this.columns && available > 0 && readable) this.painted = this.selected;
 		for (let i = this.top; i < Math.min(this.lines.length, this.top + available); i++) {
 			const row = this.lines[i]!;
@@ -157,7 +176,7 @@ export class InteractionPanel {
 		for (let index = 0; ; index++) {
 			const key = kb.getKeyAt("tui.select.cancel", index);
 			if (!key) break;
-			if (key !== "escape" && key !== "shift+tab") return key;
+			if (!matchesKey("\x1b", key) && !matchesKey("\x1b[Z", key)) return key;
 		}
 		return "escape";
 	}
@@ -195,7 +214,7 @@ export class InteractionPanel {
 			this.revealChoice = true;
 			this.frame = undefined;
 		} else if (kb.matches(data, "tui.select.confirm") && (this.choices.length || this.page) && !isKeyRepeat(data)) {
-			if (this.height !== this.terminal.rows || this.columns !== this.terminal.columns) return;
+			if (this.height !== this.heightForTerminal() || this.columns !== this.terminal.columns) return;
 			if (this.painted !== this.selected) {
 				this.revealChoice = true;
 				this.frame = undefined;
@@ -233,6 +252,7 @@ export class InteractionPanel {
 		this.input = undefined;
 		this.heading = this.description = undefined;
 		this.body = "";
+		this.formatBody = undefined;
 		this.choices = [];
 		this.lines = [];
 		this.starts = [];

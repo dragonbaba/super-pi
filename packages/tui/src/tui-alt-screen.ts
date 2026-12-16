@@ -906,9 +906,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (!this.viewportKeysEnabled) return undefined;
 
 		const keybindings = getKeybindings();
-		if (this.getFocusedComponent()?.selectionPaging &&
-			(keybindings.matches(data, "tui.select.pageUp") || keybindings.matches(data, "tui.select.pageDown")) &&
-			this.focusIsVisible()) return undefined;
+		if ((keybindings.matches(data, "tui.select.pageUp") || keybindings.matches(data, "tui.select.pageDown")) &&
+			this.focusIsVisible(!this.getFocusedComponent()?.selectionPaging)) return undefined;
 		const isRelease = isKeyRelease(data);
 		if (keybindings.matches(data, "tui.altScreen.pageUp")) {
 			if (!isRelease) {

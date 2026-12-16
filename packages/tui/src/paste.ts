@@ -123,7 +123,7 @@ export class PasteBuffer {
 	/** Adapter for legacy terminals and direct calls to handleInput(string). */
 	key(input: string, target: PasteTarget): string {
 		if (!this.active && !this.prefix && !input.includes("\x1b")) return input;
-		let data = this.prefix && (this.prefix !== "\x1b" || input.startsWith("[")) ? this.prefix + input : input;
+		let data = this.prefix ? this.prefix + input : input;
 		this.prefix = "";
 		let pasted = this.active;
 		while (data) {
@@ -143,8 +143,9 @@ export class PasteBuffer {
 			}
 			const esc = data.lastIndexOf("\x1b");
 			if (esc >= 0 && data.length - esc < PASTE_START.length && PASTE_START.startsWith(data.slice(esc))) {
-				this.prefix = data.slice(esc);
+				// A delivered Escape belongs to this event only.
 				if (data === "\x1b" && !pasted) return data;
+				this.prefix = data.slice(esc);
 				data = data.slice(0, esc);
 			}
 			if (!pasted) return data;

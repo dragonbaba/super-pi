@@ -139,6 +139,12 @@ export function matchSession(session: SessionInfo, parsed: ParsedSearchQuery): M
 	return { matches: true, score: totalScore };
 }
 
+type ScoredSession = { session: SessionInfo; score: number };
+
+function compareSessions(a: ScoredSession, b: ScoredSession): number {
+	return a.score - b.score || b.session.modified.getTime() - a.session.modified.getTime();
+}
+
 export function filterAndSortSessions(
 	sessions: SessionInfo[],
 	query: string,
@@ -168,17 +174,14 @@ export function filterAndSortSessions(
 	}
 
 	// Relevance mode: sort by score, tie-break by modified desc.
-	const scored: { session: SessionInfo; score: number }[] = [];
+	const scored: ScoredSession[] = [];
 	for (const s of nameFiltered) {
 		const res = matchSession(s, parsed);
 		if (!res.matches) continue;
 		scored.push({ session: s, score: res.score });
 	}
 
-	scored.sort((a, b) => {
-		if (a.score !== b.score) return a.score - b.score;
-		return b.session.modified.getTime() - a.session.modified.getTime();
-	});
+	scored.sort(compareSessions);
 
 	const sortedSessions = new Array<SessionInfo>(scored.length);
 	for (let index = 0; index < scored.length; index++) sortedSessions[index] = scored[index]!.session;

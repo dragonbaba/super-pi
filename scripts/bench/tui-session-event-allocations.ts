@@ -220,13 +220,6 @@ async function measure(name: string, event: BenchEvent, updates: number, warmup:
 			rejectionObserversPerUpdate: rejectionObservers / updates,
 			finalUpdateCorrect: finalUpdateCorrect ? 1 : 0,
 		},
-		sourceInvariant: {
-			toolWrapperObjectsPerUpdate: 0,
-			inlineClosuresPerUpdate: 0,
-			promiseTailsPerUpdate: 0,
-			promiseArraysPerUpdate: 0,
-			arraysPerUpdate: 0,
-		},
 		topAllocationSites: sampled.top,
 	};
 }
@@ -348,12 +341,6 @@ async function measureFullObserverChain(event: BenchEvent, updates: number, warm
 			controlledGcHeapDeltaBytes: controlledGcAfter - heapBefore,
 			finalUpdateCorrect:
 				modeState.streamingMessage !== undefined && modeState.streamingItemVersion === deliveredVersionBefore + 1 ? 1 : 0,
-		},
-		sourceInvariant: {
-			toolWrapperObjectsPerUpdate: 0,
-			inlineClosuresPerUpdate: 0,
-			promiseTailsPerUpdate: 0,
-			promiseArraysPerUpdate: 0,
 		},
 		topAllocationSites: sampled.top,
 	};

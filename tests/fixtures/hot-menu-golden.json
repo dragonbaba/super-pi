@@ -7,30 +7,30 @@
       "rows": 8,
       "initial": [
         "────────────",
-        " C\u001b[0m...\u001b[0m  1–2/5",
+        " C...  1–2/5",
         " Context",
         " line",
         "→ First",
-        "  [-] Disa\u001b[0m",
-        " Alt+↑↓ \u001b[0m...\u001b[0m"
+        "  [-] Disa",
+        " Alt+↑↓ ..."
       ],
       "down": [
         "────────────",
-        " C\u001b[0m...\u001b[0m  1–2/4",
+        " C...  1–2/4",
         " Context",
         " line",
         "  First",
-        "→ [-] Disa\u001b[0m",
-        " Alt+↑↓ \u001b[0m...\u001b[0m"
+        "→ [-] Disa",
+        " Alt+↑↓ ..."
       ],
       "searched": [
         "────────────",
-        " C\u001b[0m...\u001b[0m  1–2/4",
+        " C...  1–2/4",
         " Context",
         " line",
         "  First",
-        "→ [-] Disa\u001b[0m",
-        " Alt+↑↓ \u001b[0m...\u001b[0m"
+        "→ [-] Disa",
+        " Alt+↑↓ ..."
       ]
     },
     {
@@ -46,8 +46,8 @@
         " multiline",
         " next",
         "→ First",
-        "  [-] Disa\u001b[0m",
-        " enter 选\u001b[0m...\u001b[0m"
+        "  [-] Disa",
+        " enter 选..."
       ],
       "down": [
         "────────────",
@@ -57,8 +57,8 @@
         " Unavailabl",
         " e: blocked",
         "  First",
-        "→ [-] Disa\u001b[0m",
-        " enter 选\u001b[0m...\u001b[0m"
+        "→ [-] Disa",
+        " enter 选..."
       ],
       "searched": [
         "────────────",
@@ -68,8 +68,8 @@
         " Unavailabl",
         " e: blocked",
         "  First",
-        "→ [-] Disa\u001b[0m",
-        " enter 选\u001b[0m...\u001b[0m"
+        "→ [-] Disa",
+        " enter 选..."
       ]
     },
     {
@@ -145,19 +145,19 @@
         "────────────",
         " Empty",
         "  无可选项",
-        " enter 选\u001b[0m...\u001b[0m"
+        " enter 选..."
       ],
       "down": [
         "────────────",
         " Empty",
         "  无可选项",
-        " enter 选\u001b[0m...\u001b[0m"
+        " enter 选..."
       ],
       "searched": [
         "────────────",
         " Empty",
         "  无可选项",
-        " enter 选\u001b[0m...\u001b[0m"
+        " enter 选..."
       ]
     },
     {
@@ -168,19 +168,19 @@
         "────────────",
         " Empty",
         "  无可选项",
-        " enter 选\u001b[0m...\u001b[0m"
+        " enter 选..."
       ],
       "down": [
         "────────────",
         " Empty",
         "  无可选项",
-        " enter 选\u001b[0m...\u001b[0m"
+        " enter 选..."
       ],
       "searched": [
         "────────────",
         " Empty",
         "  无可选项",
-        " enter 选\u001b[0m...\u001b[0m"
+        " enter 选..."
       ]
     },
     {
@@ -237,24 +237,24 @@
         "────────────",
         " Settings",
         "> \u001b[7m \u001b[27m         ",
-        "→ Long\u001b[0m...\u001b[0m  y\u001b[0m",
-        "  Short    (\u001b[0m",
-        " enter 更\u001b[0m...\u001b[0m"
+        "→ Long...  y",
+        "  Short    (",
+        " enter 更..."
       ],
       "down": [
         "────────────",
         " Settings",
         "> \u001b[7m \u001b[27m         ",
-        "  Long\u001b[0m...\u001b[0m  y\u001b[0m",
-        "→ Short    (\u001b[0m",
-        " enter 更\u001b[0m...\u001b[0m"
+        "  Long...  y",
+        "→ Short    (",
+        " enter 更..."
       ],
       "searched": [
         "────────────",
         " Settings",
         "> a\u001b[7m \u001b[27m        ",
-        "→ Long\u001b[0m...\u001b[0m  y\u001b[0m",
-        " enter 更\u001b[0m...\u001b[0m"
+        "→ Long...  y",
+        " enter 更..."
       ]
     },
     {
@@ -265,24 +265,24 @@
         "────────────",
         " Settings",
         "> \u001b[7m \u001b[27m         ",
-        "→ Long\u001b[0m...\u001b[0m  y\u001b[0m",
-        "  Short    (\u001b[0m",
-        " enter 更\u001b[0m...\u001b[0m"
+        "→ Long...  y",
+        "  Short    (",
+        " enter 更..."
       ],
       "down": [
         "────────────",
         " Settings",
         "> \u001b[7m \u001b[27m         ",
-        "  Long\u001b[0m...\u001b[0m  y\u001b[0m",
-        "→ Short    (\u001b[0m",
-        " enter 更\u001b[0m...\u001b[0m"
+        "  Long...  y",
+        "→ Short    (",
+        " enter 更..."
       ],
       "searched": [
         "────────────",
         " Settings",
         "> a\u001b[7m \u001b[27m        ",
-        "→ Long\u001b[0m...\u001b[0m  y\u001b[0m",
-        " enter 更\u001b[0m...\u001b[0m"
+        "→ Long...  y",
+        " enter 更..."
       ]
     },
     {
@@ -464,25 +464,25 @@
         "> \u001b[7m \u001b[27m         ",
         "› [x] Alpha",
         "  (1/3)",
-        " enter 勾\u001b[0m...\u001b[0m"
+        " enter 勾..."
       ],
       "down": [
         "────────────",
-        " M\u001b[0m...\u001b[0m  1–1/2",
+        " M...  1–1/2",
         " Unavailabl",
         "> \u001b[7m \u001b[27m         ",
-        "› [-] Beta (\u001b[0m",
+        "› [-] Beta …",
         "  (2/3)",
-        " Alt+↑↓ \u001b[0m...\u001b[0m"
+        " Alt+↑↓ ..."
       ],
       "searched": [
         "────────────",
-        " M\u001b[0m...\u001b[0m  1–1/2",
+        " M...  1–1/2",
         " Unavailabl",
         "> a\u001b[7m \u001b[27m        ",
-        "› [-] Beta (\u001b[0m",
+        "› [-] Beta …",
         "  (2/3)",
-        " Alt+↑↓ \u001b[0m...\u001b[0m"
+        " Alt+↑↓ ..."
       ]
     },
     {
@@ -495,9 +495,9 @@
         " desc",
         "> \u001b[7m \u001b[27m         ",
         "› [x] Alpha",
-        "  [-] Beta (\u001b[0m",
+        "  [-] Beta …",
         "  Done",
-        " enter 勾\u001b[0m...\u001b[0m"
+        " enter 勾..."
       ],
       "down": [
         "────────────",
@@ -506,9 +506,9 @@
         " e: blocked",
         "> \u001b[7m \u001b[27m         ",
         "  [x] Alpha",
-        "› [-] Beta (\u001b[0m",
+        "› [-] Beta …",
         "  Done",
-        " enter 勾\u001b[0m...\u001b[0m"
+        " enter 勾..."
       ],
       "searched": [
         "────────────",
@@ -517,9 +517,9 @@
         " e: blocked",
         "> a\u001b[7m \u001b[27m        ",
         "  [x] Alpha",
-        "› [-] Beta (\u001b[0m",
+        "› [-] Beta …",
         "  Done",
-        " enter 勾\u001b[0m...\u001b[0m"
+        " enter 勾..."
       ]
     },
     {
