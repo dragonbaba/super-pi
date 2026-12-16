@@ -349,12 +349,16 @@ test("stale highlight completion cannot affect a newer initialized mode", async 
 	const newFixture = createInitializationFixture();
 	assert.equal(await oldFixture.mode.init(), true);
 	await oldFixture.mode.stop();
+	assert.equal(await Promise.race([
+		Promise.all(oldFixture.observed).then(() => true),
+		new Promise<boolean>(resolve => setImmediate(resolve, false)),
+	]), true, "stop releases the mode's observer while shared grammar loading is pending");
 	assert.equal(await newFixture.mode.init(), true);
 	await Promise.all(newFixture.observed);
 	const oldInvalidations = oldFixture.counters.invalidations;
 	const newInvalidations = newFixture.counters.invalidations;
 	oldHighlight.resolve();
-	await Promise.all(oldFixture.observed);
+	await new Promise<void>(resolve => setImmediate(resolve));
 	assert.equal(oldFixture.counters.invalidations, oldInvalidations);
 	assert.equal(newFixture.counters.invalidations, newInvalidations);
 	await newFixture.mode.stop();

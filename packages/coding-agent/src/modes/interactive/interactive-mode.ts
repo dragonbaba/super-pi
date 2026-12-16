@@ -556,6 +556,7 @@ export class InteractiveMode {
 	private isInitialized = false;
 	private initializationGeneration = 0;
 	private initializedGeneration = 0;
+	private releaseHighlightWait?: () => void;
 	private stopCompleted = false;
 	private stopOperation: Promise<void> | undefined;
 	private onInputCallback?: (text: string) => void;
@@ -1186,6 +1187,8 @@ export class InteractiveMode {
 	private invalidateInitialization(): void {
 		this.initializationGeneration++;
 		this.initializedGeneration = 0;
+		this.releaseHighlightWait?.();
+		this.releaseHighlightWait = undefined;
 	}
 
 	private ensureInitializationTools(): Promise<[string | undefined, string | undefined]> {
@@ -1200,11 +1203,16 @@ export class InteractiveMode {
 		initializationGeneration: number,
 		lifecycleGeneration: number,
 	): Promise<void> {
+		// Registration is process-wide. Detach this mode and its error observer on
+		// shutdown even if more batches are needed by the next mode.
+		const stopped = new Promise<void>(resolve => { this.releaseHighlightWait = resolve; });
 		try {
-			await this.loadInitializationHighlightLanguages();
+			await Promise.race([this.loadInitializationHighlightLanguages(), stopped]);
 		} catch (error) {
 			if (!this.ownsInitialization(initializationGeneration, lifecycleGeneration)) return;
 			throw error;
+		} finally {
+			if (this.initializationGeneration === initializationGeneration) this.releaseHighlightWait = undefined;
 		}
 		if (!this.ownsInitialization(initializationGeneration, lifecycleGeneration) || !this.isInitialized) return;
 		this.ui.invalidate();
