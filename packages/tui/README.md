@@ -611,7 +611,7 @@ settings.updateValue("theme", "light");
 
 ### Spacer
 
-Empty lines for vertical spacing.
+Empty lines for vertical spacing. `Spacer.render()` may reuse its result across frames and widths. Treat those rows as read-only and copy them before editing. The base `Container.render()` still returns a fresh outer array.
 
 ```typescript
 const spacer = new Spacer(2); // 2 empty lines (default: 1)
