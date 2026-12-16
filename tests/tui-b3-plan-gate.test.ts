@@ -3,9 +3,10 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
-import { Editor, type EditorTheme } from "../packages/tui/src/components/editor.ts";
+import { Editor, type EditorTheme, wordWrapLine } from "../packages/tui/src/components/editor.ts";
 import { VStack } from "../packages/tui/src/components/v-stack.ts";
-import type { TUI } from "../packages/tui/src/tui.ts";
+import { CURSOR_MARKER, type TUI } from "../packages/tui/src/tui.ts";
+import { visibleWidth } from "../packages/tui/src/utils.ts";
 import { TuiAltScreen } from "../packages/tui/src/tui-alt-screen.ts";
 import { FakeTerminal } from "./helpers/runtime-instrumentation.ts";
 
@@ -546,7 +547,7 @@ test("Editor layout key misses only for layout dependencies", () => {
 	expectMiss(120);
 	candidate.handleInput("\x1b[D");
 	reference.handleInput("\x1b[D");
-	expectMiss(120);
+	expectHit(120);
 	expectMiss(80);
 	candidate.setPaddingX(2);
 	reference.setPaddingX(2);
@@ -563,7 +564,7 @@ test("Editor layout key misses only for layout dependencies", () => {
 	expectMiss(120);
 });
 
-test("Editor retains stable cursor layout across transient cursor frames", () => {
+test("Editor shares one layout across cursor frames, arrow keys and page movement", () => {
 	const candidateTerminal = new FakeTerminal(120, 40);
 	const referenceTerminal = new FakeTerminal(120, 40);
 	const candidate = new Editor({ terminal: candidateTerminal, requestRender(): void {} } as unknown as TUI, EDITOR_THEME);
@@ -580,13 +581,13 @@ test("Editor retains stable cursor layout across transient cursor frames", () =>
 		reference.invalidate();
 		assert.deepEqual(candidate.render(120), reference.render(120));
 	}
-	assert.equal(diagnostics(candidate).getLayoutCacheMetrics().layoutCacheMisses, 2);
+	assert.equal(diagnostics(candidate).getLayoutCacheMetrics().layoutCacheMisses, 0);
 
 	testState(candidate).state.cursorCol = initialCursorCol;
 	testState(reference).state.cursorCol = initialCursorCol;
 	reference.invalidate();
 	assert.deepEqual(candidate.render(120), reference.render(120));
-	assert.equal(diagnostics(candidate).getLayoutCacheMetrics().layoutCacheHits, 1);
+	assert.equal(diagnostics(candidate).getLayoutCacheMetrics().layoutCacheHits, 3);
 
 	diagnostics(candidate).resetLayoutCacheMetrics();
 	for (let frame = 0; frame < 3; frame++) {
@@ -595,7 +596,66 @@ test("Editor retains stable cursor layout across transient cursor frames", () =>
 		reference.invalidate();
 		assert.deepEqual(candidate.render(120), reference.render(120));
 	}
-	const promotedMetrics = diagnostics(candidate).getLayoutCacheMetrics();
-	assert.equal(promotedMetrics.layoutCacheMisses, 2);
-	assert.equal(promotedMetrics.layoutCacheHits, 1);
+	const steady = diagnostics(candidate).getLayoutCacheMetrics();
+	assert.equal(steady.layoutCacheMisses, 0);
+	assert.equal(steady.layoutCacheHits, 3);
+
+	const body = ("中英文结合🎨 e\u0301 abc ".repeat(6) + "\n").repeat(999) + "last";
+	candidate.setText(body);
+	reference.setText(body);
+	candidate.focused = reference.focused = true;
+	candidate.render(42);
+	reference.render(42);
+	diagnostics(candidate).resetLayoutCacheMetrics();
+	for (const key of ["\x1b[A", "\x1b[5~", "\x1b[B", "\x1b[6~"]) {
+		candidate.handleInput(key);
+		reference.invalidate();
+		reference.handleInput(key);
+		reference.invalidate();
+		assert.deepEqual(candidate.render(42), reference.render(42));
+		assert.deepEqual(candidate.getCursor(), reference.getCursor());
+	}
+	const metrics = diagnostics(candidate).getLayoutCacheMetrics();
+	assert.equal(metrics.layoutCacheMisses, 0);
+	assert.equal(metrics.layoutCacheHits, 8);
+	assert.equal(metrics.layoutCacheValidationLineComparisons, 8000);
+	candidate.handleInput("\r");
+	assert.equal(diagnostics(candidate).getLayoutCacheMetrics().layoutCacheSourceRecords, 0);
+});
+
+test("Editor locates an overlong provider column on its own logical line", () => {
+	const editor = new Editor({ terminal: new FakeTerminal(12, 40), requestRender() {} } as unknown as TUI, EDITOR_THEME);
+	editor.focused = true;
+	editor.setText("alpha beta gamma\nsecond\nthird");
+	testState(editor).state.cursorLine = 0;
+	testState(editor).state.cursorCol = 100;
+	assert.ok(editor.render(12)[2].includes(CURSOR_MARKER));
+	editor.handleInput("\x1b[B");
+	assert.equal(editor.getCursor().line, 1);
+});
+
+test("Editor forgets the previous marker snap column when undo restores a different line", () => {
+	const editor = new Editor({ terminal: new FakeTerminal(18, 10), requestRender() {} } as unknown as TUI, EDITOR_THEME);
+	editor.setText("\n\n 。");
+	editor.acceptPaste("t".repeat(1200));
+	for (const key of ["\x01", "\x1b[A", "\x1b[3~", "\x1b[6~", "\x1f"]) {
+		editor.render(18);
+		editor.handleInput(key);
+	}
+	assert.deepEqual(editor.getCursor(), { line: 1, col: 0 });
+	editor.handleInput("\x1b[B");
+	assert.deepEqual(editor.getCursor(), { line: 2, col: 0 });
+});
+
+test("Editor never recursively splits a wide grapheme at one column", () => {
+	assert.deepEqual(wordWrapLine("中👩‍💻", 1).map(chunk => chunk.text), ["中", "👩‍💻"]);
+	const editor = new Editor({ terminal: new FakeTerminal(1, 40), requestRender() {} } as unknown as TUI, EDITOR_THEME);
+	editor.focused = true;
+	editor.setText("中👩‍💻");
+	for (const width of [1, 2, 3, 1]) {
+		const rows = editor.render(width);
+		assert.ok(rows.every(row => visibleWidth(row) <= width));
+		assert.equal(rows.join("").split(CURSOR_MARKER).length, 2);
+	}
+	assert.equal(editor.getText(), "中👩‍💻");
 });
