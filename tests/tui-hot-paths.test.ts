@@ -223,7 +223,7 @@ test("session selector hot methods keep callbacks and I/O outside rendering", ()
 		["render", "line", "separator", "hint", "resetAction", "invalidate", "handleInput", "acceptPaste"]);
 	checkMethods("packages/tui/src/paste.ts", ["append", "key", "clear", "ignore"]);
 	checkMethods("packages/tui/src/tui.ts", ["focusedOverlay", "focusIsVisible", "containsComponent"], "TuiBase");
-	checkMethods("packages/tui/src/stdin-buffer.ts", ["process", "acceptPaste", "emitDataSequence"]);
+	checkMethods("packages/tui/src/stdin-buffer.ts", ["process", "acceptPaste", "emitEdits", "emitDataSequence"]);
 });
 
 test("secondary panel input, rendering and paging avoid transient callbacks, wrappers and regular expressions", () => {
@@ -248,7 +248,7 @@ test("module-level input, rendering and search helpers use stable callbacks", ()
 	checkFunctions(dir + "selector-text.ts", ["hasChoiceText"]);
 	checkFunctions("packages/coding-agent/src/modes/interactive/theme/theme.ts", ["restoreSelection"]);
 	checkFunctions("packages/memory/src/handlers/skills-command.ts", ["filterSkillRows", "skillSearchText"]);
-	checkFunctions("packages/tui/src/stdin-buffer.ts", ["isTerminalReport", "batchKey", "compoundRead", "readText", "extractCompleteSequences"]);
+	checkFunctions("packages/tui/src/stdin-buffer.ts", ["isTerminalReport", "batchKey", "compoundRead", "canReplayEdits", "readText", "extractCompleteSequences"]);
 	checkFunctions("packages/tui/src/components/editor.ts", ["decodePastedControl"]);
 	checkMethods("packages/tui/src/components/editor.ts", ["acceptPaste"], "Editor");
 	checkFunctions("packages/tui/src/paste.ts", ["partialControl", "cancellation", "recoveryPress"]);

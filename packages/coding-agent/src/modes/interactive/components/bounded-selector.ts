@@ -1,5 +1,5 @@
 import { PasteBuffer } from "@super-pi/tui";
-import { isKeyRelease, isKeyRepeat, matchesKey, truncatePanelText, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
+import { isKeyRelease, isKeyRepeat, matchesKey, matchesParsedKey, parseKeyId, truncatePanelText, visibleWidth, wrapTextWithAnsi } from "@super-pi/tui";
 import type { KeybindingsManager } from "../../../core/keybindings.ts";
 import type { Theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
@@ -21,6 +21,8 @@ export interface BoundedSelectorItem<T> {
 type SelectorKeybindings = Pick<KeybindingsManager, "matches" | "getKeys">;
 type SelectorTheme = Pick<Theme, "bold" | "fg"> & Partial<Pick<Theme, "bg">>;
 
+const PREVIOUS = parseKeyId("k")!;
+const NEXT = parseKeyId("j")!;
 const MAX_MEMORY_ROWS = 24;
 export const MEMORY_OVERLAY = {
   overlay: true, overlayOptions: { width: "100%", maxHeight: MAX_MEMORY_ROWS, anchor: "bottom-left", margin: { bottom: 1 } },
@@ -299,8 +301,8 @@ export class BoundedMemorySelector<T> {
       this.actionPainted = false;
       return;
     }
-    const up = this.keybindings.matches(data, "tui.select.up") || data === "k";
-    const down = this.keybindings.matches(data, "tui.select.down") || data === "j";
+    const up = this.keybindings.matches(data, "tui.select.up") || matchesParsedKey(data, PREVIOUS);
+    const down = this.keybindings.matches(data, "tui.select.down") || matchesParsedKey(data, NEXT);
     if (up || down) {
       const count = this.focus === "browse" ? this.browse.length : this.actions.length;
       if (count === 0) return;

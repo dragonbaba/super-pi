@@ -182,6 +182,7 @@ export class ExtensionSelectorComponent extends Container {
 
 	readonly selectionPaging = true;
 	readonly guardPasteKeys = true;
+	get batchViMotion(): boolean { return this.menu?.batchViMotion ?? false; }
 	private readonly paste = new PasteBuffer();
 
 	acceptPaste(_text: string): void {

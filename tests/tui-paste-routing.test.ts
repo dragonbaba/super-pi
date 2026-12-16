@@ -433,6 +433,8 @@ test("memory selection distinguishes repeated motion from a real paste and a mix
 	assert.match(panel.render(60).join(""), /› one/);
 	input.write("jj\r");
 	assert.match(panel.render(60).join(""), /› one/);
+	input.write("\x1b[106u\x1b[106u");
+	assert.match(panel.render(60).join(""), /› three/);
 }));
 
 test("an Escape lookahead mismatch preserves the earlier literal and the next edit or submit", () => withTerminal(async (input, ui) => {
@@ -624,4 +626,51 @@ test("terminal reports interleaved with search text or navigation preserve both"
 		assert.deepEqual(answers, ["ab!cd"]);
 		assert.deepEqual(schemes, ["dark", "light", "dark"]);
 	} finally { remove(); }
+}));
+
+test("guarded fields preserve the order of text runs and edits but reject batches with decisions", () => withTerminal((input, ui) => {
+	for (const [keys, expected] of [
+		["ab\x7f", "a"],
+		["ab\x1b[D", "a!b"],
+		["ab\x1b[Dcd\x1b[3~e", "acde"],
+		["\x1b[97u\x1b[98u\x7f\x1b[99u", "ac"],
+		["\x1b[97ua\x1b[98ub\x1b[D\x1b[99uc", "acb"],
+		["a\x7f\x1b[?997;1n中文", "中文"],
+		["abc\x7f\r", ""],
+		["a\x1b[D\x1b[57414u", ""],
+		["a\x1b[D\x1b[9u", ""],
+	] as const) {
+		const answers: string[] = [];
+		const panel = new ExtensionInputComponent("title", "", value => answers.push(value), () => assert.fail());
+		const overlay = ui.showOverlay(panel);
+		panel.render(60);
+		input.write(keys);
+		if (expected === "a!b") input.write("!");
+		assert.deepEqual(answers, []);
+		input.write("\r");
+		assert.deepEqual(answers, [expected], JSON.stringify(keys));
+		overlay.hide();
+	}
+}));
+
+test("ordinary extension menus forward coalesced vi movement without interpreting a paste as keys", () => withTerminal((input, ui) => {
+	const choices: string[] = [];
+	const panel = new ExtensionSelectorComponent("method", ["one", "two", "three"], value => choices.push(value),
+		ignore, { tui: ui });
+	ui.showOverlay(panel, { width: "100%" });
+	panel.render(60);
+	input.write("jj");
+	assert.match(panel.render(60).join(""), /› three/);
+	input.write(start + "kk" + end);
+	input.write("kk\r");
+	assert.deepEqual(choices, []);
+	assert.match(panel.render(60).join(""), /› three/);
+	input.write("kk");
+	assert.match(panel.render(60).join(""), /› one/);
+	input.write("\x1b[106u\x1b[106u");
+	assert.match(panel.render(60).join(""), /› three/);
+	input.write("\x1b[107u\x1b[107u");
+	assert.match(panel.render(60).join(""), /› one/);
+	input.write("\r");
+	assert.deepEqual(choices, ["one"]);
 }));

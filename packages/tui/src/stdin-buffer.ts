@@ -266,6 +266,7 @@ function batchKey(key: string): KeyBatch {
 	if (key.charCodeAt(0) !== 27 && key !== "\b") return "mixed";
 	if (MOTION_REPORT.test(key)) return "motion";
 	const id = parseKey(key);
+	if (id === "j" || id === "k") return "vi";
 	if (id === "delete" || id === "backspace") return "edit";
 	if (id === "up" || id === "down" || id === "left" || id === "right" ||
 		id === "pageUp" || id === "pageDown" || id === "home" || id === "end") return "motion";
@@ -304,10 +305,11 @@ function compoundRead(sequences: readonly string[], continuation: boolean): KeyB
 
 // Keep coalesced printable Kitty presses editable, without dispatching a
 // shortcut per character. Mirror the raw printable echo suppression below.
-function readText(raw: string, keys: readonly string[], pending?: number): string | undefined {
-	if (!pending && !TEXT_CONTROL_PATTERN.test(raw)) return raw;
+function readText(raw: string | undefined, keys: readonly string[], pending?: number, start = 0, end = keys.length): string | undefined {
+	if (raw !== undefined && !pending && !TEXT_CONTROL_PATTERN.test(raw)) return raw;
 	let text = "";
-	for (const key of keys) {
+	for (let i = start; i < end; i++) {
+		const key = keys[i]!;
 		if (key.length === 1 && key.codePointAt(0) === pending) {
 			pending = undefined;
 			continue;
@@ -319,6 +321,19 @@ function readText(raw: string, keys: readonly string[], pending?: number): strin
 		text += value;
 	}
 	return text;
+}
+
+// Validate the entire read before replaying any safe edits. A trailing
+// decision or unrelated shortcut must discard the whole ambiguous read.
+function canReplayEdits(keys: readonly string[]): boolean {
+	let edit = false;
+	for (const key of keys) {
+		if (isKeyRelease(key) || isTerminalReport(key) || decodeTextInput(key) !== undefined) continue;
+		const kind = batchKey(key);
+		if (kind !== "edit" && kind !== "motion") return false;
+		edit = true;
+	}
+	return edit;
 }
 
 export type StdinBufferOptions = {
@@ -473,7 +488,11 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 						break;
 					}
 				}
-				for (const sequence of keys) this.emitDataSequence(sequence);
+				if (this.batch === "mixed" && this.compoundText === undefined && canReplayEdits(keys)) {
+					this.emitEdits(keys);
+				} else {
+					for (const sequence of keys) this.emitDataSequence(sequence);
+				}
 				if (start < 0) {
 					this.buffer = result.remainder;
 					break;
@@ -489,6 +508,27 @@ export class StdinBuffer extends EventEmitter<StdinBufferEventMap> {
 			this.compoundText = undefined;
 		}
 		if (this.buffer) this.timeout = setTimeout(this.flushPending, this.buffer === ESC ? this.escapeTimeoutMs : this.timeoutMs);
+	}
+
+	// Preserve the original events for ordinary terminals. Guarded editors
+	// receive each text run as one insertion, separated by editing keys.
+	private emitEdits(keys: readonly string[]): void {
+		let start = 0;
+		for (let i = 0; i <= keys.length; i++) {
+			const key = keys[i];
+			if (key !== undefined && (isKeyRelease(key) || isTerminalReport(key) || decodeTextInput(key) !== undefined)) continue;
+			if (start < i) {
+				this.batch = "mixed";
+				this.compoundText = readText(undefined, keys, this.pendingKittyPrintableCodepoint, start, i);
+				for (let j = start; j < i; j++) this.emitDataSequence(keys[j]!);
+			}
+			if (key !== undefined) {
+				this.batch = "edit";
+				this.compoundText = undefined;
+				this.emitDataSequence(key);
+			}
+			start = i + 1;
+		}
 	}
 
 	private emitDataSequence(sequence: string): void {
