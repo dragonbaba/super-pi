@@ -1223,6 +1223,134 @@ test("synchronous writers finish without retaining active or pending frames", as
 	assert.equal(queue.snapshot().pendingFrames, 0);
 });
 
+test("content render cadence follows the median, rejects outliers and resets on restart", async (t) => {
+	let now = 1000;
+	let cost = 40;
+	t.mock.method(performance, "now", () => now);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	class TimedTui extends FrameTui {
+		protected override doRender(): void {
+			super.doRender();
+			now += cost;
+		}
+	}
+	const tui = new TimedTui(new ImmediateInputTerminal());
+	async function scheduleAfter(delay: number): Promise<void> {
+		const count = tui.renderCount;
+		// Let the synchronous writer settle before the next independent delivery.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		tui.requestRender();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(delay - 1);
+		assert.equal(tui.renderCount, count);
+		now += delay;
+		t.mock.timers.tick(1);
+		assert.equal(tui.renderCount, count + 1);
+	}
+	for (const sample of [40, 2, 160, 40, 12]) {
+		cost = sample;
+		tui.renderNow();
+	}
+	cost = 60;
+	await scheduleAfter(68);
+	await scheduleAfter(20);
+	await scheduleAfter(40);
+	await tui.stop();
+	tui.start();
+	for (const sample of [2, 160, 2, 2, 2]) {
+		cost = sample;
+		tui.renderNow();
+		if (sample === 2) await scheduleAfter(14);
+	}
+	await tui.dispose();
+});
+
+test("scroll and resize preempt a backed-off frame without training on view-only frames", async (t) => {
+	let now = 1000;
+	let cost = 40;
+	t.mock.method(performance, "now", () => now);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	class TimedScreen extends TuiAltScreen {
+		count = 0;
+		protected override doRender(): void {
+			this.count++;
+			now += cost;
+		}
+	}
+	const terminal = new ImmediateInputTerminal();
+	terminal.backpressure = false;
+	const tui = new TimedScreen(terminal);
+	tui.start();
+	for (let i = 0; i < 5; i++) tui.renderNow();
+	cost = 2;
+	tui.requestRender();
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	tui.scrollBy(-1);
+	t.mock.timers.tick(1);
+	assert.equal(tui.count, 6);
+	for (let i = 0; i < 5; i++) {
+		tui.scrollToBottom();
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(13);
+		assert.equal(tui.count, 6 + i);
+		now += 14;
+		t.mock.timers.tick(1);
+	}
+	tui.requestRender();
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	t.mock.timers.tick(20);
+	now += 20;
+	assert.equal(tui.count, 11);
+	terminal.resizeHandler!();
+	t.mock.timers.tick(1);
+	assert.equal(tui.count, 12);
+	tui.requestRender();
+	await tui.flushTerminalFrames();
+	assert.equal(tui.count, 13);
+	await tui.dispose();
+});
+
+test("a blocked writer preserves expensive content cadence and immediately releases pending input", async (t) => {
+	let now = 1000;
+	t.mock.method(performance, "now", () => now);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	class SlowFrame extends FrameTui {
+		protected override doRender(): void {
+			super.doRender();
+			now += 30;
+		}
+	}
+	const terminal = new GatedTerminal();
+	const tui = new SlowFrame(terminal);
+	const probe = new InputProbe();
+	tui.addChild(probe);
+	tui.setFocus(probe);
+	tui.start();
+	for (let i = 0; i < 5; i++) {
+		tui.renderNow();
+		if (i < 4) terminal.writer.gates[i]!.resolve();
+	}
+	tui.requestRender();
+	terminal.writer.gates[4]!.resolve();
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	t.mock.timers.tick(29);
+	assert.equal(tui.renderCount, 5);
+	now += 30;
+	t.mock.timers.tick(1);
+	assert.equal(tui.renderCount, 6);
+	tui.requestRender();
+	terminal.emitInput("\x1b");
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(probe.inputCalls, 1);
+	assert.equal(tui.renderCount, 6);
+	terminal.writer.gates[5]!.resolve();
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(tui.renderCount, 7);
+	terminal.writer.gates[6]!.resolve();
+	await tui.dispose();
+	assert.equal(tui.getTerminalFrameQueueSnapshot().pendingRenderIntents, 0);
+});
+
 test("TuiBase defers relative rendering while a terminal frame is active", async () => {
 	const terminal = new GatedTerminal();
 	const instrumentation = new TuiRenderInstrumentation();
