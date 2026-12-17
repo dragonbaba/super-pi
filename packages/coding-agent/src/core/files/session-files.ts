@@ -17,6 +17,7 @@ import { directoryKey } from "./file-creation.ts";
 import { FILE_OWNER_EVENT } from "./file-host.ts";
 import { FileResultReader } from "./file-result-store.ts";
 import { FileResultParameters } from "./file-result-protocol.ts";
+import { renderEditHeader, renderNativeEditHeader } from "../tools/edit.ts";
 import type { ReadToolInput } from "../tools/read.ts";
 import type { SnapshotReadResult } from "./snapshot-line-edit.ts";
 import type { ReadonlySessionManager } from "../session-manager.ts";
@@ -373,7 +374,7 @@ export class SessionFiles implements ObservationPermissions {
         : name === "copy" ? CopyParameters : name === "move" ? MoveParameters : DeleteParameters;
       const definition: ToolDefinition<any, any> = {
         name, label: sandbox ? name + " (Sandbox)" : name, parameters, executionMode: "sequential", renderResult: name === "write" ? renderWriteResult : renderBatchResult,
-        renderCall: base[name]?.renderCall, collapseCallOnResult: name === "write",
+        renderCall: name === "edit" ? sandbox ? renderEditHeader : renderNativeEditHeader : base[name]?.renderCall, collapseCallOnResult: name === "write",
         description: name === "edit" ? sandbox ? "Edit one sandbox file using exact unique replacements and its current SHA-256 snapshot. Clean own writes/edits return the successor snapshot. Read current bytes again after a stale snapshot." : "Edit one current file version by exact unique text or observed snapshot LINE#ID anchors. A clean own edit/write retains its version for continued exact-text edits; external changes invalidate it."
           : name === "write" ? sandbox ? "Create a missing UTF-8 sandbox file exclusively, or replace an existing file using its current SHA-256 snapshot. Missing parents may be created; a clean own write/edit returns its successor snapshot." : "Create a missing UTF-8 file exclusively, or replace an existing file using a current read or clean own committed version. Missing parents may be created."
           : name === "delete" ? "Irreversibly delete one target or nonempty paths array. Nonempty directories require recursive: true. Links are unlinked without following them. No target count cap; independent ordinary failures continue. Use resultRef with file_result for full outcomes."

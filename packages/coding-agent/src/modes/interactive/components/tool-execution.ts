@@ -13,6 +13,7 @@ import {
 import type { StreamedToolArgumentOwnership } from "@super-pi/ai";
 import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../core/extensions/types.ts";
 import type { ToolResultPresentation } from "../../../core/tool-result-presentation.ts";
+import { renderEditHeader } from "../../../core/tools/edit.ts";
 import { createAllToolDefinitions, type ToolName } from "../../../core/tools/index.ts";
 import { getTextOutput as getRenderedTextOutput } from "../../../core/tools/render-utils.ts";
 import { isCleanShellCancellation, readShellExecution } from "../../../core/tools/shell-execution.ts";
@@ -947,6 +948,7 @@ export class ToolExecutionComponent extends Container {
 		if (!this.toolDefinition) {
 			return this.builtInToolDefinition.renderCall;
 		}
+		if (this.toolName === "edit" && !this.toolDefinition.renderCall) return renderEditHeader;
 		return this.toolDefinition.renderCall ?? this.builtInToolDefinition.renderCall;
 	}
 
