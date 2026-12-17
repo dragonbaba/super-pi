@@ -1,8 +1,10 @@
+import { powerShellToolEnv } from "../../utils/powershell-environment.ts";
 import { registerLocalShellBackend } from "./shell-cwd.ts";
 import { appendShellObservationError, normalizeShellProcessResult, observedShellError, shellProcessResultFromError, type ShellProcessResult } from "./shell-execution.ts";
 import {
 	getPowerShellCandidateConfig,
 	getPowerShellConfig,
+	getShellEnv,
 	type PowerShellConfig,
 } from "../../utils/shell.ts";
 import {
@@ -143,7 +145,8 @@ export function createLocalPowerShellOperations(options: LocalPowerShellOperatio
 				operations = createLocalShellOperations("PowerShell", () => config);
 				localOperationsByConfig.set(config, operations);
 			}
-			return operations.exec(`${UTF8_OUTPUT_PREFIX}${command}`, cwd, executionOptions);
+			const env = powerShellToolEnv(config.shell, executionOptions.env ?? getShellEnv());
+			return operations.exec(`${UTF8_OUTPUT_PREFIX}${command}`, cwd, { ...executionOptions, env });
 		});
 	const disable = async (cause: unknown, previous?: ShellProcessResult): Promise<never> => {
 		const processResult = shellProcessResultFromError(cause) ?? previous ?? {

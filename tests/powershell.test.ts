@@ -6,10 +6,12 @@ import {
 } from "../packages/coding-agent/src/core/powershell-persistence.ts";
 import {
 	createLocalPowerShellOperations,
+	createPowerShellTool,
 	createPowerShellToolState,
 } from "../packages/coding-agent/src/core/tools/powershell.ts";
 import type { SettingsManager } from "../packages/coding-agent/src/core/settings-manager.ts";
-import { getShellEnv, type PowerShellConfig } from "../packages/coding-agent/src/utils/shell.ts";
+import { powerShellSandboxTelemetry, powerShellToolEnv } from "../packages/coding-agent/src/utils/powershell-environment.ts";
+import { getPowerShellConfig, getShellEnv, isLegacyWindowsPowerShell, type PowerShellConfig } from "../packages/coding-agent/src/utils/shell.ts";
 import { normalizeShellProcessResult, observedShellError, shellProcessResultFromError, type ShellProcessResult } from "../packages/coding-agent/src/core/tools/shell-execution.ts";
 
 const INITIAL_CONFIG: PowerShellConfig = {
@@ -25,6 +27,59 @@ const RECOVERED_CONFIG: PowerShellConfig = {
 	edition: "Core",
 };
 const EXEC_OPTIONS = { onData: (_data: Buffer): void => {} };
+
+test("PowerShell environment defaults exclude legacy shells and preserve explicit values", () => {
+	const key = "POWERSHELL_TELEMETRY_OPTOUT";
+	const empty = Object.freeze({ EXAMPLE: "retained" });
+	assert.equal(powerShellToolEnv("powershell.exe", empty), empty);
+	assert.deepEqual(powerShellToolEnv("C:/tools/PWSH.exe", empty), { EXAMPLE: "retained", [key]: "1" });
+	assert.equal(powerShellSandboxTelemetry(empty), key + "=1");
+	for (const value of ["", "0", "No", "FALSE", "1", "true", "YES", "arbitrary", "x\nNAME=value"]) {
+		const env = Object.freeze({ [key.toLowerCase()]: value });
+		assert.equal(powerShellToolEnv("pwsh.exe", env), env);
+		const expected = ["1", "true", "YES"].includes(value) ? key + "=1" :
+			["0", "No", "FALSE"].includes(value) ? key + "=0" : undefined;
+		assert.equal(powerShellSandboxTelemetry({ [key]: value }), expected);
+	}
+});
+
+test("local tools opt out for PowerShell 7 only and preserve hook environment spelling", {
+	skip: process.platform !== "win32",
+}, async t => {
+	let config: PowerShellConfig;
+	try {
+		config = getPowerShellConfig();
+	} catch (error) {
+		if (!(error instanceof Error && error.message.startsWith("No usable PowerShell executable"))) throw error;
+		t.skip("PowerShell is unavailable");
+		return;
+	}
+	const powershellPath = config.shell;
+	const key = "POWERSHELL_TELEMETRY_OPTOUT";
+	const original = process.env[key];
+	t.after(() => {
+		if (original === undefined) delete process.env[key];
+		else process.env[key] = original;
+	});
+	delete process.env[key];
+	const command = "[Console]::Write('value=' + $env:POWERSHELL_TELEMETRY_OPTOUT)";
+	const tool = createPowerShellTool(process.cwd(), { powershellPath });
+	const initial = await tool.execute("initial", { command });
+	assert.equal((initial.content[0] as { text: string }).text.trim(), isLegacyWindowsPowerShell(config) ? "value=" : "value=1");
+	assert.equal(process.env[key], undefined);
+	process.env[key] = "0";
+	const next = await tool.execute("next", { command });
+	assert.equal((next.content[0] as { text: string }).text.trim(), "value=0");
+	const hook = createPowerShellTool(process.cwd(), { powershellPath, spawnHook(context) {
+		delete context.env[key];
+		context.env[key.toLowerCase()] = "no";
+		Object.freeze(context.env);
+		return context;
+	} });
+	const response = await hook.execute("hook", { command });
+	assert.equal((response.content[0] as { text: string }).text.trim(), "value=no");
+	assert.equal(process.env[key], "0");
+});
 
 test("Windows shell children default Python pipes to UTF-8 without changing the host or explicit encodings", () => {
 	const original = process.env;

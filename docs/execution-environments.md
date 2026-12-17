@@ -50,6 +50,8 @@
 
 `target`、`.venv`、`__pycache__`、`node_modules` 都是普通工作区目录：已有内容可访问，新内容留在宿主项目。`sandboxPrivateDirectories` 和“仅 VM 保留、不写回”的规则已退役，旧字段不再生效。关闭会话只清理本次运行器的临时资源，不删除工作区依赖和产物。命令失败、超时或取消不回滚已发生的修改，也不自动重跑。
 
+内置 `powershell` 工具启动 PowerShell 7 时，默认在子进程中设置 `POWERSHELL_TELEMETRY_OPTOUT=1`，关闭 PowerShell 启动遥测。Host 保留已有环境变量和启动钩子给出的值。MXC 仅接受布尔偏好，`1/yes/true` 和 `0/no/false` 分别转为 `1` 和 `0`，不区分大小写。其他显式值不传入沙箱。此设置不更改系统环境、Bash、Windows PowerShell 5.1 或 Super Pi 的安装遥测设置。
+
 ### 文件结果的完整性
 
 目录 copy/delete/move（包括 `file_batch` 内的目录项）处理普通后代，遇到嵌套 `.git/.sp` 时只记录并保留，不解析、打开或遍历元数据。move/delete 保留容纳元数据所需的源目录，其余可处理文件和空目录继续执行。直接选中工作区受保护根的授权边界不变。
