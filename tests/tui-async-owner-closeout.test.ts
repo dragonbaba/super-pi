@@ -2677,6 +2677,60 @@ test("final shutdown rejects post-login model selection before catalog refresh",
 	assert.equal(renderCalls, rendersAfterStop);
 });
 
+test("post-login refresh distinguishes a replaced session, cancellation, deadline and current errors", async () => {
+	const mode = createTestInteractiveMode();
+	mode.tuiLifecycleGeneration = 0;
+	mode.providerAuthenticationGeneration = 0;
+	const warnings: string[] = [];
+	let invalidations = 0, renders = 0, counts = 0;
+	mode.footer = { invalidate() { invalidations++; } };
+	mode.ui = { requestRender() { renders++; } };
+	mode.updateAvailableProviderCount = () => counts++;
+	mode.showWarning = (text: string) => warnings.push(text);
+	const old = deferred<unknown>();
+	mode.runtimeHost = { session: { modelRuntime: { refresh: () => old.promise } } };
+	const start = () => mode.refreshProviderAuthenticationCatalog("fixture", "login", 0, 0);
+	const stale = start();
+	const replacement = { modelRuntime: { refresh: async (): Promise<unknown> => ({ aborted: true, errors: new Map() }) } };
+	mode.runtimeHost.session = replacement;
+	old.resolve({ aborted: true, errors: new Map() });
+	await stale;
+	assert.deepEqual([warnings, invalidations, renders, counts], [[], 0, 0, 0]);
+
+	replacement.modelRuntime.refresh = async () => { throw new Error("old failure"); };
+	const failure = start();
+	mode.runtimeHost.session = { modelRuntime: replacement.modelRuntime };
+	await failure;
+	assert.deepEqual([warnings, invalidations, renders, counts], [[], 0, 0, 0]);
+	replacement.modelRuntime.refresh = async () => ({ aborted: true, errors: new Map() });
+	await start();
+	assert.deepEqual(warnings, []);
+	replacement.modelRuntime.refresh = async () => { throw new Error("catalog unavailable"); };
+	await start();
+	assert.match(warnings.pop()!, /catalog unavailable/);
+	const timed = start();
+	(InteractiveMode as any).handleProviderAuthenticationTimeout(mode, mode.activeProviderAuthenticationController, 0);
+	await timed;
+	assert.match(warnings.pop()!, /timed out/);
+	replacement.modelRuntime.refresh = async () => ({ aborted: true, errors: new Map() });
+	const expired = start();
+	(InteractiveMode as any).handleProviderAuthenticationTimeout(mode, mode.activeProviderAuthenticationController, 0);
+	await expired;
+	assert.match(warnings.pop()!, /timed out/);
+	replacement.modelRuntime.refresh = async () => ({ aborted: false, errors: new Map([["fixture", Error()]]) });
+	await start();
+	assert.match(warnings.pop()!, /could not be refreshed/);
+	const before = renders;
+	replacement.modelRuntime.refresh = async () => ({ aborted: false, errors: new Map() });
+	await start();
+	assert.equal(renders, before + 1);
+	assert.equal(invalidations, renders);
+	assert.equal(counts, renders);
+	assert.equal(mode.activeProviderAuthenticationController, undefined);
+	assert.equal(mode.activeProviderAuthenticationTimeout, undefined);
+	assert.deepEqual(warnings, []);
+});
+
 test("final shutdown aborts the post-login catalog refresh and rejects its late completion", async () => {
 	initTheme("dark");
 	let settleRefresh: ((result: { aborted: boolean; errors: Map<string, Error> }) => void) | undefined;

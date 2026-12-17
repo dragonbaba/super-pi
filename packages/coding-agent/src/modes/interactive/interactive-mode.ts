@@ -908,6 +908,8 @@ export class InteractiveMode {
 		this.options = { ...options };
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
+			this.cancelActiveProviderAuthentication();
+			this.cancelActiveLoginDialog();
 			this.cancelAudioDraft();
 			this.codePaintQueue?.retire();
 			this.markdownLinks?.retire();
@@ -7692,6 +7694,7 @@ export class InteractiveMode {
 		generation: number,
 		lifecycleGeneration: number,
 	): Promise<void> {
+		const session = this.session;
 		const controller = new AbortController();
 		this.activeProviderAuthenticationController = controller;
 		const timeout = setTimeout(
@@ -7703,24 +7706,30 @@ export class InteractiveMode {
 		);
 		this.activeProviderAuthenticationTimeout = timeout;
 		try {
-			const result = await this.session.modelRuntime.refresh({ providers: [providerId], signal: controller.signal });
+			const result = await session.modelRuntime.refresh({ providers: [providerId], signal: controller.signal });
 			if (
+				this.session !== session ||
 				this.activeProviderAuthenticationController !== controller ||
 				this.providerAuthenticationGeneration !== generation ||
 				this.tuiLifecycleGeneration !== lifecycleGeneration
 			) {
 				return;
 			}
-			if (result.aborted) {
+			// Retirement and cancellation also produce aborted results. Only the
+			// current controller's deadline can report a timeout.
+			if (controller.signal.aborted) {
 				this.showWarning(`${actionLabel}, but its model catalog refresh timed out; using cached models.`);
 			} else if (result.errors.size > 0) {
 				this.showWarning(`${actionLabel}, but its model catalog could not be refreshed; using cached models.`);
+			} else if (result.aborted) {
+				return;
 			}
 			this.updateAvailableProviderCount();
 			this.footer.invalidate();
 			this.ui.requestRender();
 		} catch (error: unknown) {
 			if (
+				this.session !== session ||
 				this.activeProviderAuthenticationController !== controller ||
 				this.providerAuthenticationGeneration !== generation ||
 				this.tuiLifecycleGeneration !== lifecycleGeneration
@@ -7728,7 +7737,9 @@ export class InteractiveMode {
 				return;
 			}
 			this.showWarning(
-				`${actionLabel}, but its model catalog could not be refreshed: ${error instanceof Error ? error.message : String(error)}`,
+				controller.signal.aborted
+					? `${actionLabel}, but its model catalog refresh timed out; using cached models.`
+					: `${actionLabel}, but its model catalog could not be refreshed: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		} finally {
 			clearTimeout(timeout);
