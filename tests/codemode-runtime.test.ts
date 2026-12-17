@@ -585,3 +585,21 @@ test("tool names that normalize to the same identifier all stay reachable and li
 	assert.deepEqual(Object.fromEntries(assignCodemodeIdentifiers(["a-b", "a_b_2", "a.b"])), { "a-b": "a_b", "a.b": "a_b_3", a_b_2: "a_b_2" });
 	assert.ok(renderToolSignature({ name: "foo-bar" }, { identifier: "foo_bar_2" }).startsWith("foo_bar_2(args: unknown)"));
 });
+
+test("a qualified pending tool wins over fuzzy unrelated names only for this execution", async () => {
+	const sandbox = new CodemodeSandbox({ reuseWorker: true,
+		tools: [{ name: "docslookup", execute: () => "unrelated" }],
+		globals: [{ name: "callTool", spread: true, execute: args => args }],
+	});
+	try {
+		const names = ["docs"];
+		const run = sandbox.execute('return [await tools.Docs__Lookup({id: 1}), ALL_TOOLS.length]', { pendingNamespaces: names });
+		names[0] = "other";
+		const parked = await run;
+		assert.ok(parked.ok);
+		assert.deepEqual(parked.value, [["Docs__Lookup", { id: 1 }], 1]);
+		const plain = await sandbox.execute('return await tools.Docs__Lookup({})');
+		assert.ok(plain.ok);
+		assert.equal(plain.value, "unrelated");
+	} finally { await sandbox.close(); }
+});

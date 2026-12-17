@@ -11,6 +11,12 @@ The coding agent loads this package on first script execution. Only injected too
 and helpers are available; scripts have no host filesystem, network or Node globals.
 Host tool policy remains the caller's responsibility.
 
+For hosts providing a spread `callTool(name, args)` global, the per-execution
+`pendingNamespaces` list lets a missing qualified property such as
+`tools.docs__lookup` use that bridge while `docs` loads. Exact script keys keep
+priority. The host owns waiting, cancellation, current tool selection, and
+permission checks. The list is local to that VM and adds no tools to the catalog.
+
 `ALL_TOOLS` is a snapshot of the current script's injected tools. Each entry has
 `name` (the collision-free JavaScript property used by `tools[name]`), `toolName`
 (the exact registered name used by host helpers such as `callTool` and

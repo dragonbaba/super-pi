@@ -1015,8 +1015,35 @@ test("real AgentSession supports same-script discovery/call, reload and persiste
 	assert.ok(restored.getActiveToolNames().includes(REMOTE));
 	assert.equal(f.endpoint.initializes, 1, "complete cache remains lazy after reload/reopen");
 	rmSync(join(f.agentDir, "cache", "mcp-schemas-v1.json"));
+	const gate = f.block();
 	const uncached = await open(SessionManager.open(path));
-	await uncached.getToolDefinition("mcp_search_tools")!.execute("wait", { query: "nothing-matches" }, undefined, undefined, {} as never);
+	await f.endpoint.listed.promise;
+	assert.ok(!uncached.getActiveToolNames().includes(REMOTE));
+	const ready = deferred();
+	const unsubscribe = uncached.agent.subscribe(event => {
+		if (event.type === "tool_execution_end" && event.toolName === "mcp_search_tools") ready.resolve();
+	});
+	let sent = false;
+	uncached.agent.streamFunction = () => {
+		const code = `const doc = describeTools(["${REMOTE}"]); const tool = tools.MCP__FIXTURE__Lookup({});
+			text(await tools.mcp_search_tools({mode:"servers"})); text(await doc); await show((await tool).ref);`;
+		const message: AssistantMessage = { role: "assistant", api: "openai-responses", provider: "fixture", model: "fixture", usage: USAGE, timestamp: 2,
+			content: sent ? [{ type: "text", text: "done" }] : [{ type: "toolCall", id: "resumed", name: "codemode", arguments: { code } }],
+			stopReason: sent ? "stop" : "toolUse" };
+		sent = true;
+		const stream = new AssistantMessageEventStream(); stream.push({ type: "done", reason: message.stopReason as "toolUse" | "stop", message }); return stream;
+	};
+	const prompt = uncached.agent.prompt("resume");
+	try {
+		assert.equal(await Promise.race([ready.promise.then(() => true), prompt.then(() => false)]), true);
+		assert.equal(f.endpoint.calls, 1, "the parked call cannot run before discovery restores intent");
+	} finally { gate.resolve(); unsubscribe(); await prompt; }
+	const resumed = uncached.agent.state.messages.find(message => message.role === "toolResult" && message.toolCallId === "resumed");
+	assert.ok(resumed?.role === "toolResult");
+	assert.equal(resumed.isError, false, JSON.stringify(resumed.content));
+	assert.match(JSON.stringify(resumed.content), /fixture ok/);
+	assert.match(JSON.stringify(resumed.content), /Connecting: fixture/);
+	assert.equal(f.endpoint.calls, 2, "only the one new tool call ran");
 	assert.ok(uncached.getActiveToolNames().includes(REMOTE), "uncached resume restores after discovery without reactivating by search");
 	assert.equal(f.endpoint.initializes, 2);
 	assert.deepEqual(errors, []);

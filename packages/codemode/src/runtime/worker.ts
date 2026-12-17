@@ -169,6 +169,7 @@ async function main(data: WorkerData, port: MessagePort): Promise<void> {
 					vm.newString(JSON.stringify(data.tools)),
 					vm.newString(JSON.stringify(data.globals)),
 					vm.newString(JSON.stringify(data.store)),
+					data.pendingNamespaces ? vm.newString(JSON.stringify(data.pendingNamespaces)) : vm.undefined,
 				),
 			),
 		);

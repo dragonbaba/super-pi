@@ -14,6 +14,7 @@ interface PendingCall {
 	/** `performance.now()` when the orchestrator issued the call, before any queueing. */
 	issuedAt: number;
 	allowFailure: boolean;
+	expectedTool?: AgentTool<any>;
 }
 function observeRejection(): void {}
 function findByName(tools: readonly AgentTool<any>[], name: string): AgentTool<any> | undefined {
@@ -116,7 +117,7 @@ export class NestedToolDispatch implements AgentToolExecutionContext {
 		return this.findTool(tool.name) === tool;
 	}
 
-	callTool(name: string, args: Record<string, unknown>, options?: { allowFailure?: boolean; review?: boolean }): Promise<NestedToolResultMessage> {
+	callTool(name: string, args: Record<string, unknown>, options?: { allowFailure?: boolean; review?: boolean; expectedTool?: AgentTool<any> }): Promise<NestedToolResultMessage> {
 		if (!this.accepting || this.signal.aborted || this.issued >= MAX_NESTED_TOOL_CALLS) {
 			this.hardErrors = this.errors = true;
 			const rejected = Promise.reject<NestedToolResultMessage>(new Error("Nested tool dispatch is closed, cancelled, or at its 256-call limit"));
@@ -127,7 +128,7 @@ export class NestedToolDispatch implements AgentToolExecutionContext {
 		const issuedAt = performance.now();
 		const allowFailure = options?.allowFailure === true;
 		const result = new Promise<NestedToolResultMessage>((resolve, reject) => {
-			this.pending.push({ call, resolve, reject, issuedAt, allowFailure });
+			this.pending.push({ call, resolve, reject, issuedAt, allowFailure, expectedTool: options?.expectedTool });
 		});
 		// Scripts may intentionally omit await. The owner still observes every failure.
 		void result.catch(observeRejection);
@@ -138,7 +139,8 @@ export class NestedToolDispatch implements AgentToolExecutionContext {
 	private pump(): void {
 		while (!this.writing && this.active < MAX_NESTED_READ_CONCURRENCY && this.pendingIndex < this.pending.length) {
 			const entry = this.pending[this.pendingIndex]!;
-			const tool = this.findTool(entry.call.name);
+			const current = this.findTool(entry.call.name);
+			const tool = entry.expectedTool && entry.expectedTool !== current ? undefined : current;
 			const readonly = isConcurrentNestedRead(tool);
 			if (!readonly && this.active > 0) return;
 			this.pending[this.pendingIndex++] = undefined;
