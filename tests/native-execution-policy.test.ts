@@ -130,8 +130,45 @@ test("native LSP write grants bind root, exact input and lifetime; preview remai
     await assert.rejects(sandbox.owner.authorize(sandbox.event("lsp_fix", input), sandbox.ctx, sandbox.definition("lsp_fix")), /SANDBOX_UNSUPPORTED/);
 });
 
+test("sandbox policy keeps @ workspaces distinct for observation and mutation", async t => {
+    const f = await fixture(t, { rules: [{ tool: "*", path: "@private", decision: "deny" }] }, "sandbox", "sandbox-write");
+    for (const tool of ["read", "write", "grep"]) {
+        const definition = f.definition(tool);
+        const input = { path: "private/file", content: "x", pattern: "x" };
+        (await f.owner.authorize(f.event(tool, input), f.ctx, definition)).release();
+        await assert.rejects(f.owner.authorize(f.event(tool, { ...input, path: "@private/file" }), f.ctx, definition), /Explicitly denied/);
+    }
+});
+
+test("host policy distinguishes literal @ directories in both directions", async t => {
+    for (const [blocked, allowed] of [["private", "@private"], ["@private", "private"]]) {
+        const f = await fixture(t, { rules: [{ tool: "*", path: blocked, decision: "deny" }] }, "trusted-host", "host-write");
+        for (const directory of [blocked, allowed]) {
+            await fs.mkdir(path.join(f.root, directory));
+            await fs.writeFile(path.join(f.root, directory, "file"), directory);
+        }
+        for (const tool of ["read", "grep", "find", "ls", "ast_search"]) {
+            const suffix = tool === "read" ? "/file" : "";
+            await assert.rejects(f.owner.authorize(f.event(tool, { path: blocked + suffix }), f.ctx), /Explicitly denied/);
+            const input = { path: allowed + suffix };
+            const grant = await f.owner.authorize(f.event(tool, input), f.ctx);
+            assert.equal(consumeToolPath(input, tool, "test-call"), path.join(f.root, input.path));
+            grant.release();
+        }
+        for (const operation of ["write", "edit"] as const) {
+            const denied = { path: blocked + "/file", content: "denied", edits: [] };
+            await assert.rejects(f.owner.authorize(f.event(operation, denied), f.ctx), /Explicitly denied/);
+            await assert.rejects(f.owner.authorize(f.event("file_batch", { operations: [{ operation, ...denied }] }), f.ctx), /Explicitly denied/);
+            const input = { ...denied, path: allowed + "/file" };
+            const grant = await f.owner.authorize(f.event(operation, input), f.ctx);
+            assert.equal(consumePermissionPathApproval(input, "test-call", operation)!.canonicalTarget, path.join(f.root, input.path));
+            grant.release();
+        }
+    }
+});
+
 test("host paths authorize normalized targets and execute the bound read/search target", async t => {
-    const f = await fixture(t, { rules: [{ tool: "*", path: "private", decision: "deny" }] }, "trusted-host", "host-write");
+    const f = await fixture(t, { rules: ["private", "@private"].map(path => ({ tool: "*", path, decision: "deny" })) }, "trusted-host", "host-write");
     for (const directory of ["private", "@private", "public", "@public"]) await fs.mkdir(path.join(f.root, directory));
     await fs.writeFile(path.join(f.root, "private/secret.txt"), "secret");
     await fs.writeFile(path.join(f.root, "@private/secret.txt"), "decoy");
@@ -140,14 +177,14 @@ test("host paths authorize normalized targets and execute the bound read/search 
         for (const prefix of ["", "@"]) await assert.rejects(
             f.owner.authorize(f.event(tool, { path: prefix + "private" + suffix }), f.ctx), /Explicitly denied/);
     }
-    const file = path.join(f.root, "public/example.txt"); await fs.writeFile(file, "expected content");
+    const file = path.join(f.root, "@public/example.txt"); await fs.writeFile(file, "expected content");
     for (const operation of ["write", "edit"]) {
         const input = { path: "@private/secret.txt", content: "denied", edits: [] };
         await assert.rejects(f.owner.authorize(f.event(operation, input), f.ctx), /Explicitly denied/);
         await assert.rejects(f.owner.authorize(f.event("file_batch", { operations: [{ ...input, operation }] }), f.ctx), /Explicitly denied/);
     }
     const write = { path: "@public/new.txt", content: "allowed" }, writeInvocation = await f.owner.authorize(f.event("write", write), f.ctx);
-    assert.equal(consumePermissionPathApproval(write, "test-call", "write")!.canonicalTarget, path.join(await fs.realpath(f.root), "public/new.txt"));
+    assert.equal(consumePermissionPathApproval(write, "test-call", "write")!.canonicalTarget, path.join(await fs.realpath(f.root), "@public/new.txt"));
     writeInvocation.release();
     const read = createReadToolDefinition(f.root);
     const spellings = ["@public/example.txt", file], fromHome = path.relative(os.homedir(), file);

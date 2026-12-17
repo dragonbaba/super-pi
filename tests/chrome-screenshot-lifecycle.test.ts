@@ -53,6 +53,16 @@ test("Chrome owns default screenshots without the legacy guard and isolates exte
   }
 });
 
+test("screenshot savePath preserves literal @ and leaves the sibling untouched", async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "sp-literal-shot-")));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "capture.png"), "original");
+  const shot = await saveScreenshot(Buffer.from("fixture").toString("base64"), "@capture.png", root);
+  assert.equal(shot.savedPath, path.join(root, "@capture.png"));
+  assert.equal(await fs.readFile(shot.savedPath, "utf8"), "fixture");
+  assert.equal(await fs.readFile(path.join(root, "capture.png"), "utf8"), "original");
+});
+
 test("failed screenshot cleanup reports the file, continues, and retries only retained paths", async t => {
   const root = await fs.mkdtemp(path.join(tmpdir(), "sp-chrome-retry-"));
   const old = [process.env.TMP, process.env.TEMP, process.env.TMPDIR];

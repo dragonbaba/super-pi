@@ -854,7 +854,7 @@ export class SessionPermissionController {
       const lspRoot = (event.input as { root?: unknown }).root;
       const path = event.toolName === "lsp_fix"
         ? resolve(ctx.cwd, typeof lspRoot === "string" && lspRoot.trim() ? lspRoot : ".", rawPath)
-        : rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
+        : rawPath;
       const requestHash = mutationRequestHash(event.toolName, event.input);
       const creationPlan = event.toolName === "write" ? await prepareFileCreation(resolve(ctx.cwd, path)) : undefined;
       const assessment = await this.#state.assessTarget(path, ctx.cwd);

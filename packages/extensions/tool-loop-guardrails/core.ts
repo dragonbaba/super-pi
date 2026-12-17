@@ -2,7 +2,8 @@ import { RetryBudget, isTransientFailure, type RetryOperation } from "./transien
 import { callKey } from "./call-identity.ts";
 export { callKey } from "./call-identity.ts";
 import { opendir } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { resolveToolPath } from "@super-pi/coding-agent/internal/files/file-path";
 import { UNCERTAIN_LIFECYCLE } from "../resource-lifecycle-guard/core.ts";
 import { classifyToolFailure } from "./failure-classification.ts";
 import { readShellExecution } from "@super-pi/coding-agent";
@@ -95,11 +96,6 @@ export function attachRepairKind(input: Record<PropertyKey, unknown>, kind: stri
   });
 }
 
-function toolPath(cwd: string, value: string): string {
-  const path = value.startsWith("@") ? value.slice(1) : value;
-  return isAbsolute(path) ? resolve(path) : resolve(cwd, path);
-}
-
 export function repairReadOffsetFromError(
   input: Record<PropertyKey, unknown>,
   errorText: string,
@@ -140,7 +136,7 @@ function boundedEditDistance(left: string, right: string): number {
 
 async function nearestExistingPath(value: string, cwd: string): Promise<string | undefined> {
   if (!value.trim()) return undefined;
-  const target = toolPath(cwd, value);
+  const target = resolveToolPath(cwd, value);
   let parent = dirname(target);
   let desired = basename(target);
   for (let depth = 0; depth < 4; depth++) {

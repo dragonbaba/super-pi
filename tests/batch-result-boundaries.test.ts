@@ -11,11 +11,11 @@ function snapshot(read: any, text: string) {
   return { snapshot: value.slice(i, i + 27), edits: [{ kind: "replace", start: value.split("\n").find((x: string) => x.startsWith("1#"))!.split("|")[0], newLines: [text] }] };
 }
 for (const kind of ["create", "overwrite", "exact", "snapshot"]) for (const unknown of [false, true]) test(`result alias evidence ${kind}, unknown=${unknown}`, async t => {
-  const f = await mutationFixture(t), cwd = realpathSync.native(f.cwd), alias = join(cwd, "alias"), a = join(cwd, "one/inner/file"), b = join(cwd, "two/inner/file");
+  const f = await mutationFixture(t), cwd = realpathSync.native(f.cwd), alias = join(cwd, "@alias"), a = join(cwd, "one/inner/file"), b = join(cwd, "two/inner/file");
   mkdirSync(join(cwd, "one/inner"), { recursive: true }); mkdirSync(join(cwd, "two/inner"), { recursive: true });
   if (kind !== "create") writeFileSync(a, "before\n"); writeFileSync(b, "after\n");
   symlinkSync(join(cwd, "one"), alias, process.platform === "win32" ? "junction" : "dir");
-  const read = kind === "create" ? undefined : await f.call("read", { path: "alias/inner/file" }, "prior");
+  const read = kind === "create" ? undefined : await f.call("read", { path: "@alias/inner/file" }, "prior");
   if (unknown) await f.call("read", { path: b }, "unrelated-prior");
   f.onRecord(data => { if (data.phase === "result") { unlinkSync(alias); symlinkSync(join(cwd, "two"), alias, process.platform === "win32" ? "junction" : "dir"); if (unknown) throw new Error("lost result"); } });
   const item = kind === "create" || kind === "overwrite" ? { operation: "write", mode: kind, path: "@alias/inner/file", content: "after\n" }

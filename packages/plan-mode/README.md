@@ -86,7 +86,7 @@ applicable plan is stored; `finalize` requires active Plan mode.
 
 `/plan export` uses the configured **Export destination**, which defaults to `PLAN.md`. Supply a path
 to override that default for one export. Relative paths resolve from the command's current `ctx.cwd`
-at export time, absolute paths remain absolute, a leading `@` is accepted for Pi path compatibility,
+at export time, absolute paths remain absolute, a leading `@` stays in the filename,
 and missing parent directories are created. Explicit `/plan export <path>` input always wins over the
 setting. Export never overwrites an existing file, directory, or symbolic
 link: choose another path or remove the existing target first. A successful export adds one trailing

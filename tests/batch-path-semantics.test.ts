@@ -69,16 +69,16 @@ function diagnostic(t: TestContext, f: Awaited<ReturnType<typeof tracedFixture>>
     literalParentExists: existsSync(join(f.cwd, "@new")), files: ["name.txt", "@name.txt", "new/file.txt", "@new/file.txt"].map(path => ({ path, text: existsSync(join(f.cwd, path)) ? readFileSync(join(f.cwd, path), "utf8") : null })) }));
 }
 
-for (const kind of ["create", "overwrite", "exact", "snapshot"] as const) test(`real batch @ path baseline: ${kind}`, async t => {
+for (const kind of ["create", "overwrite", "exact", "snapshot"] as const) test(`real batch @ literal path: ${kind}`, async t => {
   const f = await tracedFixture(t);
-  const target = join(f.cwd, kind === "create" ? "new/file.txt" : "name.txt");
-  const literal = join(f.cwd, kind === "create" ? "@new/file.txt" : "@name.txt");
+  const target = join(f.cwd, kind === "create" ? "@new/file.txt" : "@name.txt");
+  const other = join(f.cwd, kind === "create" ? "new/file.txt" : "name.txt");
   let edit: any;
   if (kind !== "create") {
-    writeFileSync(target, "before\n"); writeFileSync(literal, "before\n");
+    writeFileSync(target, "before\n"); writeFileSync(other, "before\n");
     const read = await f.call("read", { path: target }, "prior-read");
     assert.equal(read.isError, false); edit = snapshot(read);
-    assert.equal((await f.call("read", { path: literal }, "literal-prior-read")).isError, false);
+    assert.equal((await f.call("read", { path: other }, "other-prior-read")).isError, false);
   }
   await f.runner.getCommand("permissions")!.handler("read-only", f.runner.createContext() as never);
   const input = { operations: [kind === "create" || kind === "overwrite"
@@ -90,15 +90,15 @@ for (const kind of ["create", "overwrite", "exact", "snapshot"] as const) test(`
   diagnostic(t, f, result);
   assert.equal(result.isError, false, JSON.stringify(result));
   assert.equal(readFileSync(target, "utf8"), "after\n");
-  assert.equal(kind === "create" ? existsSync(join(f.cwd, "@new")) : readFileSync(literal, "utf8"), kind === "create" ? false : "before\n");
+  assert.equal(kind === "create" ? existsSync(join(f.cwd, "new")) : readFileSync(other, "utf8"), kind === "create" ? false : "before\n");
   assert.equal(f.plans[0].target, target); assert.equal(f.plans[0].approval, target);
   if (kind === "snapshot") assert.equal(f.plans[0].snapshot, target);
-  if (kind === "create") { assert.equal(f.plans[0].creation, target); assert.deepEqual(f.plans[0].directories, [join(f.cwd, "new")]); }
+  if (kind === "create") { assert.equal(f.plans[0].creation, target); assert.deepEqual(f.plans[0].directories, [join(f.cwd, "@new")]); }
   assert.ok(f.dialogs.some(text => text.includes(target)), "real approval dialog names the execution target");
   for (const hit of effects(f.hits)) {
     const staged = kind !== "create" && dirname(hit.path) === dirname(target)
       && /^\.pi-file-commit-\d+-[a-f0-9]{24}\.tmp$/u.test(basename(hit.path));
-    assert.ok((hit.path === target || hit.path === join(f.cwd, "new") || staged)
+    assert.ok((hit.path === target || hit.path === join(f.cwd, "@new") || staged)
       && (!hit.destination || hit.destination === target), JSON.stringify(hit));
   }
   assert.equal(JSON.stringify(input), raw, "raw request/transcript unchanged");
@@ -109,16 +109,18 @@ for (const kind of ["create", "overwrite", "exact", "snapshot"] as const) test(`
 
 const forms = [
   ["relative", "name.txt", "name.txt"], ["absolute", "$absolute", "name.txt"],
-  ["at", "@name.txt", "name.txt"], ["double-at", "@@name.txt", "@name.txt"],
+  ["at", "@name.txt", "@name.txt"], ["double-at", "@@name.txt", "@@name.txt"],
   ["literal-at", "./@name.txt", "@name.txt"], ["middle-at", "dir/@scope/name.txt", "dir/@scope/name.txt"],
-  ["unicode-space", "@中文 space/name.txt", "中文 space/name.txt"], ["at-absolute", "$atAbsolute", "name.txt"],
+  ["unicode-space", "@中文 space/name.txt", "@中文 space/name.txt"], ["absolute-at", "$absolute", "@name.txt"],
+  ["scope", "@types/index.ts", "@types/index.ts"], ["route", "@modal/page.tsx", "@modal/page.tsx"],
 ];
 for (const batch of [false, true]) for (const kind of ["create", "overwrite", "exact", "snapshot"]) for (const [label, form, expected] of forms) {
   test(`${batch ? "batch" : "single"} ${kind} path semantics: ${label}`, async t => {
     const f = await tracedFixture(t); const target = join(f.cwd, expected);
-    const path = form === "$absolute" ? target : form === "$atAbsolute" ? `@${target}` : form;
+    const path = form === "$absolute" ? target : form;
     mkdirSync(resolve(target, ".."), { recursive: true });
-    const untouched = join(f.cwd, expected === "@name.txt" ? "name.txt" : "@name.txt");
+    const untouched = join(f.cwd, expected.startsWith("@") ? expected.slice(1) : "@" + expected);
+    mkdirSync(dirname(untouched), { recursive: true });
     writeFileSync(untouched, "before\n");
     let anchors: any;
     if (kind !== "create") { writeFileSync(target, "before\n"); anchors = snapshot(await f.call("read", { path: target }, "read")); }
@@ -148,25 +150,25 @@ for (const batch of [false, true]) test(`${batch ? "batch" : "single"} native so
 
 test("normalized aliases conflict before effects; distinct literal targets remain independent", async t => {
   const f = await tracedFixture(t);
-  for (const paths of [["@new/file", "new/file"], ["@@new/file", "./@new/file"], [`@${join(f.cwd, "new/file")}`, "new/file"]]) {
+  for (const paths of [["@new/file", "./@new/file"], ["@@new/file", "./@@new/file"], [join(f.cwd, "@new/file"), "@new/file"]]) {
     f.hits.length = 0;
     const result = await f.call("file_batch", { operations: paths.map(path => ({ operation: "write", mode: "create", path, content: "x" })) });
     assert.equal(result.isError, true); assert.deepEqual(effects(f.hits), []);
     assert.equal(existsSync(join(f.cwd, "new")), false); assert.equal(existsSync(join(f.cwd, "@new")), false);
   }
-  const result = await f.call("file_batch", { operations: ["@new/a", "./@new/a"].map(path => ({ operation: "write", mode: "create", path, content: path })) });
+  const result = await f.call("file_batch", { operations: ["@new/a", "new/a"].map(path => ({ operation: "write", mode: "create", path, content: path })) });
   assert.equal(result.isError, false, JSON.stringify(result));
-  assert.equal(readFileSync(join(f.cwd, "new/a"), "utf8"), "@new/a");
-  assert.equal(readFileSync(join(f.cwd, "@new/a"), "utf8"), "./@new/a");
+  assert.equal(readFileSync(join(f.cwd, "new/a"), "utf8"), "new/a");
+  assert.equal(readFileSync(join(f.cwd, "@new/a"), "utf8"), "@new/a");
 });
 
 for (const reason of ["deny", "dry-run", "invalid-snapshot", "target-exists", "later-preflight", "changed-request"]) test(`@ no effects before execution: ${reason}`, async t => {
   const f = await tracedFixture(t);
   const operations: any[] = [{ operation: "write", mode: "create", path: "@new/deep/file", content: "x" }];
   if (reason === "deny") { await f.runner.getCommand("permissions")!.handler("read-only", f.runner.createContext() as never); f.deny(); }
-  if (reason === "target-exists") { mkdirSync(join(f.cwd, "new/deep"), { recursive: true }); writeFileSync(join(f.cwd, "new/deep/file"), "original"); }
+  if (reason === "target-exists") { mkdirSync(join(f.cwd, "@new/deep"), { recursive: true }); writeFileSync(join(f.cwd, "@new/deep/file"), "original"); }
   if (reason === "later-preflight") operations.push({ operation: "delete", path: "absent" });
-  if (reason === "invalid-snapshot") { writeFileSync(join(f.cwd, "existing"), "before"); operations.push({ operation: "edit", path: "@existing", snapshot: "invalid", edits: [{ kind: "replace", start: "1#1234", newLines: ["no"] }] }); }
+  if (reason === "invalid-snapshot") { writeFileSync(join(f.cwd, "@existing"), "before"); operations.push({ operation: "edit", path: "@existing", snapshot: "invalid", edits: [{ kind: "replace", start: "1#1234", newLines: ["no"] }] }); }
   if (reason === "changed-request") {
     const consume = BatchInvocation.prototype.consume;
     t.mock.method(BatchInvocation.prototype, "consume", function(this: any, args: any, ...rest: any[]) { args.operations[0].path = "@other/file"; return consume.call(this, args, ...rest); });
@@ -174,14 +176,14 @@ for (const reason of ["deny", "dry-run", "invalid-snapshot", "target-exists", "l
   f.hits.length = 0;
   const result = await f.call("file_batch", { operations, ...(reason === "dry-run" ? { dryRun: true } : {}) });
   assert.equal(result.isError, reason !== "dry-run", JSON.stringify(result)); assert.deepEqual(effects(f.hits), []);
-  assert.equal(existsSync(join(f.cwd, "@new")), false); assert.equal(existsSync(join(f.cwd, "other")), false);
-  if (reason === "target-exists") assert.equal(readFileSync(join(f.cwd, "new/deep/file"), "utf8"), "original");
-  else assert.equal(existsSync(join(f.cwd, "new")), false);
+  assert.equal(existsSync(join(f.cwd, "new")), false); assert.equal(existsSync(join(f.cwd, "@other")), false);
+  if (reason === "target-exists") assert.equal(readFileSync(join(f.cwd, "@new/deep/file"), "utf8"), "original");
+  else assert.equal(existsSync(join(f.cwd, "@new")), false);
   assert.equal(f.agent.state.pendingToolCalls.size, 0); assert.equal((f.runner as any).finalAuthorizations?.size ?? 0, 0);
 });
 
 for (const kind of ["create", "overwrite", "exact", "snapshot"]) test(`@ alias identity drift at approval: ${kind}`, async t => {
-  const f = await tracedFixture(t); const alias = join(f.cwd, "alias");
+  const f = await tracedFixture(t); const alias = join(f.cwd, "@alias");
   for (const root of ["one", "two"]) { mkdirSync(join(f.cwd, root, "inner"), { recursive: true }); writeFileSync(join(f.cwd, root, "inner/file"), "before\n"); }
   symlinkSync(join(f.cwd, "one"), alias, process.platform === "win32" ? "junction" : "dir");
   const read = await f.call("read", { path: join(alias, "inner/file") });
@@ -198,20 +200,20 @@ for (const kind of ["create", "overwrite", "exact", "snapshot"]) test(`@ alias i
 for (const action of ["failure", "cancel"]) test(`@ partial batch ${action} retains receipts without replay`, async t => {
   const f = await tracedFixture(t);
   await f.freezeTurn();
-  f.onRecord(data => { if (data.phase === "result" && data.itemId === "file_batch:0") { if (action === "cancel") f.agent.abort(); else writeFileSync(join(f.cwd, "new/b"), "external"); } });
+  f.onRecord(data => { if (data.phase === "result" && data.itemId === "file_batch:0") { if (action === "cancel") f.agent.abort(); else writeFileSync(join(f.cwd, "@new/b"), "external"); } });
   const result = await f.call("file_batch", { operations: ["a", "b", "c"].map(path => ({ operation: "write", mode: "create", path: `@new/${path}`, content: path })) });
   assert.equal(result.isError, true);
   assert.deepEqual((result.details as any).items.map((i: any) => i.status), ["succeeded", action === "cancel" ? "cancelled" : "failed_no_change", "not_started"]);
-  assert.equal(readFileSync(join(f.cwd, "new/a"), "utf8"), "a"); assert.equal(existsSync(join(f.cwd, "new/c")), false);
-  if (action === "failure") assert.equal(readFileSync(join(f.cwd, "new/b"), "utf8"), "external"); else assert.equal(existsSync(join(f.cwd, "new/b")), false);
+  assert.equal(readFileSync(join(f.cwd, "@new/a"), "utf8"), "a"); assert.equal(existsSync(join(f.cwd, "@new/c")), false);
+  if (action === "failure") assert.equal(readFileSync(join(f.cwd, "@new/b"), "utf8"), "external"); else assert.equal(existsSync(join(f.cwd, "@new/b")), false);
   const hits = f.hits.length;
   const reopened = SessionManager.open(f.session.getSessionFile()!);
   for (let i = 0; i < 2; i++) assert.equal(collectStructuredMutationReceipts(reopened.getBranch()).filter((r: any) => r.itemId === "file_batch:0" && r.status === "succeeded").length, 1);
-  assert.equal(f.hits.length, hits); assert.equal(existsSync(join(f.cwd, "@new")), false);
+  assert.equal(f.hits.length, hits); assert.equal(existsSync(join(f.cwd, "new")), false);
   const operations = Array.from({ length: 16 }, (_, i) => ({ operation: "write", mode: "create", path: `@probe/file${i}`, content: "" }));
   assert.equal((await f.call("file_batch", { operations: operations.slice(0, 15), dryRun: true }, "budget-15")).isError, false);
   assert.equal((await f.call("file_batch", { operations, dryRun: true }, "budget-16")).isError, true);
-  assert.equal(existsSync(join(f.cwd, "probe")), false);
+  assert.equal(existsSync(join(f.cwd, "@probe")), false);
   assert.equal(f.agent.state.pendingToolCalls.size, 0); assert.equal((f.runner as any).finalAuthorizations?.size ?? 0, 0);
 });
 
@@ -223,11 +225,11 @@ for (const action of ["failure", "cancel"]) test(`@ creation ${action} after mkd
   assert.equal(result.isError, true); const items = (result.details as any).items;
   assert.equal(items[0].status, "partial"); assert.equal(items[0].stateChanged, true); assert.equal(items[1].status, "not_started");
   assert.equal(items[0].receipt.createdDirectories.length, 1); assert.equal(items[0].receipt.createdDirectories[0].status, "retained");
-  assert.equal(existsSync(join(f.cwd, "new")), true); assert.equal(existsSync(join(f.cwd, "@new")), false);
-  assert.equal(existsSync(join(f.cwd, "new/file")), false); assert.equal(existsSync(join(f.cwd, "new/later")), false);
+  assert.equal(existsSync(join(f.cwd, "@new")), true); assert.equal(existsSync(join(f.cwd, "new")), false);
+  assert.equal(existsSync(join(f.cwd, "@new/file")), false); assert.equal(existsSync(join(f.cwd, "@new/later")), false);
 });
 test("Windows normalized device paths reject before parent creation", { skip: process.platform !== "win32" }, async t => {
   const f = await tracedFixture(t);
-  const result = await f.call("file_batch", { operations: ["@new/file", "@COM¹"].map(path => ({ operation: "write", mode: "create", path, content: "" })) });
-  assert.equal(result.isError, true); assert.deepEqual(effects(f.hits), []); assert.equal(existsSync(join(f.cwd, "new")), false);
+  const result = await f.call("file_batch", { operations: ["@new/file", "COM¹"].map(path => ({ operation: "write", mode: "create", path, content: "" })) });
+  assert.equal(result.isError, true); assert.deepEqual(effects(f.hits), []); assert.equal(existsSync(join(f.cwd, "@new")), false);
 });

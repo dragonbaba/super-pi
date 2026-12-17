@@ -9,8 +9,8 @@ const targets: Record<string, string[]> = {
   "call-ledger.ts": ["CallLedger.canAdmit", "CallLedger.remember", "CallLedger.rememberRepair", "CallLedger.finish", "CallLedger.end", "CallLedger.clear"],
   "transient-retry.ts": ["isTransientFailure", "RetryBudget.record", "RetryBudget.delay", "RetryBudget.refusal", "RetryBudget.clear", "RetryWait.start", "RetryWait.cancel", "RetryWait.finish"],
   "core.ts": ["boundedToolName", "guardCapacityReason", "setBounded", "inspectBatchCall", "resetBatchState", "classifyFailureText", "observeRepeatedCall", "warningText", "signatureKey", "inspectBeforeCall", "recordResult", "shellCommandFailed", "resetGuardState",
-    "toolPath",
     "failureRecoveryHint", "isMsysRegexArgvFailure", "nearestFailurePath", "nearestExistingPath", "boundedEditDistance"],
+  "../../coding-agent/src/core/files/file-path.ts": ["resolveToolPath"],
   "index.ts": ["boundedFailureText", "sendHiddenAdvisory", "tool_call", "tool_result", "tool_execution_end"],
 };
 
