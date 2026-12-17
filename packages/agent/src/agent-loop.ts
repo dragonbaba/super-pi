@@ -873,8 +873,14 @@ async function prepareToolCall(
 		};
 	}
 	if (!parentDispatch && tool.modelExposure === "nested") {
-		return { kind: "immediate", isError: true,
-			result: createPreExecutionError(tool.name, `[TOOL_NESTED_ONLY] Use codemode to call tools[${JSON.stringify(tool.name)}](args).`) };
+		let message = "[TOOL_NESTED_ONLY] This tool cannot be called directly. Choose a tool offered for this turn.";
+		for (const gateway of currentContext.tools ?? NO_TOOLS) {
+			if (gateway.name === "codemode" && gateway.orchestration && gateway.modelExposure !== "nested") {
+				message = `[TOOL_NESTED_ONLY] Use codemode with await tools[${JSON.stringify(tool.name)}](args).`;
+				break;
+			}
+		}
+		return { kind: "immediate", isError: true, result: createPreExecutionError(tool.name, message) };
 	}
 
 	let finalAuthorization: ToolInvocationAuthorization | undefined;

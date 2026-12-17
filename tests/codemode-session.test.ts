@@ -1756,6 +1756,62 @@ function namespaceGate() {
 	return { ready, finish, fail };
 }
 
+test("direct nested guidance stays scoped across pending discovery, deactivation and reload", async t => {
+	let calls = 0;
+	let publish!: () => void;
+	const name = "notes__add-entry";
+	const f = await fixture(t, {}, [pi => {
+		const gate = namespaceGate();
+		pi.registerPendingNamespace({ name: "notes", description: "PRIVATE_NAMESPACE" }, gate.ready);
+		publish = () => {
+			pi.registerTool({ name, label: name, description: "PRIVATE_DEFINITION", parameters: Type.Object({}), execute: async () => {
+				calls++;
+				return { content: [], details: {} };
+			} });
+			pi.setActiveTools(["read", name]);
+			gate.finish();
+		};
+	}]);
+	let sequence = 0;
+	async function direct() {
+		const id = "direct-" + ++sequence;
+		let requests = 0;
+		f.session.agent.streamFunction = (_model, context) => {
+			assert.ok(context.tools?.some(tool => tool.name === "codemode"));
+			assert.ok(!context.tools?.some(tool => tool.name === name));
+			const first = requests++ === 0;
+			const message: AssistantMessage = { role: "assistant", api: "openai-responses", provider: "fixture", model: "fixture", usage: USAGE,
+				content: first ? [{ type: "toolCall", id, name, arguments: {} }] : [{ type: "text", text: "done" }],
+				stopReason: first ? "toolUse" : "stop", timestamp: sequence };
+			const stream = new AssistantMessageEventStream();
+			stream.push({ type: "done", reason: message.stopReason as "toolUse" | "stop", message });
+			return stream;
+		};
+		await f.session.agent.prompt("direct");
+		const message = f.session.agent.state.messages.find(m => m.role === "toolResult" && m.toolCallId === id);
+		assert.ok(message?.role === "toolResult" && message.isError);
+		assert.equal(requests, 2);
+		assert.doesNotMatch(JSON.stringify(message.content), /PRIVATE/);
+		assert.equal(calls, 0);
+		return message.content;
+	}
+	const missing = [{ type: "text", text: "Tool " + name + " not found" }];
+	assert.deepEqual(await direct(), missing);
+	publish();
+	const guidance = await direct();
+	f.session.setActiveToolsByName(["read"]);
+	assert.deepEqual(await direct(), missing);
+	await f.session.reload();
+	assert.deepEqual(await direct(), missing);
+	publish();
+	assert.deepEqual(await direct(), guidance);
+	assert.ok(guidance[0]?.type === "text");
+	assert.match(guidance[0].text, /TOOL_NESTED_ONLY.*codemode.*await tools\["notes__add-entry"\]\(args\)/);
+	const next = await f.run(['await tools["notes__add-entry"]({})']);
+	assert.equal(next.results.at(-1)?.isError, false);
+	assert.equal(calls, 1, "only the explicit script executed");
+});
+
 test("pending namespace documents and calls join only their owner and preserve the script catalog", async t => {
 	const gate = namespaceGate(), slow = namespaceGate();
 	let calls = 0;

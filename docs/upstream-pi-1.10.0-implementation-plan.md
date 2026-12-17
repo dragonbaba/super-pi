@@ -95,7 +95,7 @@
 | 41 | F | [d3a56cf9 待就绪命名空间](evidence/sp110-41-pending-namespaces.md)。按扩展实例登记和查询，覆盖就绪、失败、取消、替换和重载。 |
 | 42 | F/P | [MCP 按服务登记待就绪状态](evidence/sp110-42-mcp-discovery.md)。验证 200 ms 慢服务下的即时目录、限定服务、同前缀冲突和注册失败后重连。 |
 | 43 | F | [CodeMode 按需等待文档与调用](evidence/sp110-43-codemode-discovery.md)。验证归属、重名、超时、取消、重连、排队期间替换及 reachesTools 兼容。 |
-| 44 | V | c97567e5。已注册嵌套工具有引导。核查未就绪、停用和 reload，不泄漏隐藏项、不重放。 |
+| 44 | C | [c97567e5 嵌套工具的直接调用提示](evidence/sp110-44-nested-guidance.md)。仅在本轮提供 CodeMode 时给出调用示例，核对未就绪、停用和重载。 |
 | 45 | F | #13224。models.json 区分聊天、分类和图片模型，校验覆盖与目录隔离。 |
 | 46 | F | 独立分类提供商 API，验证请求、结果、错误与取消，不污染聊天选择器。 |
 | 47 | F | 复用 ImagesModels 接入图片模型配置，区分生成图片与聊天图片输入。 |
