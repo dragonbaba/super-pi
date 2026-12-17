@@ -2,6 +2,17 @@ import { join } from "node:path";
 import {
 	type Api,
 	type ApiStreamOptions,
+	type AssistantImages,
+	type ClassifierContext,
+	type ClassifierModel,
+	type ClassifierOptions,
+	type ClassifierResult,
+	type ImagesApi,
+	type ImagesContext,
+	type ImagesModel,
+	type ImagesOptions,
+	type MutableImagesModels,
+	createImagesModels,
 	type AssistantMessage,
 	type AssistantMessageEventStream,
 	type AuthCheck,
@@ -42,6 +53,7 @@ import {
 	conservativeModelCapabilities,
 	withModelProfile,
 } from "@super-pi/ai";
+import { classify as classifyApi, validateClassifierInput } from "@super-pi/ai/compat";
 import * as builtinProviderCatalog from "@super-pi/ai/providers/all";
 import { getAgentDir, getModelsPath } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
@@ -131,6 +143,7 @@ export class ModelRuntime implements Models {
 	private readonly defaultBuiltins: ReadonlyMap<string, Provider>;
 	private readonly builtins = new Map<string, Provider>();
 	private readonly nativeExtensionProviders = new Map<string, Provider>();
+	private readonly images: MutableImagesModels;
 	private readonly extensionProviders = new Map<string, ProviderConfigInput>();
 	private readonly compositionErrors = new Map<string, string>();
 	private readonly modelsPath: string | undefined;
@@ -165,6 +178,7 @@ export class ModelRuntime implements Models {
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
+		this.images = createImagesModels({ credentials });
 		this.models = createModels({ credentials, modelsStore });
 		this.rebuildProviders();
 	}
@@ -263,6 +277,21 @@ export class ModelRuntime implements Models {
 	}
 
 	private recomposeProvider(providerId: string): void {
+		this.composeProvider(providerId);
+		const provider = this.models.getProvider(providerId);
+		if (!provider?.getImageModels || !provider.generateImages) {
+			this.images.deleteProvider(providerId);
+			return;
+		}
+		this.images.setProvider({
+			id: providerId, name: provider.name, auth: provider.auth,
+			resolveTypedHeaders: provider.resolveTypedHeaders?.bind(provider),
+			getModels: provider.getImageModels.bind(provider),
+			generateImages: provider.generateImages.bind(provider),
+		});
+	}
+
+	private composeProvider(providerId: string): void {
 		const base = this.nativeExtensionProviders.get(providerId) ?? this.builtins.get(providerId);
 		const extension = this.extensionProviders.get(providerId);
 		if (!base && !this.config.getProvider(providerId) && !extension) {
@@ -297,6 +326,7 @@ export class ModelRuntime implements Models {
 	}
 
 	private rebuildProviders(): void {
+		this.images.clearProviders();
 		this.models.clearProviders();
 		this.compositionErrors.clear();
 		for (const providerId of this.providerIds()) this.recomposeProvider(providerId);
@@ -417,6 +447,81 @@ export class ModelRuntime implements Models {
 
 	getProvider(providerId: string): Provider | undefined {
 		return this.models.getProvider(providerId);
+	}
+
+	getImageModels(providerId?: string): readonly ImagesModel<ImagesApi>[] {
+		return this.images.getModels(providerId);
+	}
+
+	getImageModel(providerId: string, id: string): ImagesModel<ImagesApi> | undefined {
+		return this.images.getModel(providerId, id);
+	}
+
+	getClassifierModels(providerId?: string): readonly ClassifierModel[] {
+		if (providerId !== undefined) return this.getProvider(providerId)?.getClassifierModels?.() ?? [];
+		const all: ClassifierModel[] = [];
+		for (const provider of this.getProviders()) {
+			for (const model of provider.getClassifierModels?.() ?? []) all.push(model);
+		}
+		return all;
+	}
+
+	getClassifierModel(providerId: string, id: string): ClassifierModel | undefined {
+		return this.getClassifierModels(providerId).find(model => model.id === id);
+	}
+
+	async generateImages(model: ImagesModel<ImagesApi>, context: ImagesContext, options?: ImagesOptions): Promise<AssistantImages> {
+		const signal = this.withLifetime(options?.signal);
+		try {
+			signal.throwIfAborted();
+			const current = this.getImageModel(model.provider, model.id);
+			if (!current || current.api !== model.api) throw new Error("Unknown image model " + model.id);
+			let count = 0;
+			for (const input of context.input) {
+				if (!current.input.includes(input.type)) throw new Error("Unsupported image model input " + input.type);
+				if (input.type === "image") count++;
+			}
+			const max = current.inputLimits?.images?.maxPerRequest;
+			if (max !== undefined && count > max) throw new Error("Image model accepts at most " + max + " images");
+			return await this.images.generateImages(current, context, { ...options, signal });
+		} catch (error) {
+			return {
+				api: model.api, provider: model.provider, model: model.id, output: [],
+				stopReason: signal.aborted ? "aborted" : "error",
+				errorMessage: error instanceof Error ? error.message : String(error), timestamp: Date.now(),
+			};
+		}
+	}
+
+	async classify(model: ClassifierModel, context: ClassifierContext, options?: ClassifierOptions): Promise<ClassifierResult> {
+		const signal = this.withLifetime(options?.signal);
+		try {
+			signal.throwIfAborted();
+			const provider = this.getProvider(model.provider);
+			const current = this.getClassifierModel(model.provider, model.id);
+			if (!provider || !current || current.api !== model.api) throw new Error("Unknown classifier " + model.id);
+			validateClassifierInput(current, context);
+			const resolved = await this.getAuth(provider.id, { apiKey: options?.apiKey, env: options?.env, signal });
+			signal.throwIfAborted();
+			if (provider !== this.getProvider(model.provider)) throw new Error("Classifier provider changed");
+			const auth = resolved?.auth;
+			const env = { ...resolved?.env, ...options?.env };
+			const configured = provider.resolveTypedHeaders?.(current, env) ?? current.headers;
+			const request = {
+				...options, signal,
+				apiKey: options?.apiKey ?? auth?.apiKey,
+				headers: mergeProviderHeaders(mergeProviderHeaders(auth?.headers, configured), options?.headers),
+				env,
+			};
+			const target = auth?.baseUrl ? { ...current, baseUrl: auth.baseUrl } : current;
+			return await (provider.classify ? provider.classify(target, context, request) : classifyApi(target, context, request));
+		} catch (error) {
+			return {
+				api: model.api, provider: model.provider, model: model.id, answers: {},
+				stopReason: signal.aborted ? "aborted" : "error",
+				errorMessage: error instanceof Error ? error.message : String(error), timestamp: Date.now(),
+			};
+		}
 	}
 
 	getModels(providerId?: string): readonly Model<Api>[] {

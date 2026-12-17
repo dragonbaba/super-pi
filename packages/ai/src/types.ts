@@ -28,6 +28,95 @@ export type KnownApi =
 
 export type Api = KnownApi | (string & {});
 
+export type KnownClassifierApi = "typesafe-system-one" | "cloudflare-workers-ai-system-one" | "openai-decisions" | "llama-cpp-classify";
+export type ClassifierApi = KnownClassifierApi | (string & {});
+export interface SystemOneCompat {
+	imageInput?: "images" | "assets" | "state-image-urls";
+	sendImageOptInHeader?: boolean;
+}
+export interface ModelInputLimits { images?: { maxPerRequest: number } }
+export interface ClassifierModel<TApi extends ClassifierApi = ClassifierApi>
+	extends Pick<Model<Api>, "id" | "provider" | "name" | "baseUrl" | "input" | "cost" | "costKnown" | "headers" | "contextWindow"> {
+	type: "classifier";
+	api: TApi;
+	compat?: SystemOneCompat;
+	inputLimits?: ModelInputLimits;
+}
+export interface ClassifierOptions extends ProviderRequestOptions<ClassifierModel> {
+	temperature?: number;
+	sessionId?: string;
+}
+export type ClassifierFunction<T extends ClassifierOptions = ClassifierOptions> =
+	(model: ClassifierModel, context: ClassifierContext, options?: T) => Promise<ClassifierResult>;
+
+export interface ClassifierChoiceQuestion {
+	type: "choice";
+	instructions: string;
+	criteria: Record<string, string>;
+}
+
+export interface ClassifierScoreQuestion {
+	type: "score";
+	instructions: string;
+	criteria: string[];
+}
+
+export interface ClassifierBoolQuestion {
+	type: "bool";
+	instructions: string;
+	criteria: { true: string; false: string };
+}
+
+export type ClassifierQuestion = ClassifierChoiceQuestion | ClassifierScoreQuestion | ClassifierBoolQuestion;
+
+export interface ClassifierContext {
+	state: Record<string, unknown>;
+	/**
+	 * Images judged together with `state`. Only models whose `input` includes `"image"` accept them;
+	 * other models return an error result.
+	 */
+	images?: ImageContent[];
+	questions: Record<string, ClassifierQuestion>;
+}
+
+export interface ClassifierChoiceAnswer {
+	type: "choice";
+	choice: string;
+	probabilities: Record<string, number>;
+	confidence: number;
+}
+
+export interface ClassifierScoreAnswer {
+	type: "score";
+	score: number;
+	confidence: number;
+}
+
+export interface ClassifierBoolAnswer {
+	type: "bool";
+	probability: number;
+}
+
+export type ClassifierAnswer = ClassifierChoiceAnswer | ClassifierScoreAnswer | ClassifierBoolAnswer;
+export type ClassifierStopReason = "stop" | "error" | "aborted";
+
+export interface ClassifierResult {
+	api: ClassifierApi;
+	provider: ProviderId;
+	model: string;
+	answers: Record<string, ClassifierAnswer>;
+	/**
+	 * Token usage and its cost, when the service reports token counts. The cost is the model's catalog price,
+	 * when the catalog has a price.
+	 */
+	usage?: Usage;
+	/** Provider-specific response identifier when the service reports one, such as OpenRouter's generation ID. */
+	responseId?: string;
+	stopReason: ClassifierStopReason;
+	errorMessage?: string;
+	timestamp: number; // Unix timestamp in milliseconds
+}
+
 export type KnownImagesApi = "openrouter-images";
 
 export type ImagesApi = KnownImagesApi | (string & {});
@@ -1048,6 +1137,8 @@ export interface Model<TApi extends Api> {
 
 export interface ImagesModel<TApi extends ImagesApi>
 	extends Omit<Model<Api>, "api" | "provider" | "reasoning" | "contextWindow" | "maxTokens" | "compat"> {
+	type?: "image";
+	inputLimits?: ModelInputLimits;
 	api: TApi;
 	provider: ImagesProviderId;
 	/** Dedicated OpenRouter route. Omitted for legacy chat image models. */

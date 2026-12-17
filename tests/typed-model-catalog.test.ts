@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { ModelRegistry } from "../packages/coding-agent/src/core/model-registry.ts";
+import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
+
+async function fixture(t: TestContext, config: object) {
+	const dir = mkdtempSync(join(tmpdir(), "typed-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const modelsPath = join(dir, "models.json");
+	writeFileSync(modelsPath, JSON.stringify({ providers: config }));
+	const runtime = await ModelRuntime.create({ modelsPath, authPath: join(dir, "auth.json"), refreshOnCreate: false });
+	t.after(() => runtime.dispose());
+	return runtime;
+}
+
+const provider = { baseUrl: "https://fixture.invalid/v1", api: "openai-completions", apiKey: "synthetic" };
+const classifier = { id: "same", type: "classifier", api: "typesafe-system-one", contextWindow: 4096 };
+const image = { id: "same", type: "image", api: "openrouter-images" };
+const context = { state: { subject: "案内" }, questions: {
+	ok: { type: "bool" as const, instructions: "valid", criteria: { true: "yes", false: "no" } },
+} };
+
+test("models.json isolates chat, classifier and image with identical IDs, headers and overrides", async t => {
+	const runtime = await fixture(t, { local: { ...provider, headers: { "X-Kind": "provider", "x-special": "general" }, models: [
+		{ ...classifier, headers: { "x-kind": "classifier" } },
+		{ ...image, headers: { "x-kind": "image" } },
+		{ type: "chat", id: "same", input: ["text", "image"], headers: { "x-kind": "chat" } },
+	], modelOverrides: { same: { name: "chat" } },
+	classifierModelOverrides: { same: { name: "classify", contextWindow: 8192, headers: { "x-special": "decision" } } },
+	imageModelOverrides: { same: { name: "pictures", output: ["image", "text"], headers: { "x-special": "pictures" } } } } });
+	assert.equal(runtime.getError(), undefined);
+	const chat = runtime.getModel("local", "same")!;
+	assert.deepEqual(runtime.getModels("local").map(m => m.name), ["chat"]);
+	assert.equal((await runtime.getAuth(chat))?.auth.headers?.["x-kind"], "chat");
+	const registry = new ModelRegistry(runtime);
+	const decision = registry.getClassifierModel("local", "same")!;
+	const picture = runtime.getImageModel("local", "same")!;
+	assert.equal(decision.name, "classify");
+	assert.equal(decision.contextWindow, 8192);
+	assert.equal(picture.name, "pictures");
+	assert.deepEqual(picture.output, ["image", "text"]);
+	const sent: string[] = [];
+	const result = await registry.classify(decision, context, { fetch: async (url, init) => {
+		sent.push(String(url));
+		const headers = new Headers(init?.headers);
+		assert.equal(headers.get("x-kind"), "classifier");
+		assert.equal(headers.get("x-special"), "decision");
+		assert.equal(JSON.parse(String(init?.body)).questions.ok.type, "noul");
+		return Response.json({ answers: { ok: { type: "noul", noul: 0.8 } } });
+	} });
+	assert.equal(result.stopReason, "stop", result.errorMessage);
+	assert.deepEqual(result.answers.ok, { type: "bool", probability: 0.8 });
+	assert.equal(result.usage, undefined);
+	const generated = await registry.generateImages(picture, { input: [{ type: "text", text: "draw" }] }, {
+		fetch: async (url, init) => {
+			sent.push(String(url));
+			const headers = new Headers(init?.headers);
+			assert.equal(headers.get("x-kind"), "image");
+			assert.equal(headers.get("x-special"), "pictures");
+			return Response.json({ choices: [{ message: { images: [{ image_url: { url: "data:image/png;base64,AA==" } }] } }] });
+		},
+	});
+	assert.equal(generated.stopReason, "stop", generated.errorMessage);
+	assert.equal(generated.output[0]?.type, "image");
+	assert.deepEqual(sent, ["https://fixture.invalid/v1/systemone", "https://fixture.invalid/v1/chat/completions"]);
+});
+
+test("non-chat declarations never become selectable or inherit a chat API", async t => {
+	const runtime = await fixture(t, { only: { ...provider, models: [classifier, image] } });
+	assert.deepEqual(runtime.getModels("only"), []);
+	assert.equal(runtime.getModel("only", "same"), undefined);
+	for (const entry of [{ ...classifier, type: "chat" }, { ...classifier, api: "openai-completions" }, { ...image, api: "typesafe-system-one" },
+		{ ...image, type: "unknown" }, { ...classifier, api: undefined }, { ...image, output: ["text"] }]) {
+		const broken = await fixture(t, { bad: { ...provider, models: [entry] } });
+		assert.ok(broken.getError(), JSON.stringify(entry));
+		assert.deepEqual(broken.getModels("bad"), []);
+	}
+});
+
+test("Clef 2 sends the Workers AI REST envelope, enforces limits before fetch and meters each attempt", async t => {
+	const runtime = await fixture(t, {});
+	const id = "@cf/cloudflare/clef-2";
+	const model = runtime.getClassifierModel("cloudflare-workers-ai", id)!;
+	assert.equal(model.contextWindow, 65536);
+	assert.equal(runtime.getModel(model.provider, id), undefined);
+	assert.ok(runtime.getImageModels("openrouter").length);
+	const images = Array.from({ length: 32 }, () => ({ type: "image" as const, mimeType: "image/png", data: "AA==" }));
+	const bytes: number[] = [];
+	const statuses: number[] = [];
+	let attempts = 0;
+	const result = await runtime.classify({ ...model, baseUrl: "https://ignored.invalid" }, { ...context, images }, {
+		apiKey: "synthetic", env: { CLOUDFLARE_ACCOUNT_ID: "account" },
+		onRequestBodyBytes(size) { bytes.push(size); },
+		onResponse(response) { statuses.push(response.status); },
+		maxRetries: 1,
+		fetch: async (url, init) => {
+			attempts++;
+			assert.equal(String(url), "https://api.cloudflare.com/client/v4/accounts/account/ai/run");
+			assert.equal(new Headers(init?.headers).get("authorization"), "Bearer synthetic");
+			const body = JSON.parse(String(init?.body));
+			assert.equal(bytes.at(-1), Buffer.byteLength(String(init?.body)));
+			assert.equal(body.model, id);
+			assert.equal(body.input.questions.ok.type, "noul");
+			assert.equal(body.input.images.length, 32);
+			assert.equal(body.input.images[0], "data:image/png;base64,AA==");
+			if (attempts === 1) return new Response(null, { status: 429, headers: { "retry-after-ms": "1" } });
+			return Response.json({ success: true, result: { answers: { ok: { type: "noul", noul: 0.9 } }, usage: { input_tokens: 100 } } });
+		},
+	});
+	assert.equal(result.stopReason, "stop", result.errorMessage);
+	assert.ok(Math.abs(result.usage!.cost.input - 0.000024) < 1e-10);
+	assert.deepEqual(statuses, [429, 200]);
+	assert.equal(bytes.length, 2);
+	const rejected = await runtime.classify(model, { ...context, images: [...images, images[0]!] }, {
+		fetch: async () => { attempts++; throw new Error("unexpected fetch"); },
+	});
+	assert.match(rejected.errorMessage!, /32/);
+	assert.equal(attempts, 2);
+});
+
+test("OpenAI decisions maps predicates, reports charged malformed responses and does not replay a 504", async t => {
+	const runtime = await fixture(t, { local: { ...provider, models: [{ ...classifier, api: "openai-decisions" }] } });
+	const model = runtime.getClassifierModel("local", "same")!;
+	let calls = 0;
+	for (const mode of ["ok", "refusal", "timeout"]) {
+		const result = await runtime.classify(model, context, {
+			maxRetries: 1,
+			fetch: async (url, init) => {
+				calls++;
+				assert.equal(String(url), "https://fixture.invalid/v1/decisions");
+				const body = JSON.parse(String(init?.body));
+				assert.equal(body.questions[0].type, "predicate");
+				if (mode === "timeout") return new Response(null, { status: 504 });
+				return Response.json({ answers: [{ name: "ok", type: mode === "ok" ? "predicate" : "refusal", probability: 1 }],
+					usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 6, cache_write_tokens: 1 } } });
+			},
+		});
+		assert.equal(result.stopReason, mode === "ok" ? "stop" : "error", result.errorMessage);
+		if (mode !== "timeout") assert.equal(result.usage?.input, 3);
+		if (mode !== "ok") assert.deepEqual(result.answers, {});
+	}
+	assert.equal(calls, 3);
+});
+
+test("llama.cpp reuses label tokens inside one classification and releases them between requests", async t => {
+	const runtime = await fixture(t, { local: { ...provider, models: [{ ...classifier, api: "llama-cpp-classify" }] } });
+	const model = runtime.getClassifierModel("local", "same")!;
+	let tokenizations = 0;
+	for (const offset of [0, 100]) {
+		const result = await runtime.classify(model, { ...context, questions: { ...context.questions, two: context.questions.ok } }, {
+			fetch: async (url, init) => {
+				const path = new URL(String(url)).pathname;
+				if (path === "/tokenize") {
+					tokenizations++;
+					const value = JSON.parse(String(init?.body)).content;
+					return Response.json({ tokens: value === "\n" ? [1] : [1, offset + (value === "\nYes" ? 2 : 3)] });
+				}
+				if (path === "/apply-template") return Response.json({ prompt: "prompt" });
+				assert.equal(path, "/completion");
+				return Response.json({ completion_probabilities: [{ top_logprobs: [
+					{ id: offset + 2, logprob: -1 }, { id: offset + 3, logprob: -1 },
+				] }] });
+			},
+		});
+		assert.equal(result.stopReason, "stop", result.errorMessage);
+		assert.deepEqual(result.answers.two, { type: "bool", probability: 0.5 });
+	}
+	assert.equal(tokenizations, 6);
+});
+
+test("extension models are validated before replacement and stale handles cannot dispatch after unregister", async t => {
+	const runtime = await fixture(t, {});
+	const entry = { ...classifier, type: "classifier" as const, api: "local-classify" };
+	let calls = 0;
+	runtime.registerProvider("demo", { ...provider, models: [entry, { ...image, type: "image" }],
+		classify: async model => {
+			calls++;
+			return { provider: model.provider, api: model.api, model: model.id, answers: {}, stopReason: "stop", timestamp: Date.now() };
+		},
+	});
+	const model = runtime.getClassifierModel("demo", "same")!;
+	const picture = runtime.getImageModel("demo", "same")!;
+	assert.throws(() => runtime.registerProvider("demo", { ...provider, models: [{ ...entry, contextWindow: 0 }] }));
+	assert.equal((await runtime.classify(model, context)).stopReason, "stop");
+	const signal = AbortSignal.abort();
+	assert.equal((await runtime.classify(model, context, { signal })).stopReason, "aborted");
+	assert.equal((await runtime.generateImages(picture, { input: [] }, { signal })).stopReason, "aborted");
+	runtime.unregisterProvider("demo");
+	assert.equal(runtime.getClassifierModel("demo", "same"), undefined);
+	assert.equal(runtime.getImageModel("demo", "same"), undefined);
+	assert.equal((await runtime.classify(model, context)).stopReason, "error");
+	assert.equal((await runtime.generateImages(picture, { input: [] })).stopReason, "error");
+	assert.equal(calls, 1);
+});
+
+test("a dynamic extension publishes both typed lists together and drops removed models on refresh", async t => {
+	const runtime = await fixture(t, {});
+	let generation = 1;
+	runtime.registerProvider("dynamic", {
+		...provider, models: [],
+		async refreshModels() {
+			return [
+				{ ...classifier, id: "v" + generation, type: "classifier" },
+				{ ...image, id: "v" + generation, type: "image" },
+			];
+		},
+	});
+	for (generation of [1, 2]) {
+		const result = await runtime.refresh({ allowNetwork: false, providers: ["dynamic"] });
+		assert.deepEqual([...result.errors], []);
+		assert.deepEqual(runtime.getModels("dynamic"), []);
+		assert.deepEqual(runtime.getClassifierModels("dynamic").map(model => model.id), ["v" + generation]);
+		assert.deepEqual(runtime.getImageModels("dynamic").map(model => model.id), ["v" + generation]);
+	}
+});

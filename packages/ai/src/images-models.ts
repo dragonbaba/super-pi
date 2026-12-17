@@ -2,7 +2,8 @@ import { defaultProviderAuthContext as defaultAuthContext } from "./auth/context
 import { InMemoryCredentialStore } from "./auth/credential-store.ts";
 import { type AuthResolutionOverrides, ModelsError, resolveProviderAuth } from "./auth/resolve.ts";
 import type { AuthContext, AuthResult, CredentialStore, ProviderAuth } from "./auth/types.ts";
-import type { CreateModelsOptions } from "./models.ts";
+import { mergeProviderHeaders } from "./utils/headers.ts";
+import type { CreateModelsOptions, Provider } from "./models.ts";
 import type { AssistantImages, ImagesApi, ImagesContext, ImagesModel, ImagesOptions, ProviderImages } from "./types.ts";
 
 /**
@@ -19,6 +20,7 @@ export interface ImagesProvider {
 	 * is unconfigured.
 	 */
 	readonly auth: ProviderAuth;
+	resolveTypedHeaders?: Provider["resolveTypedHeaders"];
 
 	/**
 	 * Current known models, sync. Static providers return their catalog;
@@ -196,19 +198,18 @@ class ImagesModelsImpl implements MutableImagesModels {
 				env: options?.env,
 				signal: options?.signal,
 			});
+			options?.signal?.throwIfAborted();
+			if (provider !== this.providers.get(model.provider)) throw new Error("Image provider changed");
 			const auth = resolution?.auth;
-			if (!auth) {
-				return provider.generateImages(model, context, options);
-			}
-
-			const requestModel = auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model;
+			const requestModel = auth?.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model;
 
 			// Explicit request options win per-field; headers/env merge per key.
-			const apiKey = options?.apiKey ?? auth.apiKey;
-			const headers = auth.headers || options?.headers ? { ...auth.headers, ...options?.headers } : undefined;
+			const apiKey = options?.apiKey ?? auth?.apiKey;
 			const env =
-				resolution.env || options?.env ? { ...(resolution.env ?? {}), ...(options?.env ?? {}) } : undefined;
+				resolution?.env || options?.env ? { ...(resolution?.env ?? {}), ...(options?.env ?? {}) } : undefined;
 
+			const configured = provider.resolveTypedHeaders?.(model, env) ?? model.headers;
+			const headers = mergeProviderHeaders(mergeProviderHeaders(auth?.headers, configured), options?.headers);
 			return await provider.generateImages(requestModel, context, { ...options, apiKey, headers, env });
 		} catch (error) {
 			return {
@@ -216,7 +217,7 @@ class ImagesModelsImpl implements MutableImagesModels {
 				provider: model.provider,
 				model: model.id,
 				output: [],
-				stopReason: "error",
+				stopReason: options?.signal?.aborted ? "aborted" : "error",
 				errorMessage: error instanceof Error ? error.message : String(error),
 				timestamp: Date.now(),
 			};

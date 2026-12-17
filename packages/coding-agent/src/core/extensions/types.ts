@@ -27,6 +27,8 @@ import type {
 	Api,
 	AssistantMessageEvent,
 	AssistantMessageEventStream,
+	ClassifierFunction,
+	ImagesProvider,
 	ConstrainedSamplingConfig,
 	Context,
 	ImageContent,
@@ -1777,6 +1779,8 @@ export interface ProviderConfig {
 	authHeader?: boolean;
 	/** Models to register. If provided, replaces all existing models for this provider. */
 	models?: ProviderModelConfig[];
+	classify?: ClassifierFunction;
+	generateImages?: ImagesProvider["generateImages"];
 	/**
 	 * Refresh this provider's model list. The returned list replaces extension-provided models.
 	 * Use context.publish({ persist: entry }) when the catalog should persist across sessions.
@@ -1802,7 +1806,9 @@ export interface ProviderConfig {
 }
 
 /** Configuration for a model within a provider. */
-export interface ProviderModelConfig {
+export type ProviderModelConfig = ProviderChatModelConfig | import("../model-config.ts").NonChatDefinition;
+export interface ProviderChatModelConfig {
+	type?: "chat";
 	/** Model ID (e.g., "claude-sonnet-4-20250514"). */
 	id: string;
 	/** Display name (e.g., "Claude 4 Sonnet"). */
