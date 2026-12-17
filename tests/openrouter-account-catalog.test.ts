@@ -19,16 +19,17 @@ async function fixture(t: TestContext, baseUrl = "https://eu.openrouter.ai/api/v
 	const ids = all.filter(m => m.costKnown && m.cost.input > 0).map(m => m.id);
 	const urls: string[] = [];
 	const auth: string[] = [];
-	const mock = { publicFailure: false, fetch: async () => Response.json({ data: [{ id: ids[0], context_length: 1111,
+	const mock = { publicCalls: 0, overlay: false, publicFailure: false, fetch: async () => Response.json({ data: [{ id: ids[0], context_length: 1111,
 		top_provider: { context_length: 2222, max_completion_tokens: 333 },
 		pricing: { prompt: "0.0000123", completion: "0.0000456" } }] }) };
 	t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
 		const endpoint = String(url);
 		const authorization = new Headers(init?.headers).get("authorization");
 		if (endpoint.startsWith("https://public.invalid/")) {
+			mock.publicCalls++;
 			assert.equal(authorization, null);
 			if (mock.publicFailure) return new Response(null, { status: 400 });
-			return Response.json([], { headers: { "last-modified": new Date(Date.now() + 10000).toUTCString() } });
+			return Response.json(mock.overlay ? [{ ...all[0], name: "public overlay" }] : [], { headers: { "last-modified": new Date(Date.now() + 10000).toUTCString() } });
 		}
 		urls.push(endpoint);
 		auth.push(authorization ?? "");
@@ -118,7 +119,8 @@ test("switching credentials supersedes in-flight private publication", async t =
 });
 
 test("unforced refresh reuses an unchanged account snapshot while force bypasses freshness", async t => {
-	const { runtime, urls, refresh } = await fixture(t);
+	const { runtime, urls, mock, refresh } = await fixture(t);
+	mock.overlay = true;
 	await runtime.setRuntimeApiKey("openrouter", "fixture-A");
 	await refresh();
 	await runtime.refresh({ providers: ["openrouter"], allowNetwork: true });
@@ -134,4 +136,28 @@ test("a failed public refresh still allows a key-specific view over the bundled 
 	const result = await refresh();
 	assert.equal(result.errors.has("openrouter"), true);
 	assert.deepEqual(runtime.getModels("openrouter").map(model => model.id), [ids[0]]);
+});
+
+test("configured API key preserves the offline view only while locally verifiable", async t => {
+	const { runtime, modelsPath, urls, all, refresh } = await fixture(t);
+	const set = (apiKey: string) => writeFileSync(modelsPath, JSON.stringify({ providers: {
+		openrouter: { baseUrl: "https://eu.openrouter.ai/api/v1", apiKey },
+	} }));
+	set("fixture-config-A");
+	await refresh();
+	assert.equal(runtime.getModels("openrouter").length, 1);
+	await refresh(false);
+	assert.equal(runtime.getModels("openrouter").length, 1);
+	set("fixture-config-B");
+	await refresh(false);
+	assert.equal(runtime.getModels("openrouter").length, all.length);
+	assert.equal(urls.length, 1);
+});
+
+test("a failed credential read reports the error and still refreshes public metadata without auth", async t => {
+	const { credentials, mock, urls, refresh } = await fixture(t);
+	t.mock.method(credentials, "read", async () => { throw new Error("fixture read failure"); });
+	assert.equal((await refresh()).errors.has("openrouter"), true);
+	assert.equal(mock.publicCalls, 1);
+	assert.deepEqual(urls, []);
 });

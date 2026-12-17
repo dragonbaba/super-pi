@@ -159,8 +159,8 @@ export interface Provider<TApi extends Api = Api> {
 	refreshModels?(context: RefreshModelsContext): Promise<void>;
 	/** A forced catalog refresh can run without inference credentials. */
 	readonly publicCatalog?: boolean;
-	/** Layer account-specific results over a public inventory when credentials are available. */
-	readonly accountCatalog?: boolean;
+	/** Account overlay. "local" permits resolving a non-interactive API key for offline cache identity. */
+	readonly accountCatalog?: "local" | "online";
 
 	/**
 	 * Optional provider policy for credential-specific model availability.
@@ -435,13 +435,29 @@ class ModelsImpl implements MutableModels {
 						credentialError = error;
 					}
 
-					// Restore cached provider state before auth resolution or network access.
-					await this.runProviderRefreshPhase(provider, storedCredential, false, undefined, generation, signal);
-					if (credentialError !== undefined) throw credentialError;
-					if (!allowNetwork || signal.aborted) return;
-
-					const credential = await this.resolveRefreshCredential(provider, storedCredential, signal);
-					if (signal.aborted || (!credential && !(options.force && provider.publicCatalog))) return;
+					// Only resolve local API keys for matching an existing private snapshot. Never rotate OAuth offline.
+					let offlineCredential = storedCredential;
+					if (!offlineCredential && credentialError === undefined && provider.accountCatalog === "local" && !allowNetwork) {
+						try {
+							offlineCredential = await this.resolveRefreshCredential(provider, undefined, signal);
+						} catch (error) {
+							credentialError = error;
+						}
+					}
+					await this.runProviderRefreshPhase(provider, offlineCredential, false, undefined, generation, signal);
+					const forcePublic = allowNetwork && options.force && provider.publicCatalog;
+					let credential: Credential | undefined;
+					try {
+						if (credentialError !== undefined) throw credentialError;
+						if (!allowNetwork || signal.aborted) return;
+						credential = await this.resolveRefreshCredential(provider, storedCredential, signal);
+					} catch (error) {
+						if (forcePublic && !signal.aborted) {
+							await this.runProviderRefreshPhase(provider, undefined, true, true, generation, signal);
+						}
+						throw error;
+					}
+					if (signal.aborted || (!credential && !forcePublic)) return;
 					await this.runProviderRefreshPhase(provider, credential, true, options.force, generation, signal);
 				})();
 

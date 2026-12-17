@@ -692,7 +692,10 @@ export function composeModelProvider(
 		auth: { ...(apiKey ? { apiKey } : {}), ...(oauth ? { oauth } : {}) },
 		profileModel: base?.profileModel,
 		getModels,
-		accountCatalog: base?.accountCatalog,
+		accountCatalog: base?.accountCatalog === "local" &&
+			(isCommandConfigValue(configuredApiKey(config, extension) ?? "") ||
+				Object.values(configuredHeaders(config, extension) ?? {}).some(isCommandConfigValue))
+			? "online" : base?.accountCatalog,
 		publicCatalog: base?.publicCatalog && !extension?.refreshModels && !extension?.oauth?.modifyModels,
 		refreshModels:
 			base?.refreshModels || extension?.refreshModels || extension?.oauth?.modifyModels

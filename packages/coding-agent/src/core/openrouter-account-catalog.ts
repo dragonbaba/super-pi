@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type { Api, Model, Provider } from "@super-pi/ai";
 import { OPENROUTER_BASE_URL, personalizeOpenRouterCatalog } from "@super-pi/ai/providers/openrouter-user-models";
@@ -15,7 +16,7 @@ function sameInventory(previous: readonly Model<Api>[], current: readonly Model<
 	if (previous === current) return true;
 	if (previous.length !== current.length) return false;
 	for (let i = 0; i < current.length; i++) {
-		if (current[i] !== previous[i]) return false;
+		if (current[i] !== previous[i] && !isDeepStrictEqual(current[i], previous[i])) return false;
 	}
 	return true;
 }
@@ -33,7 +34,7 @@ export class OpenRouterAccountCatalog {
 		let activeIdentity: string | undefined;
 		return {
 			...provider,
-			accountCatalog: true,
+			accountCatalog: this.snapshot ? "local" : "online",
 			getModels: () => activeIdentity && activeIdentity === this.snapshot?.identity
 				? this.snapshot.models : provider.getModels(),
 			refreshModels: async context => {
