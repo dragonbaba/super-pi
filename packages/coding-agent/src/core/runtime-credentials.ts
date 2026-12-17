@@ -1,7 +1,31 @@
 import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@super-pi/ai";
 
+/** Count in-flight store operations without keeping credentials or a list of past runtimes. */
+export class CredentialWriteBarrier {
+	private pending = 0;
+	private waiting?: Promise<void>;
+	private release?: () => void;
+
+	begin(): void {
+		this.pending++;
+	}
+
+	end(): void {
+		if (--this.pending !== 0) return;
+		this.release?.();
+		this.release = undefined;
+		this.waiting = undefined;
+	}
+
+	settled(): Promise<void> {
+		if (!this.pending) return Promise.resolve();
+		return this.waiting ??= new Promise<void>((resolve) => { this.release = resolve; });
+	}
+}
+
 /** Async credential store overlay for non-persistent runtime API keys. */
 export class RuntimeCredentials implements CredentialStore {
+	private readonly writes = new CredentialWriteBarrier();
 	private readonly store: CredentialStore;
 	private readonly overrides = new Map<string, string>();
 
@@ -36,17 +60,32 @@ export class RuntimeCredentials implements CredentialStore {
 		return [...entries.values()];
 	}
 
-	modify(
+	settled(): Promise<void> {
+		return this.writes.settled();
+	}
+
+	async modify(
 		providerId: string,
 		fn: (current: Credential | undefined) => Promise<Credential | undefined>,
 		options?: AuthOperationOptions,
 	): Promise<Credential | undefined> {
-		return this.store.modify(providerId, fn, options);
+		options?.signal?.throwIfAborted();
+		this.writes.begin();
+		try {
+			return await this.store.modify(providerId, fn, options);
+		} finally {
+			this.writes.end();
+		}
 	}
 
 	async delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
 		options?.signal?.throwIfAborted();
-		await this.store.delete(providerId, options);
-		this.overrides.delete(providerId);
+		this.writes.begin();
+		try {
+			await this.store.delete(providerId, options);
+			this.overrides.delete(providerId);
+		} finally {
+			this.writes.end();
+		}
 	}
 }

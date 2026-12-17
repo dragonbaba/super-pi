@@ -11,6 +11,10 @@ import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-stor
 import { resolveProviderAuth } from "../packages/ai/src/auth/resolve.ts";
 import type { CredentialStore, OAuthAuth, OAuthCredential } from "../packages/ai/src/auth/types.ts";
 import { createModels, type Provider } from "../packages/ai/src/models.ts";
+import { AgentSessionRuntime } from "../packages/coding-agent/src/core/agent-session-runtime.ts";
+import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
+import { RuntimeCredentials } from "../packages/coding-agent/src/core/runtime-credentials.ts";
+import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { AuthStorage } from "../packages/coding-agent/src/core/auth-storage.ts";
 import { transactionWriter } from "./helpers/oauth-transaction-process.ts";
 
@@ -57,7 +61,7 @@ function fixture(store: CredentialStore, refresh: OAuthAuth["refresh"]) {
 	};
 	const models = createModels({ credentials: store, authContext });
 	models.setProvider(provider);
-	return { models, networkCredentials, run: (entry: string, signal: AbortSignal) => entry === "request"
+	return { provider, models, networkCredentials, run: (entry: string, signal: AbortSignal) => entry === "request"
 		? resolveProviderAuth(provider, store, authContext, { signal })
 		: models.refresh({ signal, allowNetwork: true }) };
 }
@@ -296,3 +300,125 @@ for (const outcome of ["success", "failure"]) {
 		assert.equal(getEventListeners(caller.signal, "abort").length, 0);
 	});
 }
+
+async function runtimeFor(store: CredentialStore, provider: Provider) {
+	const runtime = await ModelRuntime.create({ credentials: store, modelsPath: null, refreshOnCreate: false });
+	runtime.registerNativeProvider(provider);
+	await runtime.refresh({ allowNetwork: false });
+	return runtime;
+}
+
+function sessionHost(initial: ModelRuntime, next: ModelRuntime, cancel = false, borrowed = false) {
+	const session = (sessionManager: SessionManager) => ({
+		sessionManager, abort: async () => {}, dispose: () => {},
+		extensionRunner: { hasHandlers: () => false, disposeExecutionBoundary: async () => {}, disposeProviderOwners: async () => {} },
+	});
+	const services = (modelRuntime: ModelRuntime) => ({ cwd: tmpdir(), agentDir: tmpdir(), modelRuntime, borrowedModelRuntime: borrowed });
+	const host = new AgentSessionRuntime(session(SessionManager.inMemory(tmpdir())) as never, services(initial) as never,
+		async ({ sessionManager }) => {
+			if (cancel) host.cancelPendingReplacements();
+			return { session: session(sessionManager), services: services(next), diagnostics: [] } as never;
+		});
+	return host;
+}
+
+for (const owner of ["current", "retired", "discarded", "reused", "borrowed"]) {
+	test(`session host waits for ${owner} credential writes on quit without delaying replacement`, { timeout: 8000 }, async (t) => {
+		const store = await storage(t, "file"), started = deferred(), finish = deferred();
+		let rotations = 0;
+		const f = fixture(store, async () => {
+			rotations++;
+			started.resolve();
+			await finish.promise;
+			return credential("next", Date.now() + 3_600_000);
+		});
+		const pending = await runtimeFor(store, f.provider);
+		const other = await runtimeFor(new InMemoryCredentialStore(), f.provider);
+		const host = owner === "discarded" ? sessionHost(other, pending, true)
+			: sessionHost(pending, owner === "reused" ? pending : other, false, owner === "borrowed");
+		const caller = new AbortController(), reason = new Error("close view");
+		const observation = cancelled(pending.getAuth(providerId, { signal: caller.signal }), "request", reason);
+		let done = false;
+		try {
+			await started.promise;
+			caller.abort(reason);
+			await observation;
+			if (owner !== "current") assert.equal((await host.newSession()).cancelled, owner === "discarded");
+			if (host.services.modelRuntime === other) assert.equal(await other.getAuth(providerId), undefined);
+			else assert.equal((await pending.refresh({ allowNetwork: false, providers: [] })).aborted, false);
+			const closing = host.dispose().then(() => { done = true; });
+			await nextTask();
+			assert.equal(done, false, "host returned before the credential write");
+			finish.resolve();
+			await closing;
+			assert.equal((await store.read(providerId) as OAuthCredential).refresh, "refresh-next");
+			const fresh = await runtimeFor(store, f.provider);
+			assert.equal((await fresh.getAuth(providerId))?.auth.apiKey, "access-next");
+			assert.equal(rotations, 1);
+			if (owner === "borrowed") assert.equal((await pending.getAuth(providerId))?.auth.apiKey, "access-next");
+			else await assert.rejects(pending.getAuth(providerId), { name: "AbortError" });
+		} finally {
+			finish.resolve();
+			await host.dispose();
+			await store.modify(providerId, async () => undefined);
+		}
+	});
+}
+
+test("session host cancels an outgoing catalog but joins its rotation even on shutdown error", { timeout: 8000 }, async (t) => {
+	const store = await storage(t, "memory"), started = deferred(), finish = deferred();
+	const f = fixture(store, async () => {
+		started.resolve();
+		await finish.promise;
+		return credential("saved", Date.now() + 3_600_000);
+	});
+	const old = await runtimeFor(store, f.provider);
+	const next = await runtimeFor(new InMemoryCredentialStore(), f.provider);
+	const host = sessionHost(old, next);
+	const refresh = () => old.refresh({ providers: [providerId], allowNetwork: true });
+	const catalog = refresh();
+	const failure = new Error("fixture shutdown");
+	try {
+		await started.promise;
+		await host.newSession();
+		assert.equal((await catalog).aborted, true);
+		assert.equal((await refresh()).aborted, true);
+		await assert.rejects(old.logout(providerId), { name: "AbortError" });
+		host.setBeforeSessionInvalidate(() => { throw failure; });
+		let done = false;
+		const close = assert.rejects(host.dispose(), error => error === failure).then(() => { done = true; });
+		await nextTask();
+		assert.equal(done, false);
+		finish.resolve();
+		await close;
+		assert.equal((await store.read(providerId) as OAuthCredential).refresh, "refresh-saved");
+		assert.deepEqual(f.networkCredentials, []);
+	} finally {
+		finish.resolve();
+		await host.dispose().catch(() => {});
+	}
+});
+
+test("credential barrier joins concurrent changes, releases failures and accepts another write", async () => {
+	const finish = deferred(), fail = deferred(), failure = new Error("fixture failure");
+	const store = new InMemoryCredentialStore();
+	store.delete = async () => { await fail.promise; throw failure; };
+	const overlay = new RuntimeCredentials(store);
+	const write = overlay.modify(providerId, async () => { await finish.promise; return credential("first"); });
+	const deletion = assert.rejects(overlay.delete("second"), error => error === failure);
+	const waiting = overlay.settled();
+	assert.equal(overlay.settled(), waiting);
+	let done = false;
+	const joined = waiting.then(() => { done = true; });
+	fail.resolve();
+	await deletion;
+	await nextTask();
+	assert.equal(done, false);
+	finish.resolve();
+	await joined;
+	await write;
+	const following = overlay.modify(providerId, async () => credential("following"));
+	assert.notEqual(overlay.settled(), waiting);
+	await overlay.settled();
+	assert.equal((await following as OAuthCredential).refresh, "refresh-following");
+});

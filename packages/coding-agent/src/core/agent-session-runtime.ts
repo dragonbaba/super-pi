@@ -11,6 +11,7 @@ import type {
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
+import { CredentialWriteBarrier } from "./runtime-credentials.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
 import { SessionManager } from "./session-manager.ts";
 import { createSessionLease, type SessionLease } from "./session-lease.ts";
@@ -77,6 +78,8 @@ function extractUserMessageText(content: string | Array<{ type: string; text?: s
  * caller. The caller is responsible for user-facing error handling.
  */
 export class AgentSessionRuntime {
+	private readonly retiring = new CredentialWriteBarrier();
+	private retirementFailure?: { error: unknown };
 	private replacementLease: SessionLease | undefined;
 	private replacementOperation: Promise<boolean> | undefined;
 	private rebindSession?: (session: AgentSession) => Promise<void>;
@@ -184,28 +187,25 @@ export class AgentSessionRuntime {
 	): Promise<boolean> {
 		const requiresUserInput = options.sessionManager === this.session.sessionManager && this.session.requiresUserInput;
 		const result = await this.createRuntime(options);
-		if (options.directories !== undefined) {
-			const actual = result.session.settingsManager.getSessionDirectories();
-			let matches = actual.length === options.directories.length;
-			for (let i = 0; matches && i < actual.length; i++) if (actual[i] !== options.directories[i]) matches = false;
-			if (!matches) {
-				result.session.dispose(); await result.session.waitForSessionLeaseRelease?.();
-				throw new Error("Runtime factory did not apply the selected working directories; execution remains stopped");
+		try {
+			if (options.directories !== undefined) {
+				const actual = result.session.settingsManager.getSessionDirectories();
+				let matches = actual.length === options.directories.length;
+				for (let i = 0; matches && i < actual.length; i++) if (actual[i] !== options.directories[i]) matches = false;
+				if (!matches) {
+					throw new Error("Runtime factory did not apply the selected working directories; execution remains stopped");
+				}
 			}
-		}
-		if (options.permissionMode !== undefined && result.session.settingsManager.getPermissionMode() !== options.permissionMode) {
-			result.session.dispose(); await result.session.waitForSessionLeaseRelease?.();
-			throw new Error("Runtime factory did not apply the selected permission mode; execution remains stopped");
-		}
-		if (requiresUserInput) {
-			try { await result.session.resourceLoader.getExtensions().runtime.executionBoundary.pauseForUser(); }
-			catch (error) {
-				result.session.dispose(); await result.session.waitForSessionLeaseRelease?.(); throw error;
+			if (options.permissionMode !== undefined && result.session.settingsManager.getPermissionMode() !== options.permissionMode) {
+				throw new Error("Runtime factory did not apply the selected permission mode; execution remains stopped");
 			}
+			if (requiresUserInput) await result.session.resourceLoader.getExtensions().runtime.executionBoundary.pauseForUser();
+		} catch (error) {
+			await this.discardReplacement(result);
+			throw error;
 		}
 		if (!this.isReplacementCurrent(generation)) {
-			result.session.dispose();
-			await result.session.waitForSessionLeaseRelease?.();
+			await this.discardReplacement(result);
 			return false;
 		}
 		this.apply(result);
@@ -365,12 +365,36 @@ export class AgentSessionRuntime {
 		return operation;
 	}
 
+	private async discardReplacement(result: CreateAgentSessionRuntimeResult): Promise<void> {
+		try {
+			result.session.dispose();
+		} finally {
+			if (result.services.modelRuntime !== this.services.modelRuntime) void this.retireModelRuntime(result.services);
+			await result.session.waitForSessionLeaseRelease?.();
+		}
+	}
+
+	// Switch without blocking on a previous rotation, but join all pending commits before exit.
+	private async retireModelRuntime(services: AgentSessionServices): Promise<void> {
+		this.retiring.begin();
+		try {
+			if (services.borrowedModelRuntime) await services.modelRuntime.settleCredentialWrites();
+			else await services.modelRuntime?.dispose?.();
+		} catch (error) {
+			this.retirementFailure ??= { error };
+		} finally {
+			this.retiring.end();
+		}
+	}
+
 	private apply(result: CreateAgentSessionRuntimeResult): void {
+		const previous = this.services;
 		this.teardownOperation = undefined;
 		this._session = result.session;
 		this._services = result.services;
 		this._diagnostics = result.diagnostics;
 		this._modelFallbackMessage = result.modelFallbackMessage;
+		if (previous.modelRuntime !== this.services.modelRuntime) void this.retireModelRuntime(previous);
 	}
 
 	private async finishSessionReplacement(
@@ -641,6 +665,10 @@ export class AgentSessionRuntime {
 			} catch (error) { if (!failed) { failed = true; failure = error; } }
 			finally { if (deadline) clearTimeout(deadline); }
 		}
+		void this.retireModelRuntime(this.services);
+		await this.retiring.settled();
+		if (!failed && this.retirementFailure) { failed = true; failure = this.retirementFailure.error; }
+		this.retirementFailure = undefined;
 		this.beforeSessionInvalidate = undefined;
 		this.rebindSession = undefined;
 		const resolve = this.resolveDispose;
