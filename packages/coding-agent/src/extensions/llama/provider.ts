@@ -8,9 +8,10 @@ import {
 	type Provider,
 	type ProviderStreamOptions,
 	type RefreshModelsContext,
+	type ThinkingLevelMap,
 } from "@super-pi/ai";
 import { stream, streamSimple } from "@super-pi/ai/compat";
-import { LlamaClient, type LlamaModelInfo, llamaInferenceUrl, normalizeLlamaServerUrl } from "./client.ts";
+import { LlamaClient, type LlamaModelInfo, type LlamaServerProps, llamaInferenceUrl, normalizeLlamaServerUrl } from "./client.ts";
 import { llamaDraftOwners } from "./drafts.ts";
 
 export const LLAMA_PROVIDER_ID = "llama.cpp";
@@ -50,6 +51,64 @@ async function routerAutoloadEnabled(
 	} catch {
 		return false;
 	}
+}
+
+const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const PROPS_CONCURRENCY = 4;
+
+function applyThinking(model: Model<"openai-completions">, props: LlamaServerProps): void {
+	const levels = props.chat_template_caps?.reasoning_effort_levels;
+	const compat = model.compat!;
+	if (levels?.length) {
+		const map: ThinkingLevelMap = {};
+		for (const level of EFFORTS) {
+			const present = levels.includes(level);
+			map[level] = present ? level : null;
+			if (present) model.reasoning = true;
+		}
+		if (model.reasoning) {
+			if (levels.includes("none")) map.off = "none";
+			model.thinkingLevelMap = map;
+			// A top-level effort alone cannot enable a preset whose default is off.
+			compat.thinkingFormat = "chat-template";
+			compat.chatTemplateKwargs = {
+				enable_thinking: { $var: "thinking.enabled" },
+				reasoning_effort: { $var: "thinking.effort" },
+			};
+			return;
+		}
+	}
+	if (props.chat_template?.includes("enable_thinking")) {
+		model.reasoning = true;
+		model.thinkingLevelMap = { off: "off", minimal: null, low: null, medium: "medium", high: null, xhigh: null, max: null };
+		compat.thinkingFormat = "qwen-chat-template";
+	}
+}
+
+/** Only mutate unpublished catalog entries. Keep concurrent requests bounded even for large routers. */
+async function discoverThinking(
+	client: LlamaClient, catalog: readonly LlamaModelInfo[], selected: Model<"openai-completions">[], signal: AbortSignal,
+): Promise<void> {
+	const loaded = new Set<string>();
+	for (const entry of catalog) if (entry.status.value === "loaded") loaded.add(entry.id);
+	let cursor = 0;
+	async function probe(): Promise<void> {
+		while (!signal.aborted && cursor < selected.length) {
+			const model = selected[cursor++];
+			if (!loaded.has(model.id)) continue;
+			let props: LlamaServerProps;
+			try {
+				props = await client.props({ model: model.id, signal });
+			} catch {
+				// Optional metadata from one model must not hide the rest of the router.
+				continue;
+			}
+			if (!signal.aborted) applyThinking(model, props);
+		}
+	}
+	const workers: Promise<void>[] = [];
+	for (let i = 0; i < Math.min(loaded.size, PROPS_CONCURRENCY); i++) workers.push(probe());
+	await Promise.all(workers);
 }
 
 function toPiModel(model: LlamaModelInfo, serverUrl: string): Model<"openai-completions"> {
@@ -192,6 +251,8 @@ export function createLlamaProvider(): LlamaProviderController {
 			const routerAutoload = await routerAutoloadEnabled(client, catalog, context.signal);
 			if (context.signal.aborted) return;
 			const refreshed = selectLlamaModels(catalog, serverUrl, routerAutoload);
+			await discoverThinking(client, catalog, refreshed, context.signal);
+			if (context.signal.aborted) return;
 			await context.publish({
 				persist: {
 					models: refreshed,

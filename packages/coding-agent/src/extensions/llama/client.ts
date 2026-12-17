@@ -30,6 +30,8 @@ export interface LlamaModelsResponse {
 
 export interface LlamaServerProps {
 	models_autoload?: boolean;
+	chat_template?: string;
+	chat_template_caps?: { reasoning_effort_levels: readonly unknown[] };
 }
 
 export interface LlamaModelEvent {
@@ -193,11 +195,19 @@ export class LlamaClient {
 		return data;
 	}
 
-	async props(options: { signal?: AbortSignal } = {}): Promise<LlamaServerProps> {
-		const payload = await this.request("/props", { signal: options.signal });
+	async props(options: { model?: string; signal?: AbortSignal } = {}): Promise<LlamaServerProps> {
+		const query = options.model === undefined ? "" : `?${new URLSearchParams({ model: options.model, autoload: "false" })}`;
+		const payload = await this.request(`/props${query}`, { signal: options.signal });
 		if (typeof payload !== "object" || payload === null) return {};
-		const { models_autoload: modelsAutoload } = payload as Record<string, unknown>;
-		return typeof modelsAutoload === "boolean" ? { models_autoload: modelsAutoload } : {};
+		const { models_autoload, chat_template, chat_template_caps } = payload as Record<string, unknown>;
+		const result: LlamaServerProps = {};
+		if (typeof models_autoload === "boolean") result.models_autoload = models_autoload;
+		if (typeof chat_template === "string") result.chat_template = chat_template;
+		if (typeof chat_template_caps === "object" && chat_template_caps !== null) {
+			const levels = (chat_template_caps as Record<string, unknown>).reasoning_effort_levels;
+			if (Array.isArray(levels)) result.chat_template_caps = { reasoning_effort_levels: levels };
+		}
+		return result;
 	}
 
 	async load(model: string, signal?: AbortSignal): Promise<void> {
