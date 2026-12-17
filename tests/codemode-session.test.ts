@@ -355,6 +355,21 @@ for (const missingReadme of [false, true]) test(`model-facing batch read example
 	}
 });
 
+test("shown compatible read sends its exact spelling and paired snapshot into the next CodeMode request", async t => {
+	const f = await fixture(t, { toolResultPresentation: { enabled: true, budgetTokens: 8000 } }, [], true);
+	writeFileSync(join(f.cwd, "@a b.txt"), "before\n");
+	const outcome = await f.run([
+		'await show((await tools.read({path:"@a\u3000b.txt"})).ref)',
+		'await tools.file_batch({operations:[{operation:"edit",path:"@a b.txt",edits:[{oldText:"before",newText:"after"}]}]})',
+	]);
+	assert.equal(outcome.results.length, 2);
+	for (const result of outcome.results) assert.equal(result.isError, false, JSON.stringify(result.content));
+	const metadata = outcome.results[0]!.content.find((block: any) => block.readBoundary === "metadata");
+	assert.match((metadata as any).text, /snapshot=snap_.*\n\[Read path\].*path="@a b\.txt"$/);
+	assert.match(JSON.stringify(outcome.wires[1]), /\[Read path\].*@a b\.txt/);
+	assert.equal(readFileSync(join(f.cwd, "@a b.txt"), "utf8"), "after\n");
+});
+
 test("native file_batch uses the prior script's reads for exact edits of multiple files", async t => {
 	const f = await fixture(t, { tools: ["read", "file_batch"] });
 	writeFileSync(join(f.cwd, "second.txt"), "hello again\n");

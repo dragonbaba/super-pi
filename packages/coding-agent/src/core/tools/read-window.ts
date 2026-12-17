@@ -28,6 +28,7 @@ export const READ_EVIDENCE_IDENTITY = Symbol("read-evidence-identity");
 /** Private invocation metadata shared with extension module loaders; never serialized. */
 export const MUTATION_READ_SOURCE = Symbol.for("pi.mutation-guard.read-source.v1");
 export interface MutationReadSource {
+  spellingNotice?: string;
   canonicalPath: string;
   addressedPath: string;
   fileGeneration: string;

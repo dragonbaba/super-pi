@@ -1,4 +1,4 @@
-import { MUTATION_READ_SOURCE, readFileGeneration, verifyMutationReadSource } from "../tools/read-window.ts";
+import { MUTATION_READ_SOURCE, type MutationReadSource, readFileGeneration, verifyMutationReadSource } from "../tools/read-window.ts";
 import { NATIVE_FILE_REVISION } from "./file-host.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { isUtf8 } from "node:buffer";
@@ -315,8 +315,9 @@ async function captureStableFile(path: string, limit = MAX_SNAPSHOT_FILE_BYTES):
   }
 }
 
-function primaryText(result: SnapshotReadResult): string | undefined {
-  if (result.content.length !== 1) return undefined;
+function primaryText(result: SnapshotReadResult, notice: string | undefined): string | undefined {
+  if (notice === undefined ? result.content.length !== 1 :
+    result.content.length !== 2 || result.content[1].type !== "text" || result.content[1].text !== notice) return undefined;
   const item = result.content[0];
   return item?.type === "text" && typeof item.text === "string" ? item.text : undefined;
 }
@@ -406,11 +407,14 @@ export async function issueSnapshotForRead(
   revisions: FileRevisions = snapshotStore(),
 ): Promise<string | undefined> {
   const generation = revisions.generation;
-  const displayed = primaryText(result);
+  const source = (result.content as any)[MUTATION_READ_SOURCE] as MutationReadSource | undefined;
+  const notice = source?.spellingNotice;
+  const displayed = primaryText(result, notice);
   if (displayed === undefined) return undefined;
   const window = preciseWindow(result);
   if (result.details?.window && !window) return undefined;
-  const target = resolveToolPath(cwd, input.path);
+  // Use the read owner's target. Never parse a display string or try an unapproved sibling.
+  const target = notice && source ? source.addressedPath : resolveToolPath(cwd, input.path);
   let fullCapture: Awaited<ReturnType<typeof captureStableFile>> | undefined;
   try {
     // Native windows retain only selected lines/boundaries, even for sub-2-MiB files.
@@ -446,9 +450,11 @@ export async function issueSnapshotForRead(
       readBoundary: "lines",
       text: formatSnapshotReadText(displayed, firstSeenLine, lastSeenLine - firstSeenLine + 1),
     };
-    return lines.length === 0
+    if (notice) result.content.pop();
+    const annotation = lines.length === 0
       ? `${SNAPSHOT_EDIT_ANNOTATION_PREFIX} snapshot=${id}; empty file. Use write to replace this revision.`
       : `${SNAPSHOT_EDIT_ANNOTATION_PREFIX} snapshot=${id}; editable lines=${firstSeenLine}-${lastSeenLine}. Use this snapshot and its LINE#ID anchors together.`;
+    return notice ? annotation + "\n" + notice : annotation;
   }
   let compact: Awaited<ReturnType<typeof captureCompactSnapshot>>;
   try {
@@ -482,7 +488,9 @@ export async function issueSnapshotForRead(
     readBoundary: "lines",
     text: formatSnapshotReadText(displayed, compact.firstSeenLine, compact.visibleLines.length),
   };
-  return `${SNAPSHOT_EDIT_ANNOTATION_PREFIX} snapshot=${id}; editable lines=${compact.firstSeenLine}-${compact.lastSeenLine}. Use this snapshot and its LINE#ID anchors together.`;
+  if (notice) result.content.pop();
+  const annotation = `${SNAPSHOT_EDIT_ANNOTATION_PREFIX} snapshot=${id}; editable lines=${compact.firstSeenLine}-${compact.lastSeenLine}. Use this snapshot and its LINE#ID anchors together.`;
+  return notice ? annotation + "\n" + notice : annotation;
 }
 function parsePhysicalLines(bytes: Buffer): PhysicalLine[] | undefined {
   let offset = 0;

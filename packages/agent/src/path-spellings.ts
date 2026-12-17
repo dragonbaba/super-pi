@@ -24,3 +24,18 @@ export function readPathSpellings(path: string): string | string[] {
 	if (plain !== path) addVariants(variants, plain, plain.normalize("NFD"), plain.replace(SCREENSHOT_TIME, "\u202F$1."));
 	return variants;
 }
+
+/** Ordinary selections stay strings. Only a successful alternate needs its input spelling. */
+export interface ReadPathMatch {
+	path: string;
+	spelling: string;
+}
+
+const DISTINCT_CHARACTER = /[\u00a0\u0300-\u036f\u2000-\u200a\u2019\u202f\u205f\u3000]/u;
+
+export function formatReadPathNotice(spelling: string): string {
+	const index = spelling.search(DISTINCT_CHARACTER);
+	const code = index >= 0 ? spelling.charCodeAt(index) : spelling.includes(" ") ? 32 : undefined;
+	const hint = code === undefined ? "" : " (U+" + code.toString(16).toUpperCase().padStart(4, "0") + ")";
+	return `[Read path] Matched a compatible spelling${hint}. For edits use the exact path=${JSON.stringify(spelling)}`;
+}
