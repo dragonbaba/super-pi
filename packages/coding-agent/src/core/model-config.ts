@@ -211,6 +211,7 @@ const ModelCapabilitiesSchema = Type.Object({
 const ModelInputSchema = Type.Array(Type.Union([Type.Literal("text"), Type.Literal("image"), Type.Literal("audio")]));
 
 const ModelDefinitionSchema = Type.Object({
+	type: Type.Optional(Type.Literal("chat")),
 	id: Type.String({ minLength: 1 }),
 	name: Type.Optional(Type.String({ minLength: 1 })),
 	api: Type.Optional(Type.String({ minLength: 1 })),
@@ -251,6 +252,40 @@ const ModelOverrideSchema = Type.Object({
 	compat: Type.Optional(ProviderCompatSchema),
 });
 
+const TypedFields = {
+	name: Type.Optional(Type.String({ minLength: 1 })),
+	input: Type.Optional(Type.Array(Type.Union([Type.Literal("text"), Type.Literal("image")]), { minItems: 1 })),
+	inputLimits: Type.Optional(Type.Object({
+		images: Type.Optional(Type.Object({ maxPerRequest: Type.Integer({ minimum: 1 }) })),
+	})),
+	headers: Type.Optional(Type.Record(Type.String(), Type.String())),
+};
+const TypedIdentity = {
+	...TypedFields,
+	id: Type.String({ minLength: 1 }),
+	api: Type.Optional(Type.String({ minLength: 1 })),
+	baseUrl: Type.Optional(Type.String({ minLength: 1 })),
+	cost: Type.Optional(ModelCostSchema),
+};
+const ImageOutput = Type.Optional(Type.Array(Type.Union([Type.Literal("text"), Type.Literal("image")]), { contains: Type.Literal("image") }));
+const SystemOneCompat = Type.Optional(Type.Object({
+	imageInput: Type.Optional(Type.Union([Type.Literal("assets"), Type.Literal("images"), Type.Literal("state-image-urls")])),
+	sendImageOptInHeader: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false }));
+const ClassifierEntry = Type.Object({ ...TypedIdentity, type: Type.Literal("classifier"),
+	contextWindow: Type.Number({ exclusiveMinimum: 0 }), compat: SystemOneCompat }, { additionalProperties: false });
+const ImageEntry = Type.Object({ ...TypedIdentity, type: Type.Literal("image"), output: ImageOutput,
+	openRouterEndpoint: Type.Optional(Type.Literal("images")) }, { additionalProperties: false });
+const TypedOverrides = { ...TypedFields, cost: Type.Optional(Type.Partial(ModelCostSchema)) };
+const ClassifierOverride = Type.Object({ ...TypedOverrides, contextWindow: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
+	compat: SystemOneCompat }, { additionalProperties: false });
+const ImageOverride = Type.Object({ ...TypedOverrides, output: ImageOutput }, { additionalProperties: false });
+export type NonChatDefinition = Static<typeof ClassifierEntry> | Static<typeof ImageEntry>;
+const validateTypedModel = Compile(Type.Union([ClassifierEntry, ImageEntry]));
+export function validateNonChatEntry(value: unknown): boolean {
+	return validateTypedModel.Check(value);
+}
+
 const ProviderConfigSchema = Type.Object({
 	name: Type.Optional(Type.String({ minLength: 1 })),
 	baseUrl: Type.Optional(Type.String({ minLength: 1 })),
@@ -260,7 +295,9 @@ const ProviderConfigSchema = Type.Object({
 	headers: Type.Optional(Type.Record(Type.String(), Type.String())),
 	compat: Type.Optional(ProviderCompatSchema),
 	authHeader: Type.Optional(Type.Boolean()),
-	models: Type.Optional(Type.Array(ModelDefinitionSchema)),
+	models: Type.Optional(Type.Array(Type.Union([ModelDefinitionSchema, ClassifierEntry, ImageEntry]))),
+	imageModelOverrides: Type.Optional(Type.Record(Type.String(), ImageOverride)),
+	classifierModelOverrides: Type.Optional(Type.Record(Type.String(), ClassifierOverride)),
 	modelOverrides: Type.Optional(Type.Record(Type.String(), ModelOverrideSchema)),
 });
 

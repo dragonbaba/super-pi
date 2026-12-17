@@ -96,10 +96,10 @@
 | 42 | F/P | [MCP 按服务登记待就绪状态](evidence/sp110-42-mcp-discovery.md)。验证 200 ms 慢服务下的即时目录、限定服务、同前缀冲突和注册失败后重连。 |
 | 43 | F | [CodeMode 按需等待文档与调用](evidence/sp110-43-codemode-discovery.md)。验证归属、重名、超时、取消、重连、排队期间替换及 reachesTools 兼容。 |
 | 44 | C | [c97567e5 嵌套工具的直接调用提示](evidence/sp110-44-nested-guidance.md)。仅在本轮提供 CodeMode 时给出调用示例，核对未就绪、停用和重载。 |
-| 45 | F | #13224。models.json 区分聊天、分类和图片模型，校验覆盖与目录隔离。 |
-| 46 | F | 独立分类提供商 API，验证请求、结果、错误与取消，不污染聊天选择器。 |
-| 47 | F | 复用 ImagesModels 接入图片模型配置，区分生成图片与聊天图片输入。 |
-| 48 | V/F | #13222。先核对 Cloudflare Clef 2 正式接口、能力和实际可用性，再决定独立接入。 |
+| 45 | F | [#13224 分类与图片目录](evidence/sp110-45-48-typed-models.md)。models.json 区分聊天、分类和图片模型，校验覆盖与目录隔离。 |
+| 46 | F | [分类 API](evidence/sp110-45-48-typed-models.md)。独立分类提供商 API，验证请求、结果、错误与取消，不污染聊天选择器。 |
+| 47 | F | [图片 API](evidence/sp110-45-48-typed-models.md)。复用 ImagesModels 接入图片模型配置，区分生成图片与聊天图片输入。 |
+| 48 | V/F | [#13222 Clef 2](evidence/sp110-45-48-typed-models.md)。官方规格与模拟请求已核，账号实调待验证。 |
 | 49 | F | 3770d41c。OpenRouter 按账号刷新模型目录，验证切换、失败和离线缓存隔离。 |
 | 50 | V | 逐项查 a777bd5f 登录回调默认值、05ef087b MCP OAuth fetch 注入、55477557 目录修正、c2a95128 生成时间、ad224e73 UA、#13015 Anthropic 工具名。确认缺口后分项交付，保留本地有意停用的订阅路径。 |
 | 51 | V | 对照 [1.9 清单](upstream-pi-1.9.0-implementation-plan.md)。Google AI Ultra 待自有获批客户端与真实订阅验证。核查 MCP 特殊键直连、CodeMode 文档、包更新、hooks、llama draft、键位、回调，已有覆盖须有新反例。 |

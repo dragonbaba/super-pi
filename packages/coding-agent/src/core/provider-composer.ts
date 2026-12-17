@@ -24,8 +24,9 @@ import {
 	stripModelRuntimeProfile,
 	withModelProfile,
 } from "@super-pi/ai";
+import { composeTypedModels, typedHandlers } from "./typed-models.ts";
 import { getApiProvider } from "@super-pi/ai/compat";
-import type { ProviderModelConfig } from "./extensions/types.ts";
+import type { ProviderConfig, ProviderChatModelConfig, ProviderModelConfig } from "./extensions/types.ts";
 import type { ModelConfig, ModelsJsonModel, ModelsJsonModelOverride, ModelsJsonProvider } from "./model-config.ts";
 import {
 	clearConfigValueCache,
@@ -114,6 +115,8 @@ export interface ProviderConfigInput {
 	authHeader?: boolean;
 	oauth?: ExtensionOAuthConfig;
 	models?: ProviderModelConfig[];
+	classify?: ProviderConfig["classify"];
+	generateImages?: ProviderConfig["generateImages"];
 	refreshModels?(context: RefreshModelsContext): Promise<NonNullable<ProviderConfigInput["models"]>>;
 }
 
@@ -311,7 +314,7 @@ function applyModelsJson(
 	if (config.oauth && !config.baseUrl) {
 		throw new Error(`Provider ${providerId}: "baseUrl" is required when "oauth" is set.`);
 	}
-	const hasOverrides = config.modelOverrides && Object.keys(config.modelOverrides).length > 0;
+	const hasOverrides = !!(config.imageModelOverrides || config.classifierModelOverrides || (config.modelOverrides && Object.keys(config.modelOverrides).length > 0));
 	if (
 		!config.models?.length &&
 		!config.baseUrl &&
@@ -341,6 +344,7 @@ function applyModelsJson(
 		});
 	});
 	for (const definition of config.models ?? []) {
+		if (definition.type && definition.type !== "chat") continue;
 		const existingIndex = models.findIndex((model) => model.id === definition.id);
 		const defaults = existingIndex >= 0 ? models[existingIndex] : models[0];
 		const model = modelFromJson(providerId, definition, config, defaults);
@@ -366,7 +370,7 @@ function applyExtension(
 			},
 		));
 	}
-	return config.models.map((definition) => {
+	return config.models.filter((definition): definition is ProviderChatModelConfig => definition.type === undefined || definition.type === "chat").map((definition) => {
 		const defaults = models.find((model) => model.id === definition.id) ?? models[0];
 		const api = definition.api ?? config.api ?? defaults?.api;
 		if (!api) {
@@ -552,8 +556,8 @@ function rawModelHeaders(
 	config: ModelsJsonProvider | undefined,
 	extension: ProviderConfigInput | undefined,
 ): Record<string, string> | undefined {
-	const definition = config?.models?.find((entry) => entry.id === model.id);
-	const extensionModel = extension?.models?.find((entry) => entry.id === model.id);
+	const definition = config?.models?.find((entry) => (!entry.type || entry.type === "chat") && entry.id === model.id);
+	const extensionModel = extension?.models?.find((entry) => (!entry.type || entry.type === "chat") && entry.id === model.id);
 	const headers = {
 		...config?.modelOverrides?.[model.id]?.headers,
 		...definition?.headers,
@@ -571,6 +575,7 @@ export function validateExtensionProvider(
 	if (extension.streamSimple && !extension.api) {
 		throw new Error(`Provider ${providerId}: "api" is required when registering streamSimple.`);
 	}
+	composeTypedModels(providerId, base, modelsConfig, extension);
 	applyExtension(providerId, applyModelsJson(providerId, base?.getModels() ?? [], modelsConfig), extension);
 }
 
@@ -582,14 +587,15 @@ export function composeModelProvider(
 	extension: ProviderConfigInput | undefined,
 ): Provider {
 	const config = modelConfig.getProvider(providerId);
+	let typed = composeTypedModels(providerId, base, config, extension);
 	let extensionOAuthCredential: OAuthCredentials | undefined;
 	let refreshedExtensionModels: ProviderConfigInput["models"];
 	const currentExtension = (): ProviderConfigInput | undefined =>
 		extension && refreshedExtensionModels ? { ...extension, models: refreshedExtensionModels } : extension;
 	const hasDeclaredCapabilities = (modelId: string): boolean =>
-		config?.models?.some((model) => model.id === modelId && model.capabilities !== undefined) === true ||
+		config?.models?.some((model) => (!model.type || model.type === "chat") && model.id === modelId && model.capabilities !== undefined) === true ||
 		config?.modelOverrides?.[modelId]?.capabilities !== undefined ||
-		currentExtension()?.models?.some((model) => model.id === modelId && model.capabilities !== undefined) === true;
+		currentExtension()?.models?.some((model) => (!model.type || model.type === "chat") && model.id === modelId && model.capabilities !== undefined) === true;
 	// models.json modelOverrides are the topmost user-config layer: they apply once,
 	// after custom-model upserts, extension model replacement, and legacy OAuth projection.
 	const getModels = () => {
@@ -678,6 +684,7 @@ export function composeModelProvider(
 		});
 
 	const provider: Provider = {
+		...typedHandlers(base, config, () => typed),
 		id: providerId,
 		name: extension?.name ?? config?.name ?? base?.name ?? extension?.oauth?.name ?? providerId,
 		baseUrl: extension?.baseUrl ?? config?.baseUrl ?? base?.baseUrl,
@@ -702,8 +709,11 @@ export function composeModelProvider(
 										...extension,
 										models: refreshed,
 									});
-									refreshedExtensionModels = refreshed;
 								}
+								// The native provider may also have published a new list under a static config overlay.
+								const next = extension && refreshed ? { ...extension, models: refreshed } : currentExtension();
+								typed = composeTypedModels(providerId, base, config, next);
+								if (refreshed) refreshedExtensionModels = refreshed;
 								extensionOAuthCredential = oauthCredential;
 							},
 						});

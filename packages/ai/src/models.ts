@@ -31,6 +31,13 @@ import {
 import type {
 	Api,
 	ApiStreamOptions,
+	ClassifierFunction,
+	ClassifierModel,
+	ImagesApi,
+	ImagesModel,
+	ImagesOptions,
+	ImagesContext,
+	AssistantImages,
 	AssistantMessage,
 	AssistantMessageEventStream,
 	Context,
@@ -40,6 +47,7 @@ import type {
 	Model,
 	ModelCostRates,
 	ModelThinkingLevel,
+	ProviderEnv,
 	ProviderHeaders,
 	ProviderRequestOptions,
 	ProviderStreams,
@@ -136,6 +144,11 @@ export interface Provider<TApi extends Api = Api> {
 	 * implementation as having no models.
 	 */
 	getModels(): readonly Model<TApi>[];
+	resolveTypedHeaders?(model: ClassifierModel | ImagesModel<ImagesApi>, env?: ProviderEnv): ProviderHeaders | undefined;
+	getClassifierModels?(): readonly ClassifierModel[];
+	classify?: ClassifierFunction;
+	getImageModels?(): readonly ImagesModel<ImagesApi>[];
+	generateImages?(model: ImagesModel<ImagesApi>, context: ImagesContext, options?: ImagesOptions): Promise<AssistantImages>;
 
 	/**
 	 * Dynamic providers only: restore `context.stored` and optionally fetch a newer list using
@@ -981,7 +994,7 @@ export function hasApi<TApi extends Api>(model: Model<Api>, api: TApi): model is
 	return model.api === api;
 }
 
-export function calculateCost<TApi extends Api>(model: Model<TApi>, usage: Usage): Usage["cost"] {
+export function calculateCost<TApi extends Api>(model: Model<TApi> | ClassifierModel, usage: Usage): Usage["cost"] {
 	if (model.costKnown === false) {
 		usage.cost.input = 0;
 		usage.cost.output = 0;

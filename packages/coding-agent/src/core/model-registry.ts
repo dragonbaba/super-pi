@@ -49,6 +49,30 @@ export class ModelRegistry {
 		return [...this.runtime.getModels()];
 	}
 
+	getImageModels(...args: Parameters<ModelRuntime["getImageModels"]>) {
+		return this.runtime.getImageModels(...args);
+	}
+
+	getImageModel(...args: Parameters<ModelRuntime["getImageModel"]>) {
+		return this.runtime.getImageModel(...args);
+	}
+
+	getClassifierModels(...args: Parameters<ModelRuntime["getClassifierModels"]>) {
+		return this.runtime.getClassifierModels(...args);
+	}
+
+	getClassifierModel(...args: Parameters<ModelRuntime["getClassifierModel"]>) {
+		return this.runtime.getClassifierModel(...args);
+	}
+
+	classify(...args: Parameters<ModelRuntime["classify"]>) {
+		return this.runtime.classify(...args);
+	}
+
+	generateImages(...args: Parameters<ModelRuntime["generateImages"]>) {
+		return this.runtime.generateImages(...args);
+	}
+
 	getAvailable(): Model<Api>[] {
 		return [...this.runtime.getAvailableSnapshot()];
 	}

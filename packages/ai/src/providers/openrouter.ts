@@ -3,6 +3,7 @@ import { envApiKeyAuth, lazyOAuth } from "../auth/helpers.ts";
 import { loadOpenRouterOAuth } from "../auth/oauth/load.ts";
 import { createProvider, type Provider } from "../models.ts";
 import type { Model } from "../types.ts";
+import { openrouterImagesProvider } from "./openrouter-images.ts";
 import { OPENROUTER_MODELS } from "./openrouter.models.ts";
 
 const UNKNOWN_COST_ROUTER_IDS = new Set([
@@ -24,7 +25,7 @@ function profileOpenRouterModel(model: Model<"openai-completions">): Model<"open
 }
 
 export function openrouterProvider(): Provider<"openai-completions"> {
-	return createProvider({
+	const provider = createProvider({
 		id: "openrouter",
 		name: "OpenRouter",
 		baseUrl: "https://openrouter.ai/api/v1",
@@ -40,4 +41,6 @@ export function openrouterProvider(): Provider<"openai-completions"> {
 		profileModel: profileOpenRouterModel,
 		api: openAICompletionsApi(),
 	});
+	const images = openrouterImagesProvider();
+	return { ...provider, getImageModels: () => images.getModels(), generateImages: images.generateImages };
 }

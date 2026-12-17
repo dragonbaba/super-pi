@@ -1,6 +1,7 @@
 /** Workers AI direct endpoint. */
-export const CLOUDFLARE_WORKERS_AI_BASE_URL =
-	"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1";
+export const CLOUDFLARE_WORKERS_AI_REST_URL =
+	"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai";
+export const CLOUDFLARE_WORKERS_AI_BASE_URL = `${CLOUDFLARE_WORKERS_AI_REST_URL}/v1`;
 
 /** AI Gateway Unified API. https://developers.cloudflare.com/ai-gateway/usage/unified-api/ */
 export const CLOUDFLARE_AI_GATEWAY_COMPAT_BASE_URL =
