@@ -1,7 +1,7 @@
 import { lazyStream } from "./api/lazy.ts";
 import { defaultProviderAuthContext as defaultAuthContext } from "./auth/context.ts";
 import { InMemoryCredentialStore } from "./auth/credential-store.ts";
-import { type AuthResolutionOverrides, ModelsError, refreshStoredOAuthCredential, resolveProviderAuth } from "./auth/resolve.ts";
+import { type AuthResolutionOverrides, ModelsError, refreshStoredOAuthCredential, resolveApiKey, resolveProviderAuth } from "./auth/resolve.ts";
 import type {
 	AuthCheck,
 	AuthContext,
@@ -516,7 +516,10 @@ class ModelsImpl implements MutableModels {
 			}
 		}
 
-		const resolution = await resolveProviderAuth(provider, this.credentials, this.authContext, { signal });
+		// Keep a status check on its original snapshot. A second read could
+		// encounter a concurrent login and inadvertently start an OAuth refresh.
+		signal.throwIfAborted();
+		const resolution = await resolveApiKey(this.authContext, apiKey, provider.id, credential, signal);
 		return resolution ? { source: resolution.source, type: "api_key" } : undefined;
 	}
 
