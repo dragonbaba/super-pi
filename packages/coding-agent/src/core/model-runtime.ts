@@ -70,6 +70,7 @@ import {
 	resolveConfiguredModelHeaders,
 	validateExtensionProvider,
 } from "./provider-composer.ts";
+import { OpenRouterAccountCatalog } from "./openrouter-account-catalog.ts";
 import { withRemoteCatalog } from "./remote-catalog-provider.ts";
 import { RuntimeCredentials } from "./runtime-credentials.ts";
 import type { OpenAICodexDispatch, OpenAIResponsesDispatch, ProviderRequestAuthSnapshot } from "./extensions/types.ts";
@@ -143,6 +144,7 @@ export class ModelRuntime implements Models {
 	private readonly defaultBuiltins: ReadonlyMap<string, Provider>;
 	private readonly builtins = new Map<string, Provider>();
 	private readonly nativeExtensionProviders = new Map<string, Provider>();
+	private readonly openRouterCatalog = new OpenRouterAccountCatalog();
 	private readonly images: MutableImagesModels;
 	private readonly extensionProviders = new Map<string, ProviderConfigInput>();
 	private readonly compositionErrors = new Map<string, string>();
@@ -292,8 +294,11 @@ export class ModelRuntime implements Models {
 	}
 
 	private composeProvider(providerId: string): void {
-		const base = this.nativeExtensionProviders.get(providerId) ?? this.builtins.get(providerId);
+		let base = this.nativeExtensionProviders.get(providerId) ?? this.builtins.get(providerId);
 		const extension = this.extensionProviders.get(providerId);
+		if (providerId === "openrouter" && base && base === this.defaultBuiltins.get(providerId)) {
+			base = this.openRouterCatalog.wrap(base, extension?.baseUrl ?? this.config.getProvider(providerId)?.baseUrl);
+		}
 		if (!base && !this.config.getProvider(providerId) && !extension) {
 			this.models.deleteProvider(providerId);
 			this.compositionErrors.delete(providerId);
@@ -661,6 +666,7 @@ export class ModelRuntime implements Models {
 	/** Stop new rotations. An already-started OAuth transaction has its own deadline and must finish. */
 	dispose(): Promise<void> {
 		this.lifetime.abort();
+		this.openRouterCatalog.clear();
 		return this.settleCredentialWrites();
 	}
 
@@ -728,6 +734,7 @@ export class ModelRuntime implements Models {
 	): Promise<void> {
 		// The credential mutation has committed, even if local synchronization fails.
 		this.credentialGenerations.set(providerId, this.getCredentialGeneration(providerId) + 1);
+		if (providerId === "openrouter") this.openRouterCatalog.clear();
 		try {
 			signal.throwIfAborted();
 			this.recomposeProvider(providerId);
