@@ -17,7 +17,7 @@ import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import { createScopedExtensionIdentifier } from "../prefix-manifest.ts";
 import type { SessionManager } from "../session-manager.ts";
-import type { BuildSystemPromptOptions, SystemPromptComposition } from "../system-prompt.ts";
+import { type BuildSystemPromptOptions, promptTail, retargetPrompt, type SystemPromptComposition } from "../system-prompt.ts";
 import { setOwnProperty } from "../../utils/record.ts";
 import type {
 	BeforeAgentStartEvent,
@@ -135,6 +135,7 @@ const buildBuiltinKeybindings = (resolvedKeybindings: KeybindingsConfig): BuiltI
 interface BeforeAgentStartCombinedResult {
 	messages?: NonNullable<BeforeAgentStartEventResult["message"]>[];
 	systemPrompt?: string;
+	promptTail?: string;
 }
 
 /**
@@ -2144,21 +2145,27 @@ export class ExtensionRunner {
 		systemPrompt: string,
 		systemPromptOptions: BuildSystemPromptOptions,
 		systemPromptComposition?: SystemPromptComposition | null,
+		liveComposition?: () => SystemPromptComposition | undefined,
 	): Promise<BeforeAgentStartCombinedResult | undefined> {
+		let tail = promptTail(systemPromptComposition);
 		let currentSystemPrompt = systemPrompt;
 		// Capture the matching build for this whole waterfall, including async handlers.
 		let currentComposition = systemPromptComposition && systemPromptComposition.text !== systemPrompt
 			? null : systemPromptComposition;
+		let systemPromptModified = false;
 		const ctx = Object.defineProperties(
 			{},
 			Object.getOwnPropertyDescriptors(this.createContext()),
 		) as ExtensionContext;
 		ctx.getSystemPrompt = () => {
 			this.assertActive();
-			return currentSystemPrompt;
+			const live = liveComposition?.();
+			if (!live) return currentSystemPrompt;
+			const next = promptTail(live);
+			if (tail === next) return currentSystemPrompt;
+			return systemPromptModified ? retargetPrompt(currentSystemPrompt, tail, next) : live.text;
 		};
 		const messages: NonNullable<BeforeAgentStartEventResult["message"]>[] = [];
-		let systemPromptModified = false;
 
 		for (const ext of this.extensions) {
 			const handlers = ext.handlers.get("before_agent_start");
@@ -2166,6 +2173,16 @@ export class ExtensionRunner {
 
 			for (const handler of handlers) {
 				try {
+					// A previous async handler can switch models. Keep its explicit override and
+					// publish the new base to subsequent handlers without repeating any hook.
+					const live = liveComposition?.();
+					if (live && tail !== promptTail(live)) {
+						const next = promptTail(live);
+						currentSystemPrompt = systemPromptModified ? retargetPrompt(currentSystemPrompt, tail, next) : live.text;
+						if (!systemPromptModified) currentComposition = live;
+						systemPromptOptions = this.getSystemPromptOptionsFn();
+						tail = next;
+					}
 					const event: BeforeAgentStartEvent = {
 						type: "before_agent_start",
 						prompt,
@@ -2205,6 +2222,7 @@ export class ExtensionRunner {
 			return {
 				messages: messages.length > 0 ? messages : undefined,
 				systemPrompt: systemPromptModified ? currentSystemPrompt : undefined,
+				promptTail: tail,
 			};
 		}
 

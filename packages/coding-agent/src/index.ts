@@ -121,6 +121,7 @@ export type {
 	BuildProviderRequestPayloadHandler,
 	BuildSystemPromptOptions,
 	SystemPromptComposition,
+	SystemPromptModel,
 	SystemPromptSegment,
 	CompactOptions,
 	CompactionStrategy,
