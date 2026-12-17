@@ -1242,7 +1242,7 @@ async function runSingleAgent(
 
 		args.push(`Task: ${task}`);
 		signal?.throwIfAborted();
-		const identity = fs.statSync(childCwd);
+		const identity = fs.statSync(childCwd, { bigint: true });
 		if (canonicalWorkspace(childCwd) !== policy.canonicalCwd || identity.dev !== policy.device || identity.ino !== policy.inode || !identity.isDirectory()) {
 			throw new Error("Delegated workspace identity changed before subagent launch.");
 		}

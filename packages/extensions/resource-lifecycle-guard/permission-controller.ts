@@ -671,7 +671,7 @@ export class SessionPermissionController {
       }
       let info;
       try {
-        info = await lstat(assessment.canonicalTarget);
+        info = await lstat(assessment.canonicalTarget, { bigint: true });
       } catch {
         info = undefined;
       }

@@ -29,8 +29,9 @@ export interface SessionAllowRule {
 
 export interface SubagentWorkspaceGrant {
   canonicalCwd: string;
-  device: number;
-  inode: number;
+  // Live grants are non-enumerable and never serialized. Windows file IDs can exceed 53 bits.
+  device: bigint;
+  inode: bigint;
   permissionMode: SessionPermissionMode;
   writable: boolean;
   source: "primary" | "additional" | "full-access-exact";

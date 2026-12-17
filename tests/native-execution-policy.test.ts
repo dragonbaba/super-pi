@@ -288,6 +288,18 @@ test("native delegation enforces scoped rules, exact identities and changed inpu
     assert.throws(() => invocation.consume(task, "test-call", "subagent"), /changed after authorization/); invocation.release();
     await fs.rename(path.join(f.root, "public"), path.join(f.root, "original-public")); await fs.mkdir(path.join(f.root, "public"));
     assert.throws(() => consumeDelegatedTaskPolicies(task, ["public"], f.root, "test-call"), /identity changed/);
+
+    const fresh = { agent: "worker", task: "inspect", cwd: "public", readOnly: true };
+    const serialized = JSON.stringify(fresh);
+    const renewed = await f.owner.authorize(f.event("subagent", fresh), f.ctx);
+    try {
+        assert.equal(JSON.stringify(fresh), serialized);
+        const [policy] = consumeDelegatedTaskPolicies(fresh, ["public"], f.root, "test-call");
+        const current = await fs.stat(path.join(f.root, "public"), { bigint: true });
+        assert.equal(policy.device, current.dev);
+        assert.equal(policy.inode, current.ino);
+        assert.throws(() => consumeDelegatedTaskPolicies(fresh, ["public"], f.root, "test-call"), /missing/);
+    } finally { renewed.release(); }
 });
 test("ask never silently grants, and changed arguments cannot consume an approval", async t => {
     const f = await fixture(t, { approval: "never", rules: [{ tool: "powershell", decision: "ask" }] });

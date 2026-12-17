@@ -253,7 +253,7 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 		const id = `call-${++sequence}`;
 		const items = params.tasks ?? params.chain ?? [params];
 		for (const item of items) { item.scope ??= responsibility.scope; item.deliverable ??= responsibility.deliverable; item.stopCondition ??= responsibility.stopCondition; }
-		const grants = items.map((item: any) => { const canonicalCwd = item.cwd ?? cwd; const stat = statSync(canonicalCwd); return { canonicalCwd, device: stat.dev, inode: stat.ino, permissionMode: item.readOnly ? "read-only" : "workspace-write", writable: !item.readOnly, source: isPathInside(canonicalCwd, cwd) ? "primary" : "additional" }; });
+		const grants = items.map((item: any) => { const canonicalCwd = item.cwd ?? cwd; const stat = statSync(canonicalCwd, { bigint: true }); return { canonicalCwd, device: stat.dev, inode: stat.ino, permissionMode: item.readOnly ? "read-only" : "workspace-write", writable: !item.readOnly, source: isPathInside(canonicalCwd, cwd) ? "primary" : "additional" }; });
 		attachSubagentWorkspaceDelegation(params, { schemaVersion: 1, sequence, toolCallId: id, grants, assertCurrent: options.assertCurrent ?? (() => {}), revocationSignal: options.revocationSignal ?? new AbortController().signal });
 		return tools.get("subagent").execute(id, params, signal, onUpdate, ctx);
 	};
@@ -810,6 +810,33 @@ test("real background calls share capacity and a cancelled queued child never la
 	assert.equal(readdirSync(h.ctx.cwd).length, 2, "six queued children must not create a process");
 	await h.hooks.get("session_shutdown")();
 	assert.equal(h.messages.length, 0);
+});
+
+test("replacing a delegated directory during prompt preparation stops launch until fresh approval", { timeout: 10_000 }, async t => {
+	const h = harness(t);
+	const cwd = join(h.ctx.cwd, "selected");
+	const prior = join(h.ctx.cwd, "prior");
+	mkdirSync(cwd);
+	const native = createRequire(import.meta.url)("node:fs"), write = native.promises.writeFile;
+	let replaced = false;
+	native.promises.writeFile = async (...args: unknown[]) => {
+		const result = await write(...args);
+		if (!replaced && String(args[0]).endsWith("prompt-scout.md")) {
+			assert.equal(realpathSync(cwd), cwd);
+			await native.promises.rename(cwd, prior);
+			mkdirSync(cwd);
+			replaced = true;
+		}
+		return result;
+	};
+	try {
+		await assert.rejects(h.run({ agent: "scout", task: "old", cwd, readOnly: true }), /identity changed before subagent launch/);
+	} finally { native.promises.writeFile = write; }
+	assert.equal(replaced, true);
+	assert.deepEqual(readdirSync(prior), []);
+	assert.deepEqual(readdirSync(cwd), []);
+	await h.run({ agent: "scout", task: "fresh", cwd, readOnly: true });
+	assert.equal(readdirSync(cwd).filter(name => name.endsWith(".ready.json")).length, 1);
 });
 
 test("expired authority prevents queued and asynchronously prepared children from starting", { timeout: 10_000 }, async t => {
