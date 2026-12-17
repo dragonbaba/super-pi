@@ -3,6 +3,21 @@ import { access, lstat } from "node:fs/promises";
 import { readPathSpellings, type ReadPathMatch } from "@super-pi/agent-core/path-spellings";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 
+// SDK mutation definitions and their AgentTool adapters share one construction-time
+// resolver. Native SessionFiles definitions have their own literal path contract.
+const mutationPath = Symbol("mutationPath");
+type MutationPath = (path: string) => string;
+type PathOwner = { [mutationPath]?: MutationPath };
+
+export function mutationPathOf(tool?: object): MutationPath | undefined {
+	return (tool as PathOwner | undefined)?.[mutationPath];
+}
+
+export function attachMutationPath<T extends object>(tool: T, resolver?: MutationPath): T {
+	if (resolver) (tool as PathOwner)[mutationPath] = resolver;
+	return tool;
+}
+
 export async function pathExists(filePath: string): Promise<boolean> {
 	try {
 		await access(filePath, constants.F_OK);

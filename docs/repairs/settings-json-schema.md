@@ -19,10 +19,14 @@ A project value overrides the global setting. A distinct target remains visible
 when the terminal lacks OSC 8 or the renderer cannot resolve the link.
 
 In chat, local paths are checked after layout against the session working
-directory. Existing paths become file links. A trailing line reference such as
+directory. Existing files and directories under that root can become file links. A trailing line reference such as
 `:12`, `:12:4` or `#L3-L5` is omitted from the destination. A missing path stays
-visible as text. Use an explicit `file://` URL for percent-encoded paths or
-network shares. The renderer passes these URLs through without probing them.
+visible as text. Literal names win over percent decoding and heading removal.
+Local `file:///` URLs use the same checks. Network shares, paths outside the
+root and paths through symlinks or junctions stay plain. A distinct file
+target stays visible even with **Show link URLs** off. Super Pi delegates only
+web and mail clicks to the system. Use your terminal's own gesture for a
+file link after checking its destination.
 
 ## Connect an editor
 

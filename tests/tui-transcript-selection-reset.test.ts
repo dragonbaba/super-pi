@@ -55,6 +55,21 @@ function assertSelectionReleased(ui: TuiAltScreen): void {
 	assert.equal(ui.getAltCompositionRetainedReferenceCounts().selectionPointReferences, 0);
 }
 
+test("plain primary click only delegates web and mail links to the opener", () => {
+	const opened: string[] = [];
+	for (const url of ["file:///tmp/notes.txt", "file://server/share/document", "https://pi.dev/", "mailto:a@example.org"]) {
+		const ui = new TuiAltScreen(new FakeTerminal(40, 6), false, undefined, { mouse: false, openUrl: value => opened.push(value) });
+		ui.setLayoutRoot(new ScrollView(new Text("\x1b]8;;" + url + "\x1b\\label\x1b]8;;\x1b\\", 0, 0), { primary: true }));
+		ui.start();
+		try {
+			ui.renderNow();
+			(ui as any).handleViewportInput("\x1b[<0;1;1M");
+			(ui as any).handleViewportInput("\x1b[<0;1;1m");
+		} finally { ui.stop(); }
+	}
+	assert.deepEqual(opened, ["https://pi.dev/", "mailto:a@example.org"]);
+});
+
 test("session replacement and transcript rebuild drop selection without changing the layout owner", async () => {
 	for (const boundary of ["renderCurrentSessionState", "rebuildChatFromMessages", "renderInitialMessages"]) {
 		const f = fixture();

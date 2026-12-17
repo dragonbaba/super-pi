@@ -491,8 +491,8 @@ md.setText("Updated markdown");
 
 **Features:**
 - Headings, bold, italic, code blocks, lists, links, blockquotes
-- HTTP, HTTPS, mailto and file URLs use terminal hyperlinks when available. A theme can supply `resolveLink` to replace the default resolution. Return a terminal URL or `undefined` for plain text. Keep this hook free of blocking I/O.
-- Distinct targets appear beside plain labels and on terminals without OSC 8. Set `showLinkUrls` to also print them beside clickable labels.
+- HTTP, HTTPS and mailto URLs use terminal hyperlinks when available. A theme can supply `resolveLink` to replace the default resolution. Return a terminal URL or `undefined` for plain text. Keep this hook free of blocking I/O.
+- Distinct targets appear beside plain labels, resolved file labels and on terminals without OSC 8. Set `showLinkUrls` to print them beside web and mail links too. A primary click in the alternate screen only delegates HTTP, HTTPS and mailto to `openUrl`.
 - HTML tags rendered as plain text
 - Optional syntax highlighting via `highlightCode`
 - Padding support

@@ -88,6 +88,30 @@ test("a failed factory reached through a manifest and aliases reports its first 
 	} finally { await disposeRuntime(result.runtime); }
 });
 
+test("trust accepts a project alias without reinitializing successful or failed user factories", async t => {
+	const f = fixture(t), dir = join(f.agentDir, "extensions");
+	fs.mkdirSync(dir);
+	fs.mkdirSync(join(f.cwd, CONFIG_DIR_NAME));
+	link(dir, join(f.cwd, CONFIG_DIR_NAME, "extensions"));
+	const eventBus = createEventBus(), calls: unknown[] = [];
+	eventBus.on("init", value => calls.push(value));
+	fs.writeFileSync(join(dir, "one.ts"), 'export default pi => pi.events.emit("init", "one");');
+	fs.writeFileSync(join(dir, "bad.ts"), 'export default pi => { pi.events.emit("init", "bad"); throw Error("fixture"); };');
+	const loader = new DefaultResourceLoader({ cwd: f.cwd, agentDir: f.agentDir, eventBus,
+		settingsManager: SettingsManager.inMemory(), noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true });
+	let first: unknown;
+	try {
+		await loader.reload({ resolveProjectTrust: async ({ extensionsResult }) => {
+			first = extensionsResult.extensions.find(e => e.path === join(dir, "one.ts"));
+			assert.ok(first);
+			return true;
+		} });
+		assert.deepEqual(calls.sort(), ["bad", "one"]);
+		assert.equal(loader.getExtensions().extensions.filter(e => e === first).length, 1);
+		assert.equal(loader.getExtensions().errors.filter(e => e.error.includes("fixture")).length, 1);
+	} finally { await disposeLoader(loader); clearExtensionCache(); }
+});
+
 test("Unicode spaces select distinct modules before and after the project trust decision", async t => {
 	const f = fixture(t);
 	const eventBus = createEventBus(), calls: unknown[] = [];
