@@ -68,8 +68,8 @@ import {
 } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
-import { OPENAI_CHAT_SAMPLING_RESERVED_KEYS } from "./openai-sampling-reserved.ts";
-import { buildBaseOptions, clampMaxTokensToContext, clampReasoning, MIN_ANSWER_TOKENS, resolveSamplingParams } from "./simple-options.ts";
+import { OPENAI_CHAT_SAMPLING_RESERVED_KEYS, QWEN_CHAT_SAMPLING_RESERVED_KEYS } from "./openai-sampling-reserved.ts";
+import { buildBaseOptions, clampMaxTokensToContext, MIN_ANSWER_TOKENS, resolveSamplingParams, thinkingBudgetForLevel } from "./simple-options.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 const REASONING_FIELDS: readonly string[] = ["reasoning_content", "reasoning", "reasoning_text"];
@@ -222,7 +222,7 @@ class ReasoningDetailStream {
 export interface OpenAICompletionsOptions extends AzureEndpointOptions {
 	toolChoice?: OpenAI.Chat.Completions.ChatCompletionToolChoiceOption;
 	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-	/** Token budgets per thinking level. Only used when `compat.supportsThinkingTokenBudget` is set. */
+	/** Token budgets per thinking level. Used by endpoints with a configured thinking budget field. */
 	thinkingBudgets?: ThinkingBudgets;
 }
 
@@ -238,11 +238,12 @@ interface OpenAICompatCacheControl {
 
 type ResolvedOpenAICompletionsCompat = Omit<
 	Required<OpenAICompletionsCompat>,
-	"cacheControlFormat" | "deferredToolsMode" | "supportsThinkingTokenBudget"
+	"cacheControlFormat" | "deferredToolsMode" | "supportsThinkingTokenBudget" | "thinkingTokenBudgetField"
 > & {
 	cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
 	deferredToolsMode?: OpenAICompletionsCompat["deferredToolsMode"];
 	supportsThinkingTokenBudget?: OpenAICompletionsCompat["supportsThinkingTokenBudget"];
+	thinkingTokenBudgetField?: OpenAICompletionsCompat["thinkingTokenBudgetField"];
 };
 
 type ResolvedChatTemplateKwargValue = string | number | boolean | null;
@@ -1105,24 +1106,17 @@ function buildParams(
 		}
 	}
 
-	// vLLM caps reasoning with a top-level thinking_token_budget. Independent of
-	// thinkingFormat: the same server can serve zai, qwen or chat-template models.
-	// Reasoning and the answer share max_tokens here, so an uncapped reasoning
-	// phase can consume the whole response and leave no answer and no tool call.
-	if (compat.supportsThinkingTokenBudget && options?.reasoningEffort && reasoningEnabled) {
-		const level = clampReasoning(options.reasoningEffort)!;
-		const budgets: ThinkingBudgets = {
-			minimal: 1024,
-			low: 2048,
-			medium: 8192,
-			high: 16384,
-			...options.thinkingBudgets,
-		};
+	// DashScope rejects thinking_budget alongside effort. vLLM's existing field remains independent.
+	const budgetField = compat.thinkingTokenBudgetField ?? (compat.supportsThinkingTokenBudget ? "thinking_token_budget" : undefined);
+	const protectQwenControls = compat.thinkingFormat === "qwen" || budgetField === "thinking_budget";
+	if (budgetField && options?.reasoningEffort && reasoningEnabled && !(budgetField === "thinking_budget" && params.reasoning_effort !== undefined)) {
+		const requested = thinkingBudgetForLevel(options.reasoningEffort, options.thinkingBudgets);
 		const ceiling = (params as { max_tokens?: number }).max_tokens ?? params.max_completion_tokens ?? model.maxTokens;
 		// Always leave room for the answer, otherwise the budget recreates the bug it prevents.
-		const budget = Math.min(budgets[level]!, Math.max(0, ceiling - MIN_ANSWER_TOKENS));
-		if (budget > 0) {
-			(params as { thinking_token_budget?: number }).thinking_token_budget = budget;
+		const budget = Math.min(requested, Math.max(0, ceiling - MIN_ANSWER_TOKENS));
+		if (Number.isSafeInteger(budget) && budget > 0) {
+			if (budgetField === "thinking_budget") (params as { thinking_budget?: number }).thinking_budget = budget;
+			else if (budgetField === "thinking_token_budget") (params as { thinking_token_budget?: number }).thinking_token_budget = budget;
 		}
 	}
 
@@ -1146,7 +1140,7 @@ function buildParams(
 	mergeSamplingParams(
 		params as unknown as Record<string, unknown>,
 		resolveSamplingParams(model, thinkingLevel, options?.samplingParams),
-		OPENAI_CHAT_SAMPLING_RESERVED_KEYS,
+		protectQwenControls ? QWEN_CHAT_SAMPLING_RESERVED_KEYS : OPENAI_CHAT_SAMPLING_RESERVED_KEYS,
 	);
 	sanitizeCapabilityRequest(model, params as unknown as Record<string, unknown>);
 
@@ -1869,6 +1863,7 @@ function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletion
 		chatTemplateArgs: model.compat.chatTemplateArgs ?? detected.chatTemplateArgs,
 		zaiToolStream: model.compat.zaiToolStream ?? detected.zaiToolStream,
 		supportsThinkingTokenBudget: model.compat.supportsThinkingTokenBudget ?? detected.supportsThinkingTokenBudget,
+		thinkingTokenBudgetField: model.compat.thinkingTokenBudgetField ?? detected.thinkingTokenBudgetField,
 		supportsStrictMode: model.compat.supportsStrictMode ?? detected.supportsStrictMode,
 		supportsOpenAIGrammarTools: model.compat.supportsOpenAIGrammarTools ?? detected.supportsOpenAIGrammarTools,
 		cacheControlFormat: model.compat.cacheControlFormat ?? detected.cacheControlFormat,

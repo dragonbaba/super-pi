@@ -17,6 +17,12 @@ export const OPENAI_CHAT_SAMPLING_RESERVED_KEYS: ReadonlySet<string> = new Set([
 	"response_format", "safety_identifier", "service_tier", "stream_options", "user",
 ]);
 
+/** Token Plan and explicit DashScope budgets own their toggle and budget together. */
+export const QWEN_CHAT_SAMPLING_RESERVED_KEYS: ReadonlySet<string> = new Set([
+	...OPENAI_CHAT_SAMPLING_RESERVED_KEYS,
+	"enable_thinking", "thinking_budget",
+]);
+
 /** Responses/Azure Responses protocol/state fields excluded from generation sampling params. */
 export const OPENAI_RESPONSES_SAMPLING_RESERVED_KEYS: ReadonlySet<string> = new Set([
 	...OPENAI_COMMON_SAMPLING_RESERVED_KEYS,

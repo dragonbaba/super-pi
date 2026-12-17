@@ -636,6 +636,7 @@ const REASONING_REQUEST_KEYS = [
 	"thinking",
 	"thinkingConfig",
 	"thinking_token_budget",
+	"thinking_budget",
 	"include",
 ];
 const CACHE_REQUEST_KEYS = [
