@@ -53,10 +53,8 @@ export function consumeDelegatedTaskPolicies(
 		const expected = canonicalWorkspace(resolve(canonicalPrimary, requestedCwds[index] ?? "."));
 		const granted = canonicalWorkspace(grant.canonicalCwd);
 		if (expected !== granted) throw new Error("Subagent workspace grant does not match the requested canonical cwd.");
-		const identity = statSync(granted);
+		const identity = statSync(granted, { bigint: true });
 		if (!identity.isDirectory()
-			|| !Number.isFinite(grant.device)
-			|| !Number.isFinite(grant.inode)
 			|| identity.dev !== grant.device
 			|| identity.ino !== grant.inode) {
 			throw new Error("Subagent workspace identity changed after authorization.");

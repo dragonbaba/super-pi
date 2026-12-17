@@ -916,6 +916,22 @@ test("current subagent approval completes and releases the prompt", async (t) =>
  assert.equal(f.scheduler.highWaterMark.current, 0);
 });
 
+test("the compatibility controller preserves full filesystem identity in a live subagent grant", async t => {
+ const f = await permissionFixture(t);
+ try {
+  f.permission.state.setMode("full-access");
+  f.permission.state.setApprovalPolicy("never-ask");
+  const task = { agent: "controlled", task: "no execution", cwd: f.cwd };
+  const visible = JSON.stringify(task);
+  assert.equal(await f.call("subagent", task), undefined);
+  assert.equal(JSON.stringify(task), visible);
+  const [policy] = consumeDelegatedTaskPolicies(task, [f.cwd], f.cwd, "approval-1");
+  const current = await fsPromises.stat(f.cwd, { bigint: true });
+  assert.equal(policy.device, current.dev);
+  assert.equal(policy.inode, current.ino);
+ } finally { f.runner.invalidate(); }
+});
+
 test("delegated approvals are single-use and reject changed or restored authority before consumption", async (t) => {
  const f = await permissionFixture(t);
  const cases = [
