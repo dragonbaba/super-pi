@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
@@ -26,7 +26,7 @@ test("guarded read returns usable evidence only for the selected spelling, inclu
   assert.equal(matched(read.content), actual);
   assert.equal(read.content.length, 2);
   assert.match((read.content[0] as any).text, /^1#[A-F0-9]{4}\|old/);
-  assert.equal((read.details as any).mutationReadEvidence.target, join(f.cwd, actual));
+  assert.equal((read.details as any).mutationReadEvidence.target, realpathSync.native(join(f.cwd, actual)));
   for (const name of ["edit", "file_batch"]) {
     const input = { path: requested, edits };
     const result = await f.call(name, name === "edit" ? input : { operations: [{ operation: "edit", ...input }] }, name);
