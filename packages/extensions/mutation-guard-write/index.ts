@@ -217,7 +217,7 @@ class GuardedEditExecution {
 export default function mutationGuardWriteExtension(pi: ExtensionAPI): void {
   if (getSessionFiles(pi)) return;
   const guard = new MutationWriteGuard();
-  const upstreamEdit = createEditToolDefinition(process.cwd());
+  const upstreamEdit = createEditToolDefinition(process.cwd(), { pathMode: "literal" });
   let turnGeneration = 0;
   registerNativeTools(pi, guard, () => turnGeneration);
   registerFileBatch(pi, guard, () => turnGeneration);
@@ -350,7 +350,7 @@ export default function mutationGuardWriteExtension(pi: ExtensionAPI): void {
         edits: cloneGuardedEdits(input.edits),
       };
       const execution = new GuardedEditExecution(guard, ctx.cwd, nativeInput, turnGeneration, pathApproval, signal);
-      const guardedEdit = createEditToolDefinition(ctx.cwd, { operations: execution.operations });
+      const guardedEdit = createEditToolDefinition(ctx.cwd, { operations: execution.operations, pathMode: "literal" });
       try {
         if (pathApproval) pi.appendEntry(MUTATION_PROGRESS_ENTRY, { phase: "origin", toolCallId, itemId: `${toolCallId}:0`, operation: "edit", target: pathApproval.canonicalTarget, requestHash: mutationRequestHash("edit", input) });
         const result = await guardedEdit.execute(toolCallId, nativeInput, signal, onUpdate, ctx);

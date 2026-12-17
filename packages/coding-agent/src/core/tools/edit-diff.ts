@@ -2,11 +2,22 @@
  * Shared diff computation utilities for the edit and similar tools.
  */
 
+import { TextDecoder } from "node:util";
 import * as Diff from "diff";
 import { constants } from "fs";
 import { access, readFile } from "fs/promises";
 import { splitBom } from "../../utils/text.ts";
 import { resolveToCwd } from "./path-utils.ts";
+
+const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export function decodeEditContent(bytes: Uint8Array, path: string): string {
+	try {
+		return strictUtf8Decoder.decode(bytes);
+	} catch {
+		throw new Error(`Could not edit file: ${path}. The file is not valid UTF-8; refusing a lossy rewrite.`);
+	}
+}
 
 /** Shared immutable exact-edit assembly; callers own evidence, queue and commit. */
 export function prepareExactEditContent(rawContent: string, edits: Edit[], path: string) {
@@ -525,19 +536,18 @@ export async function computeEditsDiff(
 	edits: Edit[],
 	cwd: string,
 ): Promise<EditDiffResult | EditDiffError> {
-	const absolutePath = resolveToCwd(path, cwd);
-
 	try {
-		// Check if file exists and is readable
+		const absolutePath = resolveToCwd(path, cwd);
+		// Match the local editor's access check.
 		try {
-			await access(absolutePath, constants.R_OK);
+			await access(absolutePath, constants.R_OK | constants.W_OK);
 		} catch (error: unknown) {
 			const errorMessage = error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
 			return { error: `Could not edit file: ${path}. ${errorMessage}.` };
 		}
 
 		// Read the file
-		const rawContent = await readFile(absolutePath, "utf-8");
+		const rawContent = decodeEditContent(await readFile(absolutePath), path);
 
 		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
 		const { text: content } = splitBom(rawContent);

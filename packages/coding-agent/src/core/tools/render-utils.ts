@@ -4,6 +4,7 @@ import type { ImageContent, TextContent } from "@super-pi/ai";
 import { getCapabilities, getImageDimensions, hyperlink, imageFallback } from "@super-pi/tui";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
+import { resolveToolPath } from "../files/file-path.ts";
 import { resolvePath } from "../../utils/paths.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
 import { CARRIAGE_RETURN_PATTERN, TAB_PATTERN } from "../../utils/shell-regex.ts";
@@ -80,10 +81,15 @@ export function renderToolPath(
 	rawPath: string | null,
 	theme: Theme,
 	cwd: string,
-	options?: { emptyFallback?: string },
+	options?: { emptyFallback?: string; link?: "literal" | "none" },
 ): string {
 	if (rawPath === null) return invalidArgText(theme);
 	const value = rawPath || options?.emptyFallback;
 	if (!value) return theme.fg("toolOutput", "...");
-	return linkPath(theme.fg("accent", shortenPath(value)), value, cwd);
+	const label = theme.fg("accent", options?.link === "none" ? value : shortenPath(value));
+	if (options?.link === "none") return label;
+	if (options?.link === "literal") {
+		return getCapabilities().hyperlinks ? hyperlink(label, pathToFileURL(resolveToolPath(cwd, value)).href) : label;
+	}
+	return linkPath(label, value, cwd);
 }

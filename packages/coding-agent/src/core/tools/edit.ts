@@ -1,28 +1,24 @@
 import type { AgentTool } from "@super-pi/agent-core";
 import { Container, Spacer, Text } from "@super-pi/tui";
-import { TextDecoder } from "node:util";
 import { constants } from "fs";
 import { access as fsAccess, readFile as fsReadFile, writeFile as fsWriteFile } from "fs/promises";
 import { type Static, Type } from "typebox";
 import { getDiffRenderThemeSignature, renderDiff } from "../../modes/interactive/components/diff.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
-import { splitBom } from "../../utils/text.ts";
+import { resolveToolPath } from "../files/file-path.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
 import {
-  prepareExactEditContent,
-	applyEditsToNormalizedContent,
+	prepareExactEditContent,
+	decodeEditContent,
 	computeEditsDiff,
-	detectLineEnding,
 	type Edit,
 	type EditDiffError,
 	type EditDiffResult,
 	generateDiffString,
 	generateUnifiedPatch,
-	normalizeToLF,
-	restoreLineEndings,
 } from "./edit-diff.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
-import { resolveToCwd } from "./path-utils.ts";
+import { checkPathSignal, resolveToCwd } from "./path-utils.ts";
 import { renderToolPath, str } from "./render-utils.ts";
 import {
 	RELEASE_TOOL_RENDER_DERIVED_STATE,
@@ -30,8 +26,6 @@ import {
 	type ToolRenderLifecycleState,
 } from "./tool-render-lifecycle.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
-
-const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 type EditPreview = EditDiffResult | EditDiffError;
 
@@ -111,6 +105,8 @@ const defaultEditOperations: EditOperations = {
 export interface EditToolOptions {
 	/** Custom operations for file editing. Default: local filesystem */
 	operations?: EditOperations;
+	/** Native guards authorize literal filesystem paths, without shell or file URI expansion. */
+	pathMode?: "literal" | "expanded";
 }
 
 function prepareEditArguments(input: unknown): EditToolInput {
@@ -252,26 +248,30 @@ function getEditResultErrorText(content: EditToolResultLike["content"]): string 
 	return text;
 }
 
-function formatEditCall(args: RenderableEditArgs | undefined, theme: Theme, cwd: string): string {
-	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);
+const literalLink = { link: "literal" } as const;
+const noLink = { link: "none" } as const;
+type EditLink = typeof literalLink | typeof noLink | undefined;
+
+function formatEditCall(args: RenderableEditArgs | undefined, theme: Theme, cwd: string, link: EditLink): string {
+	const pathDisplay = renderToolPath(str(args?.path ?? args?.file_path), theme, cwd, link);
 	return `${theme.fg("toolTitle", theme.bold("edit"))} ${pathDisplay}`;
 }
 
-function getEditHeaderBg(
-	preview: EditPreview | undefined,
-	settledError: boolean | undefined,
-	theme: Theme,
-): (text: string) => string {
-	if (preview) {
-		if ("error" in preview) {
-			return (text: string) => theme.bg("toolErrorBg", text);
-		}
-		return (text: string) => theme.bg("toolSuccessBg", text);
-	}
-	if (settledError) {
-		return (text: string) => theme.bg("toolErrorBg", text);
-	}
-	return (text: string) => theme.bg("toolPendingBg", text);
+/** Session and sandbox backends own their preflight and confirmed result display. */
+function editHeader(link: EditLink): NonNullable<ToolDefinition<any, any>["renderCall"]> {
+	return (args, theme, context) => {
+		const header = context.lastComponent instanceof Text ? context.lastComponent : new Text("", context.outputPad ?? 1, 0);
+		header.setText(formatEditCall(args as RenderableEditArgs | undefined, theme, context.cwd, link));
+		return header;
+	};
+}
+
+export const renderEditHeader = editHeader(noLink);
+export const renderNativeEditHeader = editHeader(literalLink);
+
+function getEditHeaderBg(preview: EditPreview | undefined, settledError: boolean | undefined) {
+	if (settledError || (preview && "error" in preview)) return "toolErrorBg";
+	return preview ? "toolSuccessBg" : "toolPendingBg";
 }
 
 const MAX_COLLAPSED_EDIT_DIFF_LINES = 20;
@@ -328,10 +328,11 @@ function buildEditCallComponent(
 	args: RenderableEditArgs | undefined,
 	theme: Theme,
 	cwd: string,
+	link: EditLink,
 	expanded = false,
 	outputPad = 1,
 ): EditCallRenderComponent {
-	const header = getEditHeaderBg(component.preview, component.settledError, theme)(formatEditCall(args, theme, cwd));
+	const header = theme.bg(getEditHeaderBg(component.preview, component.settledError), formatEditCall(args, theme, cwd, link));
 	component.clear();
 	component.addChild(new Text(header, outputPad, 0));
 
@@ -373,6 +374,8 @@ export function createEditToolDefinition(
 	options?: EditToolOptions,
 ): ToolDefinition<typeof editSchema, EditToolDetails | undefined, EditRenderState> {
 	const ops = options?.operations ?? defaultEditOperations;
+	const literal = options?.pathMode === "literal";
+	const link = ops !== defaultEditOperations ? noLink : literal ? literalLink : undefined;
 	return {
 		name: "edit",
 		label: "edit",
@@ -387,46 +390,37 @@ export function createEditToolDefinition(
 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, _ctx?) {
 			validateEditInput(input);
 			const { path, edits } = input;
-			const absolutePath = resolveToCwd(path, cwd);
+			const absolutePath = literal ? resolveToolPath(cwd, path) : resolveToCwd(path, cwd);
 
 			return withFileMutationQueue(absolutePath, async () => {
 				// Do not reject from an abort event listener here: that would release the
 				// mutation queue while an in-flight filesystem operation may still finish.
 				// Checking signal.aborted after each await observes the same aborts while
 				// keeping the queue locked until the current operation has settled.
-				const throwIfAborted = (): void => {
-					if (signal?.aborted) throw new Error("Operation aborted");
-				};
-
-				throwIfAborted();
+				checkPathSignal(signal);
 
 				// Check if file exists.
 				try {
 					await ops.access(absolutePath);
 				} catch (error: unknown) {
-					throwIfAborted();
+					checkPathSignal(signal);
 					const errorMessage =
 						error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
 					throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
 				}
-				throwIfAborted();
+				checkPathSignal(signal);
 
 				// Read the file.
 				const buffer = await ops.readFile(absolutePath);
-				let rawContent: string;
-				try {
-					rawContent = strictUtf8Decoder.decode(buffer);
-				} catch {
-					throw new Error(`Could not edit file: ${path}. The file is not valid UTF-8; refusing a lossy rewrite.`);
-				}
-				throwIfAborted();
+				const rawContent = decodeEditContent(buffer, path);
+				checkPathSignal(signal);
 
 				// Strip BOM before matching. The model will not include an invisible BOM in oldText.
-        const { baseContent, newContent, finalContent } = prepareExactEditContent(rawContent, edits, path);
-				throwIfAborted();
+				const { baseContent, newContent, finalContent } = prepareExactEditContent(rawContent, edits, path);
+				checkPathSignal(signal);
 
 				await ops.writeFile(absolutePath, finalContent);
-				throwIfAborted();
+				checkPathSignal(signal);
 
 				const diffResult = generateDiffString(baseContent, newContent);
 				const patch = generateUnifiedPatch(path, baseContent, newContent);
@@ -444,7 +438,10 @@ export function createEditToolDefinition(
 		renderCall(args, theme, context) {
 			const state = context.state as EditRenderState;
 			const component = getEditCallRenderComponent(state, context.lastComponent);
-			const previewInput = getRenderablePreviewInput(args as RenderableEditArgs | undefined);
+			// Only the default local SDK editor can preview without crossing a backend or approval boundary.
+			const previewInput = ops === defaultEditOperations && !literal && context.argsComplete && context.isPartial
+				? getRenderablePreviewInput(args as RenderableEditArgs | undefined)
+				: null;
 			const argsKey = previewInput
 				? JSON.stringify({ path: previewInput.path, edits: previewInput.edits })
 				: undefined;
@@ -456,15 +453,17 @@ export function createEditToolDefinition(
 				component.settledError = false;
 			}
 
-			if (context.argsComplete && previewInput && !component.preview && !component.previewPending) {
+			if (previewInput && !component.preview && !component.previewPending) {
 				component.previewPending = true;
 				state.previewTasksScheduled = (state.previewTasksScheduled ?? 0) + 1;
 				const requestKey = argsKey;
+				const request = state.previewTasksScheduled;
 				const requestGeneration = state[TOOL_RENDER_LIFECYCLE_GENERATION];
 				const invalidate = context.invalidate;
-				void computeEditsDiff(previewInput.path, previewInput.edits, context.cwd).then((preview) => {
+				void computeEditsDiff(previewInput.path, previewInput.edits, cwd).then((preview) => {
 					if (
 						state[TOOL_RENDER_LIFECYCLE_GENERATION] !== requestGeneration ||
+						!component.previewPending || state.previewTasksScheduled !== request ||
 						component.previewArgsKey !== requestKey
 					) {
 						state.previewTasksDropped = (state.previewTasksDropped ?? 0) + 1;
@@ -476,14 +475,11 @@ export function createEditToolDefinition(
 				});
 			}
 
-			return buildEditCallComponent(component, args, theme, context.cwd, context.expanded, context.outputPad ?? 1);
+			return buildEditCallComponent(component, args, theme, literal ? context.cwd : cwd, link, context.expanded, context.outputPad ?? 1);
 		},
-		renderResult(result, _options, theme, context) {
+		renderResult(result, options, theme, context) {
 			const callComponent = context.state.callComponent;
-			const previewInput = getRenderablePreviewInput(context.args as RenderableEditArgs | undefined);
-			const argsKey = previewInput
-				? JSON.stringify({ path: previewInput.path, edits: previewInput.edits })
-				: undefined;
+			const argsKey = options.isPartial ? callComponent?.previewArgsKey : undefined;
 			const typedResult = result as EditToolResultLike;
 			const resultDiff = !context.isError ? typedResult.details?.diff : undefined;
 			const errorText = context.isError
@@ -491,6 +487,14 @@ export function createEditToolDefinition(
 				: "";
 			let changed = false;
 			if (callComponent) {
+				if (!options.isPartial) {
+					callComponent.previewPending = false;
+					callComponent.previewArgsKey = undefined;
+					if (!errorText && typeof resultDiff !== "string" && callComponent.preview) {
+						callComponent.preview = undefined;
+						changed = true;
+					}
+				}
 				if (errorText) {
 					changed = setEditPreview(callComponent, { error: errorText }, argsKey) || changed;
 				} else if (typeof resultDiff === "string") {
@@ -510,7 +514,8 @@ export function createEditToolDefinition(
 						callComponent,
 						context.args as RenderableEditArgs | undefined,
 						theme,
-						context.cwd,
+						literal ? context.cwd : cwd,
+						link,
 						context.expanded,
 						context.outputPad ?? 1,
 					);
