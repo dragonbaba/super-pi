@@ -1,5 +1,7 @@
 # Performance benchmarks
 
+The [SP110 final comparison](../evidence/sp110-52-54-render-acceptance.md) covers measured input latency, output equivalence, CPU, allocation, retention and the remaining limits under terminal backpressure.
+
 The [Pi 1.10 implementation plan](../upstream-pi-1.10.0-implementation-plan.md) tracks the TUI work and upstream features. The [SP110-01 baseline](../evidence/sp110-01-render-baseline.md) documents `npm --silent run bench:tui-render-baseline`, long paced Markdown fixtures, output checks and sampling limits.
 
 The [SP110-02 CLI baseline](../evidence/sp110-02-cli-responsiveness.md) measures time to visible input, scrolling, cancellation and the next completed turn on Windows ConPTY, including separate reader pauses and delayed writes.
