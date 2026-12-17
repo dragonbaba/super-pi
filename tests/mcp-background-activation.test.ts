@@ -224,6 +224,8 @@ test("discovery retries host registration before publishing the next namespace a
 	await assert.rejects(pi.getPendingNamespaces()[0].ready);
 	await failed;
 	assert.equal(runtime.toolConfig(REMOTE), undefined);
+	assert.equal(runtime.toolSchemaBytes(REMOTE), 0);
+	for (const index of ["registeredNames", "registeredSchemas", "searchIndex"]) assert.equal((runtime as any)[index].has(REMOTE), false);
 	const retry = runtime.connect(config);
 	await pi.getPendingNamespaces()[0].ready;
 	await retry;

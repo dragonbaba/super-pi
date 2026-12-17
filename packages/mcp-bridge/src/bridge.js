@@ -549,14 +549,6 @@ export class McpBridgeRuntime {
     // Registration can fail after the host has started replacing a tool.
     // Only a successful registration can suppress a later attempt.
     this.registeredSchemas.delete(name);
-    this.registeredNames.set(name, `${state.config.id}\0${remoteTool.name}`);
-    this.registeredSchemaBytes.set(name, Buffer.byteLength(inputJson, "utf8")
-      + Buffer.byteLength(remoteTool.description ?? "", "utf8"));
-    const splitName = remoteTool.name.replace(CAMEL_BOUNDARY, "$1 $2");
-    this.searchIndex.set(
-      name,
-      `${state.config.id} ${name} ${remoteTool.name} ${remoteTool.description ?? ""}${splitName === remoteTool.name ? "" : " " + splitName}`.toLowerCase(),
-    );
     const runtime = this;
     const fullDescription = sanitizeText(remoteTool.description ?? `MCP tool ${remoteTool.name}`, MAX_TOOL_CATALOG_BYTES);
     this.pi.registerTool({
@@ -586,6 +578,14 @@ export class McpBridgeRuntime {
         }
       },
     });
+    this.registeredNames.set(name, `${state.config.id}\0${remoteTool.name}`);
+    this.registeredSchemaBytes.set(name, Buffer.byteLength(inputJson, "utf8")
+      + Buffer.byteLength(remoteTool.description ?? "", "utf8"));
+    const splitName = remoteTool.name.replace(CAMEL_BOUNDARY, "$1 $2");
+    this.searchIndex.set(
+      name,
+      `${state.config.id} ${name} ${remoteTool.name} ${remoteTool.description ?? ""}${splitName === remoteTool.name ? "" : " " + splitName}`.toLowerCase(),
+    );
     this.registeredSchemas.set(name, signature);
   }
 

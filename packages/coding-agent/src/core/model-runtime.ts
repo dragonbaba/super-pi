@@ -297,7 +297,8 @@ export class ModelRuntime implements Models {
 		let base = this.nativeExtensionProviders.get(providerId) ?? this.builtins.get(providerId);
 		const extension = this.extensionProviders.get(providerId);
 		if (providerId === "openrouter" && base && base === this.defaultBuiltins.get(providerId)) {
-			base = this.openRouterCatalog.wrap(base, extension?.baseUrl ?? this.config.getProvider(providerId)?.baseUrl);
+			const config = this.config.getProvider(providerId);
+			base = this.openRouterCatalog.wrap(base, extension?.baseUrl ?? config?.baseUrl, extension?.apiKey ?? config?.apiKey);
 		}
 		if (!base && !this.config.getProvider(providerId) && !extension) {
 			this.models.deleteProvider(providerId);
@@ -973,7 +974,7 @@ export class ModelRuntime implements Models {
 			errors: new Map(),
 		};
 		const errors = new Map(result.errors);
-		if (this.lifetime.signal.aborted) return { aborted: true, errors };
+		if (signal.aborted) return { aborted: true, errors };
 		this.updateModelSnapshot();
 		if (options.providers) {
 			await Promise.all(

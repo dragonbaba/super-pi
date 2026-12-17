@@ -18,6 +18,9 @@ import { createSessionLease, type SessionLease } from "./session-lease.ts";
 import { saveSessionExecutionProfile, sessionDirectories } from "./session-execution-profile.ts";
 import { assertPermissionMode } from "./permission-mode.ts";
 
+// Leave time for the 15s OAuth exchange and durable storage at shutdown.
+const CREDENTIAL_DRAIN_MS = 30_000;
+
 /**
  * Result returned by runtime creation.
  *
@@ -70,6 +73,23 @@ function extractUserMessageText(content: string | Array<{ type: string; text?: s
 		.join("");
 }
 
+// A non-settling external store may retain this counter, never the session host.
+class CredentialRetirements extends CredentialWriteBarrier {
+	failure?: { error: unknown };
+
+	async retire(runtime: AgentSessionServices["modelRuntime"], borrowed?: boolean): Promise<void> {
+		this.begin();
+		try {
+			if (borrowed) await runtime.settleCredentialWrites();
+			else await runtime?.dispose?.();
+		} catch (error) {
+			this.failure ??= { error };
+		} finally {
+			this.end();
+		}
+	}
+}
+
 /**
  * Owns the current AgentSession plus its cwd-bound services.
  *
@@ -78,8 +98,7 @@ function extractUserMessageText(content: string | Array<{ type: string; text?: s
  * caller. The caller is responsible for user-facing error handling.
  */
 export class AgentSessionRuntime {
-	private readonly retiring = new CredentialWriteBarrier();
-	private retirementFailure?: { error: unknown };
+	private readonly retiring = new CredentialRetirements();
 	private replacementLease: SessionLease | undefined;
 	private replacementOperation: Promise<boolean> | undefined;
 	private rebindSession?: (session: AgentSession) => Promise<void>;
@@ -369,22 +388,14 @@ export class AgentSessionRuntime {
 		try {
 			result.session.dispose();
 		} finally {
-			if (result.services.modelRuntime !== this.services.modelRuntime) void this.retireModelRuntime(result.services);
+			if (result.services.modelRuntime !== this.services.modelRuntime) this.retireModelRuntime(result.services);
 			await result.session.waitForSessionLeaseRelease?.();
 		}
 	}
 
 	// Switch without blocking on a previous rotation, but join all pending commits before exit.
-	private async retireModelRuntime(services: AgentSessionServices): Promise<void> {
-		this.retiring.begin();
-		try {
-			if (services.borrowedModelRuntime) await services.modelRuntime.settleCredentialWrites();
-			else await services.modelRuntime?.dispose?.();
-		} catch (error) {
-			this.retirementFailure ??= { error };
-		} finally {
-			this.retiring.end();
-		}
+	private retireModelRuntime(services: AgentSessionServices): void {
+		void this.retiring.retire(services.modelRuntime, services.borrowedModelRuntime);
 	}
 
 	private apply(result: CreateAgentSessionRuntimeResult): void {
@@ -394,7 +405,7 @@ export class AgentSessionRuntime {
 		this._services = result.services;
 		this._diagnostics = result.diagnostics;
 		this._modelFallbackMessage = result.modelFallbackMessage;
-		if (previous.modelRuntime !== this.services.modelRuntime) void this.retireModelRuntime(previous);
+		if (previous.modelRuntime !== this.services.modelRuntime) this.retireModelRuntime(previous);
 	}
 
 	private async finishSessionReplacement(
@@ -665,10 +676,18 @@ export class AgentSessionRuntime {
 			} catch (error) { if (!failed) { failed = true; failure = error; } }
 			finally { if (deadline) clearTimeout(deadline); }
 		}
-		void this.retireModelRuntime(this.services);
-		await this.retiring.settled();
-		if (!failed && this.retirementFailure) { failed = true; failure = this.retirementFailure.error; }
-		this.retirementFailure = undefined;
+		this.retireModelRuntime(this.services);
+		let drainTimer: NodeJS.Timeout | undefined;
+		try {
+			await Promise.race([this.retiring.settled(), new Promise<never>((_resolve, reject) => {
+				drainTimer = setTimeout(() => reject(new Error(
+					`Credential writes did not settle within ${CREDENTIAL_DRAIN_MS}ms. Persistence is unconfirmed.`,
+				)), CREDENTIAL_DRAIN_MS);
+			})]);
+		} catch (error) { if (!failed) { failed = true; failure = error; } }
+		finally { if (drainTimer) clearTimeout(drainTimer); }
+		if (!failed && this.retiring.failure) { failed = true; failure = this.retiring.failure.error; }
+		this.retiring.failure = undefined;
 		this.beforeSessionInvalidate = undefined;
 		this.rebindSession = undefined;
 		const resolve = this.resolveDispose;

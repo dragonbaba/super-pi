@@ -158,6 +158,7 @@ export class CodemodeController {
 	private descriptors: CodemodeTool[] = [];
 	/** Same mapping the sandbox derives from the registered names; see assignCodemodeIdentifiers. */
 	private identifiers = new Map<string, string>();
+	private readonly activeIdentifiers = () => this.identifiers;
 	/** Script identifier to registered name, for describeTools. */
 	private identifierNames = new Map<string, string>();
 	/** Weak identities bind documentation pages to live definitions without retaining their text. */
@@ -352,10 +353,13 @@ export class CodemodeController {
 				try {
 					const group = invocation.namespaces.group(name);
 					if (group) {
-						await group.registration.wait(lookupSignal, DEFAULT_TIMEOUT_MS);
-						lookupSignal.throwIfAborted();
-						this.requireInvocation();
-						name = invocation.namespaces.resolve(group, name, this.identifiers, invocation.context);
+						if (typeof group === "string") name = group;
+						else {
+							await group.registration.wait(lookupSignal, DEFAULT_TIMEOUT_MS);
+							lookupSignal.throwIfAborted();
+							this.requireInvocation();
+							name = invocation.namespaces.resolve(group, name, invocation.context);
+						}
 						expectedTool = invocation.context.findTool(name);
 						if (!expectedTool) throw new Error("[TOOL_NAMESPACE_UNAVAILABLE] Tool is no longer active.");
 					}
@@ -619,7 +623,7 @@ export class CodemodeController {
 			const name = names[i];
 			if (typeof name !== "string") continue;
 			const group = selected.get(name);
-			if (group) names[i] = namespaces.resolve(group, name, this.identifiers, invocation.context);
+			if (group) names[i] = namespaces.resolve(group, name, invocation.context);
 		}
 		return this.describe(names, options);
 	}
@@ -767,7 +771,7 @@ export class CodemodeController {
 						if (groups[i]!.name.toLowerCase().startsWith("mcp__")) groups.splice(i, 1);
 					}
 				}
-				if (groups.length) invocation.namespaces = new ScriptNamespaces(catalog, groups, this.identifiers);
+				if (groups.length) invocation.namespaces = new ScriptNamespaces(catalog, groups, this.activeIdentifiers);
 			}
 			const sandbox = await this.ensureSandbox();
 			result = await sandbox.execute(parsed.code, { signal, pendingNamespaces: invocation.namespaces?.names, timeoutMs: parsed.options.timeoutMs, store: this.store.snapshot });

@@ -277,7 +277,7 @@ CodeMode 的 provider 入口说明固定。本地和 MCP 工具的激活、顺�
 
 扩展可用 `pi.registerPendingNamespace({ name: "mcp__docs", aliases: ["docs"] }, ready, { signal })` 声明正在加载的工具组。工具按 `mcp__docs__search` 形式另行注册，完成后再兑现 `ready`。`pi.getPendingNamespaces()` 返回当前快照，等待其中一项的 `.ready` 后应重新查询活动工具。同一扩展实例可替换自己的声明，其他实例不能覆盖同名声明。加载失败、取消、替换和重载会拒绝相关等待并移除旧声明。声明只提供就绪信息，不会启用工具或授予权限。兼容旧宿主时需先检查这两个方法是否存在。
 
-脚本开始时，CodeMode 会记录待就绪组。已知限定名可通过 `describeTools(["docs__lookup"])`、`callTool("docs__lookup", args)` 或 `tools.docs__lookup(args)` 等待相应组，单次请求最多等一分钟。多个前缀重叠时选最长的组，成员拼写有歧义时使用准确注册名。等待结束后仍需同一扩展拥有该工具，工具已激活且允许嵌套调用。取消、失败、组被替换或等待超时都不会重放调用。MCP 目录可用时，`tools.mcp_search_tools({mode:"servers"})` 会直接列出可见服务和正在连接的服务。尚未激活的工具仍需明确搜索并激活。
+脚本开始时，CodeMode 会记录待就绪组。`ALL_TOOLS` 保持脚本开始时的快照。每次新查询和调用先检查当前已激活的准确名称，唯一的限定名大小写变体也能命中。已经等待旧声明的请求仍随旧声明结束。已知限定名可通过 `describeTools(["docs__lookup"])`、`callTool("docs__lookup", args)` 或 `tools.docs__lookup(args)` 等待相应组，单次请求最多等一分钟。多个前缀重叠时选最长的组，成员拼写有歧义时使用准确注册名。等待结束后仍需同一扩展拥有该工具，工具已激活且允许嵌套调用。取消、失败、组被替换或等待超时都不会重放调用。MCP 目录可用时，`tools.mcp_search_tools({mode:"servers"})` 会直接列出可见服务和正在连接的服务。尚未激活的工具仍需明确搜索并激活。
 
 `ALL_TOOLS` 包含当前脚本可用工具的简述、`name`（`tools[name]` 的 JavaScript 属性）和 `toolName`（准确注册名）。使用目录中的准确名称。脚本访问 `tools.MCP__Docs__search` 或 `tools["mcp.docs.search"]` 时，大小写和标点变体可匹配唯一的活动注册名。发生冲突时使用目录中的准确属性名，带冲突后缀的生成名称也应照写。`describeTools`、`callTool` 使用 `toolName`。使用不熟悉的工具前，先读取当前完整说明和 Schema；TypeScript 摘要包含可容纳的参数约束，返回值为实际 `ToolResult`。
 
