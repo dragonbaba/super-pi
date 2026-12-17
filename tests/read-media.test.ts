@@ -82,6 +82,28 @@ test("read_media is discoverable, inactive by default and bound to read policy w
 	checkClip(await f.invoke(defs, "read_media", { ...clip }), bytes);
 });
 
+test("a new literal spelling cannot redirect or invalidate an approved media read", async t => {
+	const { cwd, bytes } = await workspace(t);
+	const f = nativeFileSession(cwd);
+	t.after(() => f.close());
+	f.ctx.model = model;
+	const definition = createReadMediaToolDefinition(cwd);
+	const input = { ...clip, path: file.replace(" ", "\u3000") };
+	const event = { type: "tool_call", toolCallId: "media", toolName: "read_media", input } as const;
+	const grant = await f.policy.authorize(event, f.ctx, definition);
+	const later = Buffer.from(bytes);
+	later.fill(0, 60);
+	try {
+		grant.consume(input, "media", "read_media");
+		await writeFile(join(cwd, input.path), later);
+		const result = await definition.execute("media", input, undefined, undefined, f.ctx);
+		assert.deepEqual(Buffer.from((result.content[1] as any).data, "base64").subarray(44),
+			bytes.subarray(60 + 1200 * 4, 60 + 2000 * 4));
+	} finally { grant.release(); }
+	const next = await f.invoke({ read_media: definition }, "read_media", { ...input });
+	assert.deepEqual(Buffer.from(next.content[1].data, "base64").subarray(44), Buffer.alloc(3200));
+});
+
 test("read denies, changed grants, cancellation, bad intervals and a remote read owner all fail closed", async t => {
 	const { cwd, bytes } = await workspace(t);
 	const f = nativeFileSession(cwd);

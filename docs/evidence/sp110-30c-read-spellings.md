@@ -4,7 +4,7 @@
 
 CLI、宿主、Agent 共享拼写顺序。单个拼写无需候选数组，多种拼写至多两组各五个。逐个解析并在原数组内去重，查找结束或中止即释放。仅 ENOENT 或自定义 exists 返回 false 时尝试下一项。isDirectory 返回 false 表示文件。自定义 access、exists 和 isDirectory 使用原接收者，每个位置至多探测一次，绑定授权后只试该位置。宿主 lstat 保留悬空链接，权限拒绝或取消时停止。读取缓存按已授权路径查找，命中时重新校验并消费绑定，未命中留给实际工具。通用路径解析不再折叠 Unicode 空格，编辑兼容候选另由 30d 核实。
 
-本机验证普通文件、同名目录、文件 URL、取消、离线、自定义后端、授权后新增另一拼写及下一次重新授权。实际调用 ls、rg 和 AST 子进程，find 使用自定义 glob 及宿主授权测试。macOS 拼写在 Windows 模拟。未测试真实 MXC 或外部服务。Windows 按现有策略跳过真实 Evidence Ledger 命中。
+本机验证普通文件、同名目录、文件 URL、取消、离线、自定义后端、授权后新增另一拼写及下一次重新授权。read_media 也直接采用核准的实际路径并保留读前读后身份检查。两份 WAV 同名拼写交错出现时，当前调用和下次调用分别逐字节核对 3,200 字节 PCM。实际调用 ls、rg 和 AST 子进程，find 使用自定义 glob 及宿主授权测试。macOS 拼写在 Windows 模拟。未测试真实 MXC 或外部服务。Windows 按现有策略跳过真实 Evidence Ledger 命中。
 
 ## 同机成本
 
@@ -14,6 +14,6 @@ CLI、宿主、Agent 共享拼写顺序。单个拼写无需候选数组，多�
 
 ## 复跑
 
-`npm run check` 和 `npm run build:offline`（12/12）通过。`node --expose-gc --test --test-concurrency=1 tests/read-path-spellings.test.ts tests/native-execution-policy.test.ts tests/evidence-ledger-read.test.ts tests/evidence-ledger-source-invariants.test.ts tests/cli-attachment-paths.test.ts`。连同原生文件、读窗口、grep、子代理和源码约束共 456 项，413 通过，43 项按平台、真实沙箱及专项环境条件跳过。
+`npm run check` 和 `npm run build:offline`（12/12）通过。`node --expose-gc --test --test-concurrency=1 tests/read-path-spellings.test.ts tests/native-execution-policy.test.ts tests/evidence-ledger-read.test.ts tests/evidence-ledger-source-invariants.test.ts tests/cli-attachment-paths.test.ts`。连同原生文件、读窗口、grep、子代理和源码约束共 456 项，413 通过，43 项按平台、真实沙箱及专项环境条件跳过。绑定媒体路径后重跑类型检查、离线构建和含 `tests/read-media.test.ts` 的相关测试，74 通过，4 跳过。
 
 分别用 `node --expose-gc scripts/bench/read-windowing.ts` 加 `corrected-timing`、`allocation`、`gc`，以及 `node --expose-gc scripts/bench/evidence-ledger.ts gc <任务临时目录>`。
