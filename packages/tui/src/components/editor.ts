@@ -1,10 +1,11 @@
 import { PasteBuffer } from "../paste.ts";
-import type { AutocompleteProvider, AutocompleteSuggestions } from "../autocomplete.ts";
+import type { AutocompleteItem, AutocompleteProvider, AutocompleteSuggestions } from "../autocomplete.ts";
 import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey, matchesKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
 import {
 	CARRIAGE_RETURN_PATTERN,
+	COMPLETION_TOKEN_PATTERN,
 	CRLF_PATTERN,
 	CTRL_MODIFIED_CODEPOINT_PATTERN,
 	PASTED_CONTROL_PATTERN,
@@ -341,6 +342,14 @@ export class Editor implements Component, Focusable {
 	private autocompleteList?: SelectList;
 	private autocompleteState: "regular" | "force" | null = null;
 	private autocompletePrefix: string = "";
+	private menuLine = -1;
+	private menuStart = -1;
+	private menuTrigger = "";
+	// Keep only positions and the marker. No duplicate prompt or path survives acceptance.
+	private removedTrigger = "";
+	private triggerLine = -1;
+	private triggerStart = -1;
+	private triggerEnd = -1;
 	private autocompleteMaxVisible: number = 5;
 	private autocompleteAbort?: AbortController;
 	private autocompleteDebounceTimer?: ReturnType<typeof setTimeout>;
@@ -450,6 +459,7 @@ export class Editor implements Component, Focusable {
 
 	setAutocompleteProvider(provider: AutocompleteProvider): void {
 		this.cancelAutocomplete();
+		this.removedTrigger = "";
 		this.autocompleteProvider = provider;
 		this.setAutocompleteTriggerCharacters(provider.triggerCharacters ?? []);
 	}
@@ -480,6 +490,8 @@ export class Editor implements Component, Focusable {
 
 		const newIndex = this.historyIndex - direction; // Up(-1) increases index, Down(1) decreases
 		if (newIndex < -1 || newIndex >= this.history.length) return;
+		this.cancelAutocomplete();
+		this.removedTrigger = "";
 
 		// Capture state when first entering history browsing mode
 		if (this.historyIndex === -1 && newIndex >= 0) {
@@ -532,6 +544,7 @@ export class Editor implements Component, Focusable {
 	[RELEASE_COMPONENT_RENDER_CACHE](): void {
 		this.paste.clear();
 		this.cancelAutocomplete();
+		this.removedTrigger = "";
 		this.autocompleteRequestTask = SETTLED_AUTOCOMPLETE_REQUEST_TASK;
 		this.releaseLayoutCacheStorage();
 	}
@@ -718,51 +731,22 @@ export class Editor implements Component, Focusable {
 				return;
 			}
 
-			if (kb.matches(data, "tui.input.tab")) {
+			const tab = kb.matches(data, "tui.input.tab");
+			if (tab || kb.matches(data, "tui.select.confirm")) {
 				const selected = this.autocompleteList.getSelectedItem();
-				if (selected && this.autocompleteProvider) {
-					this.pushUndoSnapshot();
-					this.lastAction = null;
-					const result = this.autocompleteProvider.applyCompletion(
-						this.state.lines,
-						this.state.cursorLine,
-						this.state.cursorCol,
-						selected,
-						this.autocompletePrefix,
-					);
-					this.state.lines = result.lines;
-					this.state.cursorLine = result.cursorLine;
-					this.setCursorCol(result.cursorCol);
+				const prefix = this.currentMenuPrefix();
+				if (!selected || prefix === undefined) {
 					this.cancelAutocomplete();
-					if (this.onChange) this.onChange(this.getText());
+					return;
 				}
-				return;
-			}
-
-			if (kb.matches(data, "tui.select.confirm")) {
-				const selected = this.autocompleteList.getSelectedItem();
-				if (selected && this.autocompleteProvider) {
-					this.pushUndoSnapshot();
-					this.lastAction = null;
-					const result = this.autocompleteProvider.applyCompletion(
-						this.state.lines,
-						this.state.cursorLine,
-						this.state.cursorCol,
-						selected,
-						this.autocompletePrefix,
-					);
-					this.state.lines = result.lines;
-					this.state.cursorLine = result.cursorLine;
-					this.setCursorCol(result.cursorCol);
-
-					if (this.autocompletePrefix.startsWith("/")) {
-						this.cancelAutocomplete();
-						// Fall through to submit
-					} else {
-						this.cancelAutocomplete();
-						if (this.onChange) this.onChange(this.getText());
-						return;
-					}
+				const submit = !tab && this.autocompletePrefix.startsWith("/") &&
+					prefix.startsWith("/") && !prefix.includes("/", 1) && !prefix.includes(" ") &&
+					this.isSlashMenuAllowed() && this.state.lines[0].slice(0, this.menuStart).trim() === "";
+				this.insertCompletion(selected, prefix);
+				this.cancelAutocomplete();
+				if (!submit) {
+					if (this.onChange) this.onChange(this.getText());
+					return;
 				}
 			}
 		}
@@ -1133,6 +1117,7 @@ export class Editor implements Component, Focusable {
 
 	setText(text: string): void {
 		this.cancelAutocomplete();
+		this.removedTrigger = "";
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
 		const normalized = this.normalizeText(text);
@@ -1153,6 +1138,7 @@ export class Editor implements Component, Focusable {
 	insertTextAtCursor(text: string): void {
 		if (!text) return;
 		this.cancelAutocomplete();
+		this.removedTrigger = "";
 		this.pushUndoSnapshot();
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
@@ -1245,7 +1231,9 @@ export class Editor implements Component, Focusable {
 		}
 
 		// Check if we should trigger or update autocomplete
-		if (!this.autocompleteState) {
+		if (!this.autocompleteState && this.removedTrigger && this.activeTrigger()) {
+			this.tryTriggerAutocomplete();
+		} else if (!this.autocompleteState) {
 			// Auto-trigger for "/" at the start of a line (slash commands)
 			if (char === "/" && this.isAtStartOfMessage()) {
 				this.tryTriggerAutocomplete();
@@ -1282,6 +1270,7 @@ export class Editor implements Component, Focusable {
 		if (!pastedText) { this.onEmptyPaste?.(); return; }
 		if (this.onPaste?.(pastedText)) return;
 		this.cancelAutocomplete();
+		this.removedTrigger = "";
 		this.exitHistoryBrowsing();
 		this.lastAction = null;
 
@@ -1373,6 +1362,7 @@ export class Editor implements Component, Focusable {
 
 	private submitValue(): void {
 		this.cancelAutocomplete();
+		this.removedTrigger = "";
 		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
 
 		this.state = { lines: [""], cursorLine: 0, cursorCol: 0 };
@@ -1468,7 +1458,7 @@ export class Editor implements Component, Focusable {
 				this.tryTriggerAutocomplete();
 			}
 			// Symbol-based completion context like @, #, or provider triggers
-			else if (this.autocompleteTriggerPattern.test(textBeforeCursor)) {
+			else if (this.activeTrigger() || this.autocompleteTriggerPattern.test(textBeforeCursor)) {
 				this.tryTriggerAutocomplete();
 			}
 		}
@@ -1479,6 +1469,12 @@ export class Editor implements Component, Focusable {
 	 * Use this for all non-vertical cursor movements to reset sticky column behavior.
 	 */
 	private setCursorCol(col: number): void {
+		if (this.autocompleteState && (this.state.cursorLine !== this.menuLine || col + this.menuTrigger.length < this.menuStart)) {
+			this.menuStart = -1;
+		}
+		if (this.removedTrigger && (this.state.cursorLine !== this.triggerLine || col < this.triggerEnd)) {
+			this.removedTrigger = "";
+		}
 		this.state.cursorCol = col;
 		this.preferredVisualCol = null;
 		this.snappedFromCursorCol = null;
@@ -1523,6 +1519,7 @@ export class Editor implements Component, Focusable {
 
 		// Set cursor position
 		this.state.cursorLine = targetVL.logicalLine;
+		this.removedTrigger = "";
 		const targetCol = targetVL.startCol + moveToVisualCol;
 		const logicalLine = this.state.lines[targetVL.logicalLine] || "";
 		this.state.cursorCol = Math.min(targetCol, logicalLine.length);
@@ -1831,7 +1828,7 @@ export class Editor implements Component, Focusable {
 				this.tryTriggerAutocomplete();
 			}
 			// Symbol-based completion context like @, #, or provider triggers
-			else if (this.autocompleteTriggerPattern.test(textBeforeCursor)) {
+			else if (this.activeTrigger() || this.autocompleteTriggerPattern.test(textBeforeCursor)) {
 				this.tryTriggerAutocomplete();
 			}
 		}
@@ -2100,6 +2097,8 @@ export class Editor implements Component, Focusable {
 		this.exitHistoryBrowsing();
 		const snapshot = this.undoStack.pop();
 		if (!snapshot) return;
+		this.cancelAutocomplete();
+		this.removedTrigger = "";
 		Object.assign(this.state, snapshot.state);
 		this.replacePastes(snapshot.pastes);
 		this.pasteCounter = snapshot.pasteCounter;
@@ -2224,13 +2223,86 @@ export class Editor implements Component, Focusable {
 		this.requestAutocomplete({ force: false, explicitTab });
 	}
 
+	private activeTrigger(): string {
+		if (!this.removedTrigger) return "";
+		const { lines, cursorLine, cursorCol } = this.state;
+		if (cursorLine !== this.triggerLine || cursorCol < this.triggerEnd ||
+			!COMPLETION_TOKEN_PATTERN.test(lines[cursorLine].slice(this.triggerStart, cursorCol))) {
+			this.removedTrigger = "";
+		}
+		return this.removedTrigger;
+	}
+
+	/** Only a continued provider request needs an independent view of the document.
+	 * Providers may keep their argument across an await. Never patch the live prompt. */
+	private completionLines(trigger: string): string[] {
+		if (!trigger) return this.state.lines;
+		const view = this.state.lines.slice();
+		const line = view[this.triggerLine];
+		view[this.triggerLine] = line.slice(0, this.triggerStart) + trigger + line.slice(this.triggerStart);
+		return view;
+	}
+
+	// An old menu may still be visible while a new lookup is debounced.
+	private currentMenuPrefix(): string | undefined {
+		const trigger = this.activeTrigger();
+		const { lines, cursorLine, cursorCol } = this.state;
+		if (cursorLine !== this.menuLine || this.menuStart < 0 || this.menuTrigger !== trigger) return undefined;
+		const end = cursorCol + trigger.length;
+		if (end < this.menuStart) return undefined;
+		if (end === this.menuStart + this.autocompletePrefix.length) return this.autocompletePrefix;
+		const text = trigger && this.menuStart === this.triggerStart
+			? trigger + lines[cursorLine].slice(this.menuStart, cursorCol)
+			: lines[cursorLine].slice(this.menuStart - trigger.length, cursorCol);
+		if (this.autocompletePrefix.startsWith("@") &&
+			(!text.startsWith("@") || !COMPLETION_TOKEN_PATTERN.test(text.slice(1)))) return undefined;
+		return text;
+	}
+
+	private insertCompletion(item: AutocompleteItem, prefix: string): void {
+		if (!this.autocompleteProvider) return;
+		this.pushUndoSnapshot();
+		this.lastAction = null;
+		const shown = this.activeTrigger();
+		const lines = this.completionLines(shown);
+		const row = this.state.cursorLine;
+		const col = this.state.cursorCol + shown.length;
+		let start = col - prefix.length;
+		const before = lines[row];
+		const result = this.autocompleteProvider.applyCompletion(lines, row, col, item, prefix);
+		this.removedTrigger = "";
+		let line = result.lines[row];
+		let cursor = result.cursorCol;
+		// Map only a prefix replacement. A custom provider can rewrite the whole document.
+		if ((shown || item.trigger) && row === result.cursorLine && start >= 0 && line.startsWith(before.slice(0, start))) {
+			if (shown && this.triggerStart < start) {
+				line = line.slice(0, this.triggerStart) + line.slice(this.triggerStart + shown.length);
+				cursor -= shown.length;
+				start -= shown.length;
+			}
+			const marker = item.trigger;
+			if (marker && item.value.startsWith(marker) && line.startsWith(marker, start) && cursor >= start + marker.length) {
+				line = line.slice(0, start) + line.slice(start + marker.length);
+				cursor -= marker.length;
+				this.removedTrigger = marker;
+				this.triggerLine = row;
+				this.triggerStart = start;
+				this.triggerEnd = Math.min(cursor, start + item.value.length - marker.length);
+			}
+			result.lines[row] = line;
+		}
+		this.state.lines = result.lines;
+		this.state.cursorLine = result.cursorLine;
+		this.setCursorCol(cursor);
+	}
+
 	private handleTabCompletion(): void {
 		if (!this.autocompleteProvider) return;
 
 		const currentLine = this.state.lines[this.state.cursorLine] || "";
 		const beforeCursor = currentLine.slice(0, this.state.cursorCol);
 
-		if (this.isInSlashCommandContext(beforeCursor) && !beforeCursor.trimStart().includes(" ")) {
+		if (!this.activeTrigger() && this.isInSlashCommandContext(beforeCursor) && !beforeCursor.trimStart().includes(" ")) {
 			this.handleSlashCommandCompletion();
 		} else {
 			this.forceFileAutocomplete(true);
@@ -2249,12 +2321,13 @@ export class Editor implements Component, Focusable {
 		if (!this.autocompleteProvider) return;
 
 		if (options.force) {
+			const trigger = this.activeTrigger();
 			const shouldTrigger =
 				!this.autocompleteProvider.shouldTriggerFileCompletion ||
 				this.autocompleteProvider.shouldTriggerFileCompletion(
-					this.state.lines,
+					this.completionLines(trigger),
 					this.state.cursorLine,
-					this.state.cursorCol,
+					this.state.cursorCol + trigger.length,
 				);
 			if (!shouldTrigger) {
 				return;
@@ -2317,6 +2390,7 @@ export class Editor implements Component, Focusable {
 			return 0;
 		}
 
+		if (this.activeTrigger()) return ATTACHMENT_AUTOCOMPLETE_DEBOUNCE_MS;
 		const currentLine = this.state.lines[this.state.cursorLine] || "";
 		const textBeforeCursor = currentLine.slice(0, this.state.cursorCol);
 		return this.autocompleteDebouncePattern.test(textBeforeCursor) ? ATTACHMENT_AUTOCOMPLETE_DEBOUNCE_MS : 0;
@@ -2332,10 +2406,11 @@ export class Editor implements Component, Focusable {
 	): Promise<void> {
 		if (!this.autocompleteProvider) return;
 
+		const trigger = this.activeTrigger();
 		const suggestions = await this.autocompleteProvider.getSuggestions(
-			this.state.lines,
+			this.completionLines(trigger),
 			this.state.cursorLine,
-			this.state.cursorCol,
+			this.state.cursorCol + trigger.length,
 			{ signal: controller.signal, force: options.force },
 		);
 
@@ -2352,19 +2427,7 @@ export class Editor implements Component, Focusable {
 		}
 
 		if (options.force && options.explicitTab && suggestions.items.length === 1) {
-			const item = suggestions.items[0]!;
-			this.pushUndoSnapshot();
-			this.lastAction = null;
-			const result = this.autocompleteProvider.applyCompletion(
-				this.state.lines,
-				this.state.cursorLine,
-				this.state.cursorCol,
-				item,
-				suggestions.prefix,
-			);
-			this.state.lines = result.lines;
-			this.state.cursorLine = result.cursorLine;
-			this.setCursorCol(result.cursorCol);
+			this.insertCompletion(suggestions.items[0]!, suggestions.prefix);
 			if (this.onChange) this.onChange(this.getText());
 			this.tui.requestRender();
 			return;
@@ -2392,6 +2455,9 @@ export class Editor implements Component, Focusable {
 
 	private applyAutocompleteSuggestions(suggestions: AutocompleteSuggestions, state: "regular" | "force"): void {
 		this.autocompletePrefix = suggestions.prefix;
+		this.menuLine = this.state.cursorLine;
+		this.menuTrigger = this.activeTrigger();
+		this.menuStart = this.state.cursorCol + this.menuTrigger.length - suggestions.prefix.length;
 		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, suggestions.items);
 
 		const bestMatchIndex = this.getBestAutocompleteMatchIndex(suggestions.items, suggestions.prefix);
@@ -2416,6 +2482,8 @@ export class Editor implements Component, Focusable {
 		this.autocompleteState = null;
 		this.autocompleteList = undefined;
 		this.autocompletePrefix = "";
+		this.menuTrigger = "";
+		this.menuStart = this.menuLine = -1;
 	}
 
 	private cancelAutocomplete(): void {

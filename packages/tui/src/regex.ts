@@ -15,6 +15,7 @@ export const CJK_BREAK_PATTERN =
 export const VI_MOTION_TEXT = /^[jk]+$/;
 export const MOTION_REPORT = /^\x1b(?:O[ABCDHF]|\[(?:[ABCDHF]|[56]~|1;1(?::[12])?[ABCDHF]))$/;
 export const TAB_PATTERN = /\t/g;
+export const COMPLETION_TOKEN_PATTERN = /^(?:"[^"]*|[^\s"]*)$/u;
 export const CARRIAGE_RETURN_PATTERN = /\r/g;
 export const CRLF_PATTERN = /\r\n/g;
 export const CRLF_OR_CR_PATTERN = /\r\n?/g;

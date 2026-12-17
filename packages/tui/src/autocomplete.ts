@@ -5,6 +5,7 @@ import { basename, dirname, join } from "path";
 import { fuzzyFilter } from "./fuzzy.ts";
 
 const PATH_DELIMITERS = new Set([" ", "\t", '"', "'", "="]);
+const PATH_SPACE = /\s/u;
 const PATH_BACKSLASH_PATTERN = /\\/g;
 const REGEX_ESCAPE_PATTERN = /[.*+?^${}()|[\]\\]/g;
 const EDGE_PATH_SEPARATOR_PATTERN = /^\/+|\/+$/g;
@@ -111,7 +112,10 @@ function buildCompletionValue(
 	path: string,
 	options: { isDirectory: boolean; isAtPrefix: boolean; isQuotedPrefix: boolean },
 ): string {
-	const needsQuotes = options.isQuotedPrefix || path.includes(" ");
+	// Removing the search marker must not turn a filename into a shell or slash command.
+	if (options.isAtPrefix && path.startsWith("!")) path = "./" + path;
+	const needsQuotes = options.isQuotedPrefix || PATH_SPACE.test(path) ||
+		(options.isAtPrefix && path.startsWith("/") && !path.includes("/", 1));
 	const prefix = options.isAtPrefix ? "@" : "";
 
 	if (!needsQuotes) {
@@ -223,6 +227,8 @@ export interface AutocompleteItem {
 	value: string;
 	label: string;
 	description?: string;
+	/** Leading marker used only for lookup. The Editor omits it from the accepted text. */
+	trigger?: string;
 }
 
 type Awaitable<T> = T | Promise<T>;
@@ -687,6 +693,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 				suggestions.push({
 					value,
 					label: name + (isDirectory ? "/" : ""),
+					trigger: isAtPrefix ? "@" : undefined,
 				});
 			}
 
@@ -768,6 +775,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 					value,
 					label: entryName + (isDirectory ? "/" : ""),
 					description: displayPath,
+					trigger: "@",
 				});
 			}
 

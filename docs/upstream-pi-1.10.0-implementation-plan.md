@@ -70,10 +70,10 @@
 | 29 | C | [#13027 公开扩展发现去重](evidence/sp110-29-extension-identity.md)。三个别名只执行一次工厂，保留 DefaultResourceLoader 和显式 noExtensions 行为。 |
 | 30a | C | [74be1a01 扩展文件名保留 Unicode 空格](evidence/sp110-30a-extension-spaces.md)。核对公开发现、模块导入、项目可信度决定与重载。 |
 | 30b | C | [CLI 附件只消耗一个 @](evidence/sp110-30b-cli-attachments.md)。同步查找先试原文，核对实际附加字节和文件 URL。 |
-| 30b 工具 | C | 74be1a01。核对工具参数 @ 的兼容性、@paper.txt 与 paper.txt 共存、单次与批量读写、预览、收据和 Host/MXC 授权目标。 |
+| 31 | F/C | [#13028 和 9a8fec8a 文件补全插入普通路径](evidence/sp110-31-file-completion.md)。提前到工具切换前，覆盖触发状态清理、撤销、历史及过期菜单。 |
+| 30b 工具 | C | #13028。工具统一保留字面 @，仅 CLI 附件消费一个标记，核对单次与批量读写、预览、收据和 Host/MXC 授权目标。 |
 | 30c | C | 74be1a01、0eff2eb1、b6ec4209。读和搜索优先字面路径，保留 Unicode 空格与 Mac 兼容候选。同步、异步、自定义后端、取消和权限检查采用一致目标。 |
 | 30d | V | 0eff2eb1、b6ec4209。核对编辑候选、写队列、预览、取消和重新授权，原生快照和批次须保持已批准的目标。 |
-| 31 | F/C | #13028、9a8fec8a。@ 补全插入普通路径并清除触发状态，保留 CLI 附件语义，测撤销、历史与替换。 |
 | 32 | F/C | 119d5c9e、53128d97。仅样式化终端可打开的链接，验证 file URI、百分号、UNC 和取消。 |
 | 33 | V | #13081。隔离模拟更新检查的交互式 SSH 提示，验证 Git 与 SSH 无人值守及退出，保留显式配置。 |
 | 34 | V | #13102。本机 pwsh 未测到稳定收益。分别测试完整 Host/MXC 工具和用户已有遥测配置再决定。 |

@@ -682,8 +682,10 @@ editor.setAutocompleteProvider(provider);
 **Features:**
 - Type `/` to see slash commands
 - Press `Tab` for file path completion
-- Works with `~/`, `./`, `../`, and `@` prefix
-- Filters to attachable files for `@` prefix
+- Works with `~/`, `./` and `../`
+- Type `@` to search for files when fd is available. Selecting `@src/main.ts` inserts `src/main.ts`. A real filename such as `@types/index.ts` keeps its leading `@`.
+
+An autocomplete provider can set `AutocompleteItem.trigger` to the leading search marker in its value. The Editor removes it on acceptance, including when Tab accepts a single suggestion. While completing inside the accepted directory, the provider still sees the trigger in its input. The prompt, change callbacks and submitted text contain the plain path. Submission, replacement, history navigation, undo and provider changes clear this state.
 
 ## Key Detection
 
