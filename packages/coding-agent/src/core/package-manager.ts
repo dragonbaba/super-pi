@@ -1525,15 +1525,20 @@ export class DefaultPackageManager implements PackageManager {
 
 	private async getRemoteGitHead(installedPath: string): Promise<string> {
 		const upstreamRef = await this.getGitUpstreamRef(installedPath);
+		const options = {
+			cwd: installedPath,
+			timeoutMs: NETWORK_TIMEOUT_MS,
+			env: await this.getGitUpdateCheckEnv(installedPath),
+		};
 		if (upstreamRef) {
-			const remoteHead = await this.runGitRemoteCommand(installedPath, ["ls-remote", "origin", upstreamRef]);
+			const remoteHead = await this.runCommandCapture("git", ["ls-remote", "origin", upstreamRef], options);
 			const match = remoteHead.match(/^([0-9a-f]{40})\s+/m);
 			if (match?.[1]) {
 				return match[1];
 			}
 		}
 
-		const remoteHead = await this.runGitRemoteCommand(installedPath, ["ls-remote", "origin", "HEAD"]);
+		const remoteHead = await this.runCommandCapture("git", ["ls-remote", "origin", "HEAD"], options);
 		const match = remoteHead.match(/^([0-9a-f]{40})\s+HEAD$/m);
 		if (!match?.[1]) {
 			throw new Error("Failed to determine remote HEAD");
@@ -1621,14 +1626,21 @@ export class DefaultPackageManager implements PackageManager {
 		}
 	}
 
-	private runGitRemoteCommand(installedPath: string, args: string[]): Promise<string> {
-		return this.runCommandCapture("git", args, {
-			cwd: installedPath,
-			timeoutMs: NETWORK_TIMEOUT_MS,
-			env: {
-				GIT_TERMINAL_PROMPT: "0",
-			},
-		});
+	private async getGitUpdateCheckEnv(installedPath: string): Promise<Record<string, string>> {
+		const env = getEnv();
+		const overrides: Record<string, string> = { GIT_TERMINAL_PROMPT: "0" };
+		// SSH can open the controlling terminal even when stdin is ignored. Only
+		// select OpenSSH batch mode for the default transport. GIT_SSH_COMMAND
+		// would otherwise displace a wrapper or a repository-specific command.
+		if (env.GIT_SSH_COMMAND === undefined && env.GIT_SSH === undefined) {
+			const configured = await this.runCommandCapture("git", ["config", "--name-only", "--get-regexp", "^core[.]sshcommand$"], {
+				allowConfigNoMatch: true,
+				cwd: installedPath,
+				timeoutMs: NETWORK_TIMEOUT_MS,
+			});
+			if (!configured) overrides.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+		}
+		return overrides;
 	}
 
 	private async runWithConcurrency<T>(tasks: Array<() => Promise<T>>, limit: number): Promise<T[]> {
@@ -2609,7 +2621,7 @@ export class DefaultPackageManager implements PackageManager {
 	private runCommandCapture(
 		command: string,
 		args: string[],
-		options?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> },
+		options?: { cwd?: string; timeoutMs?: number; env?: Record<string, string>; allowConfigNoMatch?: boolean },
 	): Promise<string> {
 		return new Promise((resolvePromise, reject) => {
 			const child = this.spawnCaptureCommand(command, args, options);
@@ -2640,7 +2652,8 @@ export class DefaultPackageManager implements PackageManager {
 					reject(new Error(`${command} ${args.join(" ")} timed out after ${options?.timeoutMs}ms`));
 					return;
 				}
-				if (code === 0) {
+				// git config --get-regexp exits 1 for no matching keys.
+				if (code === 0 || (options?.allowConfigNoMatch && code === 1 && !stderr && !stdout)) {
 					resolvePromise(stdout.trim());
 					return;
 				}
