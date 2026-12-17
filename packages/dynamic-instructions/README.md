@@ -5,7 +5,7 @@ Append-on-change workspace instructions and skill catalogs, using Super Pi's nat
 ## Behavior
 
 - With supported `before_agent_start.systemPromptComposition`, consumes the exact native workspace and skill segments. Direct and Codemode-nested `read` use the same native skill visibility. No duplicate formatting, full-prompt search or string surgery occurs.
-- Keeps native base/custom, append and cwd text unchanged, even when they contain duplicate workspace/skill text or old documentation headings.
+- Keeps native base/custom, append and cwd text unchanged, including the optional `<model>` block in the cwd segment, even when segments contain duplicate workspace/skill text or old documentation headings.
 - A raw prompt override sets composition to `null`: preserve that prompt and emit no replacement or tombstone. Unknown versions/sources or malformed composition also preserve it; metadata is not an authorization credential.
 - Only absent composition uses the legacy path: reproduce sections from `systemPromptOptions`, remove exact unique matches, and compact the uniquely matched old Pi documentation directory. Missing/duplicate matches preserve the prompt.
 - Appends one hidden `dynamic-instructions-v1` custom message on first non-empty state or when effective bytes change.
@@ -20,7 +20,7 @@ Skill bodies are never copied: only Pi's existing skill catalog metadata is move
 
 The repository's `superpi` source launcher includes this package from `.sp/config/settings.json` and passes its manifest entry to the CLI. `--no-extensions` omits that default entry; an explicit `--extension packages/dynamic-instructions/src/index.ts` still loads it. The launcher test checks these arguments, while the offline SDK assembly test loads the actual file entry and checks one migration across unchanged turns.
 
-An SDK session uses its own resource configuration; it does not inherit the source launcher's package list. Without this extension, native prompt composition still includes complete workspace instructions and the visible skill catalog. With it, those sections move to the durable custom message while default/custom base text, appended instructions and cwd stay in the system prompt. This is optional content placement, not an execution boundary.
+An SDK session uses its own resource configuration; it does not inherit the source launcher's package list. Without this extension, native prompt composition still includes complete workspace instructions and the visible skill catalog. With it, those sections move to the durable custom message while default/custom base text, appended instructions, model identity and cwd stay in the system prompt. This is optional content placement, not an execution boundary.
 
 ## Bounds and failure mode
 

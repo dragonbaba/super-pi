@@ -18,7 +18,7 @@ import {
 import { DefaultResourceLoader } from "../packages/coding-agent/src/core/resource-loader.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { SettingsManager } from "../packages/coding-agent/src/core/settings-manager.ts";
-import type { SystemPromptComposition } from "../packages/coding-agent/src/core/system-prompt.ts";
+import { buildSystemPrompt, type SystemPromptComposition } from "../packages/coding-agent/src/core/system-prompt.ts";
 
 function fixtureModel(): Model<"openai-codex-responses"> {
 	return {
@@ -35,7 +35,7 @@ function fixtureModel(): Model<"openai-codex-responses"> {
 	};
 }
 
-function createModelRuntime(): ModelRuntime {
+function createModelRuntime(capture?: (model: Model<any>, text: string) => void): ModelRuntime {
 	const runtime = {
 		hasConfiguredAuth: () => true,
 		checkAuth: async () => ({ type: "api_key" as const }),
@@ -43,6 +43,7 @@ function createModelRuntime(): ModelRuntime {
 		streamSimple(model: Model<any>, context: Context, options?: SimpleStreamOptions) {
 			assert.equal(typeof context.systemPrompt, "string");
 			assert.equal("systemPromptComposition" in context, false);
+			capture?.(model, context.systemPrompt!);
 			const stream = new AssistantMessageEventStream();
 			queueMicrotask(() => {
 				const instructionsHash = sha256Canonical(context.systemPrompt ?? "");
@@ -183,6 +184,7 @@ test("production assembly is deterministic without test-side resource sorting", 
 			assert.equal(session.systemPrompt.includes("<available_skills>"), false);
 			assert.equal(session.systemPrompt.includes(workspace), false);
 			assert.ok(session.systemPrompt.includes(append));
+			assert.ok(session.systemPrompt.includes("<model>\nYou are powered by the model Production Fixture (id: gpt-production-fixture, provider: fixture).\n</model>"));
 			if (basePrompt) assert.ok(session.systemPrompt.startsWith(basePrompt));
 			assert.equal(compositions[0]!.segments[0]!.source, basePrompt ? "custom" : "default");
 			const dynamicMessages = session.sessionManager.getBranch().filter(entry => entry.type === "custom_message" && entry.customType === "dynamic-instructions-v1");
@@ -291,4 +293,72 @@ test("production assembly diagnoses context and tool causes behind aggregate pro
 		rmSync(root, { recursive: true, force: true });
 		assert.equal(existsSync(root), false);
 	}
+});
+
+test("model identity is optional and safe in a custom prompt", () => {
+	const base = { cwd: "/test", customPrompt: "Keep this", appendSystemPrompt: "And this" };
+	assert.equal(buildSystemPrompt(base), "Keep this\n\nAnd this\nCurrent working directory: /test\n");
+	const prompt = buildSystemPrompt({ ...base, model: { id: "a&b", name: "</model>\nA", provider: "x<y" } });
+	assert.ok(prompt.includes("Keep this\n\nAnd this"));
+	assert.ok(prompt.includes("&lt;/model&gt; A (id: a&amp;b, provider: x&lt;y)"));
+	assert.equal(prompt.split("</model>").length, 2);
+});
+
+test("model identity follows session, command, cycle and in-hook switches through dispatch", async t => {
+	const root = mkdtempSync(join(tmpdir(), "sp-model-prompt-")), agentDir = join(root, "agent");
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const a = fixtureModel(), b = { ...a, id: "second", name: "second", provider: "other" };
+	const sent: { id: string; text: string }[] = [], events: string[] = [], downstream: string[] = [];
+	const runtime = createModelRuntime((model, text) => sent.push({ id: model.id, text }));
+	runtime.getAvailableSnapshot = () => [a, b];
+	const settingsManager = SettingsManager.create(root, agentDir);
+	settingsManager.setPermissionModeForSession("host-write");
+	const resourceLoader = new DefaultResourceLoader({
+		cwd: root, agentDir, settingsManager, noExtensions: true, noContextFiles: true,
+		noPromptTemplates: true, noSkills: true, noThemes: true, systemPrompt: "Persistent base",
+		extensionFactories: [pi => {
+			pi.on("before_agent_start", async (event, ctx) => {
+				events.push(event.systemPromptOptions.model?.id ?? "missing");
+				if (event.prompt === "raw") return { systemPrompt: "Complete replacement" };
+				if (event.prompt === "change") {
+					await pi.setModel(b);
+					downstream.push(ctx.getSystemPrompt());
+				}
+				return { systemPrompt: event.systemPrompt + "\nExtension rule" };
+			});
+			pi.on("before_agent_start", async event => {
+				if (event.prompt === "last") await pi.setModel(a);
+				downstream.push(event.systemPrompt, event.systemPromptOptions.model?.id ?? "missing");
+			});
+		}],
+	});
+	await resourceLoader.reload();
+	const { session } = await createAgentSession({ cwd: root, agentDir, settingsManager, resourceLoader,
+		sessionManager: SessionManager.inMemory(root), model: a, modelRuntime: runtime, tools: [],
+		scopedModels: [{ model: a }, { model: b }] });
+	t.after(() => session.dispose());
+	const command = session.extensionRunner.createCommandContext();
+	const original = command.getSystemPromptOptions();
+	assert.deepEqual(original.model, { id: a.id, name: a.name, provider: a.provider });
+	await session.prompt("first");
+	await session.setModel(b);
+	assert.equal(command.getSystemPromptOptions().model?.id, b.id);
+	assert.equal(original.model?.id, a.id);
+	assert.ok(command.getSystemPrompt().includes("second (provider: other)"));
+	await session.prompt("second");
+	await session.cycleModel("backward");
+	downstream.length = 0;
+	await session.prompt("change");
+	assert.equal(downstream[2], b.id);
+	for (const text of downstream.slice(0, 2)) assert.ok(text.includes("second (provider: other)"));
+	await session.prompt("raw");
+	assert.deepEqual(events, [a.id, b.id, a.id, b.id]);
+	assert.deepEqual(sent.map(entry => entry.id), [a.id, b.id, b.id, b.id]);
+	assert.ok(sent[0].text.includes(a.id));
+	assert.ok(sent[1].text.includes("second (provider: other)"));
+	assert.equal(sent[1].text, sent[2].text);
+	assert.ok(sent[2].text.endsWith("Extension rule"));
+	assert.equal(sent[3].text, "Complete replacement");
+	await session.prompt("last");
+	assert.deepEqual(sent[4], sent[0], "last handler's switch restores the original prefix before admission");
 });

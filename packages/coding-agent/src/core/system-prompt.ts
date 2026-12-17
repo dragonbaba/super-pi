@@ -3,7 +3,7 @@
  */
 
 import { getReadmePath } from "../config.ts";
-import { formatSkillsForPrompt, type Skill } from "./skills.ts";
+import { escapeXml, formatSkillsForPrompt, type Skill } from "./skills.ts";
 
 function addUniqueGuideline(guidelines: string[], guideline: string): void {
 	if (!guidelines.includes(guideline)) guidelines.push(guideline);
@@ -14,7 +14,15 @@ function hasToolCapability(tools: string[], nestedTools: string[] | undefined, n
 	return tools.includes(name) || nestedTools?.includes(name) === true;
 }
 
+export interface SystemPromptModel {
+	readonly id: string;
+	readonly name: string;
+	readonly provider: string;
+}
+
 export interface BuildSystemPromptOptions {
+	/** Identity of the selected request model. No transport or authentication fields. */
+	readonly model?: SystemPromptModel;
 	/** Custom system prompt (replaces default). */
 	customPrompt?: string;
 	/** Tools to include in prompt. Default: [read, bash, edit, write] */
@@ -60,6 +68,31 @@ export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
 	return buildSystemPromptComposition(options).text;
 }
 
+const MODEL_LINE_BREAKS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+
+function modelField(value: string): string {
+	return escapeXml(value.replace(MODEL_LINE_BREAKS, " "));
+}
+
+function renderModel({ id, name, provider }: SystemPromptModel): string {
+	const label = name || id;
+	const details = label === id ? "" : `id: ${modelField(id)}, `;
+	return `\n\n<model>\nYou are powered by the model ${modelField(label)} (${details}provider: ${modelField(provider)}).\n</model>\n`;
+}
+
+/** Keep the v1 five-part layout. Dynamic instructions preserve this entire session tail. */
+export function promptTail(composition?: SystemPromptComposition | null): string | undefined {
+	return composition?.segments[4]?.text;
+}
+
+/** Only retarget a unique native model + cwd block retained by an extension. Raw replacements win. */
+export function retargetPrompt(prompt: string, previous?: string, next?: string): string {
+	if (!previous || !next || previous === next || !previous.startsWith("\n\n<model>")) return prompt;
+	const start = prompt.indexOf(previous);
+	if (start < 0 || prompt.indexOf(previous, start + 1) >= 0) return prompt;
+	return prompt.slice(0, start) + next + prompt.slice(start + previous.length);
+}
+
 /** Five aggregate segments, allocated only when the session rebuilds its prompt. */
 export function buildSystemPromptComposition(options: BuildSystemPromptOptions): SystemPromptComposition {
 	const {
@@ -101,7 +134,7 @@ export function buildSystemPromptComposition(options: BuildSystemPromptOptions):
 		Object.freeze({ source: "append", version: 1, text: appendSection }),
 		Object.freeze({ source: "workspace", version: 1, text: workspace }),
 		Object.freeze({ source: "skills", version: 1, text: hasRead && skills.length > 0 ? formatSkillsForPrompt(skills) : "" }),
-		Object.freeze({ source: "cwd", version: 1, text: `\nCurrent working directory: ${promptCwd}${customPrompt ? "\n" : ""}` }),
+		Object.freeze({ source: "cwd", version: 1, text: `${options.model ? renderModel(options.model) : ""}\nCurrent working directory: ${promptCwd}${customPrompt ? "\n" : ""}` }),
 	]);
 	let text = "";
 	for (const segment of segments) text += segment.text;

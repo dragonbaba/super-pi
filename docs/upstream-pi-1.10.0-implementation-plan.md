@@ -88,7 +88,7 @@
 
 | 编号 | 类型 | PR 目标和验收 |
 | --- | --- | --- |
-| 37 | F | #12969、ab248388。系统提示和扩展同步当前模型身份，覆盖切模型、before_agent_start、自定义提示和前缀缓存。 |
+| 37 | F | [#12969、ab248388 模型身份](evidence/sp110-37-model-identity.md)。默认和自定义提示、扩展和下一次请求同步所选模型，覆盖切换和前缀恢复。 |
 | 38 | F | #12992。llama.cpp 从 chat_template_caps.reasoning_effort_levels 发现实际支持档位，含 low、medium、xhigh 和缺省。 |
 | 39 | F | #12994。核对请求中 enable_thinking 与 reasoning_effort 的模板参数，验证休眠、卸载恢复、draft 和真实服务。 |
 | 40 | F | #13023。Qwen Token Plan 按网关核对 thinking_budget、thinking_token_budget 与 effort 互斥，保留 Qwen 3.6–3.8、DeepSeek V4 已有 off 语义。 |

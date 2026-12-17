@@ -172,7 +172,7 @@ import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, sessionEntryToContex
 import type { SettingsManager } from "./settings-manager.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
-import { type BuildSystemPromptOptions, buildSystemPromptComposition, type SystemPromptComposition } from "./system-prompt.ts";
+import { type BuildSystemPromptOptions, buildSystemPromptComposition, promptTail, retargetPrompt, type SystemPromptComposition } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions, getDefaultToolNames } from "./tools/index.ts";
 import { createPowerShellToolState } from "./tools/powershell.ts";
@@ -1101,6 +1101,7 @@ export class AgentSession {
 	// Base system prompt (without extension appends) - used to apply fresh appends each turn
 	private _baseSystemPrompt = "";
 	private _baseSystemPromptComposition: SystemPromptComposition | undefined;
+	private readonly _currentPromptComposition = (): SystemPromptComposition | undefined => this._baseSystemPromptComposition;
 	private _baseSystemPromptOptions!: BuildSystemPromptOptions;
 	private _systemPromptOverride?: string;
 
@@ -3100,7 +3101,9 @@ export class AgentSession {
 		const loadedSkills = this._resourceLoader.getSkills().skills;
 		const loadedContextFiles = this._resourceLoader.getAgentsFiles().agentsFiles;
 
+		const model = this.model;
 		this._baseSystemPromptOptions = {
+			model: model ? Object.freeze({ id: model.id, name: model.name, provider: model.provider }) : undefined,
 			cwd: this._cwd,
 			skills: loadedSkills,
 			contextFiles: loadedContextFiles,
@@ -3116,7 +3119,11 @@ export class AgentSession {
 	}
 
 	private _refreshSystemPromptForCurrentModel(): void {
+		const previous = promptTail(this._baseSystemPromptComposition);
 		this._baseSystemPrompt = this._rebuildSystemPrompt(this.getActiveToolNames());
+		if (this._systemPromptOverride !== undefined) {
+			this._systemPromptOverride = retargetPrompt(this._systemPromptOverride, previous, promptTail(this._baseSystemPromptComposition));
+		}
 		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
 	}
 
@@ -3200,7 +3207,8 @@ export class AgentSession {
 					display: msg.display, details: msg.details, timestamp: Date.now() });
 			}
 		}
-		this._systemPromptOverride = state.hook?.systemPrompt;
+		this._systemPromptOverride = state.hook?.systemPrompt === undefined ? undefined
+			: retargetPrompt(state.hook.systemPrompt, state.hook.promptTail, promptTail(this._baseSystemPromptComposition));
 		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
 	}
 
@@ -3524,6 +3532,7 @@ export class AgentSession {
 				this._baseSystemPrompt,
 				this._baseSystemPromptOptions,
 				this._baseSystemPromptComposition,
+				this._currentPromptComposition,
 			);
 		promptState = { text: canonicalText, images: canonicalImages, submission, audioDraft, behavior: options?.streamingBehavior, nextTurnThrough, hook: result };
 		} catch (error) {
