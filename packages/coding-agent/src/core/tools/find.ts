@@ -8,7 +8,7 @@ import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts"
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
-import { pathExists, resolveToCwd } from "./path-utils.ts";
+import { checkPathSignal, pathExists, probeToolPath, resolveReadPathAsync } from "./path-utils.ts";
 import { consumeToolPathBinding } from "../files/tool-path-authorization.ts";
 import { getTextOutput, invalidArgText, shortenPath, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -59,12 +59,6 @@ export interface FindOperations {
 	/** Find files matching glob pattern. Returns relative or absolute paths. */
 	glob: (pattern: string, cwd: string, options: { ignore: string[]; limit: number }) => Promise<string[]> | string[];
 }
-
-const defaultFindOperations: FindOperations = {
-	exists: pathExists,
-	// This is a placeholder. Actual fd execution happens in execute() when no custom glob is provided.
-	glob: () => [],
-};
 
 export interface FindToolOptions {
 	/** Custom operations for find. Default: local filesystem plus fd */
@@ -166,21 +160,13 @@ export function createFindToolDefinition(
 
 				(async () => {
 					try {
-						const searchPath = authorizedPath ?? resolveToCwd(searchDir || ".", cwd);
 						const effectiveLimit = limit ?? DEFAULT_LIMIT;
-						const ops = customOps ?? defaultFindOperations;
 
-						// If custom operations provide glob(), use that instead of fd.
 						if (customOps?.glob) {
-							if (!(await ops.exists(searchPath))) {
-								settle(() => reject(new Error(`Path not found: ${searchPath}`)));
-								return;
-							}
-							if (signal?.aborted) {
-								settle(() => reject(new Error("Operation aborted")));
-								return;
-							}
-							const results = await ops.glob(pattern, searchPath, {
+							const { path: searchPath } = await probeToolPath(searchDir || ".", cwd, signal, authorizedPath, customOps, customOps.exists, "exists");
+							checkPathSignal(signal);
+							authorization?.assertCurrent();
+							const results = await customOps.glob(pattern, searchPath, {
 								ignore: ["**/node_modules/**", "**/.git/**"],
 								limit: effectiveLimit,
 							});
@@ -227,6 +213,8 @@ export function createFindToolDefinition(
 						}
 
 						// Default implementation uses fd.
+						const searchPath = authorizedPath ?? await resolveReadPathAsync(searchDir || ".", cwd, signal);
+						checkPathSignal(signal);
 						const fdPath = await ensureTool("fd", true, authorization?.scope ?? executableScope);
 						if (signal?.aborted) {
 							settle(() => reject(new Error("Operation aborted")));
@@ -245,7 +233,9 @@ export function createFindToolDefinition(
 						// https://github.com/earendil-works/pi/issues/5960
 						let insideGitRepo = false;
 						for (let current = searchPath; ; ) {
-							if (await pathExists(path.join(current, ".git"))) {
+							const hasGit = await pathExists(path.join(current, ".git"));
+							checkPathSignal(signal);
+							if (hasGit) {
 								insideGitRepo = true;
 								break;
 							}

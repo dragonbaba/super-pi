@@ -123,7 +123,8 @@ export function createReadMediaToolDefinition(cwd: string, remote = false, usage
 			if (remote) throw new Error("This file backend does not provide media reads.");
 			signal?.throwIfAborted();
 			const grant = consumeToolPathBinding(input, "read_media", id);
-			const filename = await resolveReadPathAsync(input.path, cwd);
+			const filename = grant?.canonical ?? await resolveReadPathAsync(input.path, cwd, signal);
+			signal?.throwIfAborted();
 			const canonical = await realpath(filename);
 			if (grant && path.relative(grant.canonical, canonical)) throw new Error("Authorized media path changed.");
 			const limits = mediaLimits(ctx, input.mode, usage, userWav);

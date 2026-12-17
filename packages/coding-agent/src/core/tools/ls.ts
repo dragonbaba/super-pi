@@ -6,7 +6,7 @@ import { type Static, Type } from "typebox";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
-import { pathExists, resolveToCwd } from "./path-utils.ts";
+import { checkPathSignal, probeToolPath, resolveReadPathAsync } from "./path-utils.ts";
 import { consumeToolPath } from "../files/tool-path-authorization.ts";
 import { getTextOutput, renderToolPath, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -44,8 +44,7 @@ export interface LsOperations {
 	readdir: (absolutePath: string) => Promise<string[]> | string[];
 }
 
-const defaultLsOperations: LsOperations = {
-	exists: pathExists,
+const defaultLsOperations = {
 	stat: fsStat,
 	readdir: fsReaddir,
 };
@@ -102,7 +101,8 @@ export function createLsToolDefinition(
 	cwd: string,
 	options?: LsToolOptions,
 ): ToolDefinition<typeof lsSchema, LsToolDetails | undefined> {
-	const ops = options?.operations ?? defaultLsOperations;
+	const customOps = options?.operations;
+	const ops = customOps ?? defaultLsOperations;
 	return {
 		name: "ls",
 		label: "ls",
@@ -129,17 +129,19 @@ export function createLsToolDefinition(
 
 				(async () => {
 					try {
-						const dirPath = authorizedPath ?? resolveToCwd(path || ".", cwd);
 						const effectiveLimit = limit ?? DEFAULT_LIMIT;
-
-						// Check if path exists.
-						if (!(await ops.exists(dirPath))) {
-							reject(new Error(`Path not found: ${dirPath}`));
-							return;
+						const dirPath = customOps
+							? (await probeToolPath(path || ".", cwd, signal, authorizedPath, customOps, customOps.exists, "exists")).path
+							: authorizedPath ?? await resolveReadPathAsync(path || ".", cwd, signal);
+						checkPathSignal(signal);
+						let stat;
+						try {
+							stat = await ops.stat(dirPath);
+						} catch (error) {
+							if (customOps || (error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+							throw new Error(`Path not found: ${dirPath}`);
 						}
-
-						// Check if path is a directory.
-						const stat = await ops.stat(dirPath);
+						checkPathSignal(signal);
 						if (!stat.isDirectory()) {
 							reject(new Error(`Not a directory: ${dirPath}`));
 							return;
@@ -149,6 +151,7 @@ export function createLsToolDefinition(
 						let entries: string[];
 						try {
 							entries = await ops.readdir(dirPath);
+							checkPathSignal(signal);
 						} catch (e: any) {
 							reject(new Error(`Cannot read directory: ${e.message}`));
 							return;
@@ -161,6 +164,7 @@ export function createLsToolDefinition(
 						const results: string[] = [];
 						let entryLimitReached = false;
 						for (const entry of entries) {
+							checkPathSignal(signal);
 							if (results.length >= effectiveLimit) {
 								entryLimitReached = true;
 								break;
@@ -177,8 +181,6 @@ export function createLsToolDefinition(
 							}
 							results.push(entry + suffix);
 						}
-
-						signal?.removeEventListener("abort", onAbort);
 
 						if (results.length === 0) {
 							resolve({ content: [{ type: "text", text: "(empty directory)" }], details: undefined });
@@ -209,8 +211,9 @@ export function createLsToolDefinition(
 							details: Object.keys(details).length > 0 ? details : undefined,
 						});
 					} catch (e: any) {
-						signal?.removeEventListener("abort", onAbort);
 						reject(e);
+					} finally {
+						signal?.removeEventListener("abort", onAbort);
 					}
 				})();
 			});

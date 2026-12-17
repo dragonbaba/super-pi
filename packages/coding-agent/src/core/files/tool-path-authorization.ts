@@ -14,9 +14,16 @@ export function consumeToolPath(input: object & { path?: unknown }, tool: string
     return consumeToolPathBinding(input, tool, id)?.canonical;
 }
 export function consumeToolPathBinding(input: object & { path?: unknown }, tool: string, id: string): AuthorizedPath | undefined {
+    return checkedPath(input, tool, id, true);
+}
+// Ledger lookup must use the same target, leaving the grant for execution on a miss.
+export function peekToolPath(input: object & { path?: unknown }, tool: string, id: string): string | undefined {
+    return checkedPath(input, tool, id, false)?.canonical;
+}
+function checkedPath(input: object & { path?: unknown }, tool: string, id: string, consume: boolean): AuthorizedPath | undefined {
     const grant = (input as { [AUTHORIZED_PATH]?: AuthorizedPath })[AUTHORIZED_PATH];
     if (!grant) return undefined;
-    Object.defineProperty(input, AUTHORIZED_PATH, CONSUMED);
+    if (consume) Object.defineProperty(input, AUTHORIZED_PATH, CONSUMED);
     grant.assertCurrent();
     if (grant.tool !== tool || grant.id !== id || grant.raw !== input.path) throw new Error("[POLICY_BLOCKED] Authorized tool path changed");
     return grant;

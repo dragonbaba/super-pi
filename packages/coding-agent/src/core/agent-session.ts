@@ -9,6 +9,7 @@ import { WorkspaceSandboxTools } from "./sandbox/workspace-tools.ts";
 import { SandboxNetworkSession } from "./sandbox/network-policy.ts";
 import { getAgentDir } from "../config.ts";
 import { createSessionLease, type SessionLease } from "./session-lease.ts";
+import { consumeToolPath, peekToolPath } from "./files/tool-path-authorization.ts";
 import { NATIVE_FILE_REVISION } from "./files/file-host.ts";
 import { FILE_RESULT_ENTRY, FILE_MUTATION_CALL_ENTRY } from "./files/file-result-protocol.ts";
 import { SubagentExecution, type OpenSubagentExecution } from "./files/subagent-execution.ts";
@@ -5248,6 +5249,8 @@ export class AgentSession {
 		const readLimit = args.limit;
 		const readCursor = args.cursor;
 		const empty = ledger.counters.entries === 0;
+		const approved = empty ? undefined : peekToolPath(args, "read", callId);
+		let servingHit = false;
 		let canonical = "";
 		let canonicalCwd = "";
 		let key: string | undefined;
@@ -5256,7 +5259,7 @@ export class AgentSession {
 			ledger.lookup("");
 			ledger.miss("no-record");
 		} else try {
-			const addressed = await resolveReadPathAsync(readPath, this._cwd);
+			const addressed = approved ?? await resolveReadPathAsync(readPath, this._cwd, signal);
 			canonicalCwd = await evidenceRealpath(this._cwd);
 			canonical = await evidenceRealpath(addressed);
 			relativePath = relative(resolveEvidencePath(this._cwd), addressed).replaceAll(sep, "/").normalize("NFC");
@@ -5307,6 +5310,8 @@ export class AgentSession {
 								// Snapshot only the generated block/text identities, not a source or owner.
 								Object.defineProperty(content[0], LIVE_READ_EVIDENCE, { value: content[0].text });
 								Object.defineProperty(content, LIVE_READ_EVIDENCE, { value: content[0] });
+								servingHit = true;
+								if (consumeToolPath(args, "read", callId) !== approved) throw new Error("[POLICY_BLOCKED] Authorized tool path changed");
 								ledger.hit(record.modelTokens - referenceTokens);
 								return { content, details: undefined };
 							}
@@ -5317,7 +5322,9 @@ export class AgentSession {
 				ledger.invalidate(key);
 				ledger.miss(miss);
 			} else ledger.miss("no-record");
-		} catch {
+		} catch (error) {
+			// A rejected grant must never fall through to an unbound disk read.
+			if (servingHit) throw error;
 			if (key) ledger.invalidate(key); else ledger.clear();
 			ledger.miss("uncertain-identity");
 			return execute(callId, args, signal, onUpdate);

@@ -63,6 +63,39 @@ test("sandbox delegation requires built-in parent routing and keeps cwd within g
     }
 });
 
+test("host lookup authorizes the selected spelling and holds it when the literal appears", async t => {
+    const actual = "a b", typed = "a\u3000b";
+    for (const blocked of [actual, typed]) {
+        const f = await fixture(t, { rules: [{ tool: "*", path: blocked, decision: "deny" }] }, "trusted-host", "host-write");
+        await fs.mkdir(path.join(f.root, actual));
+        await fs.writeFile(path.join(f.root, actual, "file"), "authorized");
+        const tools = ["read", "grep", "find", "ls", "ast_search"];
+        for (const tool of tools) {
+            const input = { path: typed + (tool === "read" || tool === "ast_search" ? "/file" : "") };
+            if (blocked === actual) await assert.rejects(f.owner.authorize(f.event(tool, input), f.ctx), /Explicitly denied/);
+            else {
+                const grant = await f.owner.authorize(f.event(tool, input), f.ctx);
+                assert.equal(consumeToolPath(input, tool, "test-call"), path.join(f.root, input.path.replace(typed, actual)));
+                grant.release();
+            }
+        }
+        const input = { path: typed + "/file" };
+        const pending = blocked === typed ? await f.owner.authorize(f.event("read", input), f.ctx) : undefined;
+        await fs.mkdir(path.join(f.root, typed));
+        await fs.writeFile(path.join(f.root, typed, "file"), "literal");
+        if (pending) {
+            const result = await createReadToolDefinition(f.root).execute("test-call", input, undefined, undefined, f.ctx);
+            assert.equal((result.content[0] as any).text, "authorized");
+            pending.release();
+            await assert.rejects(f.owner.authorize(f.event("read", input), f.ctx), /Explicitly denied/);
+        } else {
+            const grant = await f.owner.authorize(f.event("read", input), f.ctx);
+            assert.equal(consumeToolPath(input, "read", "test-call"), path.join(f.root, typed, "file"));
+            grant.release();
+        }
+    }
+});
+
 test("sandbox observation authorizes guest-only paths while preserving workspace and explicit deny", async t => {
     const f = await fixture(t, { rules: [{ tool: "*", path: "blocked", decision: "deny" }] }, "sandbox", "sandbox-write");
     for (const [tool, target] of [["read", ".artifacts/guest.txt"], ["ls", "guest-only-directory"]]) {

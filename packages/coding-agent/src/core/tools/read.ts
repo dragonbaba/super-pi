@@ -14,7 +14,7 @@ import { processedImage } from "../../utils/processed-image.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
-import { resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
+import { checkPathSignal, probeToolPath, resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
 import { consumeToolPath } from "../files/tool-path-authorization.ts";
 import { ReadCursorError, readSmallFileIfStable, rejectBinaryTextRead, readWindow, formatReadWindowText, type ReadWindowResult } from "./read-window.ts";
 import { READ_EVIDENCE_CAPTURE, MUTATION_READ_SOURCE, attachReadIdentity, createValidatedReadIdentity, type ValidatedReadIdentity } from "./read-window.ts";
@@ -250,11 +250,14 @@ export function createReadToolDefinition(
 			if (cursor !== undefined && ops !== defaultReadOperations) throw new ReadCursorError("invalid-cursor");
 			if (ops === defaultReadOperations) {
 				if (signal?.aborted) throw new Error("Operation aborted");
-				const absolutePath = authorizedPath ?? await resolveReadPathAsync(path, cwd);
+				const absolutePath = authorizedPath ?? await resolveReadPathAsync(path, cwd, signal);
+				checkPathSignal(signal);
 				resolvedLocalPath = absolutePath;
 				if (cursor === undefined) {
 					await ops.access(absolutePath);
+					checkPathSignal(signal);
 					localMime = await detectSupportedImageMimeTypeFromFile(absolutePath);
+					checkPathSignal(signal);
 					if (!localMime) localTextBuffer = await readSmallFileIfStable(absolutePath, signal, evidenceIdentity, evidenceIdentity ? cwd : undefined);
 				}
 				if (cursor !== undefined || (!localMime && localTextBuffer === undefined)) {
@@ -279,12 +282,11 @@ export function createReadToolDefinition(
 
 					(async () => {
 						try {
-							const absolutePath = resolvedLocalPath ?? authorizedPath ?? await resolveReadPathAsync(path, cwd);
-							if (aborted) return;
-							// Check if file exists and is readable.
-							if (ops !== defaultReadOperations) await ops.access(absolutePath);
+							const absolutePath = resolvedLocalPath ??
+								(await probeToolPath(path, cwd, signal, authorizedPath, ops, ops.access, "access")).path;
 							if (aborted) return;
 							const mimeType = ops === defaultReadOperations ? localMime : ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
+							if (aborted) return;
 							let content: (TextContent | ImageContent)[];
 							let details: ReadToolDetails | undefined;
 							const nonVisionImageNote = getNonVisionImageNote(ctx?.model);
