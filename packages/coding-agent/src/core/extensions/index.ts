@@ -185,6 +185,8 @@ export type {
 	ToolExecutionMode,
 	ToolExecutionStartEvent,
 	ToolExecutionUpdateEvent,
+	PendingNamespace,
+	ToolNamespace,
 	ToolInfo,
 	ToolCatalogSnapshot,
 	ToolRenderResultOptions,

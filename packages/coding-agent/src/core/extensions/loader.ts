@@ -20,6 +20,7 @@ import { readPiManifest } from "../pi-manifest.ts";
 import { compareCanonicalIdentifiers } from "../prefix-manifest.ts";
 import { createSyntheticSourceInfo } from "../source-info.ts";
 import { time } from "../timings.ts";
+import { PendingNamespaces } from "./pending-namespaces.ts";
 import { useBundledTransforms } from "./bundled-transforms.ts";
 import type {
 	EntryRenderer,
@@ -182,6 +183,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 	const codexOwner = createOpenAICodexTransportOwner();
 	const executionBoundary = new SessionExecutionBoundary();
 	const runtime: ExtensionRuntime = {
+		pendingNamespaces: new PendingNamespaces(),
 		compactionStrategies: new Map(),
 		executionBoundary,
 		execOwner: new ExtensionExecOwner(executionBoundary),
@@ -254,6 +256,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 			state.staleMessage =
 				message ??
 				"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().";
+			runtime.pendingNamespaces.cancel();
 			for (const unsubscribe of eventBusUnsubscribers) unsubscribe();
 			eventBusUnsubscribers.clear();
 		},
@@ -328,6 +331,7 @@ function createExtensionAPI(
 	const pendingFlagValues = new Map<string, boolean | string>();
 	const pendingRuntimeChanges: PendingRuntimeChange[] = [];
 	const loadingUnsubscribers: Array<() => void> = [];
+	let namespaceOwner: symbol | undefined;
 	let state: "loading" | "active" | "failed" = "loading";
 	const assertActive = () => {
 		if (state === "failed") {
@@ -522,6 +526,16 @@ function createExtensionAPI(
 			return runtime.getAllTools();
 		},
 
+		registerPendingNamespace(namespace, ready, options) {
+			assertActive();
+			runtime.pendingNamespaces.register(namespaceOwner ??= Symbol(), namespace, ready, options?.signal);
+		},
+
+		getPendingNamespaces() {
+			assertActive();
+			return runtime.pendingNamespaces.list();
+		},
+
 		getToolCatalog() {
 			assertActive();
 			return runtime.getToolCatalog?.() ?? { tools: runtime.getAllTools(), activeTools: runtime.getActiveTools() };
@@ -684,6 +698,7 @@ function createExtensionAPI(
 		discard: () => {
 			if (state !== "loading") return;
 			state = "failed";
+			if (namespaceOwner) runtime.pendingNamespaces.cancel(namespaceOwner);
 			extension.toolRenderers = undefined;
 			for (const unsubscribe of loadingUnsubscribers) unsubscribe();
 			clearPending();
