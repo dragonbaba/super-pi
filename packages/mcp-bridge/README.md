@@ -60,17 +60,23 @@ Do not derive names from server labels or JavaScript aliases. Discovery never
 executes the remote tool, and neither tool metadata nor remote content grants
 authorization. CodeMode's fixed provider entry does not embed these schemas.
 
-Use `tools.mcp_search_tools({mode:"servers"})` to list configured enabled server IDs. For a known catalog the host must expose at least one tool to list its server. Cold IDs let the model choose which service to discover. Use `{mode:"names",server:"desktop"}` to enumerate visible, fully qualified tool names. Each page contains up to 32 names without schemas or activation. Pass its `nextOffset` as `offset` and copy its `revision` to continue. After a `stale_page` response restart at offset zero.
+Use `tools.mcp_search_tools({mode:"servers"})` to list configured enabled server IDs immediately. `details.connecting` includes only visible servers currently discovering a catalog without usable tools. For a known catalog the host must expose at least one tool to list its server. Cold IDs let the model choose which service to discover. Use `{mode:"names",server:"desktop"}` to enumerate visible, fully qualified tool names. Each page contains up to 32 names without schemas or activation. Pass its `nextOffset` as `offset` and copy its `revision` to continue. After a `stale_page` response restart at offset zero.
 
 A fully qualified query or a server paired with an exact remote name activates only the matched tool. Use `{server:"desktop",query:"ui_find",exact:true}` to require a name match. An ambiguous query returns candidate server IDs. Supply the original configured ID in `server` to disambiguate. If a remote name also spells another tool's qualified name, the response lists both visible choices. Set `nameKind:"qualified"` for the directory spelling or `nameKind:"raw"` for the remote spelling. Capability queries continue to use the ranked search and activation budgets.
 
 Session startup performs local configuration/cache setup, then connects uncached
-servers in the background by default. With `onDemand: true`, a cold server starts when selected explicitly, by a unique qualified prefix, or by a query containing its configured ID as a separate word. A cached catalog remains searchable by capability. See the [Windows desktop setup](../../docs/windows-computer-use.md). `/mcp-status` shows connections in progress. Tool
-search waits for outstanding discovery so it does not incorrectly report an
-empty catalog; a call to an already registered cached tool waits only for that
-tool's server. Concurrent callers share the connection attempt. Cancelling a
+servers in the background by default. With `onDemand: true`, a cold server starts when selected explicitly, by a unique qualified prefix, or by a query containing its configured ID as a separate word. A cached catalog remains searchable by capability. See the [Windows desktop setup](../../docs/windows-computer-use.md). `/mcp-status` shows connections in progress. A names query or server-scoped search waits only for the selected server.
+An unscoped capability search waits for relevant discovery to avoid false
+misses and ambiguous raw names. A cached tool call joins its own connection. Concurrent callers share the connection attempt. Cancelling a
 search or a cached-tool waiter stops that wait without cancelling another
 caller's connection. Shutdown/reload cancels and closes the old runtime.
+
+On hosts with `registerPendingNamespace`, a connection without usable tools
+publishes its pending `mcp__<server>` namespace until the attempt settles.
+The original configured ID is the alias. If enabled IDs share a normalized
+prefix, use the explicit server directory. An existing claim by a different
+extension leaves the directory usable and is shown in `/mcp-status`.
+Waiting grants no activation or execution rights.
 
 An absent or empty server configuration is a valid empty catalog. In that state,
 `mcp_search_tools` returns `details: { status: "unconfigured", matches: [] }`

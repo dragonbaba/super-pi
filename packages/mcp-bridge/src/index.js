@@ -217,7 +217,7 @@ export default function mcpBridgeExtension(pi) {
     name: "mcp_search_tools",
     requiresMcp: true,
     label: "MCP tool search",
-    description: "Discover configured MCP integrations. Use mode servers to see server IDs, then mode names with server to browse real tool names without activation. Search by capability or exact name to activate. After activation use describeTools([name]) and callTool(name, args) in this script.",
+    description: "Discover configured MCP integrations. Mode servers lists server IDs and connecting services immediately. Mode names waits only for the selected server and lists tools without activation. Search by capability or exact name to activate. After activation use describeTools([name]) and callTool(name, args) in this script.",
     parameters: {
       type: "object",
       properties: {
@@ -249,7 +249,13 @@ export default function mcpBridgeExtension(pi) {
       const mode = args.mode ?? "search";
       if (mode === "servers") {
         const servers = visibleServers(runtime, visibleToolNames(pi.getToolCatalog?.()));
-        return directoryResult("servers", `Configured MCP servers: ${servers.join(", ")}. Use mode names with a server ID.`, { servers });
+        const connecting = [];
+        for (const id of servers) {
+          const state = runtime.states.get(id);
+          if (state.connectPromise && (!state.catalogReady || !state.tools.size)) connecting.push(id);
+        }
+        const progress = connecting.length ? ` Connecting: ${connecting.join(", ")}.` : "";
+        return directoryResult("servers", `Configured MCP servers: ${servers.join(", ")}.${progress} Use mode names with a server ID.`, { servers, connecting });
       }
       if (mode === "names" && !args.server) return directoryResult("server_required", "Use mode servers to choose a configured server ID.", { names: [] });
       if (mode === "search" && !query) return directoryResult("query_required", "Supply a query, or use mode servers to browse.", { matches: [] });
@@ -350,6 +356,7 @@ export default function mcpBridgeExtension(pi) {
       const schemaCache = new McpSchemaCache(cacheSnapshot.path, cacheSnapshot);
       nextRuntime = new McpBridgeRuntime({
         assertExecutionCurrent: assertExecution,
+        registerPendingNamespace: pi.registerPendingNamespace?.bind(pi),
         registerTool(tool) {
           if (executionPaused || closed || !lifecycle.owns(nextRuntime) || nextRuntime.closed) throw new Error("MCP startup aborted");
           // Record ownership before host registration: a later catalog entry can

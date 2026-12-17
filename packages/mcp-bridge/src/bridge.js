@@ -420,6 +420,22 @@ export class McpBridgeRuntime {
       if (state.connectPromise === pending) state.connectPromise = null;
     });
     state.connectPromise = pending;
+    state.namespaceConflict = false;
+    if (this.pi.registerPendingNamespace && (!state.catalogReady || !state.tools.size)) {
+      const prefix = piToolServerPrefix(config.id);
+      // Different IDs can share a sanitized/truncated prefix. Only the explicit
+      // server directory can disambiguate those, even if one is still idle.
+      for (const other of this.states.values()) {
+        if (other !== state && other.config.enabled && piToolServerPrefix(other.config.id) === prefix) return pending;
+      }
+      try {
+        this.pi.registerPendingNamespace({ name: prefix.slice(0, -2), aliases: [config.id] }, pending, { signal: ownerSignal });
+      } catch {
+        // An existing declaration from another extension must not break MCP
+        // discovery or detach the connection from startup/shutdown ownership.
+        state.namespaceConflict = true;
+      }
+    }
     return pending;
   }
 
@@ -530,7 +546,9 @@ export class McpBridgeRuntime {
     if (remoteTool.outputSchema) signatureHash.update("\0").update(JSON.stringify(remoteTool.outputSchema));
     const signature = signatureHash.digest("hex");
     if (existing && this.registeredSchemas.get(name) === signature) return;
-    this.registeredSchemas.set(name, signature);
+    // Registration can fail after the host has started replacing a tool.
+    // Only a successful registration can suppress a later attempt.
+    this.registeredSchemas.delete(name);
     this.registeredNames.set(name, `${state.config.id}\0${remoteTool.name}`);
     this.registeredSchemaBytes.set(name, Buffer.byteLength(inputJson, "utf8")
       + Buffer.byteLength(remoteTool.description ?? "", "utf8"));
@@ -568,6 +586,7 @@ export class McpBridgeRuntime {
         }
       },
     });
+    this.registeredSchemas.set(name, signature);
   }
 
   async callRemoteTool(state, remoteName, args, signal, onUpdate, authorizedDestructive) {
@@ -681,7 +700,8 @@ export class McpBridgeRuntime {
       const server = state.serverInfo ? ` (${sanitizeText(state.serverInfo.name, 80)} ${sanitizeText(state.serverInfo.version, 40)})` : "";
       const detail = state.error || (state.status === "error" ? state.stderr : "");
       const error = detail ? ` — ${sanitizeText(detail, 240)}` : "";
-      return `${state.config.id}: ${state.status}${server}; ${state.tools.size} tools; ${state.config.transport}${error}`;
+      const namespace = state.namespaceConflict ? " (pending namespace unavailable)" : "";
+      return `${state.config.id}: ${state.status}${namespace}${server}; ${state.tools.size} tools; ${state.config.transport}${error}`;
     }).join("\n");
   }
 
