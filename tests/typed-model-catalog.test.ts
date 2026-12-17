@@ -80,6 +80,59 @@ test("non-chat declarations never become selectable or inherit a chat API", asyn
 	}
 });
 
+test("typed headers retain case-insensitive layer order before expanding values", async t => {
+	const runtime = await fixture(t, { custom: {
+		...provider, models: [{ ...classifier, headers: { "X-Kind": "config" } }],
+		classifierModelOverrides: { same: { headers: { "X-Kind": "override" } } },
+	} });
+	runtime.registerProvider("custom", { ...provider, models: [{ ...classifier, type: "classifier", headers: { "x-kind": "extension" } }] });
+	await runtime.refresh({ providers: ["custom"], allowNetwork: false });
+	const seen: (string | null)[] = [];
+	for (const headers of [undefined, { "X-KIND": "request" }]) {
+		const result = await runtime.classify(runtime.getClassifierModel("custom", "same")!, context, {
+			headers, fetch: async (_, init) => {
+				seen.push(new Headers(init?.headers).get("x-kind"));
+				return Response.json({ answers: { ok: { type: "noul", noul: 1 } } });
+			},
+		});
+		assert.equal(result.stopReason, "stop", result.errorMessage);
+	}
+	assert.deepEqual(seen, ["override", "request"]);
+});
+
+test("typed overrides supply prices even when the original definition was unpriced", async t => {
+	const runtime = await fixture(t, { custom: { ...provider, models: [classifier, image],
+		classifierModelOverrides: { same: { cost: { input: 2 } } },
+		imageModelOverrides: { same: { cost: { output: 0 } } },
+	} });
+	const result = await runtime.classify(runtime.getClassifierModel("custom", "same")!, context, {
+		fetch: async () => Response.json({ usage: { input_tokens: 1000 }, answers: { ok: { type: "noul", noul: 1 } } }),
+	});
+	assert.equal(result.usage?.cost.input, 0.002);
+	assert.equal(runtime.getImageModel("custom", "same")!.costKnown, true);
+});
+
+test("transport failures can retry but caller cancellation never retries", async t => {
+	const runtime = await fixture(t, { local: { ...provider, models: [classifier] } });
+	const model = runtime.getClassifierModel("local", "same")!;
+	let attempts = 0;
+	const result = await runtime.classify(model, context, { maxRetries: 2, fetch: async () => {
+		if (++attempts === 1) throw new TypeError("fetch failed");
+		if (attempts === 2) throw new DOMException("time", "TimeoutError");
+		return Response.json({ answers: { ok: { type: "noul", noul: 1 } } });
+	} });
+	assert.equal(attempts, 3);
+	assert.equal(result.stopReason, "stop");
+	const controller = new AbortController();
+	const cancelled = await runtime.classify(model, context, { signal: controller.signal, maxRetries: 2, fetch: async () => {
+		attempts++;
+		controller.abort();
+		throw new TypeError("fetch failed");
+	} });
+	assert.equal(attempts, 4);
+	assert.equal(cancelled.stopReason, "aborted");
+});
+
 test("Clef 2 sends the Workers AI REST envelope, enforces limits before fetch and meters each attempt", async t => {
 	const runtime = await fixture(t, {});
 	const id = "@cf/cloudflare/clef-2";

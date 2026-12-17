@@ -40,7 +40,7 @@ function applyLayer(provider: string, layer: Layer | undefined, classifiers: Map
 			input: item.input ?? previous?.input ?? ["text" as const],
 			inputLimits: item.inputLimits ?? previous?.inputLimits,
 			cost: item.cost ?? previous?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-			costKnown: item.cost ? true : previous?.costKnown ?? false,
+			costKnown: item.cost ? true : previous ? previous.costKnown ?? true : false,
 		};
 		if (item.type === "classifier") {
 			nextClassifiers.set(item.id, { ...common, type: "classifier", contextWindow: item.contextWindow,
@@ -66,7 +66,9 @@ function modelHeaders(model: Entry, config: ModelsJsonProvider | undefined, exte
 	env: ProviderEnv | undefined) {
 	const type = model.type ?? "image";
 	const override = type === "image" ? config?.imageModelOverrides?.[model.id] : config?.classifierModelOverrides?.[model.id];
-	const raw = { ...find(config, type, model.id)?.headers, ...find(extension, type, model.id)?.headers, ...override?.headers };
+	// These three configuration schemas accept only strings. Drop shadowed entries before resolving commands.
+	const defined = mergeProviderHeaders(find(config, type, model.id)?.headers, find(extension, type, model.id)?.headers);
+	const raw = mergeProviderHeaders(defined, override?.headers) as Record<string, string> | undefined;
 	const headers = resolveHeadersOrThrow(raw, `${type} model "${model.provider}/${model.id}"`, env);
 	return mergeProviderHeaders(model.headers, headers);
 }
@@ -83,14 +85,14 @@ export function composeTypedModels(provider: string, base: Provider | undefined,
 		const override = config?.classifierModelOverrides?.[id];
 		if (!override) continue;
 		const { headers: _, cost, compat, ...fields } = override;
-		classifiers.set(id, { ...model, ...fields, cost: { ...model.cost, ...cost }, compat: { ...model.compat, ...compat } });
+		classifiers.set(id, { ...model, ...fields, costKnown: cost && Object.keys(cost).length ? true : model.costKnown, cost: { ...model.cost, ...cost }, compat: { ...model.compat, ...compat } });
 	}
 	for (const [id, model] of images) {
 		const override = config?.imageModelOverrides?.[id];
 		if (!override) continue;
 		const { headers: _, cost, ...fields } = override;
 		if (fields.output && !fields.output.includes("image")) throw new Error("Image output must include image");
-		images.set(id, { ...model, ...fields, cost: { ...model.cost, ...cost } });
+		images.set(id, { ...model, ...fields, costKnown: cost && Object.keys(cost).length ? true : model.costKnown, cost: { ...model.cost, ...cost } });
 	}
 	return { classifiers: [...classifiers.values()], images: [...images.values()], extension };
 }

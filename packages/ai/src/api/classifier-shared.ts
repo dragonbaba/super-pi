@@ -52,7 +52,15 @@ export async function postClassifierRequest(
 			const bytes = requestBodyUtf8Bytes(serialized);
 			try { options.onRequestBodyBytes(bytes, bytes); } catch { /* Observational. */ }
 		}
-		const response = await send(url.href, { method: "POST", body: serialized, headers, signal });
+		let response: Response;
+		try {
+			response = await send(url.href, { method: "POST", body: serialized, headers, signal });
+		} catch (error) {
+			options?.signal?.throwIfAborted();
+			if (!(error instanceof TypeError) && !(error instanceof Error && error.name === "TimeoutError")) throw error;
+			// Normalize only transport failures. Hook failures and malformed responses must not replay requests.
+			throw Object.assign(new Error(error.message, { cause: error }), { status: undefined, headers: undefined });
+		}
 		try {
 			if (observe) await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			signal?.throwIfAborted();
