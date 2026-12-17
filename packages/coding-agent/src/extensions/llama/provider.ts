@@ -11,7 +11,15 @@ import {
 	type ThinkingLevelMap,
 } from "@super-pi/ai";
 import { stream, streamSimple } from "@super-pi/ai/compat";
-import { LlamaClient, type LlamaModelInfo, type LlamaServerProps, llamaInferenceUrl, normalizeLlamaServerUrl } from "./client.ts";
+import {
+	DEFAULT_LLAMA_CONTEXT_WINDOW,
+	LlamaClient,
+	type LlamaModelInfo,
+	type LlamaServerProps,
+	llamaContextWindow,
+	llamaInferenceUrl,
+	normalizeLlamaServerUrl,
+} from "./client.ts";
 import { llamaDraftOwners } from "./drafts.ts";
 
 export const LLAMA_PROVIDER_ID = "llama.cpp";
@@ -85,41 +93,49 @@ function applyThinking(model: Model<"openai-completions">, props: LlamaServerPro
 	}
 }
 
+type ChatModel = Model<"openai-completions">;
+
+function reuseThinking(model: ChatModel, previous?: ChatModel): void {
+	if (!previous?.reasoning || !previous.thinkingLevelMap) return;
+	model.reasoning = true;
+	model.thinkingLevelMap = { ...previous.thinkingLevelMap };
+	const compat = model.compat!;
+	compat.thinkingFormat = previous.compat?.thinkingFormat;
+	if (previous.compat?.chatTemplateKwargs) compat.chatTemplateKwargs = structuredClone(previous.compat.chatTemplateKwargs);
+}
+
 /** Only mutate unpublished catalog entries. Keep concurrent requests bounded even for large routers. */
 async function discoverThinking(
-	client: LlamaClient, catalog: readonly LlamaModelInfo[], selected: Model<"openai-completions">[], signal: AbortSignal,
+	client: LlamaClient, probes: readonly ChatModel[], previous: ReadonlyMap<string, ChatModel>, signal: AbortSignal,
 ): Promise<void> {
-	const loaded = new Set<string>();
-	for (const entry of catalog) if (entry.status.value === "loaded") loaded.add(entry.id);
 	let cursor = 0;
 	async function probe(): Promise<void> {
-		while (!signal.aborted && cursor < selected.length) {
-			const model = selected[cursor++];
-			if (!loaded.has(model.id)) continue;
+		while (!signal.aborted && cursor < probes.length) {
+			const model = probes[cursor++];
 			let props: LlamaServerProps;
 			try {
 				props = await client.props({ model: model.id, signal });
 			} catch {
-				// Optional metadata from one model must not hide the rest of the router.
+				// A transient failure is not evidence that a known template lost support.
+				if (!signal.aborted) reuseThinking(model, previous.get(model.id));
 				continue;
 			}
 			if (!signal.aborted) applyThinking(model, props);
 		}
 	}
 	const workers: Promise<void>[] = [];
-	for (let i = 0; i < Math.min(loaded.size, PROPS_CONCURRENCY); i++) workers.push(probe());
+	for (let i = 0; i < Math.min(probes.length, PROPS_CONCURRENCY); i++) workers.push(probe());
 	await Promise.all(workers);
 }
 
-function toPiModel(model: LlamaModelInfo, serverUrl: string): Model<"openai-completions"> {
-	const reportedContextWindow = model.meta?.n_ctx ?? model.meta?.n_ctx_train;
-	const contextWindow = reportedContextWindow && reportedContextWindow > 0 ? reportedContextWindow : 128000;
+function toPiModel(model: LlamaModelInfo, baseUrl: string, previous?: ChatModel): ChatModel {
+	const contextWindow = llamaContextWindow(model, previous?.contextWindow) ?? DEFAULT_LLAMA_CONTEXT_WINDOW;
 	return {
 		id: model.id,
 		name: model.id,
 		api: "openai-completions",
 		provider: LLAMA_PROVIDER_ID,
-		baseUrl: llamaInferenceUrl(serverUrl),
+		baseUrl,
 		reasoning: false,
 		input: model.architecture?.input_modalities?.includes("image") ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -140,17 +156,26 @@ function selectLlamaModels(
 	catalog: readonly LlamaModelInfo[],
 	serverUrl: string,
 	routerAutoload: boolean,
-): Model<"openai-completions">[] {
-	const selected: Model<"openai-completions">[] = [];
+	cached: readonly ChatModel[],
+	clientProbes?: ChatModel[],
+): { selected: ChatModel[]; previous: Map<string, ChatModel> } {
+	const baseUrl = llamaInferenceUrl(serverUrl);
+	const previous = new Map<string, ChatModel>();
+	for (const item of cached) if (item.baseUrl === baseUrl) previous.set(item.id, item);
+	const selected: ChatModel[] = [];
 	const drafts = llamaDraftOwners(catalog);
 	for (const model of catalog) {
 		if (!modelIsSelectable(model, routerAutoload)) continue;
-		const entry = toPiModel(model, serverUrl);
+		const known = previous.get(model.id);
+		const entry = toPiModel(model, baseUrl, known);
+		// Sleeping workers serve cached props. An unloaded preset would need a load.
+		if (clientProbes && (model.status.value === "loaded" || model.status.value === "sleeping")) clientProbes.push(entry);
+		else reuseThinking(entry, known);
 		const owners = drafts.get(model.id);
 		if (owners) entry.draftFor = owners;
 		selected.push(entry);
 	}
-	return selected;
+	return { selected, previous };
 }
 
 export interface LlamaProviderController {
@@ -166,7 +191,7 @@ export function createLlamaProvider(): LlamaProviderController {
 		serverUrl: string,
 		options: { routerAutoload?: boolean } = {},
 	): void => {
-		models = selectLlamaModels(catalog, serverUrl, options.routerAutoload === true);
+		models = selectLlamaModels(catalog, serverUrl, options.routerAutoload === true, models).selected;
 	};
 
 	const provider: Provider<"openai-completions"> = {
@@ -218,10 +243,12 @@ export function createLlamaProvider(): LlamaProviderController {
 		},
 		getModels: () => models,
 		refreshModels: async (context: RefreshModelsContext): Promise<void> => {
+			const serverUrl = context.credential?.type === "api_key" ? credentialServerUrl(context.credential) : undefined;
 			if (context.stored) {
+				const baseUrl = serverUrl && llamaInferenceUrl(serverUrl);
 				const restored: Model<"openai-completions">[] = [];
 				for (const model of context.stored.models) {
-					if (model.provider === LLAMA_PROVIDER_ID && model.api === "openai-completions") {
+					if (model.provider === LLAMA_PROVIDER_ID && model.api === "openai-completions" && (!baseUrl || model.baseUrl === baseUrl)) {
 						restored.push(model as Model<"openai-completions">);
 					}
 				}
@@ -242,16 +269,15 @@ export function createLlamaProvider(): LlamaProviderController {
 				}
 			}
 
-			if (!context.allowNetwork || context.signal.aborted || context.credential?.type !== "api_key") return;
-			const serverUrl = credentialServerUrl(context.credential);
-			if (!serverUrl) return;
+			if (!context.allowNetwork || context.signal.aborted || context.credential?.type !== "api_key" || !serverUrl) return;
 			const client = new LlamaClient(serverUrl, context.credential.key);
 			const catalog = await client.list({ signal: context.signal });
 			if (context.signal.aborted) return;
 			const routerAutoload = await routerAutoloadEnabled(client, catalog, context.signal);
 			if (context.signal.aborted) return;
-			const refreshed = selectLlamaModels(catalog, serverUrl, routerAutoload);
-			await discoverThinking(client, catalog, refreshed, context.signal);
+			const probes: ChatModel[] = [];
+			const { selected: refreshed, previous } = selectLlamaModels(catalog, serverUrl, routerAutoload, models, probes);
+			await discoverThinking(client, probes, previous, context.signal);
 			if (context.signal.aborted) return;
 			await context.publish({
 				persist: {

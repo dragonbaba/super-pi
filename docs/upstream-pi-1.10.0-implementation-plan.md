@@ -90,7 +90,7 @@
 | --- | --- | --- |
 | 37 | F | [#12969、ab248388 模型身份](evidence/sp110-37-model-identity.md)。默认和自定义提示、扩展和下一次请求同步所选模型，覆盖切换和前缀恢复。 |
 | 38 | F | [#12992 已加载模型的 llama.cpp 模板能力](evidence/sp110-38-llama-levels.md)。按上报档位或开关展示，沿用 #12994 模板参数，验证取消与目录覆盖。 |
-| 39 | F | #12994。核对请求中 enable_thinking 与 reasoning_effort 的模板参数，验证休眠、卸载恢复、draft 和真实服务。 |
+| 39 | F | [#12994 llama.cpp 请求与休眠、卸载恢复](evidence/sp110-39-llama-lifecycle.md)。保留同路由档位和窗口，验证 draft 与真实服务自动重载。 |
 | 40 | F | #13023。Qwen Token Plan 按网关核对 thinking_budget、thinking_token_budget 与 effort 互斥，保留 Qwen 3.6–3.8、DeepSeek V4 已有 off 语义。 |
 | 41 | F | d3a56cf9。扩展暴露待就绪命名空间的注册、查询、就绪、失败、取消和归属。 |
 | 42 | F/P | MCP 按服务等待。用 200 ms 慢服务验证全局即时目录、限定服务及重连。 |
