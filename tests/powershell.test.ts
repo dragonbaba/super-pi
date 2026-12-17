@@ -11,7 +11,7 @@ import {
 } from "../packages/coding-agent/src/core/tools/powershell.ts";
 import type { SettingsManager } from "../packages/coding-agent/src/core/settings-manager.ts";
 import { powerShellSandboxTelemetry, powerShellToolEnv } from "../packages/coding-agent/src/utils/powershell-environment.ts";
-import { getShellEnv, type PowerShellConfig } from "../packages/coding-agent/src/utils/shell.ts";
+import { getPowerShellConfig, getShellEnv, isLegacyWindowsPowerShell, type PowerShellConfig } from "../packages/coding-agent/src/utils/shell.ts";
 import { normalizeShellProcessResult, observedShellError, shellProcessResultFromError, type ShellProcessResult } from "../packages/coding-agent/src/core/tools/shell-execution.ts";
 
 const INITIAL_CONFIG: PowerShellConfig = {
@@ -43,9 +43,18 @@ test("PowerShell environment defaults exclude legacy shells and preserve explici
 	}
 });
 
-test("PowerShell 7 local tools opt out by default and preserve hook environment spelling", {
+test("local tools opt out for PowerShell 7 only and preserve hook environment spelling", {
 	skip: process.platform !== "win32",
 }, async t => {
+	let config: PowerShellConfig;
+	try {
+		config = getPowerShellConfig();
+	} catch (error) {
+		if (!(error instanceof Error && error.message.startsWith("No usable PowerShell executable"))) throw error;
+		t.skip("PowerShell is unavailable");
+		return;
+	}
+	const powershellPath = config.shell;
 	const key = "POWERSHELL_TELEMETRY_OPTOUT";
 	const original = process.env[key];
 	t.after(() => {
@@ -54,14 +63,14 @@ test("PowerShell 7 local tools opt out by default and preserve hook environment 
 	});
 	delete process.env[key];
 	const command = "[Console]::Write('value=' + $env:POWERSHELL_TELEMETRY_OPTOUT)";
-	const tool = createPowerShellTool(process.cwd());
+	const tool = createPowerShellTool(process.cwd(), { powershellPath });
 	const initial = await tool.execute("initial", { command });
-	assert.equal((initial.content[0] as { text: string }).text.trim(), "value=1");
+	assert.equal((initial.content[0] as { text: string }).text.trim(), isLegacyWindowsPowerShell(config) ? "value=" : "value=1");
 	assert.equal(process.env[key], undefined);
 	process.env[key] = "0";
 	const next = await tool.execute("next", { command });
 	assert.equal((next.content[0] as { text: string }).text.trim(), "value=0");
-	const hook = createPowerShellTool(process.cwd(), { spawnHook(context) {
+	const hook = createPowerShellTool(process.cwd(), { powershellPath, spawnHook(context) {
 		delete context.env[key];
 		context.env[key.toLowerCase()] = "no";
 		Object.freeze(context.env);
