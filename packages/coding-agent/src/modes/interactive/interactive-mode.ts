@@ -975,8 +975,8 @@ export class InteractiveMode {
 			this.ui,
 			this.settingsManager,
 			(message) => this.showError(message),
-			(fallback) => {
-				if (fallback) this.invalidateCoveredThemeComponents();
+			() => {
+				this.invalidateCoveredThemeComponents();
 				this.transcriptRenderContext.themeVersion++;
 				this.updateEditorBorderColor();
 			},
@@ -5895,6 +5895,7 @@ export class InteractiveMode {
 		this.invalidateInitialization();
 		this.tuiLifecycleGeneration++;
 		this.markdownLinks?.retire();
+		this.codePaintQueue?.retire();
 		this.clipboardAbort?.abort();
 		this.cancelAudioDraft();
 		this.imageSubmissionRecovery = undefined;
@@ -8897,6 +8898,7 @@ export class InteractiveMode {
 		this.invalidateInitialization();
 		this.tuiLifecycleGeneration++;
 		this.markdownLinks?.retire();
+		this.codePaintQueue?.retire();
 		this.clipboardAbort?.abort();
 		this.cancelAudioDraft();
 		this.imageSubmissionRecovery = undefined;
