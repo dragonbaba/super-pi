@@ -950,9 +950,9 @@ export class ModelRuntime implements Models {
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
 		const signal = this.withLifetime(options.signal);
-		if (this.lifetime.signal.aborted) return { aborted: true, errors: new Map() };
+		if (signal.aborted) return { aborted: true, errors: new Map() };
 		const config = await ModelConfig.load(this.modelsPath);
-		if (this.lifetime.signal.aborted) return { aborted: true, errors: new Map() };
+		if (signal.aborted) return { aborted: true, errors: new Map() };
 		this.config = config;
 		this.configureRadiusProviders();
 		if (options.providers) {

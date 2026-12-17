@@ -161,3 +161,20 @@ test("a failed credential read reports the error and still refreshes public meta
 	assert.equal(mock.publicCalls, 1);
 	assert.deepEqual(urls, []);
 });
+
+test("a canceled refresh preserves the verified selection before and during config load", async t => {
+	const { runtime, refresh, urls } = await fixture(t);
+	await runtime.setRuntimeApiKey("openrouter", "fixture-A");
+	await refresh();
+	for (const early of [true, false]) {
+		const controller = new AbortController();
+		if (early) controller.abort();
+		const pending = runtime.refresh({ providers: ["openrouter"], signal: controller.signal, allowNetwork: true });
+		controller.abort();
+		assert.equal((await pending).aborted, true);
+		assert.equal(runtime.getModels("openrouter").length, 1);
+	}
+	assert.equal(urls.length, 1);
+	await refresh(false);
+	assert.equal(runtime.getModels("openrouter").length, 1);
+});
