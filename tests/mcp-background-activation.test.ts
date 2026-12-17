@@ -22,6 +22,8 @@ import { loadMcpConfig } from "../packages/mcp-bridge/src/config.js";
 import { McpSchemaCache, configFingerprint } from "../packages/mcp-bridge/src/schema-cache.js";
 // @ts-expect-error JavaScript extension package.
 import { McpRuntimeLifecycle } from "../packages/mcp-bridge/src/lifecycle.js";
+import { createEventBus } from "../packages/coding-agent/src/core/event-bus.ts";
+import { createExtensionRuntime, loadExtensionFromFactory } from "../packages/coding-agent/src/core/extensions/loader.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { createAgentSession } from "../packages/coding-agent/src/core/sdk.ts";
 import { DefaultResourceLoader } from "../packages/coding-agent/src/core/resource-loader.ts";
@@ -95,11 +97,13 @@ async function fixture(t: TestContext) {
 	writeConfig();
 	function block() { endpoint.listed = deferred(); endpoint.gate = deferred(); gates.push(endpoint.gate); return endpoint.gate; }
 	// `allow` models a host tool policy (allowlist) that silently ignores other names.
-	function host(manager = SessionManager.inMemory(root), allow = (_name: string) => true, catalog?: (tools: Map<string, any>, active: string[]) => unknown) {
+	function host(manager = SessionManager.inMemory(root), allow = (_name: string) => true, catalog?: (tools: Map<string, any>, active: string[]) => unknown,
+		registerPendingNamespace?: ExtensionAPI["registerPendingNamespace"]) {
 		const events = new Map<string, any>(), commands = new Map<string, any>(), tools = new Map<string, any>(), notes: string[] = [];
 		let active = ["read"];
 		let executionOwner: { revoke(): void; drain(): Promise<void> };
 		const pi = {
+			registerPendingNamespace,
 			registerExecutionOwner(_name: string, owner: typeof executionOwner) { executionOwner = owner; },
 			on(name: string, handler: any) { events.set(name, handler); }, registerCommand(name: string, command: any) { commands.set(name, command.handler); },
 			registerTool(tool: any) { tools.set(tool.name, tool); if (!active.includes(tool.name) && allow(tool.name)) active.push(tool.name); },
@@ -127,6 +131,141 @@ async function fixture(t: TestContext) {
 }
 
 const REMOTE = "mcp__fixture__lookup";
+
+async function namespaceHost(t: TestContext, runtime = createExtensionRuntime()) {
+	t.after(() => runtime.invalidate());
+	let pi!: ExtensionAPI;
+	await loadExtensionFromFactory(api => { pi = api; }, process.cwd(), createEventBus(), runtime);
+	return pi;
+}
+
+test("pending MCP namespaces isolate a slow service while directories and other servers stay usable", async t => {
+	const f = await fixture(t);
+	f.configureServers(["slow.db", "fast", "unused", "disabled"]);
+	const pending = await namespaceHost(t);
+	const h = f.host(undefined, undefined, undefined, pending.registerPendingNamespace);
+	await h.start();
+	assert.deepEqual(pending.getPendingNamespaces(), []);
+	const gate = f.block();
+	const browse = (server?: string) => h.tools.get("mcp_search_tools").execute("browse", server ? { mode: "names", server } : { mode: "servers" });
+	const first = browse("slow.db");
+	const second = browse("slow.db");
+	t.after(() => Promise.allSettled([first, second]));
+	await f.endpoint.listed.promise;
+	f.endpoint.gate = undefined;
+	const [entry] = pending.getPendingNamespaces();
+	assert.deepEqual(entry?.namespace, { name: "mcp__slow_db", aliases: ["slow.db"] });
+	const started = performance.now();
+	const directory = await browse();
+	const listed = performance.now();
+	const fast = await browse("fast");
+	const completed = performance.now();
+	assert.deepEqual(directory.details.servers, ["slow.db", "fast", "unused"]);
+	assert.deepEqual(directory.details.connecting, ["slow.db"]);
+	assert.deepEqual(fast.details.names, ["mcp__fast__lookup"]);
+	assert.deepEqual(pending.getPendingNamespaces(), [entry]);
+	assert.equal(f.endpoint.initializes, 2);
+	assert.ok(!h.active().includes("mcp__fast__lookup"));
+	await delay(200);
+	assert.equal(pending.getPendingNamespaces()[0], entry);
+	gate.resolve();
+	await entry.ready;
+	assert.ok(h.tools.has("mcp__slow_db__lookup"));
+	assert.deepEqual((await first).details.names, ["mcp__slow_db__lookup"]);
+	assert.deepEqual((await second).details.names, ["mcp__slow_db__lookup"]);
+	t.diagnostic(`MCP directory ${(listed-started).toFixed(2)}ms, fast ${(completed-listed).toFixed(2)}ms, slow ${(performance.now()-started).toFixed(2)}ms`);
+	assert.deepEqual(pending.getPendingNamespaces(), []);
+	assert.deepEqual((await browse()).details.connecting, []);
+	assert.equal(f.endpoint.calls, 0);
+});
+
+test("failed and aborted MCP namespace attempts retire before retry and cached reconnect", async t => {
+	const f = await fixture(t), pending = await namespaceHost(t);
+	const runtime = new McpBridgeRuntime({ registerTool() {}, registerPendingNamespace: pending.registerPendingNamespace }, f.root);
+	f.cleanup.push(() => runtime.close());
+	const config = loadMcpConfig(f.root, false).servers[0];
+	f.endpoint.fail = true;
+	const failed = assert.rejects(runtime.connect(config));
+	await assert.rejects(pending.getPendingNamespaces()[0].ready);
+	await failed;
+	assert.deepEqual(pending.getPendingNamespaces(), []);
+	f.endpoint.fail = false;
+	const gate = f.block(), cancelled = assert.rejects(runtime.connect(config));
+	await f.endpoint.listed.promise;
+	const aborted = assert.rejects(pending.getPendingNamespaces()[0].ready);
+	await runtime.suspend();
+	await Promise.all([cancelled, aborted]);
+	assert.deepEqual(pending.getPendingNamespaces(), []);
+	runtime.resume();
+	f.endpoint.gate = undefined;
+	const fresh = runtime.connect(config);
+	const [entry] = pending.getPendingNamespaces();
+	assert.equal(entry.namespace.name, "mcp__fixture");
+	gate.resolve();
+	await entry.ready;
+	await fresh;
+	const cached = runtime.connect(config);
+	assert.deepEqual(pending.getPendingNamespaces(), []);
+	await cached;
+	assert.equal(f.endpoint.lists, 4);
+	assert.equal(f.endpoint.calls, 0);
+});
+
+test("discovery retries host registration before publishing the next namespace as ready", async t => {
+	const f = await fixture(t), pi = await namespaceHost(t);
+	let attempts = 0;
+	const runtime = new McpBridgeRuntime({
+		registerTool() { if (++attempts === 1) throw new Error("registration rejected"); },
+		registerPendingNamespace: pi.registerPendingNamespace,
+	}, f.root);
+	f.cleanup.push(() => runtime.close());
+	const config = loadMcpConfig(f.root, false).servers[0];
+	const failed = assert.rejects(runtime.connect(config));
+	await assert.rejects(pi.getPendingNamespaces()[0].ready);
+	await failed;
+	assert.equal(runtime.toolConfig(REMOTE), undefined);
+	const retry = runtime.connect(config);
+	await pi.getPendingNamespaces()[0].ready;
+	await retry;
+	assert.equal(attempts, 2);
+	assert.equal(runtime.toolConfig(REMOTE), config);
+});
+
+test("a timed-out attempt releases its entry and a foreign claim leaves explicit discovery usable", async t => {
+	const f = await fixture(t), hostRuntime = createExtensionRuntime();
+	const pi = await namespaceHost(t, hostRuntime), other = await namespaceHost(t, hostRuntime);
+	f.writeConfig({ startupTimeoutMs: 1000 });
+	const runtime = new McpBridgeRuntime({ registerTool() {}, registerPendingNamespace: pi.registerPendingNamespace }, f.root);
+	f.cleanup.push(() => runtime.close());
+	const config = loadMcpConfig(f.root, false).servers[0], gate = f.block();
+	const failure = assert.rejects(runtime.connect(config));
+	await assert.rejects(pi.getPendingNamespaces()[0].ready);
+	await failure;
+	assert.deepEqual(pi.getPendingNamespaces(), []);
+	gate.resolve();
+	const claimed = deferred();
+	other.registerPendingNamespace({ name: "mcp__fixture" }, claimed.promise);
+	const [entry] = pi.getPendingNamespaces();
+	await runtime.connect(config);
+	assert.equal(pi.getPendingNamespaces()[0], entry);
+	assert.equal(runtime.toolConfig(REMOTE), config);
+	assert.match(runtime.statusText(), /pending namespace unavailable/);
+	claimed.resolve();
+	await entry.ready;
+});
+
+test("ambiguous MCP prefixes cannot supersede one another's pending entries", async t => {
+	const f = await fixture(t), pending = await namespaceHost(t);
+	f.configureServers(["same.id", "same_id"]);
+	const h = f.host(undefined, undefined, undefined, pending.registerPendingNamespace);
+	await h.start();
+	const gate = f.block();
+	const selected = h.search("same.id lookup");
+	await f.endpoint.listed.promise;
+	assert.deepEqual(pending.getPendingNamespaces(), []);
+	gate.resolve();
+	assert.deepEqual((await selected).details.activated, ["mcp__same_id__lookup"]);
+});
 
 test("directory pages use current host visibility, never activate, and cold discovery starts only the selected server", async t => {
 	const f = await fixture(t);
