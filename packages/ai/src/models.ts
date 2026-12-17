@@ -435,9 +435,10 @@ class ModelsImpl implements MutableModels {
 						credentialError = error;
 					}
 
-					// Only resolve local API keys for matching an existing private snapshot. Never rotate OAuth offline.
+					// Verify an existing private selection before the local phase of either
+					// refresh. Reuse the result online. Never rotate OAuth offline.
 					let offlineCredential = storedCredential;
-					if (!offlineCredential && credentialError === undefined && provider.accountCatalog === "local" && !allowNetwork) {
+					if (!offlineCredential && credentialError === undefined && provider.accountCatalog === "local") {
 						try {
 							offlineCredential = await this.resolveRefreshCredential(provider, undefined, signal);
 						} catch (error) {
@@ -450,7 +451,8 @@ class ModelsImpl implements MutableModels {
 					try {
 						if (credentialError !== undefined) throw credentialError;
 						if (!allowNetwork || signal.aborted) return;
-						credential = await this.resolveRefreshCredential(provider, storedCredential, signal);
+						credential = !storedCredential && provider.accountCatalog === "local"
+							? offlineCredential : await this.resolveRefreshCredential(provider, storedCredential, signal);
 					} catch (error) {
 						if (forcePublic && !signal.aborted) {
 							await this.runProviderRefreshPhase(provider, undefined, true, true, generation, signal);

@@ -1812,6 +1812,36 @@ test("direct nested guidance stays scoped across pending discovery, deactivation
 	assert.equal(calls, 1, "only the explicit script executed");
 });
 
+test("new namespace lookups see a reconnected active tool after an earlier declaration failed", async t => {
+	const gate = namespaceGate();
+	let calls = 0;
+	const f = await fixture(t, {}, [pi => {
+		pi.registerPendingNamespace({ name: "docs" }, gate.ready);
+		pi.registerTool({ name: "reconnect", label: "reconnect", description: "reconnect", parameters: Type.Object({}), execute: async () => {
+			gate.fail(new Error("old registration"));
+			pi.registerTool({ name: "docs__lookup", label: "lookup", description: "fresh documentation", parameters: Type.Object({}), execute: async () => {
+				calls++;
+				return { content: [{ type: "text", text: "fresh result" }], details: {} };
+			} });
+			pi.setActiveTools(["reconnect", "docs__lookup"]);
+			return { content: [], details: {} };
+		} });
+	}]);
+	const run = await f.run([`
+		const old = Promise.allSettled([describeTools(["docs__lookup"])]);
+		await tools.reconnect({});
+		text(String((await old)[0].reason));
+		text(await describeTools(["docs__lookup"]));
+		text((await callTool("docs__lookup", {})).content);
+		text((await tools.DOCS__LOOKUP({})).content);
+	`]);
+	const body = JSON.stringify(run.results[0]!.content);
+	assert.match(body, /TOOL_NAMESPACE_FAILED/);
+	assert.match(body, /fresh documentation/);
+	assert.match(body, /fresh result/);
+	assert.equal(calls, 2);
+});
+
 test("pending namespace documents and calls join only their owner and preserve the script catalog", async t => {
 	const gate = namespaceGate(), slow = namespaceGate();
 	let calls = 0;

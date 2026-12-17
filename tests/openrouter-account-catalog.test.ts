@@ -148,8 +148,10 @@ test("configured API key preserves the offline view only while locally verifiabl
 	assert.equal(runtime.getModels("openrouter").length, 1);
 	await refresh(false);
 	assert.equal(runtime.getModels("openrouter").length, 1);
+	const previous = runtime.getProvider("openrouter")!;
 	set("fixture-config-B");
 	await refresh(false);
+	assert.equal(previous.getModels().length, all.length);
 	assert.equal(runtime.getModels("openrouter").length, all.length);
 	assert.equal(urls.length, 1);
 });
@@ -160,6 +162,38 @@ test("a failed credential read reports the error and still refreshes public meta
 	assert.equal((await refresh()).errors.has("openrouter"), true);
 	assert.equal(mock.publicCalls, 1);
 	assert.deepEqual(urls, []);
+});
+
+for (const source of ["runtime", "configured"]) test("OpenRouter keeps the " + source + " selection across late cancellation", { timeout: 5000 }, async t => {
+	const { runtime, mock, refresh, modelsPath, modelsStore } = await fixture(t);
+	if (source === "runtime") await runtime.setRuntimeApiKey("openrouter", "fixture-A");
+	else writeFileSync(modelsPath, JSON.stringify({ providers: { openrouter: { apiKey: "fixture-A" } } }));
+	await refresh();
+	const internal = runtime as any;
+	const seq = internal.availabilityRefreshSeq;
+	const read = modelsStore.read.bind(modelsStore);
+	const counts: number[] = [];
+	t.mock.method(modelsStore, "read", (...args: Parameters<typeof read>) => {
+		counts.push(runtime.getModels("openrouter").length);
+		return read(...args);
+	});
+	let started!: () => void, finish!: () => void;
+	const entered = new Promise<void>(resolve => { started = resolve; });
+	const release = new Promise<void>(resolve => { finish = resolve; });
+	mock.fetch = async () => { started(); await release; return Response.json({ data: [] }); };
+	const controller = new AbortController();
+	const pending = runtime.refresh({ providers: ["openrouter"], signal: controller.signal, allowNetwork: true, force: true });
+	await entered;
+	const during = runtime.getModels("openrouter").length;
+	controller.abort();
+	finish();
+	assert.equal((await pending).aborted, true);
+	assert.deepEqual(counts, [1, 1]);
+	assert.equal(during, 1);
+	assert.equal(runtime.getModels("openrouter").length, 1);
+	assert.equal(internal.availabilityRefreshSeq, seq);
+	await refresh(false);
+	assert.equal(runtime.getModels("openrouter").length, 1);
 });
 
 test("a canceled refresh preserves the verified selection before and during config load", async t => {

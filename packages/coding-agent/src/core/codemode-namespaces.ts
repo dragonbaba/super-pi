@@ -20,18 +20,20 @@ function ambiguous(): never {
 export class ScriptNamespaces {
 	private readonly catalog: NamespaceCatalog;
 	private readonly groups: readonly PendingToolGroup[];
-	private readonly active: ReadonlyMap<string, string>;
+	private readonly active: () => ReadonlyMap<string, string>;
 	readonly names: string[] = [];
 
-	constructor(catalog: NamespaceCatalog, groups: PendingToolGroup[], active: ReadonlyMap<string, string>) {
+	constructor(catalog: NamespaceCatalog, groups: PendingToolGroup[], active: () => ReadonlyMap<string, string>) {
 		this.catalog = catalog;
 		this.groups = groups;
 		this.active = active;
 		for (const group of groups) this.names.push(group.name);
 	}
 
-	group(name: string): PendingToolGroup | undefined {
-		if (this.active.has(name) || !name.includes("__")) return;
+	group(name: string): PendingToolGroup | string | undefined {
+		if (!name.includes("__")) return;
+		const active = this.active();
+		if (active.has(name)) return;
 		const lower = name.toLowerCase();
 		let match: PendingToolGroup | undefined;
 		let collision = false;
@@ -45,16 +47,25 @@ export class ScriptNamespaces {
 			}
 		}
 		if (collision) ambiguous();
-		return match;
+		if (!match) return;
+		// Preserve the qualified boundary. An unrelated punctuation-stripped
+		// spelling cannot shadow a pending member.
+		let alias: string | undefined;
+		for (const candidate of active.keys()) {
+			if (candidate.toLowerCase() !== lower) continue;
+			if (alias) ambiguous();
+			alias = candidate;
+		}
+		return alias ?? match;
 	}
 
 	/** Recheck the active owner and exact name in the same turn as dispatch. */
-	resolve(group: PendingToolGroup, name: string, active: ReadonlyMap<string, string>, context: AgentToolExecutionContext): string {
+	resolve(group: PendingToolGroup, name: string, context: AgentToolExecutionContext): string {
 		const prefix = group.name + "__";
 		const member = comparable(name.slice(prefix.length));
 		let found: string | undefined;
 		let collision = false;
-		for (const candidate of active.keys()) {
+		for (const candidate of this.active().keys()) {
 			if (!candidate.startsWith(prefix)) continue;
 			if (candidate !== name && (!member || comparable(candidate.slice(prefix.length)) !== member)) continue;
 			if (!context.findTool(candidate)) continue;
@@ -72,10 +83,12 @@ export class ScriptNamespaces {
 	async documents(names: unknown[], signal: AbortSignal): Promise<Map<string, PendingToolGroup>> {
 		const selected = new Map<string, PendingToolGroup>();
 		const deadline = performance.now() + DEFAULT_TIMEOUT_MS;
-		for (const name of names) {
+		for (let i = 0; i < names.length; i++) {
+			const name = names[i];
 			if (typeof name !== "string" || selected.has(name)) continue;
 			const group = this.group(name);
 			if (!group) continue;
+			if (typeof group === "string") { names[i] = group; continue; }
 			selected.set(name, group);
 			await group.registration.wait(signal, Math.max(0, deadline - performance.now()));
 		}

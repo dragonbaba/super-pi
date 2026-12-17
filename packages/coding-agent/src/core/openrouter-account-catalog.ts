@@ -1,9 +1,20 @@
+import { isCommandConfigValue, resolveConfigValue } from "./resolve-config-value.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import type { Api, Model, Provider } from "@super-pi/ai";
 import { OPENROUTER_BASE_URL, personalizeOpenRouterCatalog } from "@super-pi/ai/providers/openrouter-user-models";
 
+// Compare the local configuration before exposing an earlier selection during
+// recomposition. Never run a key command to recover an unverified identity.
+function localScope(baseUrl: string, apiKey: string | undefined): string | undefined {
+	if (apiKey !== undefined && isCommandConfigValue(apiKey)) return undefined;
+	const key = apiKey === undefined ? process.env.OPENROUTER_API_KEY : resolveConfigValue(apiKey);
+	return createHash("sha256").update(baseUrl).update(apiKey === undefined ? "\0env" : "\0config")
+		.update("\0").update(key ?? "").digest("hex");
+}
+
 interface AccountSnapshot {
+	scope?: string;
 	identity: string;
 	baseline: readonly Model<Api>[];
 	models: readonly Model<Api>[];
@@ -29,9 +40,11 @@ export class OpenRouterAccountCatalog {
 		this.snapshot = undefined;
 	}
 
-	wrap(provider: Provider, endpoint?: string): Provider {
+	wrap(provider: Provider, endpoint?: string, apiKey?: string): Provider {
 		const baseUrl = (endpoint ?? provider.baseUrl ?? OPENROUTER_BASE_URL).replace(/\/+$/, "");
-		let activeIdentity: string | undefined;
+		const scope = localScope(baseUrl, apiKey);
+		if (!scope || this.snapshot?.scope !== scope) this.clear();
+		let activeIdentity = this.snapshot?.identity;
 		return {
 			...provider,
 			accountCatalog: this.snapshot ? "local" : "online",
@@ -44,7 +57,7 @@ export class OpenRouterAccountCatalog {
 				const previous = identity && this.snapshot?.identity === identity ? this.snapshot : undefined;
 				if (!await context.publish({ update: () => {
 					activeIdentity = identity;
-					if (identity && !previous) this.clear();
+					if (!previous) this.clear();
 				} })) return;
 				// Public metadata and the private filter are independent. Keep the public error visible.
 				let inventoryError: unknown;
@@ -61,7 +74,7 @@ export class OpenRouterAccountCatalog {
 				if (context.force || !fresh) {
 					const models = await personalizeOpenRouterCatalog(baseline, { credential, signal, baseUrl });
 					await context.publish({ update: () => {
-						this.snapshot = models === baseline ? undefined : { identity, baseline, models, checkedAt: Date.now() };
+						this.snapshot = models === baseline ? undefined : { scope, identity, baseline, models, checkedAt: Date.now() };
 					} });
 				}
 				if (inventoryError) throw inventoryError;

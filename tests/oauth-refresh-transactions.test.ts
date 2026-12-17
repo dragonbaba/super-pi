@@ -322,6 +322,20 @@ function sessionHost(initial: ModelRuntime, next: ModelRuntime, cancel = false, 
 	return host;
 }
 
+test("a stalled borrowed credential store fails shutdown without cancelling the write", { timeout: 5000 }, async t => {
+	const entered = deferred(), finish = deferred();
+	const borrowed = { settleCredentialWrites() { entered.resolve(); return finish.promise; } } as ModelRuntime;
+	const host = sessionHost(borrowed, borrowed, false, true);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const done = host.dispose();
+	try {
+		await entered.promise;
+		t.mock.timers.tick(30_000);
+		await assert.rejects(done, /credential writes.*30000ms/i);
+		assert.equal(host.dispose(), done);
+	} finally { finish.resolve(); }
+});
+
 for (const owner of ["current", "retired", "discarded", "reused", "borrowed"]) {
 	test(`session host waits for ${owner} credential writes on quit without delaying replacement`, { timeout: 8000 }, async (t) => {
 		const store = await storage(t, "file"), started = deferred(), finish = deferred();
