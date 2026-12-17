@@ -980,6 +980,17 @@ test("incremental fallback reasons identify unsafe, styled, structural, width, a
 	assert.equal(styledMetrics.lastFallbackReason, "styled-content");
 });
 
+test("ordered list markers at EOF match full parsing during text and thinking streams", () => {
+	for (const style of [undefined, { italic: true }]) for (const marker of [".", ")"]) {
+		const candidate = new Markdown("23", 1, 0, SYNTAX_TRANSITION_THEME, style, { incrementalRenderCache: true });
+		candidate.render(30);
+		for (const source of ["23" + marker, "23" + marker + " item"]) {
+			candidate.setText(source);
+			assert.deepEqual(candidate.render(30), new Markdown(source, 1, 0, SYNTAX_TRANSITION_THEME, style).render(30));
+		}
+	}
+});
+
 test("safe append checkpoints remain golden across deterministic randomized streams", () => {
 	let seed = 0x51a7e123;
 	const nextRandom = (): number => {

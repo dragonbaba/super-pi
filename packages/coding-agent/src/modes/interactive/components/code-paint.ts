@@ -5,6 +5,8 @@ import type { AssistantMessageComponent } from "./assistant-message.ts";
 import { paintSyntaxHtml } from "../theme/theme.ts";
 import { MAX_PAINT_BLOCKS, MAX_PAINT_SOURCE_UNITS, type CodePaintRequest } from "./code-paint-protocol.ts";
 
+type PaintResult = (string | undefined)[];
+
 interface PaintJob extends CodePaintRequest {
 	owner: WeakRef<MessageCodePaint>;
 	generation: number;
@@ -56,7 +58,7 @@ export class CodePaintQueue {
 		}
 	}
 
-	private readonly receive = (html: string[] | null): void => {
+	private readonly receive = (html: PaintResult | null): void => {
 		const job = this.active;
 		this.active = undefined;
 		const next = this.pending;
@@ -99,7 +101,7 @@ export class MessageCodePaint {
 	private languages?: string[];
 	private units = 0;
 	private fullRegistry?: boolean;
-	private colors?: string[];
+	private colors?: PaintResult;
 	private theme: MarkdownTheme;
 	private readonly queue: CodePaintQueue;
 	private readonly owner: AssistantMessageComponent;
@@ -133,7 +135,8 @@ export class MessageCodePaint {
 		if (this.sources && this.languages) {
 			for (let i = 0; i < this.sources.length; i++) {
 				if (this.languages[i] === lang && this.sources[i] === code) {
-					return this.colors ? paintSyntaxHtml(this.colors[i]) : undefined;
+					const html = this.colors?.[i];
+					return html === undefined ? undefined : paintSyntaxHtml(html);
 				}
 			}
 		}
@@ -175,7 +178,7 @@ export class MessageCodePaint {
 
 	isCurrent(generation: number): boolean { return generation === this.generation; }
 
-	apply(job: PaintJob, html: string[]): void {
+	apply(job: PaintJob, html: PaintResult): void {
 		if (!this.isCurrent(job.generation) || job.sources.length !== html.length) return;
 		this.sources = job.sources;
 		this.languages = job.languages;

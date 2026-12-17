@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+import { once } from "node:events";
+import { Worker } from "node:worker_threads";
 import { test } from "node:test";
 import type { AssistantMessage } from "../packages/ai/src/types.ts";
 import { releaseComponentRenderCaches, RetainedItem } from "@super-pi/tui";
@@ -25,6 +27,20 @@ interface QueueState {
 	active?: CodePaintRequest;
 	pending?: CodePaintRequest;
 }
+
+test("a missing grammar leaves only its own block plain and the worker accepts the next job", async () => {
+	const worker = new Worker(new URL("../packages/coding-agent/src/modes/interactive/components/code-paint-worker.ts", import.meta.url), { execArgv: [] });
+	try {
+		for (const languages of [["missing-grammar", "js"], ["js"]]) {
+			const reply = once(worker, "message");
+			worker.postMessage({ languages, sources: languages.map(() => "const x = 1;"), fullRegistry: true });
+			const [html] = await reply;
+			assert.equal(html.length, languages.length);
+			if (languages.length > 1) assert.equal(html[0], undefined);
+			assert.match(html.at(-1), /hljs-keyword/);
+		}
+	} finally { await worker.terminate(); }
+});
 
 test("registry readiness invalidates both finished and outstanding eager-only paint", { timeout: 10_000 }, async (t) => {
 	initTheme("dark");

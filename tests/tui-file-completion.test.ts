@@ -80,6 +80,48 @@ function providerFor(requests: string[]) {
 	return provider;
 }
 
+test("a stale file or slash menu cannot replace a different token of equal length", async t => {
+	for (const [prefix, keys, expected] of [["@ab", "\x7f\x7f\x7ffoo", "foo"], ["@ab", "\x7f ", "@a "],
+		["/he", "\x7f\x7f\x7fxyz", "xyz"], ["/he", "\x7f ", "/h "]] as const) {
+		const provider = new CombinedAutocompleteProvider([], process.cwd());
+		const value = prefix[0] === "/" ? "help" : "@about.ts";
+		provider.getSuggestions = async () => ({ prefix, items: [{ value, label: value }] });
+		const editor = fixture(t, provider);
+		const sent: string[] = [];
+		editor.onSubmit = text => { sent.push(text); };
+		for (const key of prefix) editor.handleInput(key);
+		await settle(editor);
+		assert.ok(editor.isShowingAutocomplete());
+		for (const key of keys) editor.handleInput(key);
+		editor.handleInput("\r");
+		assert.deepEqual(sent, []);
+		assert.equal(editor.getText(), expected);
+	}
+});
+
+test("a pending continuation cannot regain its hidden trigger by returning to the same column", async t => {
+	const provider = providerFor([]);
+	const editor = fixture(t, provider);
+	editor.setText("see @sr");
+	editor.handleInput("\t");
+	await settle(editor);
+	let start!: () => void, finish!: () => void;
+	const started = new Promise<void>(resolve => { start = resolve; });
+	const reply = new Promise<void>(resolve => { finish = resolve; });
+	provider.getSuggestions = async () => {
+		start();
+		await reply;
+		return { prefix: "@src/a", items: [{ value: "@src/app.ts", label: "app.ts", trigger: "@" }] };
+	};
+	editor.handleInput("a");
+	await started;
+	for (const key of ["\x1b[D", "\x1b[D", "\x1b[C", "\x1b[C"]) editor.handleInput(key);
+	finish();
+	await settle(editor);
+	assert.equal(editor.isShowingAutocomplete(), false);
+	assert.equal(editor.getText(), "see src/a");
+});
+
 test("continued file search survives a stale list but never submits on a stale Enter", async t => {
 	const requests: string[] = [], sent: string[] = [];
 	const editor = fixture(t, providerFor(requests));

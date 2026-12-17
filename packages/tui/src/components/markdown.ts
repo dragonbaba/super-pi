@@ -1316,7 +1316,7 @@ export class Markdown implements Component {
 		const markerIndex = prefixStart + digitCount;
 		if (digitCount === 0 || markerIndex >= length) return false;
 		const marker = source.charCodeAt(markerIndex);
-		return (marker === 0x2e || marker === 0x29) && source.charCodeAt(markerIndex + 1) === 0x20;
+		return (marker === 0x2e || marker === 0x29) && (markerIndex + 1 === length || source.charCodeAt(markerIndex + 1) === 0x20);
 	}
 
 	private hasIncrementalAutolinkTransition(source: string, start: number, end: number): boolean {

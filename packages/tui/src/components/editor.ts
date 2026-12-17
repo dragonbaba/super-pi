@@ -1469,7 +1469,8 @@ export class Editor implements Component, Focusable {
 	 * Use this for all non-vertical cursor movements to reset sticky column behavior.
 	 */
 	private setCursorCol(col: number): void {
-		if (this.autocompleteState && (this.state.cursorLine !== this.menuLine || col + this.menuTrigger.length < this.menuStart)) {
+		if (this.autocompleteState && (this.state.cursorLine !== this.menuLine || col + this.menuTrigger.length < this.menuStart ||
+			(this.autocompletePrefix.length > 0 && col + this.menuTrigger.length === this.menuStart))) {
 			this.menuStart = -1;
 		}
 		if (this.removedTrigger && (this.state.cursorLine !== this.triggerLine || col < this.triggerEnd)) {
@@ -2250,12 +2251,14 @@ export class Editor implements Component, Focusable {
 		if (cursorLine !== this.menuLine || this.menuStart < 0 || this.menuTrigger !== trigger) return undefined;
 		const end = cursorCol + trigger.length;
 		if (end < this.menuStart) return undefined;
-		if (end === this.menuStart + this.autocompletePrefix.length) return this.autocompletePrefix;
 		const text = trigger && this.menuStart === this.triggerStart
 			? trigger + lines[cursorLine].slice(this.menuStart, cursorCol)
 			: lines[cursorLine].slice(this.menuStart - trigger.length, cursorCol);
+		if (text === this.autocompletePrefix) return text;
+		// A slash selection can execute immediately. Require the exact queried token.
+		if (this.autocompletePrefix.startsWith("/")) return undefined;
 		if (this.autocompletePrefix.startsWith("@") &&
-			(!text.startsWith("@") || !COMPLETION_TOKEN_PATTERN.test(text.slice(1)))) return undefined;
+			(!text.startsWith(this.autocompletePrefix) || !COMPLETION_TOKEN_PATTERN.test(text.slice(1)))) return undefined;
 		return text;
 	}
 
@@ -2407,6 +2410,7 @@ export class Editor implements Component, Focusable {
 		if (!this.autocompleteProvider) return;
 
 		const trigger = this.activeTrigger();
+		const triggerStart = this.triggerStart;
 		const suggestions = await this.autocompleteProvider.getSuggestions(
 			this.completionLines(trigger),
 			this.state.cursorLine,
@@ -2414,7 +2418,8 @@ export class Editor implements Component, Focusable {
 			{ signal: controller.signal, force: options.force },
 		);
 
-		if (!this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol)) {
+		if (!this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol, trigger, triggerStart)) {
+			if (this.autocompleteAbort === controller) this.autocompleteAbort = undefined;
 			return;
 		}
 
@@ -2422,19 +2427,24 @@ export class Editor implements Component, Focusable {
 
 		if (!suggestions || !Array.isArray(suggestions.items) || suggestions.items.length === 0) {
 			this.cancelAutocomplete();
-			this.tui.requestRender();
+			this.repaintAutocomplete();
 			return;
 		}
 
 		if (options.force && options.explicitTab && suggestions.items.length === 1) {
 			this.insertCompletion(suggestions.items[0]!, suggestions.prefix);
 			if (this.onChange) this.onChange(this.getText());
-			this.tui.requestRender();
+			this.repaintAutocomplete();
 			return;
 		}
 
 		this.applyAutocompleteSuggestions(suggestions, options.force ? "force" : "regular");
-		this.tui.requestRender();
+		this.repaintAutocomplete();
+	}
+
+	private repaintAutocomplete(): void {
+		if (this.tui.requestViewRender) this.tui.requestViewRender();
+		else this.tui.requestRender();
 	}
 
 	private isAutocompleteRequestCurrent(
@@ -2443,13 +2453,16 @@ export class Editor implements Component, Focusable {
 		snapshotText: string,
 		snapshotLine: number,
 		snapshotCol: number,
+		trigger: string,
+		triggerStart: number,
 	): boolean {
 		return (
 			!controller.signal.aborted &&
 			requestId === this.autocompleteRequestId &&
 			this.getText() === snapshotText &&
 			this.state.cursorLine === snapshotLine &&
-			this.state.cursorCol === snapshotCol
+			this.state.cursorCol === snapshotCol &&
+			this.activeTrigger() === trigger && (!trigger || this.triggerStart === triggerStart)
 		);
 	}
 

@@ -575,6 +575,8 @@ export interface TUI extends Component {
 	dispose(options?: TuiStopOptions): Promise<void>;
 	renderNow(force?: boolean): void;
 	requestRender(force?: boolean): void;
+	/** Repaint input or viewport changes without content backoff. */
+	requestViewRender?(): void;
 	flushTerminalFrames(): Promise<void>;
 	addInputListener(listener: TuiInputListener): () => void;
 	removeInputListener(listener: TuiInputListener): void;
@@ -1191,7 +1193,7 @@ export abstract class TuiBase extends Container implements TUI {
 			this.setFocus(component);
 		}
 		this.terminal.hideCursor();
-		this.requestRender();
+		this.requestViewRender();
 
 		// Return handle for controlling this overlay
 		return {
@@ -1207,7 +1209,7 @@ export abstract class TuiBase extends Container implements TUI {
 						this.setFocus(topVisible?.component ?? entry.preFocus);
 					}
 					if (this.overlayStack.length === 0) this.terminal.hideCursor();
-					this.requestRender();
+					this.requestViewRender();
 					this.releaseDetachedOverlayComponent(component);
 				}
 			},
@@ -1229,14 +1231,14 @@ export abstract class TuiBase extends Container implements TUI {
 						this.setFocus(component);
 					}
 				}
-				this.requestRender();
+				this.requestViewRender();
 			},
 			isHidden: () => entry.hidden,
 			focus: () => {
 				if (!this.overlayStack.includes(entry) || !this.isOverlayVisible(entry)) return;
 				entry.focusOrder = ++this.focusOrderCounter;
 				this.setFocus(component);
-				this.requestRender();
+				this.requestViewRender();
 			},
 			unfocus: (unfocusOptions) => {
 				const isFocused = this.focusedOverlay() === entry;
@@ -1253,7 +1255,7 @@ export abstract class TuiBase extends Container implements TUI {
 					} else {
 						this.clearOverlayFocusRestore();
 					}
-					this.requestRender();
+					this.requestViewRender();
 					return;
 				}
 				this.clearOverlayFocusRestoreFor(entry);
@@ -1262,7 +1264,7 @@ export abstract class TuiBase extends Container implements TUI {
 					const fallbackTarget = topVisible && topVisible !== entry ? topVisible.component : entry.preFocus;
 					this.setFocus(unfocusOptions ? unfocusOptions.target : fallbackTarget);
 				}
-				this.requestRender();
+				this.requestViewRender();
 			},
 			isFocused: () => this.focusedOverlay() === entry,
 		};
@@ -1281,7 +1283,7 @@ export abstract class TuiBase extends Container implements TUI {
 			this.setFocus(topVisible?.component ?? overlay.preFocus);
 		}
 		if (this.overlayStack.length === 0) this.terminal.hideCursor();
-		this.requestRender();
+		this.requestViewRender();
 		this.releaseDetachedOverlayComponent(overlay.component);
 	}
 
@@ -1614,7 +1616,7 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/** Upgrade a pending content frame once. Repeated wheel events must never postpone it. */
-	protected requestViewRender(): void {
+	requestViewRender(): void {
 		if (this.stopped || this.stopping || this.viewRenderRequested) return;
 		this.viewRenderRequested = true;
 		if (!this.contentRenderRequested) {

@@ -19,13 +19,13 @@ export class InteractiveThemeController {
 	private readonly ui: TUI;
 	private readonly settingsManager: SettingsManager;
 	private readonly showError: (message: string) => void;
-	private readonly onChanged: (fallback: boolean) => void;
+	private readonly onChanged: () => void;
 	private terminalTheme: TerminalTheme = detectTerminalBackgroundFromEnv().theme;
 	private activeThemeName: string | undefined;
 	private autoSyncEnabled = false;
 	private terminalColorSchemeUnsubscribe: (() => void) | undefined;
 
-	constructor(ui: TUI, settingsManager: SettingsManager, showError: (message: string) => void, onChanged: (fallback: boolean) => void) {
+	constructor(ui: TUI, settingsManager: SettingsManager, showError: (message: string) => void, onChanged: () => void) {
 		this.ui = ui;
 		this.settingsManager = settingsManager;
 		this.showError = showError;
@@ -83,9 +83,8 @@ export class InteractiveThemeController {
 		const themeName = resolveThemeSetting(themeSettingOrName, this.terminalTheme) ?? this.activeThemeName;
 		if (!themeName) return;
 		// A failed preview installs the dark fallback without firing the file watcher callback.
-		const result = setTheme(themeName, true);
-		this.notifyChanged(!result.success);
-		this.ui.requestRender();
+		setTheme(themeName, true);
+		this.notifyChanged();
 	}
 
 	disableAutoSync(): void {
@@ -99,16 +98,17 @@ export class InteractiveThemeController {
 	private applyThemeName(themeName: string, showError = false): ThemeResult {
 		const result = setTheme(themeName, true);
 		this.activeThemeName = result.success ? themeName : "dark";
-		this.notifyChanged(!result.success);
+		this.notifyChanged();
 		if (!result.success && showError) {
 			this.showError(`Failed to load theme "${themeName}": ${result.error}\nFell back to dark theme.`);
 		}
 		return result;
 	}
 
-	private notifyChanged(fallback = false): void {
+	private notifyChanged(): void {
 		this.ui.invalidate();
-		this.onChanged(fallback);
+		this.onChanged();
+		this.ui.requestRender();
 	}
 
 	private setAutoSync(enabled: boolean): void {

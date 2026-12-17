@@ -3066,7 +3066,11 @@ test("mode stop preserves its first error while finishing TUI and signal cleanup
 	mode.stopInteractiveTui = async (): Promise<void> => { throw terminalError; };
 	mode.unregisterSignalHandlers = (): void => { unregisterCalls++; };
 
-	await assert.rejects(mode.stop(), (error: unknown) => error === extensionError);
+	let retired = false;
+	mode.codePaintQueue = { retire() { retired = true; }, async close() {} };
+	const stopped = mode.stop();
+	assert.equal(retired, true);
+	await assert.rejects(stopped, (error: unknown) => error === extensionError);
 	assert.equal(mode.isInitialized, false);
 	assert.equal(unregisterCalls, 1);
 });
@@ -3083,6 +3087,10 @@ test("normal shutdown disposes the runtime after TUI stop rejects", async () => 
 	mode.runtimeHost = { session: { extensionRunner: { hasHandlers: () => false } }, dispose: async (): Promise<void> => { runtimeDisposeCalls++; } };
 	mode.closeExtensionUiContext = (): void => {};
 
-	await assert.rejects(mode.shutdown(), (error: unknown) => error === stopError);
+	let retired = false;
+	mode.codePaintQueue = { retire() { retired = true; } };
+	const stopped = mode.shutdown();
+	assert.equal(retired, true);
+	await assert.rejects(stopped, (error: unknown) => error === stopError);
 	assert.equal(runtimeDisposeCalls, 1);
 });

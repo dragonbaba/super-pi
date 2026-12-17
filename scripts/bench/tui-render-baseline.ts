@@ -233,6 +233,7 @@ async function history(size: number, markdown: boolean) {
 	const resize = await measureSteps(smoke ? 2 : markdown ? 12 : 10, i => {
 		views.push(transcript.renderViewportTail(i % 2 ? columns : markdown ? 100 : 80, rows));
 	}, sample);
+	const resizeHighlights = { ...counts };
 	const outputs = views.map(view => [view.totalHeight, view.startLine, view.lines]);
 	for (let i = 0; i < views.length; i++) {
 		assert.deepEqual(outputs[i], outputs[i % 2]);
@@ -240,9 +241,25 @@ async function history(size: number, markdown: boolean) {
 	}
 	assert.deepEqual(views.at(-1)!.lines, initial.lines);
 	assert.equal(views.at(-1)!.totalHeight, initial.totalHeight);
+	if (markdown) {
+		const drag: typeof initial[] = [];
+		counts.calls = counts.units = 0;
+		// Neither width from the alternating run occurs in this sweep.
+		const steps = await measureSteps(smoke ? 3 : 19, i => {
+			drag.push(transcript.renderViewportTail(columns - 1 - i, rows));
+		}, sample);
+		results.push({ name: "drag-markdown-" + size, resize: steps, highlight: { ...counts },
+			measuredItems: drag.reduce((sum, v) => sum + v.measuredItems, 0),
+			hash: digest(drag.map(view => [view.totalHeight, view.startLine, view.lines])) });
+		for (let i = 0; i < drag.length; i++) {
+			const full = transcript.render(columns - 1 - i);
+			assert.equal(drag[i]!.totalHeight, full.length);
+			assert.deepEqual(drag[i]!.lines, full.slice(-rows));
+		}
+	}
 	transcript.clear();
 	assert.equal(transcript.getRetainedStats().retainedItems, 0);
-	results.push({ name: `resize-${markdown ? "markdown" : "text"}-${size}`, scroll, scrollHighlights, resize, highlight: counts,
+	results.push({ name: `resize-${markdown ? "markdown" : "text"}-${size}`, scroll, scrollHighlights, resize, highlight: resizeHighlights,
 		measuredItems: views.reduce((sum, v) => sum + v.measuredItems, 0), scrollHash: scrollHash.digest("hex"), hash: digest(outputs) });
 }
 
