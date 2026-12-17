@@ -175,6 +175,7 @@ test("nested-only tools reject direct model calls", async () => {
 	const outcome = agent.state.messages.find(m => m.role === "toolResult");
 	assert.ok(outcome?.role === "toolResult" && outcome.isError);
 	assert.match(JSON.stringify(outcome), /TOOL_NESTED_ONLY/);
+	assert.doesNotMatch(JSON.stringify(outcome.content), /codemode|tools\[/i, "no script gateway is offered");
 });
 
 test("nested outcomes stay failed when a result hook tries to erase the failure", async () => {

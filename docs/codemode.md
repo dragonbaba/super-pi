@@ -2,6 +2,8 @@
 
 Super Pi 默认通过 Codemode 执行普通工具。模型直接调用 `codemode`，在脚本内调用 read、bash、edit、MCP 等工具。tasks、subagent_tasks、subagent、ask_user、Plan/Goal 等编排和控制工具保持直接调用。CodeMode 的 `ALL_TOOLS` 只列脚本可用工具；`describeTools` 对已激活的顶层工具返回 `TOOL_DIRECT_ONLY`，应按模型收到的顶层 schema 调用。`tool_search` 激活未激活工具，并报告准确名称或类别中已激活的工具；搜索为空不代表顶层工具不存在。工具白名单、Plan mode、权限和取消规则继续生效；`--no-tools` 可以禁用工具。
 
+误把已激活的脚本工具当作顶层工具调用时，`TOOL_NESTED_ONLY` 表示该次操作没有执行。仅当本轮提供 `codemode` 时，提示才会给出 `await tools["name"](args)` 写法。未就绪或停用的名称不会因此被激活。
+
 ## 基本调用与树状卡片
 
 中文查询按原文顺序识别检索范围，允许英文、数字前缀和重复词。例如 `Pi 查询对话记录`、`查询聊天机器人聊天记录` 会选择记忆工具。单独的“历史”不指向记忆。“查找浏览器历史记录”优先匹配浏览器。分词器拆开的“物联网”“车联网”“互联网”会按完整词匹配。
