@@ -77,6 +77,7 @@ export type MermaidRenderingMode = "off" | "final" | "streaming";
 
 export interface MarkdownSettings {
 	codeBlockIndent?: string; // default: "  "
+	showLinkUrls?: boolean; // default: false
 	mermaid?: MermaidRenderingMode; // default: "streaming"
 }
 
@@ -1552,6 +1553,17 @@ export class SettingsManager {
 
 	getCodeBlockIndent(): string {
 		return this.settings.markdown?.codeBlockIndent ?? "  ";
+	}
+
+	getShowLinkUrls(): boolean {
+		return this.settings.markdown?.showLinkUrls === true;
+	}
+
+	setShowLinkUrls(show: boolean): void {
+		this.globalSettings.markdown ??= {};
+		this.globalSettings.markdown.showLinkUrls = show;
+		this.markModified("markdown", "showLinkUrls");
+		this.save();
 	}
 
 	getMermaidRenderingMode(): MermaidRenderingMode {

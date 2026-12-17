@@ -43,6 +43,23 @@ function storage(global: Record<string, unknown>, project: Record<string, unknow
 	};
 }
 
+test("Markdown link display persists independently and respects the project override", async () => {
+	const saved = storage({ markdown: { codeBlockIndent: "    " } });
+	const settings = SettingsManager.fromStorage(saved);
+	assert.equal(settings.getShowLinkUrls(), false);
+	settings.setShowLinkUrls(true);
+	await settings.flush();
+	const next = SettingsManager.fromStorage(saved);
+	assert.equal(next.getShowLinkUrls(), true);
+	assert.equal(next.getCodeBlockIndent(), "    ");
+	const project = SettingsManager.fromStorage(storage({ markdown: { showLinkUrls: true } }, { markdown: { showLinkUrls: false } }));
+	assert.equal(project.getShowLinkUrls(), false);
+	for (const validate of [validateGlobal, validateProject]) {
+		assert.equal(validate({ markdown: { showLinkUrls: true } }), true);
+		assert.equal(validate({ markdown: { showLinkUrls: "false" } }), false);
+	}
+});
+
 test("settings schemas compile offline and cover current Settings and nested interface fields", () => {
 	assert.ok(validateGlobal);
 	assert.ok(validateProject);

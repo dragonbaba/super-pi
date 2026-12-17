@@ -11,6 +11,13 @@ An overridden agent directory changes the global location. These are Super Pi
 `.sp` schemas, including its PowerShell, fullscreen, output padding, evidence
 ledger, tool-result presentation, transport and other local settings.
 
+## Markdown links
+
+Use **Show link URLs** in `/settings` or set `markdown.showLinkUrls` to `true`
+to print the original target beside a clickable label. The default is `false`.
+A project value overrides the global setting. A distinct target remains visible
+when the terminal lacks OSC 8 or the renderer cannot resolve the link.
+
 ## Connect an editor
 
 Add a `$schema` property to the configuration file. For a global file:

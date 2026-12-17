@@ -1695,11 +1695,26 @@ export class InteractiveMode {
 			.catch(() => undefined);
 	}
 
+	private transcriptMarkdownTheme?: MarkdownTheme;
+
 	private getMarkdownThemeWithSettings(): MarkdownTheme {
-		return {
-			...getMarkdownTheme(),
-			codeBlockIndent: this.settingsManager.getCodeBlockIndent(),
-		};
+		const markdown = this.transcriptMarkdownTheme ??= getMarkdownTheme();
+		markdown.codeBlockIndent = this.settingsManager.getCodeBlockIndent();
+		markdown.showLinkUrls = this.settingsManager.getShowLinkUrls();
+		return markdown;
+	}
+
+	private applyShowLinkUrls(show: boolean): boolean {
+		const previous = this.settingsManager.getShowLinkUrls();
+		this.settingsManager.setShowLinkUrls(show);
+		const current = this.settingsManager.getShowLinkUrls();
+		if (current !== previous) {
+			this.getMarkdownThemeWithSettings();
+			this.transcriptRenderContext.settingsVersion++;
+			this.chatContainer.invalidate();
+			this.ui.requestRender();
+		}
+		return current;
 	}
 
 	// =========================================================================
@@ -6553,6 +6568,7 @@ export class InteractiveMode {
 					terminalTheme: this.themeController.getTerminalTheme(),
 					availableThemes: getAvailableThemes(),
 					hideThinkingBlock: this.hideThinkingBlock,
+					showLinkUrls: this.settingsManager.getShowLinkUrls(),
 					mermaidRenderingMode: this.settingsManager.getMermaidRenderingMode(),
 					collapseChangelog: this.settingsManager.getCollapseChangelog(),
 					enableInstallTelemetry: this.settingsManager.getEnableInstallTelemetry(),
@@ -6648,6 +6664,7 @@ export class InteractiveMode {
 						this.chatContainer.clear();
 						this.rebuildChatFromMessages();
 					},
+					onShowLinkUrlsChange: (show) => this.applyShowLinkUrls(show),
 					onMermaidRenderingModeChange: (mode) => {
 						this.settingsManager.setMermaidRenderingMode(mode);
 						this.transcriptRenderContext.settingsVersion++;
