@@ -19,6 +19,8 @@ import {
 	type ScrollbarGeometry,
 } from "./layout.ts";
 import {
+	MARKDOWN_LINK_SCHEME,
+	TEXT_CONTROL_PATTERN,
 	OSC133_PROMPT_START_PATTERN,
 	OSC133_ZONE_PREFIX_PATTERN,
 	SGR_MOUSE_PATTERN,
@@ -182,7 +184,7 @@ export interface TuiAltScreenOptions {
 	 * Disable for dialogs whose focused component owns those keys, such as selectors.
 	 */
 	viewportKeys?: boolean;
-	/** Open an OSC 8 hyperlink activated with a primary-button click. */
+	/** Open an HTTP(S) or mailto OSC 8 hyperlink activated with a primary-button click. */
 	openUrl?: (url: string) => void;
 	/** Handle an unmodified secondary-button press for clipboard paste. Currently enabled on Windows only. */
 	onRightClickPaste?: () => void;
@@ -1310,7 +1312,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					? this.pressedUrl
 					: undefined;
 			this.pressedUrl = undefined;
-			if (clickedUrl && this.openUrl) {
+			// A system file handler can execute a document. Leave local links to
+			// the terminal's own explicit activation gesture.
+			if (clickedUrl && this.openUrl && MARKDOWN_LINK_SCHEME.test(clickedUrl) &&
+				!TEXT_CONTROL_PATTERN.test(clickedUrl) && URL.canParse(clickedUrl)) {
 				this.selectionAnchor = undefined;
 				this.selectionFocus = undefined;
 				try {

@@ -41,13 +41,13 @@ test("OSC 8 uses resolved destinations, optionally showing the original Markdown
 	assert.equal(render("[plain](doc)", { ...theme, resolveLink: () => "file:///bad\x07suffix" }), "plain (doc)");
 });
 
-test("clickable web, mail and file URLs retain their labels without repeated autolinks", t => {
+test("web and mail avoid repeated autolinks while files require local resolution", t => {
 	const theme = links(t);
 	const raw = "[Pi](https://pi.dev/) https://example.org <a@b.com> [local](file:///tmp/a%20b)";
 	const result = render(raw, theme);
-	assert.equal(stripVTControlCharacters(result), "<Pi> <https://example.org> <a@b.com> <local>");
+	assert.equal(stripVTControlCharacters(result), "<Pi> <https://example.org> <a@b.com> local (file:///tmp/a%20b)");
 	assert.equal(stripVTControlCharacters(render(raw, { ...theme, showLinkUrls: true })),
-		"<Pi> (https://pi.dev/) <https://example.org> <a@b.com> <local> (file:///tmp/a%20b)");
+		"<Pi> (https://pi.dev/) <https://example.org> <a@b.com> local (file:///tmp/a%20b)");
 });
 
 test("terminals without OSC 8 show the distinct target once", t => {

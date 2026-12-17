@@ -608,7 +608,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	}
 
 	private resolveExtensionLoadPath(path: string): string {
-		return resolvePath(path, this.cwd);
+		return canonicalizePath(resolvePath(path, this.cwd));
 	}
 
 	private createSessionRuntime(): ExtensionRuntime {
@@ -655,7 +655,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const preloadedByPath = new Map(
 			preTrustExtensions.extensions
 				.filter((extension) => !extension.path.startsWith("<inline:"))
-				.map((extension) => [extension.resolvedPath, extension]),
+				.map((extension) => [canonicalizePath(extension.resolvedPath), extension]),
 		);
 		const failedPreloadPaths = new Set(
 			preTrustExtensions.errors.map((error) => this.resolveExtensionLoadPath(error.path)),
@@ -672,7 +672,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 		);
 		const loadedByPath = new Map(preloadedByPath);
 		for (const extension of remainingExtensions.extensions) {
-			loadedByPath.set(extension.resolvedPath, extension);
+			loadedByPath.set(canonicalizePath(extension.resolvedPath), extension);
 		}
 
 		const inlineExtensions = preTrustExtensions.extensions.filter((extension) =>

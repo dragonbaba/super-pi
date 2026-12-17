@@ -1,3 +1,4 @@
+import { attachMutationPath, mutationPathOf } from "./path-utils.ts";
 import { getProtectedWriteExecute } from "./write.ts";
 import type { AgentTool, AgentToolExecutionContext } from "@super-pi/agent-core";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
@@ -8,7 +9,7 @@ export function wrapToolDefinition<TDetails = unknown>(
 	ctxFactory?: (signal?: AbortSignal) => ExtensionContext,
 ): AgentTool<any, TDetails> {
 	const protectedExecute = getProtectedWriteExecute(definition);
-	return {
+	return attachMutationPath<AgentTool<any, TDetails>>({
 		name: definition.name,
 		label: definition.label,
 		description: definition.description,
@@ -31,7 +32,7 @@ export function wrapToolDefinition<TDetails = unknown>(
 			const ctx = context && !nested ? context as ExtensionContext : ctxFactory?.(signal) as ExtensionContext;
 			return (protectedExecute ?? definition.execute).call(definition, toolCallId, params, signal, onUpdate, ctx, nested);
 		},
-	};
+	}, mutationPathOf(definition));
 }
 
 /** Wrap multiple ToolDefinitions into AgentTools for the core runtime. */
@@ -49,7 +50,7 @@ export function wrapToolDefinitions(
  * provides plain AgentTool overrides that do not include prompt metadata or renderers.
  */
 export function createToolDefinitionFromAgentTool(tool: AgentTool<any>): ToolDefinition<any, unknown> {
-	return {
+	return attachMutationPath<ToolDefinition<any, unknown>>({
 		name: tool.name,
 		label: tool.label,
 		description: tool.description,
@@ -66,5 +67,5 @@ export function createToolDefinitionFromAgentTool(tool: AgentTool<any>): ToolDef
 		modelExposure: tool.modelExposure,
 		executionMode: tool.executionMode,
 		execute: async (toolCallId, params, signal, onUpdate, _ctx, executionContext) => tool.execute(toolCallId, params, signal, onUpdate, executionContext),
-	};
+	}, mutationPathOf(tool));
 }

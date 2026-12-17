@@ -4,6 +4,7 @@ import { renderLatex } from "../latex.ts";
 import {
 	ANSI_RESET_PATTERN,
 	CRLF_OR_CR_PATTERN,
+	FILE_LINK_SCHEME,
 	MARKDOWN_BRACKET_BLOCK_PATTERN,
 	MARKDOWN_DOLLAR_BLOCK_PATTERN,
 	MARKDOWN_DOLLAR_WHITESPACE_PATTERN,
@@ -1947,7 +1948,7 @@ export class Markdown implements Component {
 						const styled = this.theme.link(this.theme.underline(linkText));
 						result += clickable ? hyperlink(styled, url) : styled;
 					}
-					if ((!clickable || this.theme.showLinkUrls) && href && token.text !== href &&
+					if ((!clickable || this.theme.showLinkUrls || FILE_LINK_SCHEME.test(url)) && href && token.text !== href &&
 						!(href.startsWith("mailto:") && token.text === href.slice(7)) && !TEXT_CONTROL_PATTERN.test(href)) {
 						result += this.theme.linkUrl(` (${href})`);
 					}

@@ -18,7 +18,7 @@ import {
 	generateUnifiedPatch,
 } from "./edit-diff.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
-import { checkPathSignal, resolveToCwd } from "./path-utils.ts";
+import { attachMutationPath, checkPathSignal, resolveToCwd } from "./path-utils.ts";
 import { renderToolPath, str } from "./render-utils.ts";
 import {
 	RELEASE_TOOL_RENDER_DERIVED_STATE,
@@ -376,7 +376,8 @@ export function createEditToolDefinition(
 	const ops = options?.operations ?? defaultEditOperations;
 	const literal = options?.pathMode === "literal";
 	const link = ops !== defaultEditOperations ? noLink : literal ? literalLink : undefined;
-	return {
+	const target = (path: string) => literal ? resolveToolPath(cwd, path) : resolveToCwd(path, cwd);
+	const definition: ToolDefinition<typeof editSchema, EditToolDetails | undefined, EditRenderState> = {
 		name: "edit",
 		label: "edit",
 		description:
@@ -390,7 +391,7 @@ export function createEditToolDefinition(
 		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, _ctx?) {
 			validateEditInput(input);
 			const { path, edits } = input;
-			const absolutePath = literal ? resolveToolPath(cwd, path) : resolveToCwd(path, cwd);
+			const absolutePath = target(path);
 
 			return withFileMutationQueue(absolutePath, async () => {
 				// Do not reject from an abort event listener here: that would release the
@@ -538,6 +539,7 @@ export function createEditToolDefinition(
 			return component;
 		},
 	};
+	return attachMutationPath(definition, target);
 }
 
 export function createEditTool(cwd: string, options?: EditToolOptions): AgentTool<typeof editSchema> {

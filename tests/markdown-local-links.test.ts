@@ -36,12 +36,12 @@ function fixture(t: TestContext) {
 	return { root, chat, theme, ui, mode, manager };
 }
 
-function delayAccess(t: TestContext) {
+function delayStat(t: TestContext) {
 	const calls: string[] = [];
 	const completions: Array<(error: NodeJS.ErrnoException | null) => void> = [];
-	const mock = t.mock.method(fs, "access", (path: string, done: (error: NodeJS.ErrnoException | null) => void) => {
+	const mock = t.mock.method(fs, "lstat", (path: string, done: (error: NodeJS.ErrnoException | null, stats: unknown) => void) => {
 		calls.push(path);
-		completions.push(done);
+		completions.push(error => done(error, { isSymbolicLink: () => false }));
 	});
 	syncBuiltinESMExports();
 	t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
@@ -61,15 +61,39 @@ test("session paths become file URLs after layout, with suffixes removed and exa
 	await t.waitFor(() => assert.equal(ui.frames, 1));
 	const rendered = chat.render(500).join("");
 	assert.equal(rendered.split("\x1b]8;;" + url + "\x1b\\").length - 1, 3);
-	assert.match(stripVTControlCharacters(rendered), /file same abs bad \(missing.md\) ref \(#part\) web/);
+	assert.match(stripVTControlCharacters(rendered), /file \(@100% 　#one.md:12:4\) same \(@100% 　#one.md#L3-L5\) abs .* bad \(missing.md\) ref \(#part\) web/);
 	assert.equal(mode.markdownLinks.owners.size, 0);
 	assert.equal(mode.markdownLinks.queue.length, 0);
 	assert.equal(chat.getRenderingChild(), undefined);
 });
 
+test("local links stay under cwd, skip directory aliases and recover from malformed URLs and sync errors", async t => {
+	const { root, chat, theme, ui } = fixture(t);
+	const file = join(root, "a b.md"), url = pathToFileURL(file).href;
+	writeFileSync(file, "");
+	fs.symlinkSync(root, join(root, "alias"), process.platform === "win32" ? "junction" : "dir");
+	const calls: string[] = [], original = fs.lstat;
+	const mock = t.mock.method(fs, "lstat", (path: string, done: any) => {
+		calls.push(path);
+		if (path === join(root, "throws")) throw Error("test");
+		original(path, done);
+	});
+	syncBuiltinESMExports();
+	t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+	chat.addChild(new Markdown("[out](../a.md) [remote](file://server/share/x) [bad](file:///x%zz) " +
+		"[outside](" + pathToFileURL(join(root, "..", "other.md")).href + ") [alias](alias/a.md) [err](throws) " +
+		"[doc](a%20b.md#heading) [explicit](" + url + ")", 0, 0, theme));
+	const before = stripVTControlCharacters(chat.render(500).join(""));
+	await t.waitFor(() => assert.equal(ui.frames, 1));
+	const after = chat.render(500).join("");
+	assert.equal(stripVTControlCharacters(after), before);
+	assert.equal(after.split("\x1b]8;;" + url + "\x1b\\").length - 1, 2);
+	assert.deepEqual(calls, ["alias", "throws", "a%20b.md#heading", "a b.md", "a b.md"].map(name => join(root, name)));
+});
+
 test("a saturated batch keeps overflow plain and can retire before any access", async t => {
 	const { chat, mode, ui } = fixture(t);
-	const { calls } = delayAccess(t);
+	const { calls } = delayStat(t);
 	const links = mode.markdownLinks;
 	for (let index = 0; index < 600; index++) {
 		chat.addChild({
@@ -95,7 +119,7 @@ test("a saturated batch keeps overflow plain and can retire before any access", 
 
 test("deduplicates plain and retained owners and ignores removed children and network paths", async t => {
 	const { chat, theme, ui, mode, root } = fixture(t);
-	const { calls, completions } = delayAccess(t);
+	const { calls, completions } = delayStat(t);
 	const a = new Markdown("[a](f.ts:1) [b](f.ts:1)", 0, 0, theme);
 	const b = new Markdown("[b](f.ts:1)", 0, 0, theme);
 	const removed = new Markdown("[c](f.ts:1)", 0, 0, theme);
@@ -123,7 +147,7 @@ test("deduplicates plain and retained owners and ignores removed children and ne
 
 test("a late result cannot repaint a replacement session or retain detached owners", async t => {
 	const { chat, theme, ui, mode, root, manager } = fixture(t);
-	const { calls, completions } = delayAccess(t);
+	const { calls, completions } = delayStat(t);
 	const retired = mode.markdownLinks;
 	chat.addChild(new Markdown("[old](a.ts)", 0, 0, theme));
 	chat.render(100);
@@ -147,7 +171,7 @@ test("a late result cannot repaint a replacement session or retain detached owne
 
 test("refresh drops misses, rejects stale successes and leaves render ownership scoped on exceptions", async t => {
 	const { chat, theme, mode, ui } = fixture(t);
-	const { calls, completions } = delayAccess(t);
+	const { calls, completions } = delayStat(t);
 	chat.addChild(new Markdown("[file](notes.md)", 0, 0, theme));
 	chat.render(90);
 	await nextTick();

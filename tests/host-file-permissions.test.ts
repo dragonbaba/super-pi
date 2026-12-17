@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+import { createWriteTool } from "../packages/coding-agent/src/core/tools/write.ts";
+import { createEditTool } from "../packages/coding-agent/src/core/tools/edit.ts";
+import { createToolDefinitionFromAgentTool } from "../packages/coding-agent/src/core/tools/tool-definition-wrapper.ts";
 import { homedir, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -64,6 +68,29 @@ async function fixture(t: test.TestContext, config: ExecutionPermissions = {}, m
   return { root, workspace, outside, added, owner, files, manager, ctx, call, read, event, dialogs, notices,
     async resume() { assert.equal(runtime.executionBoundary.requiresUserInput, true); await runtime.executionBoundary.resumeForUser(); ctx.signal = runtime.executionBoundary.signal; } };
 }
+
+test("host policy checks SDK overrides against their actual target and factory cwd", async t => {
+  const f = await fixture(t, {}, "host-restricted");
+  const target = join(f.outside, "@notes.txt");
+  await fs.writeFile(target, "original");
+  const uri = pathToFileURL(target).href;
+  for (const [tool, input] of [
+    [createWriteTool(f.workspace), { path: uri, content: "one" }],
+    [createEditTool(f.workspace), { path: uri, edits: [{ oldText: "one", newText: "two" }] }],
+    [createWriteTool(f.outside), { path: "@notes.txt", content: "three" }],
+  ] as const) {
+    const def = createToolDefinitionFromAgentTool(tool);
+    const request = f.event(tool.name, input);
+    await assert.rejects(f.owner.authorize(request, f.ctx, def), /EXTERNAL_FILE_WRITE_BLOCKED/);
+    assert.ok(f.notices.at(-1)!.includes(target));
+    await f.resume();
+  }
+  assert.equal(await fs.readFile(target, "utf8"), "original");
+  const def = createToolDefinitionFromAgentTool(createEditTool(f.workspace, { pathMode: "literal" }));
+  const count = f.dialogs.length;
+  (await f.owner.authorize(f.event("edit", { path: "~/inside.txt" }), f.ctx, def)).release();
+  assert.equal(f.dialogs.length, count);
+});
 
 test("native delete/move and mixed batches ask once outside; primary and added workspaces stay allowed", async t => {
   const f = await fixture(t, { rules: [{ tool: "*", decision: "allow" }] });

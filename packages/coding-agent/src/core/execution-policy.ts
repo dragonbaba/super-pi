@@ -21,6 +21,7 @@ import { attachPermissionPathApproval, mutationRequestHash, type PermissionPathA
 import { InputReadPolicyLease } from "./files/session-input-read-permission.ts";
 import { resolveReadPathAsync } from "./tools/path-utils.ts";
 import { attachToolPath } from "./files/tool-path-authorization.ts";
+import { mutationPathOf } from "./tools/path-utils.ts";
 import { resolveToolPath } from "./files/file-path.ts";
 import { prepareNativeDelegation } from "./files/native-delegation.ts";
 import { isParentExecutionTool } from "./files/subagent-execution.ts";
@@ -635,11 +636,12 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         } else if (shellRules) projectVerdict = Math.max(projectVerdict, shellRuleVerdict(event.toolName as "bash" | "powershell", input.command, shellRules));
         if (shell) for (const target of shell.targets) targets.push(target.target);
         if (fileMutation) {
+            const target = mutationPathOf(definition);
             const count = fileMutationItemCount(event.toolName, input);
             for (let index = 0; index < count; index++) {
                 const item = fileMutationItem(event.toolName, input, index), operation = fileMutationItemOperation(event.toolName, input, index);
                 targets.push(this.environment === "trusted-host" && (operation === "write" || operation === "edit") && typeof item.path === "string"
-                    ? resolveToolPath(ctx.cwd, item.path) : item.path);
+                    ? target ? target(item.path) : resolveToolPath(ctx.cwd, item.path) : item.path);
                 targetRoles.push(operation === "copy" ? "read" : operation === "delete" ? "unlink" : operation === "write" || operation === "edit" ? "write-file" : undefined);
                 if (item.destination !== undefined) { targets.push(item.destination); targetRoles.push(undefined); }
             }
@@ -648,8 +650,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             targets.push(resolve(ctx.cwd, typeof input.root === "string" && input.root.trim() ? input.root : ".", input.path));
         } else if (SEARCHES.has(event.toolName)) targets.push(input.path ?? ".");
         else if (mutation || isFileRead(event.toolName)) {
-            targets.push(this.environment === "trusted-host" && (event.toolName === "write" || event.toolName === "edit") && typeof input.path === "string"
-                ? resolveToolPath(ctx.cwd, input.path) : input.path);
+            targets.push(input.path);
             if (input.destination !== undefined) targets.push(input.destination);
         }
         let readSpelling: string | undefined;
