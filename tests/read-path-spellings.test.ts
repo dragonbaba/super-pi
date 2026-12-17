@@ -15,7 +15,7 @@ import { createLsToolDefinition } from "../packages/coding-agent/src/core/tools/
 import { createFindToolDefinition } from "../packages/coding-agent/src/core/tools/find.ts";
 import { createGrepToolDefinition } from "../packages/coding-agent/src/core/tools/grep.ts";
 import { createAstSearchToolDefinition } from "../packages/coding-agent/src/core/tools/ast-search.ts";
-import { resolveReadPath, resolveReadPathAsync } from "../packages/coding-agent/src/core/tools/path-utils.ts";
+import { resolveReadPath, resolveReadPathAsync, resolveToCwd } from "../packages/coding-agent/src/core/tools/path-utils.ts";
 import { attachToolPath } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
 
 function fixture(t: TestContext) {
@@ -206,4 +206,61 @@ test("a custom read never probes another candidate once permission is bound", as
 	attachToolPath(input, "read", "read", join(root, plain), () => {});
 	await assert.rejects(tool.execute("read", input, undefined, undefined, ctx), /absent/);
 	assert.deepEqual(probes, [join(root, plain)]);
+});
+
+test("file URLs decode exactly once before spelling lookup, preserving separators and percent signs", async t => {
+	const root = fixture(t);
+	const pairs = [["Q%20A", "Q A"], ["Q#A", "Q/A"], ["100%", "100"]];
+	if (process.platform !== "win32") pairs.push(["Q\\A", "Q/A"], ["Q\tA", "QA"]);
+	for (const [given, wrong] of pairs) {
+		const requested = join(root, given + "\u3000B.md");
+		const compatible = join(root, given + " B.md");
+		const sibling = join(root, wrong + "\u3000B.md");
+		mkdirSync(dirname(sibling), { recursive: true });
+		writeFileSync(sibling, "wrong");
+		writeFileSync(compatible, "compatible");
+		const url = pathToFileURL(requested).href;
+		for (const expected of [compatible, requested]) {
+			if (expected === requested) writeFileSync(requested, "exact");
+			assert.equal(await resolveReadPathAsync(url, root), expected);
+			assert.equal(resolveReadPath(url, root), expected);
+			const result = await createReadToolDefinition(root).execute("read", { path: url }, undefined, undefined, ctx);
+			assert.equal((result.content[0] as any).text, expected === requested ? "exact" : "compatible");
+		}
+	}
+});
+
+test("a single successful remote lookup followed by cancellation stops read, ls, find and grep", async t => {
+	const root = grepFixture(t);
+	for (const kind of ["read", "ls", "find", "grep"]) {
+		const controller = new AbortController();
+		const calls: string[] = [];
+		function probe(path: string) {
+			calls.push(path);
+			controller.abort();
+			return true;
+		}
+		function unexpected(): never {
+			calls.push("continued");
+			throw new Error("unexpected follow-up");
+		}
+		const operations = { exists: probe, isDirectory: probe, async access(path: string) { probe(path); },
+			stat: unexpected, readdir: unexpected, glob: unexpected, readFile: unexpected };
+		const tool = kind === "read" ? createReadToolDefinition(root, { operations }) :
+			kind === "ls" ? createLsToolDefinition(root, { operations }) :
+			kind === "find" ? createFindToolDefinition(root, { operations }) : createGrepToolDefinition(root, { operations });
+		await assert.rejects(tool.execute(kind, { path: "single", pattern: "needle" }, controller.signal, undefined, ctx), /abort/i);
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.deepEqual(calls, [join(root, "single")], kind);
+		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+	}
+});
+
+test("UNC file URLs use native host handling and never become relative paths", () => {
+	const url = "file://server/share/@100%25%20%23.md";
+	if (process.platform === "win32") {
+		assert.equal(resolveToCwd(url, process.cwd()), "\\\\server\\share\\@100% #.md");
+	} else {
+		assert.throws(() => resolveToCwd(url, process.cwd()), { code: "ERR_INVALID_FILE_URL_HOST" });
+	}
 });

@@ -133,6 +133,7 @@ import { getPiUserAgent } from "../../utils/pi-user-agent.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
+import { MarkdownLinks } from "./markdown-links.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { CodePaintQueue } from "./components/code-paint.ts";
@@ -909,6 +910,7 @@ export class InteractiveMode {
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
 			this.cancelAudioDraft();
 			this.codePaintQueue?.retire();
+			this.markdownLinks?.retire();
 			this.clearCacheOverlapCursor();
 			this.resetExtensionUI();
 		});
@@ -1696,9 +1698,17 @@ export class InteractiveMode {
 	}
 
 	private transcriptMarkdownTheme?: MarkdownTheme;
+	private markdownLinks?: MarkdownLinks;
+
+	private bindMarkdownLinks(): void {
+		this.markdownLinks?.retire();
+		this.markdownLinks = new MarkdownLinks(this.sessionManager.getCwd(), this.chatContainer, this.ui);
+		if (this.transcriptMarkdownTheme) this.transcriptMarkdownTheme.resolveLink = this.markdownLinks.resolve;
+	}
 
 	private getMarkdownThemeWithSettings(): MarkdownTheme {
 		const markdown = this.transcriptMarkdownTheme ??= getMarkdownTheme();
+		markdown.resolveLink = this.markdownLinks?.resolve;
 		markdown.codeBlockIndent = this.settingsManager.getCodeBlockIndent();
 		markdown.showLinkUrls = this.settingsManager.getShowLinkUrls();
 		return markdown;
@@ -2413,6 +2423,7 @@ export class InteractiveMode {
 		this.footer.setSession(this.session);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
 		this.footerDataProvider.setCwd(this.sessionManager.getCwd());
+		this.bindMarkdownLinks();
 		this.hideThinkingBlock = this.settingsManager.getHideThinkingBlock();
 		this.outputPad = this.settingsManager.getOutputPad();
 		this.ui.setShowHardwareCursor(this.settingsManager.getShowHardwareCursor());
@@ -4379,6 +4390,7 @@ export class InteractiveMode {
 
 		switch (event.type) {
 			case "agent_start":
+				this.markdownLinks?.refresh();
 				this.finalizeReadToolGroup();
 				this.pendingTools.clear();
 				this.clearDeferredReadArtifacts();
@@ -4575,6 +4587,7 @@ export class InteractiveMode {
 			}
 
 			case "tool_execution_end": {
+				this.markdownLinks?.refresh();
 				if (event.parentToolCallId) {
 					const parent = this.pendingTools.get(event.parentToolCallId);
 					if (parent instanceof ToolExecutionComponent && parent.updateNestedTool(event.toolCallId, event.result, false, event.isError)) {
@@ -5879,6 +5892,7 @@ export class InteractiveMode {
 		this.isShuttingDown = true;
 		this.invalidateInitialization();
 		this.tuiLifecycleGeneration++;
+		this.markdownLinks?.retire();
 		this.clipboardAbort?.abort();
 		this.cancelAudioDraft();
 		this.imageSubmissionRecovery = undefined;
@@ -8871,6 +8885,7 @@ export class InteractiveMode {
 		}
 		this.invalidateInitialization();
 		this.tuiLifecycleGeneration++;
+		this.markdownLinks?.retire();
 		this.clipboardAbort?.abort();
 		this.cancelAudioDraft();
 		this.imageSubmissionRecovery = undefined;
