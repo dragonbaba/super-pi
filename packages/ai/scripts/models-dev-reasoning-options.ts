@@ -28,3 +28,18 @@ export function getEffortThinkingLevelMap(options: readonly ModelsDevReasoningOp
 	}
 	return map;
 }
+
+/** Token Plan has an independent enable_thinking toggle. Effort and thinking_budget are exclusive. */
+export function qwenPlanReasoning(id: string, options: readonly ModelsDevReasoningOption[]) {
+	const effort = getEffortThinkingLevelMap(options);
+	if (effort) {
+		if (effort.off === null && options.some(option => option.type === "toggle")) effort.off = undefined;
+		return { thinkingLevelMap: effort };
+	}
+	// Older sources omit effort metadata for GLM-5.1 and retired DeepSeek V4 entries.
+	if (id === "glm-5.1" || (options.length === 0 && id.startsWith("deepseek-v4"))) {
+		return { thinkingLevelMap: { minimal: null, low: null, medium: null, high: "high", xhigh: null, max: "max" } };
+	}
+	const ranged = options.some(option => option.type === "budget_tokens" && option.max !== undefined && option.max > 0);
+	return ranged ? { thinkingTokenBudgetField: "thinking_budget" as const } : {};
+}

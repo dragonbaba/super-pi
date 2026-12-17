@@ -84,6 +84,8 @@ const OpenAICompletionsCompatSchema = Type.Object({
 	supportsStore: Type.Optional(Type.Boolean()),
 	supportsDeveloperRole: Type.Optional(Type.Boolean()),
 	supportsReasoningEffort: Type.Optional(Type.Boolean()),
+	supportsThinkingTokenBudget: Type.Optional(Type.Boolean()),
+	thinkingTokenBudgetField: Type.Optional(Type.Union([Type.Literal("thinking_budget"), Type.Literal("thinking_token_budget")])),
 	supportsUsageInStreaming: Type.Optional(Type.Boolean()),
 	maxTokensField: Type.Optional(Type.Union([Type.Literal("max_completion_tokens"), Type.Literal("max_tokens")])),
 	requiresToolResultName: Type.Optional(Type.Boolean()),
