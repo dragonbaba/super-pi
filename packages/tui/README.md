@@ -465,6 +465,8 @@ interface MarkdownTheme {
   strikethrough: (text: string) => string;
   underline: (text: string) => string;
   highlightCode?: (code: string, lang?: string) => string[];
+  resolveLink?: (href: string) => string | undefined;
+  showLinkUrls?: boolean;
 }
 
 interface DefaultTextStyle {
@@ -489,6 +491,8 @@ md.setText("Updated markdown");
 
 **Features:**
 - Headings, bold, italic, code blocks, lists, links, blockquotes
+- HTTP, HTTPS, mailto and file URLs use terminal hyperlinks when available. A theme can supply `resolveLink` to replace the default resolution. Return a terminal URL or `undefined` for plain text. Keep this hook free of blocking I/O.
+- Distinct targets appear beside plain labels and on terminals without OSC 8. Set `showLinkUrls` to also print them beside clickable labels.
 - HTML tags rendered as plain text
 - Optional syntax highlighting via `highlightCode`
 - Padding support

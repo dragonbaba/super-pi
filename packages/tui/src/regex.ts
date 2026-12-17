@@ -72,6 +72,7 @@ export const LATEX_LEADING_ARRAY_SPEC_PATTERN = /^\s*\{[^}]*\}/;
 export const LATEX_TRAILING_COMMA_PATTERN = /,\s*$/;
 export const LATEX_CONDITION_PREFIX_PATTERN = /^(?:if|when|for|otherwise)\b/i;
 
+export const MARKDOWN_LINK_SCHEME = /^(?:https?:\/\/|mailto:|file:\/\/)./i;
 export const MARKDOWN_STRICT_STRIKETHROUGH_PATTERN = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
 export const MARKDOWN_PENDING_MATH_PATTERN = /\\[A-Za-z]+|[_^=+*/<>()[\]|±≤≥≠≈∈→⇒∞∫∑√-]/;
 export const MARKDOWN_POSSIBLE_OPEN_INLINE = /[\\`*_~<>\[\]$\r\x1b]/;

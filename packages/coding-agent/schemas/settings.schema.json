@@ -215,6 +215,7 @@
 			"description": "Markdown rendering preferences.",
 			"additionalProperties": false,
 			"properties": {
+				"showLinkUrls": { "type": "boolean", "default": false, "description": "Print distinct Markdown targets next to clickable links." },
 				"codeBlockIndent": { "type": "string", "default": "  ", "description": "Indent prefix for code blocks." },
 				"mermaid": { "enum": ["off", "final", "streaming"], "default": "streaming", "description": "When Mermaid diagrams are rendered." }
 			}

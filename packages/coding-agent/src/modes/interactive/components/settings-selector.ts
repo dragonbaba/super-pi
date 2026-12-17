@@ -99,6 +99,7 @@ export interface SettingsConfig {
 	terminalTheme: TerminalTheme;
 	availableThemes: string[];
 	hideThinkingBlock: boolean;
+	showLinkUrls?: boolean;
 	mermaidRenderingMode: MermaidRenderingMode;
 	showCacheMissNotices: boolean;
 	collapseChangelog: boolean;
@@ -134,6 +135,7 @@ export interface SettingsCallbacks {
 	onThemeChange: (theme: string) => void;
 	onThemePreview?: (theme: string) => void;
 	onHideThinkingBlockChange: (hidden: boolean) => void;
+	onShowLinkUrlsChange?: (show: boolean) => boolean | void;
 	onMermaidRenderingModeChange: (mode: MermaidRenderingMode) => void;
 	onShowCacheMissNoticesChange: (shown: boolean) => void;
 	onCollapseChangelogChange: (collapsed: boolean) => void;
@@ -776,6 +778,16 @@ export class SettingsSelectorComponent extends PickerPanel {
 			},
 		];
 
+		if (callbacks.onShowLinkUrlsChange) {
+			items.push({
+				id: "show-link-urls",
+				label: "Show link URLs",
+				description: "Show the original target beside clickable Markdown links",
+				currentValue: config.showLinkUrls ? "true" : "false",
+				values: ["true", "false"],
+			});
+		}
+
 		// Only show image toggle if terminal supports it
 		if (supportsImages) {
 			// Insert after autocompact
@@ -922,6 +934,9 @@ export class SettingsSelectorComponent extends PickerPanel {
 					}
 					case "hide-thinking":
 						callbacks.onHideThinkingBlockChange(newValue === "true");
+						break;
+					case "show-link-urls":
+						this.settingsList.updateValue(id, String(callbacks.onShowLinkUrlsChange?.(newValue === "true") ?? newValue));
 						break;
 					case "mermaid-rendering":
 						callbacks.onMermaidRenderingModeChange(newValue as MermaidRenderingMode);

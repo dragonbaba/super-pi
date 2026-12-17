@@ -11,6 +11,7 @@ import {
 	MARKDOWN_FENCE_START_PATTERN,
 	MARKDOWN_IDENTIFIER_PATTERN,
 	MARKDOWN_LEADING_DIGIT_PATTERN,
+	MARKDOWN_LINK_SCHEME,
 	MARKDOWN_ORDERED_LIST_MARKER_PATTERN,
 	MARKDOWN_PENDING_BRACKET_BLOCK_PATTERN,
 	MARKDOWN_PENDING_DOLLAR_BLOCK_PATTERN,
@@ -20,6 +21,7 @@ import {
 	MARKDOWN_TRAILING_WHITESPACE_PATTERN,
 	MARKDOWN_UNORDERED_LIST_MARKER_PATTERN,
 	TAB_PATTERN,
+	TEXT_CONTROL_PATTERN,
 	TRAILING_LINE_FEED_PATTERN,
 } from "../regex.ts";
 import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
@@ -539,6 +541,19 @@ export interface MarkdownTheme {
 	highlightCode?: (code: string, lang?: string) => string[];
 	/** Prefix applied to each rendered code block line (default: "  ") */
 	codeBlockIndent?: string;
+	/** Resolve an href to an openable terminal URL. Return undefined for plain text. */
+	resolveLink?: (href: string) => string | undefined;
+	/** Also show a distinct original target beside a clickable label. */
+	showLinkUrls?: boolean;
+}
+
+function markdownLinkTarget(theme: MarkdownTheme, href: string): string | undefined {
+	if (!href || TEXT_CONTROL_PATTERN.test(href)) return undefined;
+	if (theme.resolveLink) {
+		const url = theme.resolveLink(href);
+		return url && !TEXT_CONTROL_PATTERN.test(url) ? url : undefined;
+	}
+	return MARKDOWN_LINK_SCHEME.test(href) && URL.canParse(href) ? href : undefined;
 }
 
 export interface MarkdownOptions {
@@ -1921,23 +1936,19 @@ export class Markdown implements Component {
 
 				case "link": {
 					const linkText = this.renderInlineTokens(token.tokens || [], resolvedStyleContext);
-					const styledLink = this.theme.link(this.theme.underline(linkText));
-					if (getCapabilities().hyperlinks) {
-						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
-						// so we always show only the link text regardless of whether it matches href.
-						result += hyperlink(styledLink, token.href) + stylePrefix;
-					} else {
-						// Fallback: print URL in parentheses when text differs from href.
-						// Compare raw token.text (not styled) against href for the equality check.
-						// For mailto: links strip the prefix (autolinked emails use text="foo@bar.com"
-						// but href="mailto:foo@bar.com").
-						const hrefForComparison = token.href.startsWith("mailto:") ? token.href.slice(7) : token.href;
-						if (token.text === token.href || token.text === hrefForComparison) {
-							result += styledLink + stylePrefix;
-						} else {
-							result += styledLink + this.theme.linkUrl(` (${token.href})`) + stylePrefix;
-						}
+					const href = token.href;
+					const url = markdownLinkTarget(this.theme, href);
+					const clickable = url !== undefined && getCapabilities().hyperlinks;
+					if (url === undefined) result += linkText;
+					else {
+						const styled = this.theme.link(this.theme.underline(linkText));
+						result += clickable ? hyperlink(styled, url) : styled;
 					}
+					if ((!clickable || this.theme.showLinkUrls) && href && token.text !== href &&
+						!(href.startsWith("mailto:") && token.text === href.slice(7)) && !TEXT_CONTROL_PATTERN.test(href)) {
+						result += this.theme.linkUrl(` (${href})`);
+					}
+					result += stylePrefix;
 					break;
 				}
 
