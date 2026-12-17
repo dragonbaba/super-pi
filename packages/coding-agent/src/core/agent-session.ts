@@ -9,7 +9,8 @@ import { WorkspaceSandboxTools } from "./sandbox/workspace-tools.ts";
 import { SandboxNetworkSession } from "./sandbox/network-policy.ts";
 import { getAgentDir } from "../config.ts";
 import { createSessionLease, type SessionLease } from "./session-lease.ts";
-import { consumeToolPath, peekToolPath } from "./files/tool-path-authorization.ts";
+import { formatReadPathNotice } from "@super-pi/agent-core/path-spellings";
+import { consumeToolPathBinding, peekToolPathBinding } from "./files/tool-path-authorization.ts";
 import { NATIVE_FILE_REVISION } from "./files/file-host.ts";
 import { FILE_RESULT_ENTRY, FILE_MUTATION_CALL_ENTRY } from "./files/file-result-protocol.ts";
 import { SubagentExecution, type OpenSubagentExecution } from "./files/subagent-execution.ts";
@@ -5249,7 +5250,7 @@ export class AgentSession {
 		const readLimit = args.limit;
 		const readCursor = args.cursor;
 		const empty = ledger.counters.entries === 0;
-		const approved = empty ? undefined : peekToolPath(args, "read", callId);
+		const approved = empty ? undefined : peekToolPathBinding(args, "read", callId);
 		let servingHit = false;
 		let canonical = "";
 		let canonicalCwd = "";
@@ -5259,7 +5260,9 @@ export class AgentSession {
 			ledger.lookup("");
 			ledger.miss("no-record");
 		} else try {
-			const addressed = approved ?? await resolveReadPathAsync(readPath, this._cwd, signal);
+			const selected = approved?.canonical ?? await resolveReadPathAsync(readPath, this._cwd, signal, true);
+			const addressed = typeof selected === "string" ? selected : selected.path;
+			const spelling = typeof selected === "string" ? approved?.spelling : selected.spelling;
 			canonicalCwd = await evidenceRealpath(this._cwd);
 			canonical = await evidenceRealpath(addressed);
 			relativePath = relative(resolveEvidencePath(this._cwd), addressed).replaceAll(sep, "/").normalize("NFC");
@@ -5298,8 +5301,10 @@ export class AgentSession {
 						ledger.counters.hashSkippedNonresidentArtifactMisses++;
 					} else if (!signal?.aborted && ledger.workspaceGeneration === workspace && ledger.branchGeneration === branch && !this._evidenceMutableHooks() &&
 						args.path === readPath && args.offset === readOffset && args.limit === readLimit && args.cursor === readCursor) {
-						const content: TextContent[] = [{ type: "text", text: formatEvidenceReference(record) }];
-						if (estimateToolOutputTokens(content).estimatedTokens !== referenceTokens) miss = "not-beneficial";
+						const reference = formatEvidenceReference(record);
+						const content: TextContent[] = [{ type: "text", text: spelling === undefined ? reference : reference + "\n" + formatReadPathNotice(spelling) }];
+						const cost = estimateToolOutputTokens(content).estimatedTokens;
+						if ((spelling === undefined && cost !== referenceTokens) || cost >= record.modelTokens || cost > budgetTokens) miss = "not-beneficial";
 						else {
 							const scans = owner.counters.artifactIntegrityScans;
 							const valid = owner.validateEvidenceArtifact(record.sourceToolCallId, record.resultHandle, this.agent.state.messages, record.blocks, record.chars, record.sourceGeneration);
@@ -5311,8 +5316,8 @@ export class AgentSession {
 								Object.defineProperty(content[0], LIVE_READ_EVIDENCE, { value: content[0].text });
 								Object.defineProperty(content, LIVE_READ_EVIDENCE, { value: content[0] });
 								servingHit = true;
-								if (consumeToolPath(args, "read", callId) !== approved) throw new Error("[POLICY_BLOCKED] Authorized tool path changed");
-								ledger.hit(record.modelTokens - referenceTokens);
+								if (consumeToolPathBinding(args, "read", callId) !== approved) throw new Error("[POLICY_BLOCKED] Authorized tool path changed");
+								ledger.hit(record.modelTokens - cost);
 								return { content, details: undefined };
 							}
 							miss = added ? "source-not-active" : "artifact-unavailable";

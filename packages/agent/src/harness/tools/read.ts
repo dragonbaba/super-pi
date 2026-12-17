@@ -10,6 +10,7 @@ import {
 	truncateHead,
 } from "../utils/truncate.ts";
 import { detectSupportedImageMimeType, encodeBase64 } from "./image.ts";
+import { formatReadPathNotice } from "../../path-spellings.ts";
 import { resolveReadToolPath } from "./path-utils.ts";
 import type { ExecutionToolContext } from "./tool-context.ts";
 
@@ -51,24 +52,27 @@ export function createReadTool<TContext extends ExecutionToolContext = Execution
 		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.`,
 		parameters: readSchema,
 		async execute(_toolCallId, { path, offset, limit }, signal, _onUpdate, { env }) {
-			const absolutePath = await resolveReadToolPath(env, path, signal);
+			const selected = await resolveReadToolPath(env, path, signal, true);
+			const absolutePath = typeof selected === "string" ? selected : selected.path;
+			const notice = typeof selected === "string" ? undefined : formatReadPathNotice(selected.spelling);
 			const bytes = getOrThrow(await env.readBinaryFile(absolutePath, signal));
 			const mimeType = detectSupportedImageMimeType(bytes);
 			if (mimeType) {
+				const suffix = notice ? "\n" + notice : "";
 				if (options?.imageProcessor) {
 					const processed = await options.imageProcessor(bytes, mimeType, {
 						autoResizeImages: options.autoResizeImages ?? true,
 					});
 					if (!processed.ok) {
 						return {
-							content: [{ type: "text", text: `Read image file [${mimeType}]\n${processed.message}` }],
+							content: [{ type: "text", text: `Read image file [${mimeType}]\n${processed.message}${suffix}` }],
 							details: undefined,
 						};
 					}
 					const hints = processed.hints.length > 0 ? `\n${processed.hints.join("\n")}` : "";
 					return {
 						content: [
-							{ type: "text", text: `Read image file [${processed.mimeType}]${hints}` },
+							{ type: "text", text: `Read image file [${processed.mimeType}]${hints}${suffix}` },
 							{ type: "image", data: processed.data, mimeType: processed.mimeType },
 						] satisfies Array<TextContent | ImageContent>,
 						details: undefined,
@@ -87,7 +91,7 @@ export function createReadTool<TContext extends ExecutionToolContext = Execution
 				}
 				return {
 					content: [
-						{ type: "text", text: `Read image file [${mimeType}]` },
+						{ type: "text", text: `Read image file [${mimeType}]${suffix}` },
 						{ type: "image", data: encodeBase64(bytes), mimeType },
 					] satisfies Array<TextContent | ImageContent>,
 					details: undefined,
@@ -138,7 +142,9 @@ export function createReadTool<TContext extends ExecutionToolContext = Execution
 				outputText = truncation.content;
 			}
 
-			return { content: [{ type: "text", text: outputText }], details };
+			const content: TextContent[] = [{ type: "text", text: outputText }];
+			if (notice) content.push({ type: "text", text: notice });
+			return { content, details };
 		},
 	};
 }

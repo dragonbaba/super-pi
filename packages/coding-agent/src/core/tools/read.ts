@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
+import { formatReadPathNotice } from "@super-pi/agent-core/path-spellings";
 import type { AgentTool } from "@super-pi/agent-core";
 import type { Api, ImageContent, InputContent, Model, TextContent } from "@super-pi/ai";
 import { Text } from "@super-pi/tui";
@@ -15,7 +16,7 @@ import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
 import { checkPathSignal, probeToolPath, resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
-import { consumeToolPath } from "../files/tool-path-authorization.ts";
+import { consumeToolPathBinding } from "../files/tool-path-authorization.ts";
 import { ReadCursorError, readSmallFileIfStable, rejectBinaryTextRead, readWindow, formatReadWindowText, type ReadWindowResult } from "./read-window.ts";
 import { READ_EVIDENCE_CAPTURE, MUTATION_READ_SOURCE, attachReadIdentity, createValidatedReadIdentity, type ValidatedReadIdentity } from "./read-window.ts";
 import { getTextOutput, renderToolPath, replaceTabs, str } from "./render-utils.ts";
@@ -212,7 +213,12 @@ function formatReadResult(
 	return text;
 }
 
-function attachMutationReadSource<T extends { content: object[] }>(result: T, identity: ValidatedReadIdentity | undefined): T {
+function attachMutationReadSource<T extends { content: object[] }>(result: T, identity: ValidatedReadIdentity | undefined, spelling: string | undefined): T {
+	if (spelling !== undefined) {
+		const text = formatReadPathNotice(spelling);
+		result.content.push({ type: "text", text });
+		if (identity?.mutationSource) identity.mutationSource.spellingNotice = text;
+	}
 	if (identity?.mutationSource) {
 		Object.defineProperty(result.content, MUTATION_READ_SOURCE, { value: identity.mutationSource });
 	}
@@ -241,7 +247,8 @@ export function createReadToolDefinition(
 			ctx?,
 		) {
 			const { path, offset, limit, cursor } = input;
-			const authorizedPath = consumeToolPath(input, "read", _toolCallId);
+			const grant = consumeToolPathBinding(input, "read", _toolCallId);
+			let spelling = grant?.spelling;
 			const evidenceIdentity = ops === defaultReadOperations ? createValidatedReadIdentity(true) : undefined;
 			const ledgerCapture = definition[READ_EVIDENCE_CAPTURE]?.() === true;
 			let resolvedLocalPath: string | undefined;
@@ -250,7 +257,9 @@ export function createReadToolDefinition(
 			if (cursor !== undefined && ops !== defaultReadOperations) throw new ReadCursorError("invalid-cursor");
 			if (ops === defaultReadOperations) {
 				if (signal?.aborted) throw new Error("Operation aborted");
-				const absolutePath = authorizedPath ?? await resolveReadPathAsync(path, cwd, signal);
+				const selected = grant?.canonical ?? await resolveReadPathAsync(path, cwd, signal, true);
+				const absolutePath = typeof selected === "string" ? selected : selected.path;
+				if (typeof selected !== "string") spelling = selected.spelling;
 				checkPathSignal(signal);
 				resolvedLocalPath = absolutePath;
 				if (cursor === undefined) {
@@ -264,7 +273,7 @@ export function createReadToolDefinition(
 					const window = await readWindow(absolutePath, cwd, ctx?.sessionManager?.getSessionId() || instanceScope, { offset, limit, cursor }, signal, undefined, evidenceIdentity);
 					const output = formatReadWindowText(window.text, window);
 					const { text: _text, ...details } = window;
-					return attachMutationReadSource(attachReadIdentity({ content: [{ type: "text" as const, text: output }], details: { window: details } }, ledgerCapture ? evidenceIdentity : undefined), evidenceIdentity);
+					return attachMutationReadSource(attachReadIdentity({ content: [{ type: "text" as const, text: output }], details: { window: details } }, ledgerCapture ? evidenceIdentity : undefined), evidenceIdentity, spelling);
 				}
 			}
 			return new Promise<{ content: (TextContent | ImageContent)[]; details: ReadToolDetails | undefined }>(
@@ -282,8 +291,12 @@ export function createReadToolDefinition(
 
 					(async () => {
 						try {
-							const absolutePath = resolvedLocalPath ??
-								(await probeToolPath(path, cwd, signal, authorizedPath, ops, ops.access, "access")).path;
+							let absolutePath = resolvedLocalPath;
+							if (absolutePath === undefined) {
+								const selected = await probeToolPath(path, cwd, signal, grant?.canonical, ops, ops.access, "access");
+								absolutePath = selected.path;
+								spelling ??= selected.spelling;
+							}
 							if (aborted) return;
 							const mimeType = ops === defaultReadOperations ? localMime : ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
 							if (aborted) return;
@@ -366,7 +379,7 @@ export function createReadToolDefinition(
 
 							if (aborted) return;
 							signal?.removeEventListener("abort", onAbort);
-							resolve(attachMutationReadSource(attachReadIdentity({ content, details }, ledgerCapture ? evidenceIdentity : undefined), evidenceIdentity));
+							resolve(attachMutationReadSource(attachReadIdentity({ content, details }, ledgerCapture ? evidenceIdentity : undefined), evidenceIdentity, spelling));
 						} catch (error: any) {
 							signal?.removeEventListener("abort", onAbort);
 							if (!aborted) reject(error);

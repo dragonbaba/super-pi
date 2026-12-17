@@ -1,6 +1,6 @@
 import { constants, lstatSync } from "node:fs";
 import { access, lstat } from "node:fs/promises";
-import { readPathSpellings } from "@super-pi/agent-core/path-spellings";
+import { readPathSpellings, type ReadPathMatch } from "@super-pi/agent-core/path-spellings";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 
 export async function pathExists(filePath: string): Promise<boolean> {
@@ -64,11 +64,14 @@ export function resolveReadPath(filePath: string, cwd: string): string {
 }
 
 /** The host must not try another spelling on denial, offline storage or a dangling link. */
-export async function resolveReadPathAsync(filePath: string, cwd: string, signal?: AbortSignal): Promise<string> {
+export function resolveReadPathAsync(filePath: string, cwd: string, signal?: AbortSignal): Promise<string>;
+export function resolveReadPathAsync(filePath: string, cwd: string, signal: AbortSignal | undefined, report: true): Promise<string | ReadPathMatch>;
+export async function resolveReadPathAsync(filePath: string, cwd: string, signal?: AbortSignal, report = false): Promise<string | ReadPathMatch> {
 	checkPathSignal(signal);
 	const paths = readCandidates(filePath, cwd);
 	if (typeof paths === "string") return paths;
 	for (let i = 0; i < paths.length; i++) {
+		const spelling = paths[i];
 		const path = nextPath(paths, i, cwd);
 		if (path === undefined) continue;
 		try {
@@ -79,21 +82,27 @@ export async function resolveReadPathAsync(filePath: string, cwd: string, signal
 			throw error;
 		}
 		checkPathSignal(signal);
-		return path;
+		return report && i > 0 ? { path, spelling: editSpelling(spelling, path) } : path;
 	}
 	return paths[0];
+}
+
+// Native mutations do not expand ~, file URLs or Windows shell drive prefixes.
+function editSpelling(candidate: string, absolute: string): string {
+	return candidate.startsWith("~") || candidate.startsWith("/") ? absolute : candidate;
 }
 
 /** Preserve the backend receiver and reuse its answer. A bound path permits exactly one probe. */
 export async function probeToolPath<T extends object, R extends void | boolean>(
 	filePath: string, cwd: string, signal: AbortSignal | undefined, bound: string | undefined,
 	ops: T, probe: (this: T, path: string) => R | Promise<R>, kind: "access" | "exists" | "isDirectory",
-): Promise<{ path: string; answer: R }> {
+): Promise<{ path: string; answer: R; spelling?: string }> {
 	checkPathSignal(signal);
 	const paths = bound ?? readCandidates(filePath, cwd);
 	const single = typeof paths === "string";
 	let firstError: unknown;
 	for (let i = 0; i < (single ? 1 : paths.length); i++) {
+		const spelling = single ? paths : paths[i];
 		const path = single ? paths : nextPath(paths, i, cwd);
 		if (path === undefined) continue;
 		let answer: R;
@@ -106,7 +115,7 @@ export async function probeToolPath<T extends object, R extends void | boolean>(
 			continue;
 		}
 		checkPathSignal(signal);
-		if (kind !== "exists" || answer) return { path, answer };
+		if (kind !== "exists" || answer) return i > 0 ? { path, answer, spelling: editSpelling(spelling, path) } : { path, answer };
 	}
 	throw firstError ?? new Error(`Path not found: ${single ? paths : paths[0]}`);
 }

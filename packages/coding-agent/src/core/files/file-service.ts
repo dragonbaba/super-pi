@@ -354,7 +354,16 @@ export class FileService {
           item.preview.plannedDirectories = item.creation.directories;
         } else {
           const id = input.snapshot ?? this.revisions.latest(item.target);
-          if (!id) throw new Error("[REVISION_REQUIRED] Read this file to obtain its current revision before editing or replacing it.");
+          if (!id) {
+            // Prospective targets may be absent. Distinguish a missing edit from an unread file,
+            // without any read-side spelling lookup or search of neighboring names.
+            if (operation === "edit") {
+              signal?.throwIfAborted();
+              await lstat(path);
+              signal?.throwIfAborted();
+            }
+            throw new Error("[REVISION_REQUIRED] Read this file to obtain its current revision before editing or replacing it.");
+          }
           item.snapshot = operation === "edit" && input.snapshot
             ? await prepareSnapshotLineMutation(this.sessionId, this.cwd, path, id, input.edits as SnapshotLineEdit[], signal,
               { revisions: this.revisions, assertPathAllowed: async () => item.target, previewOnly: true, previewBudget })

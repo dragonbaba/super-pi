@@ -5,10 +5,11 @@ const CONSUMED: PropertyDescriptor = Object.freeze({ configurable: true, enumera
 export interface AuthorizedPath {
     tool: string; id: string; raw: unknown; canonical: string; assertCurrent(): void;
     scope?: Readonly<SearchToolScope>;
+    spelling?: string;
 }
-export function attachToolPath(input: object & { path?: unknown }, tool: string, id: string, canonical: string, assertCurrent: () => void, scope?: SearchToolScope): void {
+export function attachToolPath(input: object & { path?: unknown }, tool: string, id: string, canonical: string, assertCurrent: () => void, scope?: SearchToolScope, spelling?: string): void {
     Object.defineProperty(input, AUTHORIZED_PATH, { configurable: true, enumerable: false, writable: false,
-        value: Object.freeze({ tool, id, raw: input.path, canonical, assertCurrent, scope: scope ? Object.freeze(scope) : undefined }) });
+        value: Object.freeze({ tool, id, raw: input.path, canonical, assertCurrent, spelling, scope: scope ? Object.freeze(scope) : undefined }) });
 }
 export function consumeToolPath(input: object & { path?: unknown }, tool: string, id: string): string | undefined {
     return consumeToolPathBinding(input, tool, id)?.canonical;
@@ -17,8 +18,8 @@ export function consumeToolPathBinding(input: object & { path?: unknown }, tool:
     return checkedPath(input, tool, id, true);
 }
 // Ledger lookup must use the same target, leaving the grant for execution on a miss.
-export function peekToolPath(input: object & { path?: unknown }, tool: string, id: string): string | undefined {
-    return checkedPath(input, tool, id, false)?.canonical;
+export function peekToolPathBinding(input: object & { path?: unknown }, tool: string, id: string): AuthorizedPath | undefined {
+    return checkedPath(input, tool, id, false);
 }
 function checkedPath(input: object & { path?: unknown }, tool: string, id: string, consume: boolean): AuthorizedPath | undefined {
     const grant = (input as { [AUTHORIZED_PATH]?: AuthorizedPath })[AUTHORIZED_PATH];

@@ -86,6 +86,7 @@ test("host lookup authorizes the selected spelling and holds it when the literal
         if (pending) {
             const result = await createReadToolDefinition(f.root).execute("test-call", input, undefined, undefined, f.ctx);
             assert.equal((result.content[0] as any).text, "authorized");
+            assert.match((result.content[1] as any).text, /\[Read path\].*path="a b\/file"$/);
             pending.release();
             await assert.rejects(f.owner.authorize(f.event("read", input), f.ctx), /Explicitly denied/);
         } else {

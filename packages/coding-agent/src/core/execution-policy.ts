@@ -652,10 +652,13 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
                 ? resolveToolPath(ctx.cwd, input.path) : input.path);
             if (input.destination !== undefined) targets.push(input.destination);
         }
+        let readSpelling: string | undefined;
         // Match the host tool's interpretation before checking rules. Sandbox paths
         // retain their workspace-relative grammar; native mutations own their resolver.
         if (this.environment === "trusted-host" && targets.length && (isFileRead(event.toolName) || SEARCHES.has(event.toolName))) {
-            targets[0] = await resolveReadPathAsync(targets[0] || ".", ctx.cwd, ctx.signal ?? this.runtime.executionBoundary.signal);
+            const selected = await resolveReadPathAsync(targets[0] || ".", ctx.cwd, ctx.signal ?? this.runtime.executionBoundary.signal, true);
+            if (typeof selected === "string") targets[0] = selected;
+            else { targets[0] = selected.path; readSpelling = selected.spelling; }
             check();
         }
         const delegation = event.toolName === "subagent"
@@ -850,7 +853,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             toolCallId: event.toolCallId, requestHash: browserExecRequestHash(input), assertCurrent: check, revocationSignal: ctx.signal ?? this.runtime.executionBoundary.signal });
         if (this.environment === "trusted-host" && (isFileRead(event.toolName) || SEARCHES.has(event.toolName)))
             attachToolPath(input, event.toolName, event.toolCallId, paths[0]!, check,
-                event.toolName === "grep" || event.toolName === "find" || event.toolName === "read_media" ? { workspace: ctx.cwd, directories: this.directories } : undefined);
+                event.toolName === "grep" || event.toolName === "find" || event.toolName === "read_media" ? { workspace: ctx.cwd, directories: this.directories } : undefined, readSpelling);
         if (mutation) attachPermissionPathApproval(input, { schemaVersion: 1, sequence: this.runtime.executionBoundary.generation,
             toolCallId: event.toolCallId, operation: event.toolName as PermissionPathApproval["operation"],
             requestHash: mutationRequestHash(event.toolName as PermissionPathApproval["operation"], input), canonicalTarget: paths[0]!,
