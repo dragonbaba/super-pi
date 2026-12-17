@@ -192,7 +192,7 @@ test("standard API actual wire keeps identity, tools/history IDs, images, thinki
 	assert.equal(headers.get("x-api-key"), "sk-ant-api03-synthetic");
 	assert.equal(headers.has("authorization"), false);
 	assert.equal(headers.has("x-app"), false);
-	assert.match(headers.get("user-agent")!, /^pi \(/i);
+	assert.match(headers.get("user-agent")!, /^pi \(.*\) super-pi$/i);
 	assert.doesNotMatch(headers.get("anthropic-beta") ?? "", /claude-code|oauth/);
 	assert.match(headers.get("anthropic-beta")!, /interleaved-thinking/);
 	assert.equal(body.system.length, 1);

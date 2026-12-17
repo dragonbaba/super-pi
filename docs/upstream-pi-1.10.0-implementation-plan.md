@@ -101,8 +101,8 @@
 | 47 | F | [图片 API](evidence/sp110-45-48-typed-models.md)。复用 ImagesModels 接入图片模型配置，区分生成图片与聊天图片输入。 |
 | 48 | V/F | [#13222 Clef 2](evidence/sp110-45-48-typed-models.md)。官方规格与模拟请求已核，账号实调待验证。 |
 | 49 | F | [3770d41c OpenRouter 账号目录](evidence/sp110-49-openrouter-account.md)。按账号刷新模型目录，验证切换、失败和离线缓存隔离。 |
-| 50 | V | 逐项查 a777bd5f 登录回调默认值、05ef087b MCP OAuth fetch 注入、55477557 目录修正、c2a95128 生成时间、ad224e73 UA、#13015 Anthropic 工具名。确认缺口后分项交付，保留本地有意停用的订阅路径。 |
-| 51 | V | 对照 [1.9 清单](upstream-pi-1.9.0-implementation-plan.md)。Google AI Ultra 待自有获批客户端与真实订阅验证。核查 MCP 特殊键直连、CodeMode 文档、包更新、hooks、llama draft、键位、回调，已有覆盖须有新反例。 |
+| 50 | V | [提供商复核及适配](evidence/sp110-50-51-provider-audit.md)覆盖 a777bd5f 登录回调默认值、05ef087b MCP OAuth fetch 注入、55477557 目录修正、c2a95128 生成时间、ad224e73 UA、#13015 Anthropic 工具名。保留本地有意停用的订阅路径。 |
+| 51 | V | [复核结论](evidence/sp110-50-51-provider-audit.md)对照 [1.9 清单](upstream-pi-1.9.0-implementation-plan.md)。Google AI Ultra 待自有获批客户端与真实订阅验证。核查 MCP 特殊键直连、CodeMode 文档、包更新、hooks、llama draft、键位、回调，已有覆盖须有新反例。 |
 
 ## H · 集成和退役
 

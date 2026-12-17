@@ -1,4 +1,15 @@
-import type { ApiKeyAuth, OAuthAuth } from "./types.ts";
+import type { ApiKeyAuth, AuthPrompt, OAuthAuth } from "./types.ts";
+
+export function authPromptDefaultIndex(prompt: Extract<AuthPrompt, { type: "select" }>): number | undefined {
+	if (prompt.default === undefined) return undefined;
+	let found: number | undefined;
+	for (let i = 0; i < prompt.options.length; i++) {
+		if (prompt.options[i]!.id !== prompt.default) continue;
+		if (found !== undefined) return undefined;
+		found = i;
+	}
+	return found;
+}
 
 /**
  * Standard api-key auth: a stored credential key wins, otherwise the first

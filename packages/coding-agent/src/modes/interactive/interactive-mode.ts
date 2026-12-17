@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@super-pi/agent-core";
-import type { AuthEvent, AuthPrompt } from "@super-pi/ai";
+import { authPromptDefaultIndex, type AuthEvent, type AuthPrompt } from "@super-pi/ai";
 import {
 	getStreamedToolArgumentOwnership,
 	type AssistantMessage,
@@ -7944,7 +7944,7 @@ export class InteractiveMode {
 					else finish(undefined);
 				},
 				() => finish(undefined),
-				{ tui: this.ui },
+				{ tui: this.ui, initialIndex: authPromptDefaultIndex(prompt) },
 			);
 			this.activeAuthSelector = selector;
 			this.editorContainer.clear();

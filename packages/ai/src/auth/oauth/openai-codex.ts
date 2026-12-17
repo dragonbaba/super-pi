@@ -569,6 +569,7 @@ export const openaiCodexOAuth: OAuthAuth = {
 		const method = await interaction.prompt({
 			type: "select",
 			message: "Select OpenAI Codex login method:",
+			default: OPENAI_CODEX_BROWSER_LOGIN_METHOD,
 			options: [
 				{ id: OPENAI_CODEX_BROWSER_LOGIN_METHOD, label: "Browser login (default)" },
 				{ id: OPENAI_CODEX_DEVICE_CODE_LOGIN_METHOD, label: "Device code login (headless)" },

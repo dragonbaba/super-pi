@@ -10,7 +10,6 @@ import { basetenProvider } from "./baseten.ts";
 import { cerebrasProvider } from "./cerebras.ts";
 import { cloudflareAIGatewayProvider } from "./cloudflare-ai-gateway.ts";
 import { cloudflareWorkersAIProvider } from "./cloudflare-workers-ai.ts";
-import modelDataManifest from "./data/.manifest.json" with { type: "json" };
 import { deepseekProvider } from "./deepseek.ts";
 import { fireworksProvider } from "./fireworks.ts";
 import { githubCopilotProvider } from "./github-copilot.ts";
@@ -70,14 +69,7 @@ export function getBuiltinProviders(): BuiltinProvider[] {
 	return Object.keys(MODELS) as BuiltinProvider[];
 }
 
-/** Generation timestamp for a built-in catalog, including individually refreshed snapshots. */
-export function getBuiltinModelDataGeneratedAt(providerId?: string): number | undefined {
-	const byProvider = "generatedAtByProvider" in modelDataManifest
-		? modelDataManifest.generatedAtByProvider as Partial<Record<string, string>>
-		: undefined;
-	const generatedAt = Date.parse((providerId && byProvider?.[providerId]) || modelDataManifest.generatedAt);
-	return Number.isNaN(generatedAt) ? undefined : generatedAt;
-}
+export { getBuiltinModelDataGeneratedAt } from "./model-data-generated-at.ts";
 
 export function getBuiltinModels<TProvider extends BuiltinProvider>(
 	provider: TProvider,

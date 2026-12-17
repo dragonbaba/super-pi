@@ -2,7 +2,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import type { AuthPrompt, OAuthCredential, Provider } from "./index.ts";
+import { authPromptDefaultIndex, type AuthPrompt, type OAuthCredential, type Provider } from "./index.ts";
 import { builtinProviders } from "./providers/all.ts";
 
 const AUTH_FILE = "auth.json";
@@ -34,7 +34,10 @@ async function answerPrompt(rl: ReturnType<typeof createInterface>, authPrompt: 
 		for (let index = 0; index < authPrompt.options.length; index++) {
 			console.log(`  ${index + 1}. ${authPrompt.options[index].label}`);
 		}
-		const choice = Number.parseInt(await prompt(rl, `Enter number (1-${authPrompt.options.length}): `), 10) - 1;
+		const initial = authPromptDefaultIndex(authPrompt);
+		const hint = initial === undefined ? "" : " [default " + (initial + 1) + "]";
+		const answer = await prompt(rl, `Enter number (1-${authPrompt.options.length})${hint}: `);
+		const choice = answer === "" && initial !== undefined ? initial : Number.parseInt(answer, 10) - 1;
 		const selected = authPrompt.options[choice];
 		if (!selected) throw new Error("Invalid selection");
 		return selected.id;
