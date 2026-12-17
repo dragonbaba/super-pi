@@ -410,6 +410,13 @@ const VIEWPORT_MUTATION_UNSAFE = 3;
 /** Container with session-local ownership and cleanup for retained children. */
 export class RetainedContainer extends Container implements LineViewportComponent, LayoutFrameScopedOwner {
 	readonly [LINE_VIEWPORT_COMPONENT] = true as const;
+	private renderingChild?: Component;
+
+	/** Direct transcript child being laid out, including measurements. Scoped to the render call. */
+	getRenderingChild(): Component | undefined {
+		return this.renderingChild;
+	}
+
 	private readonly retainedById = new Map<string, RetainedItem>();
 	private readonly retainedByComponent = new Map<Component, RetainedItem>();
 	private readonly options: RetainedContainerOptions;
@@ -1049,7 +1056,13 @@ export class RetainedContainer extends Container implements LineViewportComponen
 			return lines;
 		}
 		this.clearPreparedViewportRecord(record);
-		return record.retained ? record.retained.render(width) : record.component.render(width);
+		const previous = this.renderingChild;
+		this.renderingChild = record.component;
+		try {
+			return record.retained ? record.retained.render(width) : record.component.render(width);
+		} finally {
+			this.renderingChild = previous;
+		}
 	}
 
 	private rebuildViewportBlockHeights(): void {

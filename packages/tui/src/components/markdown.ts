@@ -547,13 +547,16 @@ export interface MarkdownTheme {
 	showLinkUrls?: boolean;
 }
 
+/** Standard URL policy for themes that also resolve local files. */
+export function defaultMarkdownLinkUrl(href: string): string | undefined {
+	return MARKDOWN_LINK_SCHEME.test(href) && !TEXT_CONTROL_PATTERN.test(href) && URL.canParse(href) ? href : undefined;
+}
+
 function markdownLinkTarget(theme: MarkdownTheme, href: string): string | undefined {
+	if (!theme.resolveLink) return defaultMarkdownLinkUrl(href);
 	if (!href || TEXT_CONTROL_PATTERN.test(href)) return undefined;
-	if (theme.resolveLink) {
-		const url = theme.resolveLink(href);
-		return url && !TEXT_CONTROL_PATTERN.test(url) ? url : undefined;
-	}
-	return MARKDOWN_LINK_SCHEME.test(href) && URL.canParse(href) ? href : undefined;
+	const url = theme.resolveLink(href);
+	return url && !TEXT_CONTROL_PATTERN.test(url) ? url : undefined;
 }
 
 export interface MarkdownOptions {

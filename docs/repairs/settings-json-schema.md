@@ -18,6 +18,12 @@ to print the original target beside a clickable label. The default is `false`.
 A project value overrides the global setting. A distinct target remains visible
 when the terminal lacks OSC 8 or the renderer cannot resolve the link.
 
+In chat, local paths are checked after layout against the session working
+directory. Existing paths become file links. A trailing line reference such as
+`:12`, `:12:4` or `#L3-L5` is omitted from the destination. A missing path stays
+visible as text. Use an explicit `file://` URL for percent-encoded paths or
+network shares. The renderer passes these URLs through without probing them.
+
 ## Connect an editor
 
 Add a `$schema` property to the configuration file. For a global file:

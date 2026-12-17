@@ -22,6 +22,7 @@ export { Input } from "./components/input.ts";
 export { Loader, type LoaderIndicatorOptions } from "./components/loader.ts";
 export {
 	type DefaultTextStyle,
+	defaultMarkdownLinkUrl,
 	Markdown,
 	type MarkdownIncrementalFallbackReason,
 	type MarkdownIncrementalMetrics,
@@ -187,6 +188,7 @@ export {
 	stripTerminalSequences,
 	truncateToWidth,
 	truncatePanelText,
+	ownedTerminalFragment,
 	visibleWidth,
 	wrapTextWithAnsi,
 	wrapTextWithAnsiTail,
