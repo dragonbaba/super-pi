@@ -82,7 +82,7 @@
 | 34 | F | [#13102 PowerShell 7 工具遥测默认值](evidence/sp110-34-powershell-startup.md)。Host 和 MXC 各 60 对，未复现每次节省 23 ms。按隐私功能吸收，保留显式偏好。 |
 | 35 | C | [#13088 登录后目录刷新](evidence/sp110-35-login-refresh.md)。会话失效时清理刷新与登录界面，只在当前请求触发截止时间时提示超时，保留真实错误。 |
 | 36a | C | [#13088 可用性查询使用同一凭据快照](evidence/sp110-36a-auth-snapshot.md)。避免并发登录触发额外 OAuth 刷新。 |
-| 36b | V | #13085、#13088。验证退休 ModelRuntime 刷新、关闭、取消和下次登录的生命周期，不预判实际丢失。 |
+| 36b | C | [#13085、#13088 会话退出等待凭据写入](evidence/sp110-36b-runtime-settlement.md)。切换不阻塞，关闭时等待当前、退休及丢弃实例的未完成写入，保留外部实例所有权。 |
 
 ## G · 模型和工具能力
 

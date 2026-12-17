@@ -147,6 +147,7 @@ export class ModelRuntime implements Models {
 	private availabilityErrorSeq = 0;
 	private readonly providerAvailabilitySeq = new Map<string, number>();
 	private availabilityError: string | undefined;
+	private readonly lifetime = new AbortController();
 	private readonly credentialOperations = new Map<string, Promise<unknown>>();
 	private readonly credentialGenerations = new Map<string, number>();
 
@@ -547,14 +548,32 @@ export class ModelRuntime implements Models {
 		return this.snapshot.configuredProviders.has(providerId);
 	}
 
+	/** Drain in-flight commits without closing a caller-owned runtime. */
+	settleCredentialWrites(): Promise<void> {
+		return this.credentials.settled();
+	}
+
+	/** Stop new rotations. An already-started OAuth transaction has its own deadline and must finish. */
+	dispose(): Promise<void> {
+		this.lifetime.abort();
+		return this.settleCredentialWrites();
+	}
+
+	private withLifetime(signal?: AbortSignal): AbortSignal {
+		return signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+	}
+
 	getAuth(providerId: string, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
 	getAuth(model: Model<Api>, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
 	async getAuth(
 		providerOrModel: string | Model<Api>,
 		overrides: ModelRuntimeAuthOverrides = {},
 	): Promise<AuthResult | undefined> {
-		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, overrides);
-		const resolution = await this.models.getAuth(providerOrModel, overrides);
+		const signal = this.withLifetime(overrides.signal);
+		signal.throwIfAborted();
+		const authOptions = { ...overrides, signal };
+		if (typeof providerOrModel === "string") return this.models.getAuth(providerOrModel, authOptions);
+		const resolution = await this.models.getAuth(providerOrModel, authOptions);
 		if (!resolution) return undefined;
 		const configuredHeaders = resolveConfiguredModelHeaders(
 			providerOrModel,
@@ -621,7 +640,7 @@ export class ModelRuntime implements Models {
 	}
 
 	setRuntimeApiKey(providerId: string, apiKey: string, options: AuthOperationOptions = {}): Promise<void> {
-		const signal = operationSignal(options.signal);
+		const signal = this.withLifetime(options.signal);
 		return this.enqueueCredentialOperation(providerId, signal, async () => {
 			this.credentials.setRuntimeApiKey(providerId, apiKey);
 			await this.synchronizeCredentialState(
@@ -634,7 +653,7 @@ export class ModelRuntime implements Models {
 	}
 
 	removeRuntimeApiKey(providerId: string, options: AuthOperationOptions = {}): Promise<void> {
-		const signal = operationSignal(options.signal);
+		const signal = this.withLifetime(options.signal);
 		return this.enqueueCredentialOperation(providerId, signal, async () => {
 			this.credentials.removeRuntimeApiKey(providerId);
 			await this.synchronizeCredentialState(providerId, "removeRuntimeApiKey", undefined, signal);
@@ -801,7 +820,7 @@ export class ModelRuntime implements Models {
 	}
 
 	login(providerId: string, type: AuthType, interaction: AuthInteraction, options?: LoginOptions): Promise<Credential> {
-		const signal = operationSignal(interaction.signal);
+		const signal = this.withLifetime(interaction.signal);
 		return this.enqueueCredentialOperation(providerId, signal, async () => {
 			const credential = await this.models.login(providerId, type, { ...interaction, signal }, options);
 			await this.synchronizeCredentialState(providerId, "login", credential, signal);
@@ -810,7 +829,7 @@ export class ModelRuntime implements Models {
 	}
 
 	logout(providerId: string, options: AuthOperationOptions = {}): Promise<void> {
-		const signal = operationSignal(options.signal);
+		const signal = this.withLifetime(options.signal);
 		return this.enqueueCredentialOperation(providerId, signal, async () => {
 			await this.models.logout(providerId, { signal });
 			await this.synchronizeCredentialState(providerId, "logout", undefined, signal);
@@ -818,7 +837,11 @@ export class ModelRuntime implements Models {
 	}
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
-		this.config = await ModelConfig.load(this.modelsPath);
+		const signal = this.withLifetime(options.signal);
+		if (this.lifetime.signal.aborted) return { aborted: true, errors: new Map() };
+		const config = await ModelConfig.load(this.modelsPath);
+		if (this.lifetime.signal.aborted) return { aborted: true, errors: new Map() };
+		this.config = config;
 		this.configureRadiusProviders();
 		if (options.providers) {
 			for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);
@@ -828,23 +851,25 @@ export class ModelRuntime implements Models {
 		}
 		const refreshOptions = {
 			...options,
+			signal,
 			allowNetwork: options.allowNetwork ?? this.modelNetworkEnabled,
 		};
 		// Published pi-ai builds before ModelsStore returned void and accepted a provider ID.
 		// The fallback keeps source-mode CLI tests working without rebuilding workspace dependencies.
 		const result = ((await this.models.refresh(refreshOptions)) as ModelsRefreshResult | undefined) ?? {
-			aborted: refreshOptions.signal?.aborted ?? false,
+			aborted: signal.aborted,
 			errors: new Map(),
 		};
 		const errors = new Map(result.errors);
+		if (this.lifetime.signal.aborted) return { aborted: true, errors };
 		this.updateModelSnapshot();
 		if (options.providers) {
 			await Promise.all(
 				[...new Set(options.providers)].map(async (providerId) => {
 					try {
-						await this.refreshProviderAvailability(providerId, operationSignal(options.signal));
+						await this.refreshProviderAvailability(providerId, signal);
 					} catch (error) {
-						if (!options.signal?.aborted) {
+						if (!signal.aborted) {
 							errors.set(providerId, error instanceof Error ? error : new Error(String(error)));
 						}
 					}
@@ -856,12 +881,12 @@ export class ModelRuntime implements Models {
 			// every auth/availability check here couples unrelated credential latency to
 			// catalog refresh and can consume the caller's aggregate timeout.
 			try {
-				await this.queueAvailabilityRefresh(options.signal);
+				await this.queueAvailabilityRefresh(signal);
 			} catch {
 				// Availability errors are recorded by the latest pass; refreshed models remain usable.
 			}
 		}
-		return { aborted: result.aborted || (options.signal?.aborted ?? false), errors };
+		return { aborted: result.aborted || signal.aborted, errors };
 	}
 
 	registerNativeProvider(provider: Provider): void {

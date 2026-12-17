@@ -39,6 +39,7 @@ export interface CreateAgentSessionServicesOptions {
 	cwd: string;
 	agentDir?: string;
 	settingsManager?: SettingsManager;
+	/** Caller-owned when supplied. The caller remains responsible for final disposal. */
 	modelRuntime?: ModelRuntime;
 	modelRuntimeSignal?: AbortSignal;
 	extensionFlagValues?: Map<string, boolean | string>;
@@ -79,6 +80,8 @@ export interface AgentSessionServices {
 	cwd: string;
 	agentDir: string;
 	modelRuntime: ModelRuntime;
+	/** A shared SDK runtime may outlive the session host. */
+	borrowedModelRuntime?: boolean;
 	settingsManager: SettingsManager;
 	resourceLoader: ResourceLoader;
 	extensionRunnerOptions?: ExtensionRunnerOptions;
@@ -193,6 +196,7 @@ export async function createAgentSessionServices(
 		cwd,
 		agentDir,
 		modelRuntime,
+		borrowedModelRuntime: options.modelRuntime !== undefined,
 		settingsManager,
 		resourceLoader,
 		extensionRunnerOptions: options.extensionRunnerOptions,
