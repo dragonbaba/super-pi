@@ -38,6 +38,7 @@ function applyLayer(provider: string, layer: Layer | undefined, classifiers: Map
 		const common = {
 			id: item.id, name: item.name ?? previous?.name ?? item.id, provider, api, baseUrl,
 			input: item.input ?? previous?.input ?? ["text" as const],
+			headers: previous?.headers,
 			inputLimits: item.inputLimits ?? previous?.inputLimits,
 			cost: item.cost ?? previous?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			costKnown: item.cost ? true : previous ? previous.costKnown ?? true : false,

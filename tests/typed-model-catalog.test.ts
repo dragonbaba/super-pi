@@ -80,6 +80,54 @@ test("non-chat declarations never become selectable or inherit a chat API", asyn
 	}
 });
 
+test("native typed models update through config overlays, retaining headers across redeclaration", async t => {
+	const runtime = await fixture(t, {
+		seed: { ...provider, models: [classifier, image] },
+		native: { ...provider, models: [
+			{ type: "classifier", id: "same", contextWindow: 4096, name: "custom" },
+			{ type: "image", id: "same", name: "custom" },
+		] },
+	});
+	const current = { provider: "native", headers: { "X-Required": "base" } };
+	const decision = { ...runtime.getClassifierModel("seed", "same")!, ...current };
+	const picture = { ...runtime.getImageModel("seed", "same")!, ...current };
+	let id = "before";
+	runtime.registerNativeProvider({
+		...runtime.getProvider("openrouter")!, id: "native", getModels: () => [],
+		getClassifierModels: () => [decision, { ...decision, id }],
+		getImageModels: () => [picture, { ...picture, id }],
+		async refreshModels(ctx) {
+			await ctx.publish({ update() { id = "after"; } });
+		},
+	});
+	await runtime.refresh({ providers: ["native"], allowNetwork: false });
+	id = "before";
+	await runtime.refresh({ providers: ["native"], allowNetwork: false });
+	for (const list of [runtime.getClassifierModels("native"), runtime.getImageModels("native")]) {
+		assert.deepEqual(list.map(model => model.id), ["same", "after"]);
+		assert.equal(list[0]?.headers?.["X-Required"], "base");
+	}
+});
+
+test("a broken response body retries once, malformed JSON and hook errors never retry", async t => {
+	const runtime = await fixture(t, { local: { ...provider, models: [classifier] } });
+	const model = runtime.getClassifierModel("local", "same")!;
+	for (const mode of ["body", "json", "hook"]) {
+		let calls = 0;
+		const result = await runtime.classify(model, context, { maxRetries: 1,
+			onResponse() { if (mode === "hook") throw new TypeError("hook"); },
+			fetch: async () => {
+				calls++;
+				if (mode === "json") return new Response("{");
+				if (calls === 1) return new Response(new ReadableStream({ start(ctrl) { ctrl.error(new TypeError("terminated")); } }));
+				return Response.json({ answers: { ok: { type: "noul", noul: 1 } } });
+			},
+		});
+		assert.equal(calls, mode === "body" ? 2 : 1);
+		assert.equal(result.stopReason, mode === "body" ? "stop" : "error", result.errorMessage);
+	}
+});
+
 test("typed headers retain case-insensitive layer order before expanding values", async t => {
 	const runtime = await fixture(t, { custom: {
 		...provider, models: [{ ...classifier, headers: { "X-Kind": "config" } }],
@@ -186,7 +234,9 @@ test("OpenAI decisions maps predicates, reports charged malformed responses and 
 				assert.equal(String(url), "https://fixture.invalid/v1/decisions");
 				const body = JSON.parse(String(init?.body));
 				assert.equal(body.questions[0].type, "predicate");
-				if (mode === "timeout") return new Response(null, { status: 504 });
+				if (mode === "timeout") return new Response(new ReadableStream({
+					start(ctrl) { ctrl.error(new TypeError("truncated")); },
+				}), { status: 504 });
 				return Response.json({ answers: [{ name: "ok", type: mode === "ok" ? "predicate" : "refusal", probability: 1 }],
 					usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 6, cache_write_tokens: 1 } } });
 			},

@@ -56,29 +56,39 @@ export async function postClassifierRequest(
 		try {
 			response = await send(url.href, { method: "POST", body: serialized, headers, signal });
 		} catch (error) {
-			options?.signal?.throwIfAborted();
-			if (!(error instanceof TypeError) && !(error instanceof Error && error.name === "TimeoutError")) throw error;
-			// Normalize only transport failures. Hook failures and malformed responses must not replay requests.
-			throw Object.assign(new Error(error.message, { cause: error }), { status: undefined, headers: undefined });
+			rethrowTransportError(error, options?.signal);
 		}
 		try {
 			if (observe) await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
-			signal?.throwIfAborted();
 			if (!response.ok) {
+				// Preserve HTTP retry policy even if the diagnostic body is truncated.
 				const error = new Error(label + " returned " + response.status) as ClassifierHttpError;
 				error.status = response.status;
 				error.headers = noRetryStatuses?.includes(response.status) ? new Headers({ "x-should-retry": "false" }) : response.headers;
-				error.body = await response.text();
+				try { error.body = await response.text(); } catch { error.body = ""; }
+				options?.signal?.throwIfAborted();
 				throw error;
 			}
-			const output: unknown = await response.json();
-			signal?.throwIfAborted();
-			return output;
+			try {
+				signal?.throwIfAborted();
+				const output: unknown = await response.json();
+				signal?.throwIfAborted();
+				return output;
+			} catch (error) {
+				rethrowTransportError(error, options?.signal);
+			}
 		} finally {
 			if (!response.bodyUsed) await response.body?.cancel().catch(ignoreCancellation);
 		}
 	}, { maxRetries: options?.maxRetries, maxRetryDelayMs: options?.maxRetryDelayMs, signal: options?.signal });
 }
+// Only network I/O reaches this helper. Hook failures and malformed JSON must not replay requests.
+function rethrowTransportError(error: unknown, caller?: AbortSignal): never {
+	caller?.throwIfAborted();
+	if (!(error instanceof TypeError) && !(error instanceof Error && error.name === "TimeoutError")) throw error;
+	throw Object.assign(new Error(error.message, { cause: error }), { status: undefined, headers: undefined });
+}
+
 function ignoreCancellation(): void {}
 
 function tokenCount(value: unknown): number {

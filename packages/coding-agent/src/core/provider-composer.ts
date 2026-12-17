@@ -709,9 +709,11 @@ export function composeModelProvider(
 										...extension,
 										models: refreshed,
 									});
-									typed = composeTypedModels(providerId, base, config, { ...extension, models: refreshed });
-									refreshedExtensionModels = refreshed;
 								}
+								// The native provider may also have published a new list under a static config overlay.
+								const next = extension && refreshed ? { ...extension, models: refreshed } : currentExtension();
+								typed = composeTypedModels(providerId, base, config, next);
+								if (refreshed) refreshedExtensionModels = refreshed;
 								extensionOAuthCredential = oauthCredential;
 							},
 						});
