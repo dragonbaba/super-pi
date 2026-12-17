@@ -4,7 +4,8 @@ import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { rgPath } from "@vscode/ripgrep";
 import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { NodeExecutionEnv } from "../packages/agent/src/harness/env/nodejs.ts";
@@ -20,6 +21,20 @@ import { attachToolPath } from "../packages/coding-agent/src/core/files/tool-pat
 function fixture(t: TestContext) {
 	const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sp-spellings-")));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
+	return root;
+}
+function grepFixture(t: TestContext) {
+	const root = fixture(t);
+	// Keep real rg execution independent of the machine's PATH and managed binaries.
+	const previous = { PATH: process.env.PATH, SP_CODING_AGENT_DIR: process.env.SP_CODING_AGENT_DIR };
+	process.env.SP_CODING_AGENT_DIR = root;
+	process.env.PATH = dirname(rgPath) + delimiter + (previous.PATH ?? "");
+	t.after(() => {
+		for (const [key, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	});
 	return root;
 }
 const literal = "@a\u3000b";
@@ -59,7 +74,7 @@ test("lookup never changes implicit cwd or bypasses a dangling link", async t =>
 });
 
 test("real listing, grep and AST search prefer a literal directory and fall back only when absent", async t => {
-	const root = fixture(t);
+	const root = grepFixture(t);
 	for (const dir of [plain, literal]) {
 		mkdirSync(join(root, dir));
 		const value = dir === plain ? "compatible" : "literal";
@@ -134,7 +149,7 @@ for (const code of ["EACCES", "ENOTDIR", "offline", "abort"]) test("custom acces
 });
 
 test("custom grep treats false as a file and never repeats the selected probe", async t => {
-	const root = fixture(t), probes: string[] = [];
+	const root = grepFixture(t), probes: string[] = [];
 	writeFileSync(join(root, literal), "correct");
 	writeFileSync(join(root, plain), "wrong");
 	const tool = createGrepToolDefinition(root, { operations: {
