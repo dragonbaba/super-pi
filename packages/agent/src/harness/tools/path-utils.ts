@@ -1,25 +1,25 @@
 import type { ExecutionEnv } from "../types.ts";
 import { getOrThrow } from "../types.ts";
-
-const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-const NARROW_NO_BREAK_SPACE = "\u202F";
+import { readPathSpellings } from "../../path-spellings.ts";
 
 export async function resolveToolPath(env: ExecutionEnv, path: string, signal?: AbortSignal): Promise<string> {
-	return getOrThrow(await env.absolutePath(path.replace(UNICODE_SPACES, " "), signal));
+	signal?.throwIfAborted();
+	const absolute = await env.absolutePath(path, signal);
+	signal?.throwIfAborted();
+	return getOrThrow(absolute);
 }
 
 export async function resolveReadToolPath(env: ExecutionEnv, path: string, signal?: AbortSignal): Promise<string> {
-	const resolved = await resolveToolPath(env, path, signal);
-	const variants = [
-		resolved,
-		resolved.replace(/ (AM|PM)\./gi, `${NARROW_NO_BREAK_SPACE}$1.`),
-		resolved.normalize("NFD"),
-		resolved.replace(/'/g, "\u2019"),
-		resolved.normalize("NFD").replace(/'/g, "\u2019"),
-	];
-
-	for (const variant of new Set(variants)) {
-		if (getOrThrow(await env.exists(variant, signal))) return variant;
+	const written = await resolveToolPath(env, path, signal);
+	const forms = readPathSpellings(path.startsWith("file://") ? written : path);
+	if (typeof forms === "string") return written;
+	for (let index = 0; index < forms.length; index++) {
+		const candidate = index === 0 ? written : await resolveToolPath(env, forms[index], signal);
+		forms[index] = candidate;
+		if (forms.indexOf(candidate) !== index) continue;
+		const result = await env.exists(candidate, signal);
+		signal?.throwIfAborted();
+		if (getOrThrow(result)) return candidate;
 	}
-	return resolved;
+	return written;
 }

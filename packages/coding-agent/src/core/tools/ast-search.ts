@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "../extensions/types.ts";
 import { consumeToolPathBinding } from "../files/tool-path-authorization.ts";
 import { FILE_PROTOCOL_LIMIT } from "../sandbox/mxc-file-limits.mjs";
-import { resolveToCwd } from "./path-utils.ts";
+import { resolveReadPathAsync } from "./path-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
 const run = promisify(execFile);
@@ -22,7 +22,7 @@ export function createAstSearchToolDefinition(cwd: string): ToolDefinition<typeo
 		promptSnippet: "Match syntax in one source file and return line ranges and captures",
 		async execute(id, args, signal) {
 			const grant = consumeToolPathBinding(args, "ast_search", id);
-			const file = grant?.canonical ?? resolveToCwd(args.path, cwd);
+			const file = grant?.canonical ?? await resolveReadPathAsync(args.path, cwd, signal);
 			const { stdout } = await run(process.execPath, [worker, file, args.pattern], {
 				signal, windowsHide: true, maxBuffer: FILE_PROTOCOL_LIMIT, encoding: "utf8",
 			});

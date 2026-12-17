@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { attachToolPath, consumeToolPath } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
 import { fixture } from "./helpers/evidence-ledger-fixture.ts";
 
 test("display listener cannot admit a replacement G2 source as file evidence", async () => {
@@ -59,3 +62,28 @@ for (const mode of ["disabled", "no-owner"] as const) {
 		} finally { f.close(); }
 	});
 }
+
+test("ledger never substitutes a cached sibling for the approved spelling", async () => {
+	const f = await fixture();
+	try {
+		const path = "a\u3000b";
+		const literal = join(f.cwd, path), fallback = join(f.cwd, "a b");
+		writeFileSync(literal, "different content\n".repeat(1000));
+		writeFileSync(fallback, "approved content\n".repeat(1000));
+		await f.read({ path });
+		const args = { path };
+		attachToolPath(args, "read", "approved", realpathSync.native(fallback), () => {});
+		const result = await f.read(args, "approved");
+		assert.match((result.content[0] as any).text, /approved content/);
+		assert.equal(consumeToolPath(args, "read", "approved"), undefined);
+		if (process.platform !== "win32") {
+			const revoked = { path };
+			let checks = 0;
+			attachToolPath(revoked, "read", "revoke", realpathSync.native(fallback), () => {
+				if (++checks === 2) throw Error("revoked at hit");
+			});
+			await assert.rejects(f.read(revoked, "revoke"), /revoked at hit/);
+			assert.equal(checks, 2);
+		}
+	} finally { f.close(); }
+});

@@ -19,7 +19,7 @@ import { ShellAnalysisOwner } from "./shell-policy/shell-analysis.ts";
 import { prepareShellCwd } from "./tools/shell-cwd.ts";
 import { attachPermissionPathApproval, mutationRequestHash, type PermissionPathApproval } from "./files/file-invocation.ts";
 import { InputReadPolicyLease } from "./files/session-input-read-permission.ts";
-import { resolveReadPathAsync, resolveToCwd } from "./tools/path-utils.ts";
+import { resolveReadPathAsync } from "./tools/path-utils.ts";
 import { attachToolPath } from "./files/tool-path-authorization.ts";
 import { resolveToolPath } from "./files/file-path.ts";
 import { prepareNativeDelegation } from "./files/native-delegation.ts";
@@ -655,7 +655,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         // Match the host tool's interpretation before checking rules. Sandbox paths
         // retain their workspace-relative grammar; native mutations own their resolver.
         if (this.environment === "trusted-host" && targets.length && (isFileRead(event.toolName) || SEARCHES.has(event.toolName))) {
-            targets[0] = isFileRead(event.toolName) ? await resolveReadPathAsync(targets[0]!, ctx.cwd) : resolveToCwd(targets[0] || ".", ctx.cwd);
+            targets[0] = await resolveReadPathAsync(targets[0] || ".", ctx.cwd, ctx.signal ?? this.runtime.executionBoundary.signal);
             check();
         }
         const delegation = event.toolName === "subagent"

@@ -1,23 +1,7 @@
 import { constants, lstatSync } from "node:fs";
-import { access } from "node:fs/promises";
-import { normalizePath, replaceUnicodeSpaces, resolvePath } from "../../utils/paths.ts";
-
-const NARROW_NO_BREAK_SPACE = "\u202F";
-
-function tryMacOSScreenshotPath(filePath: string): string {
-	return filePath.replace(/ (AM|PM)\./gi, `${NARROW_NO_BREAK_SPACE}$1.`);
-}
-
-function tryNFDVariant(filePath: string): string {
-	// macOS stores filenames in NFD (decomposed) form, try converting user input to NFD
-	return filePath.normalize("NFD");
-}
-
-function tryCurlyQuoteVariant(filePath: string): string {
-	// macOS uses U+2019 (right single quotation mark) in screenshot names like "Capture d'écran"
-	// Users typically type U+0027 (straight apostrophe)
-	return filePath.replace(/'/g, "\u2019");
-}
+import { access, lstat } from "node:fs/promises";
+import { readPathSpellings } from "@super-pi/agent-core/path-spellings";
+import { normalizePath, resolvePath } from "../../utils/paths.ts";
 
 export async function pathExists(filePath: string): Promise<boolean> {
 	try {
@@ -29,7 +13,7 @@ export async function pathExists(filePath: string): Promise<boolean> {
 }
 
 export function expandPath(filePath: string): string {
-	return normalizePath(filePath, { normalizeUnicodeSpaces: true });
+	return normalizePath(filePath);
 }
 
 /**
@@ -37,85 +21,92 @@ export function expandPath(filePath: string): string {
  * Handles ~ expansion and absolute paths.
  */
 export function resolveToCwd(filePath: string, cwd: string): string {
-	return resolvePath(filePath, cwd, { normalizeUnicodeSpaces: true });
+	return resolvePath(filePath, cwd);
 }
 
-// Vary only the spelling supplied by the caller. Expanding cwd or ~ first
-// could redirect a missing relative file into a similarly named directory.
-function addSpelling(paths: string[], spelling: string, cwd: string): void {
-	const path = resolvePath(spelling, cwd);
-	if (!paths.includes(path)) paths.push(path);
+// Resolve the common single spelling directly. Otherwise place alternatives only as needed.
+function readCandidates(filePath: string, cwd: string): string | string[] {
+	const paths = readPathSpellings(filePath.startsWith("file://") ? normalizePath(filePath) : filePath);
+	return typeof paths === "string" ? resolveToCwd(paths, cwd) : paths;
 }
 
-function addVariants(paths: string[], spelling: string, cwd: string): void {
-	addSpelling(paths, spelling, cwd);
-	const screenshot = tryMacOSScreenshotPath(spelling);
-	if (screenshot !== spelling) addSpelling(paths, screenshot, cwd);
-	const nfd = tryNFDVariant(spelling);
-	if (nfd !== spelling) addSpelling(paths, nfd, cwd);
-	const curly = tryCurlyQuoteVariant(spelling);
-	if (curly !== spelling) {
-		addSpelling(paths, curly, cwd);
-		if (nfd !== spelling) addSpelling(paths, tryCurlyQuoteVariant(nfd), cwd);
-	}
+// Earlier slots now hold absolute paths. Deduplicate after placement (e.g. "directory/..").
+function nextPath(paths: string[], index: number, cwd: string): string | undefined {
+	const path = resolveToCwd(paths[index], cwd);
+	paths[index] = path;
+	return paths.indexOf(path) === index ? path : undefined;
 }
 
-function readCandidates(filePath: string, cwd: string): string[] {
-	// Decode a file URL once, before varying its path. Literal % and # remain data.
-	const spelling = filePath.startsWith("file://") ? normalizePath(filePath) : filePath;
-	const paths: string[] = [];
-	addVariants(paths, spelling, cwd);
-	const plain = replaceUnicodeSpaces(spelling);
-	if (plain !== spelling) addVariants(paths, plain, cwd);
-	return paths;
+function isAbsent(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
+
+export function checkPathSignal(signal?: AbortSignal): void {
+	if (signal?.aborted) throw new Error("Operation aborted");
 }
 
 /** CLI attachment arguments have already consumed exactly one leading @. */
 export function resolveReadPath(filePath: string, cwd: string): string {
 	const paths = readCandidates(filePath, cwd);
-	if (paths.length === 1) return paths[0];
-	for (const path of paths) {
+	if (typeof paths === "string") return paths;
+	for (let i = 0; i < paths.length; i++) {
+		const path = nextPath(paths, i, cwd);
+		if (path === undefined) continue;
 		try {
 			lstatSync(path);
 			return path;
 		} catch (error) {
 			// Only absence allows a different spelling. Let the caller report other failures.
-			if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") return path;
+			if (!isAbsent(error)) return path;
 		}
 	}
 	return paths[0];
 }
 
-export async function resolveReadPathAsync(filePath: string, cwd: string): Promise<string> {
-	const resolved = resolveToCwd(filePath, cwd);
-
-	if (await pathExists(resolved)) {
-		return resolved;
+/** The host must not try another spelling on denial, offline storage or a dangling link. */
+export async function resolveReadPathAsync(filePath: string, cwd: string, signal?: AbortSignal): Promise<string> {
+	checkPathSignal(signal);
+	const paths = readCandidates(filePath, cwd);
+	if (typeof paths === "string") return paths;
+	for (let i = 0; i < paths.length; i++) {
+		const path = nextPath(paths, i, cwd);
+		if (path === undefined) continue;
+		try {
+			await lstat(path);
+		} catch (error) {
+			checkPathSignal(signal);
+			if (isAbsent(error)) continue;
+			throw error;
+		}
+		checkPathSignal(signal);
+		return path;
 	}
+	return paths[0];
+}
 
-	// Try macOS AM/PM variant (narrow no-break space before AM/PM)
-	const amPmVariant = tryMacOSScreenshotPath(resolved);
-	if (amPmVariant !== resolved && (await pathExists(amPmVariant))) {
-		return amPmVariant;
+/** Preserve the backend receiver and reuse its answer. A bound path permits exactly one probe. */
+export async function probeToolPath<T extends object, R extends void | boolean>(
+	filePath: string, cwd: string, signal: AbortSignal | undefined, bound: string | undefined,
+	ops: T, probe: (this: T, path: string) => R | Promise<R>, kind: "access" | "exists" | "isDirectory",
+): Promise<{ path: string; answer: R }> {
+	checkPathSignal(signal);
+	const paths = bound ?? readCandidates(filePath, cwd);
+	const single = typeof paths === "string";
+	let firstError: unknown;
+	for (let i = 0; i < (single ? 1 : paths.length); i++) {
+		const path = single ? paths : nextPath(paths, i, cwd);
+		if (path === undefined) continue;
+		let answer: R;
+		try {
+			answer = await probe.call(ops, path);
+		} catch (error) {
+			checkPathSignal(signal);
+			if (!isAbsent(error)) throw error;
+			if (i === 0) firstError = error;
+			continue;
+		}
+		checkPathSignal(signal);
+		if (kind !== "exists" || answer) return { path, answer };
 	}
-
-	// Try NFD variant (macOS stores filenames in NFD form)
-	const nfdVariant = tryNFDVariant(resolved);
-	if (nfdVariant !== resolved && (await pathExists(nfdVariant))) {
-		return nfdVariant;
-	}
-
-	// Try curly quote variant (macOS uses U+2019 in screenshot names)
-	const curlyVariant = tryCurlyQuoteVariant(resolved);
-	if (curlyVariant !== resolved && (await pathExists(curlyVariant))) {
-		return curlyVariant;
-	}
-
-	// Try combined NFD + curly quote (for French macOS screenshots like "Capture d'écran")
-	const nfdCurlyVariant = tryCurlyQuoteVariant(nfdVariant);
-	if (nfdCurlyVariant !== resolved && (await pathExists(nfdCurlyVariant))) {
-		return nfdCurlyVariant;
-	}
-
-	return resolved;
+	throw firstError ?? new Error(`Path not found: ${single ? paths : paths[0]}`);
 }

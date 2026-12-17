@@ -18,6 +18,10 @@
 			"types": "./dist/shell-invocation.d.ts",
 			"import": "./dist/shell-invocation.js"
 		},
+		"./path-spellings": {
+			"types": "./dist/path-spellings.d.ts",
+			"import": "./dist/path-spellings.js"
+		},
 		"./package.json": "./package.json"
 	},
 	"files": [

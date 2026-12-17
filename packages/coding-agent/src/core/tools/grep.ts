@@ -16,7 +16,7 @@ import {
 	GREP_CRLF_PATTERN,
 	GREP_TRAILING_LINE_FEED_PATTERN,
 } from "./grep-regex.ts";
-import { resolveToCwd } from "./path-utils.ts";
+import { checkPathSignal, probeToolPath, resolveReadPathAsync } from "./path-utils.ts";
 import { consumeToolPathBinding } from "../files/tool-path-authorization.ts";
 import { getTextOutput, invalidArgText, shortenPath, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -359,15 +359,24 @@ export function createGrepToolDefinition(
 							return;
 						}
 
-						const searchPath = authorizedPath ?? resolveToCwd(searchDir || ".", cwd);
 						const ops = customOps ?? defaultGrepOperations;
+						let searchPath: string;
 						let isDirectory: boolean;
-						try {
-							isDirectory = await ops.isDirectory(searchPath);
-						} catch {
-							settle(() => reject(new Error(`Path not found: ${searchPath}`)));
-							return;
+						if (customOps) {
+							const match = await probeToolPath(searchDir || ".", cwd, signal, authorizedPath, ops, ops.isDirectory, "isDirectory");
+							searchPath = match.path;
+							isDirectory = match.answer;
+						} else {
+							searchPath = authorizedPath ?? await resolveReadPathAsync(searchDir || ".", cwd, signal);
+							checkPathSignal(signal);
+							try {
+								isDirectory = await ops.isDirectory(searchPath);
+							} catch (error) {
+								if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+								throw new Error(`Path not found: ${searchPath}`);
+							}
 						}
+						checkPathSignal(signal);
 
 						const contextValue = context && context > 0 ? Math.floor(context) : 0;
 						const effectiveLimit = Math.max(1, limit ?? DEFAULT_LIMIT);

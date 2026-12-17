@@ -4,8 +4,6 @@ import { dirname, isAbsolute, join, resolve as nodeResolvePath, relative, sep } 
 import { fileURLToPath } from "node:url";
 import { spawnProcessSync } from "./child-process.ts";
 
-const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
 export interface PathInputOptions {
 	/** Trim leading/trailing whitespace before normalization. */
 	trim?: boolean;
@@ -13,8 +11,6 @@ export interface PathInputOptions {
 	expandTilde?: boolean;
 	/** Home directory used for `~` expansion. Defaults to `os.homedir()`. */
 	homeDir?: string;
-	/** Normalize unicode space variants to regular spaces. */
-	normalizeUnicodeSpaces?: boolean;
 }
 
 /**
@@ -81,15 +77,8 @@ export function normalizeWindowsShellPath(filePath: string): string {
 	return `${match[1].toUpperCase()}:\\${suffix ?? ""}`;
 }
 
-export function replaceUnicodeSpaces(input: string): string {
-	return input.replace(UNICODE_SPACES, " ");
-}
-
 export function normalizePath(input: string, options: PathInputOptions = {}): string {
 	let normalized = options.trim ? input.trim() : input;
-	if (options.normalizeUnicodeSpaces) {
-		normalized = replaceUnicodeSpaces(normalized);
-	}
 	if (process.platform === "win32") {
 		normalized = normalizeWindowsShellPath(normalized);
 	}
