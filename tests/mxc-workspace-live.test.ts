@@ -88,6 +88,19 @@ for (const mode of ["read-only", "sandbox-write"] as const) test(`live MXC ${mod
     assert.equal(command.details.execution.stderr, "");
     t.diagnostic(JSON.stringify({ mode, dist: process.env.SUPERPI_SANDBOX_USE_DIST === "1", windows: os.release(), node: process.version,
       mxcSdk: "1.0.1 (validated by backend)", powershellMajor: 7, firstReadMs, reusedReadMs, samples }));
+    const preference = process.env.POWERSHELL_TELEMETRY_OPTOUT;
+    try {
+      for (const value of [undefined, "0", "never-forward-this"]) {
+        if (value === undefined) delete process.env.POWERSHELL_TELEMETRY_OPTOUT;
+        else process.env.POWERSHELL_TELEMETRY_OPTOUT = value;
+        const result = await invoke("powershell", { command: "[Console]::Write('preference=' + $env:POWERSHELL_TELEMETRY_OPTOUT)" });
+        assert.equal(result.details.execution.exitCode, 0);
+        assert.equal(result.details.execution.stdout, "preference=" + (value === undefined ? "1" : value === "0" ? "0" : ""));
+      }
+    } finally {
+      if (preference === undefined) delete process.env.POWERSHELL_TELEMETRY_OPTOUT;
+      else process.env.POWERSHELL_TELEMETRY_OPTOUT = preference;
+    }
     const longScript = await invoke("powershell", { command: "#" + "中文".repeat(6500) + "\n[Console]::Write('long script 中文')" });
     assert.equal(longScript.details.execution.exitCode, 0, JSON.stringify(longScript));
     assert.equal(longScript.details.execution.stdout, "long script 中文");

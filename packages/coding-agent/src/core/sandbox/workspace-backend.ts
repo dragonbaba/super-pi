@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { powerShellSandboxTelemetry } from "../../utils/powershell-environment.ts";
 import type { MediaInfo } from "../../utils/local-media.mjs";
 import { createReadStream } from "node:fs";
 import path from "node:path";
@@ -269,7 +270,7 @@ export class WorkspaceSandboxBackend {
     need(!result.error && result.tier === "base-container" && result.needsDaclAugmentation === false, "Native MXC isolation unavailable; no DACL, VM or host fallback"); this.starts++;
   }
   private executorEnvironment(): NodeJS.ProcessEnv { return { ...this.environment, MXC_DACL_STATE_DIR: this.state }; }
-  private async policy(cwd: string, signal: AbortSignal, timeoutMs = 120000): Promise<string> {
+  private async policy(cwd: string, signal: AbortSignal, timeoutMs = 120000, shell = false): Promise<string> {
     signal.throwIfAborted(); this.toolchains!.assertCurrent();
     const read = [...this.toolchains!.mountRoots, this.tools!, ...await canonicalWorkspaceMetadata(this.roots)];
     if (this.mode === "read-only") read.push(...this.roots);
@@ -284,6 +285,10 @@ export class WorkspaceSandboxBackend {
       const next = path.dirname(parent); if (next === parent) break; parent = next;
     }
     const env = []; for (const [key, value] of Object.entries(this.environment!)) if (value !== undefined) env.push(key + "=" + value);
+    if (shell) {
+      const preference = powerShellSandboxTelemetry(process.env);
+      if (preference) env.push(preference);
+    }
     const access = this.networkEnabled ? "allow" : "deny";
     const policy = { version: "1.0.0", containment: "processcontainer", containerId: path.basename(this.root!),
       fallback: { allowDaclMutation: false }, telemetry: { enabled: false }, lifecycle: { destroyOnExit: true, preservePolicy: false },
@@ -311,7 +316,7 @@ export class WorkspaceSandboxBackend {
     const root = this.workspace(input.workspaceIndex as number | undefined);
     const cwd = shell ? path.resolve(root, typeof input.cwd === "string" ? input.cwd : ".") : root;
     const canonicalCwd = await fs.realpath(cwd); need(containsDirectory(root, canonicalCwd), "Command cwd leaves its workspace");
-    const policy = await this.policy(canonicalCwd, signal); let args: string[], timeout = 30000;
+    const policy = await this.policy(canonicalCwd, signal, undefined, shell); let args: string[], timeout = 30000;
     if (shell) {
       need(typeof input.command === "string" && input.command.length <= 32768, "Invalid command");
       if (input.timeout !== undefined) need(typeof input.timeout === "number" && Number.isFinite(input.timeout) && input.timeout > 0 && input.timeout <= 120, "Invalid timeout");
