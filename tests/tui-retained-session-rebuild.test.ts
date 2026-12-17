@@ -280,6 +280,46 @@ async function createModeFixture(
 	};
 }
 
+test("session invalidation releases login UI and post-login refresh before the old runtime settles", async t => {
+	const fixture = await createModeFixture([]);
+	t.after(fixture.dispose);
+	const mode = fixture.mode as any;
+	let settle!: () => void;
+	let signal!: AbortSignal;
+	mode.session.modelRuntime.refresh = (options: { signal: AbortSignal }) => {
+		signal = options.signal;
+		return new Promise(resolve => {
+			settle = () => resolve({ aborted: true, errors: new Map() });
+		});
+	};
+	const warnings: string[] = [];
+	mode.showWarning = (text: string) => warnings.push(text);
+	const refresh = mode.refreshProviderAuthenticationCatalog("fixture", "previous",
+		mode.providerAuthenticationGeneration, mode.tuiLifecycleGeneration);
+	const dialog = { cancel: t.mock.fn() };
+	mode.activeLoginDialog = dialog;
+	mode.runtimeHost.beforeSessionInvalidate();
+	assert.equal(signal.aborted, true);
+	assert.equal(mode.activeProviderAuthenticationTimeout, undefined);
+	const finishOld = settle;
+	const next = mode.refreshProviderAuthenticationCatalog("fixture", "next",
+		mode.providerAuthenticationGeneration, mode.tuiLifecycleGeneration);
+	const current = mode.activeProviderAuthenticationController;
+	const timeout = mode.activeProviderAuthenticationTimeout;
+	finishOld();
+	await refresh;
+	assert.equal(mode.activeProviderAuthenticationController, current);
+	assert.equal(mode.activeProviderAuthenticationTimeout, timeout);
+	assert.equal(signal.aborted, false);
+	settle();
+	await next;
+	assert.equal(dialog.cancel.mock.callCount(), 1);
+	assert.equal(mode.activeLoginDialog, undefined);
+	assert.equal(mode.activeProviderAuthenticationController, undefined);
+	assert.equal(mode.activeProviderAuthenticationTimeout, undefined);
+	assert.deepEqual(warnings, []);
+});
+
 test("rebuilt grouped bounded reads use current image settings", async (t) => {
 	const previousCapabilities = getCapabilities();
 	setCapabilities({ images: "iterm2", trueColor: true, hyperlinks: true });
