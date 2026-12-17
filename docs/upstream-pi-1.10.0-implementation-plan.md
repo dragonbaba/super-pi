@@ -92,7 +92,7 @@
 | 38 | F | [#12992 已加载模型的 llama.cpp 模板能力](evidence/sp110-38-llama-levels.md)。按上报档位或开关展示，沿用 #12994 模板参数，验证取消与目录覆盖。 |
 | 39 | F | [#12994 llama.cpp 请求与休眠、卸载恢复](evidence/sp110-39-llama-lifecycle.md)。保留同路由档位和窗口，验证 draft 与真实服务自动重载。 |
 | 40 | F | [#13023 Qwen Token Plan 推理预算](evidence/sp110-40-qwen-budget.md)。按目录声明发送 effort 或预算，保留 Qwen 3.6–3.8、DeepSeek V4 关闭和 vLLM 字段兼容性。 |
-| 41 | F | d3a56cf9。扩展暴露待就绪命名空间的注册、查询、就绪、失败、取消和归属。 |
+| 41 | F | [d3a56cf9 待就绪命名空间](evidence/sp110-41-pending-namespaces.md)。按扩展实例登记和查询，覆盖就绪、失败、取消、替换和重载。 |
 | 42 | F/P | MCP 按服务等待。用 200 ms 慢服务验证全局即时目录、限定服务及重连。 |
 | 43 | F | CodeMode 按需取文档与调用，覆盖重名、超时、取消、重连和 reachesTools 兼容。 |
 | 44 | V | c97567e5。已注册嵌套工具有引导。核查未就绪、停用和 reload，不泄漏隐藏项、不重放。 |

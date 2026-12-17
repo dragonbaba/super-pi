@@ -8,6 +8,7 @@
  * - Interact with the user via UI primitives
  */
 
+import type { PendingNamespaces } from "./pending-namespaces.ts";
 import type { SessionTasks } from "../tasks/session-tasks.ts";
 import type { OpenAICodexTransportOwner } from "@super-pi/ai/api/openai-codex-responses";
 import type { SessionFiles } from "../files/session-files.ts";
@@ -1628,6 +1629,10 @@ export interface ExtensionAPI {
 
 	/** Get all configured tools with parameter schema, prompt guidelines, and source metadata. */
 	getAllTools(): ToolInfo[];
+	/** Declare a group while its tools are being registered. The same extension may replace its own declaration. */
+	registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>, options?: { signal?: AbortSignal }): void;
+	/** Snapshot of pending groups. A declaration neither registers tools nor grants permission. */
+	getPendingNamespaces(): PendingNamespace[];
 	/** Read configured tools, host availability and active order together; absent on older hosts. */
 	getToolCatalog?(): ToolCatalogSnapshot;
 	/** Build the active provider request payload without network I/O. */
@@ -1904,6 +1909,20 @@ export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters
 	sourceInfo: SourceInfo;
 };
 
+/** A group of tools named <name>__<tool>. Aliases are for discovery only. */
+export interface ToolNamespace {
+	readonly name: string;
+	readonly aliases?: readonly string[];
+	readonly description?: string;
+	readonly instructions?: string;
+}
+
+export interface PendingNamespace {
+	readonly namespace: ToolNamespace;
+	/** Resolves after registration, rejects on failure, cancellation, replacement or owner teardown. */
+	readonly ready: Promise<void>;
+}
+
 export type GetAllToolsHandler = () => ToolInfo[];
 
 /** Caller-owned directory entries/arrays; schemas and source metadata retain their definition identity. */
@@ -2001,6 +2020,7 @@ export interface OpenAIResponsesOwner {
 }
 
 export interface ExtensionRuntimeState {
+	readonly pendingNamespaces: PendingNamespaces;
 	readonly compactionStrategies: Map<string, RegisteredCompactionStrategy>;
 	readonly executionBoundary: SessionExecutionBoundary;
 	readonly execOwner: ExtensionExecOwner;

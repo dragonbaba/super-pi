@@ -273,6 +273,8 @@ CodeMode 的 provider 入口说明固定。本地和 MCP 工具的激活、顺�
 
 会话活动工具按准确注册名稳定排序，顶层声明、提示中的工具简述及规则使用一致顺序；仅重排同一工具集合不再改变前缀。普通工具的通用能力提示、Skills 展示条件和作用于该工具的规则，从允许的注册目录生成，激活/停用不会重写这些前置内容。目录和规则不授予权限，实际调用仍检查活动集、当前 Schema、Plan/Goal 及执行授权。真实规则内容更新和顶层控制工具增删仍如实发送，不保留过期契约来制造命中。跨 provider 发送边界验证见[记录](evidence/provider-prefix-matrix-2026-11-16.md)。
 
+扩展可用 `pi.registerPendingNamespace({ name: "mcp__docs", aliases: ["docs"] }, ready, { signal })` 声明正在加载的工具组。工具按 `mcp__docs__search` 形式另行注册，完成后再兑现 `ready`。`pi.getPendingNamespaces()` 返回当前快照，等待其中一项的 `.ready` 后应重新查询活动工具。同一扩展实例可替换自己的声明，其他实例不能覆盖同名声明。加载失败、取消、替换和重载会拒绝相关等待并移除旧声明。声明只提供就绪信息，不会启用工具或授予权限。兼容旧宿主时需先检查这两个方法是否存在。
+
 `ALL_TOOLS` 包含当前脚本可用工具的简述、`name`（`tools[name]` 的 JavaScript 属性）和 `toolName`（准确注册名）。使用目录中的准确名称。脚本访问 `tools.MCP__Docs__search` 或 `tools["mcp.docs.search"]` 时，大小写和标点变体可匹配唯一的活动注册名。发生冲突时使用目录中的准确属性名，带冲突后缀的生成名称也应照写。`describeTools`、`callTool` 使用 `toolName`。使用不熟悉的工具前，先读取当前完整说明和 Schema；TypeScript 摘要包含可容纳的参数约束，返回值为实际 `ToolResult`。
 
 ```js
