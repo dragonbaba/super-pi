@@ -17,7 +17,7 @@ import type { KeybindingsManager } from "../../core/keybindings.ts";
 import { DynamicBorder } from "../../modes/interactive/components/dynamic-border.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
-import type { LlamaModelInfo, LlamaProgress } from "./client.ts";
+import { llamaContextWindow, type LlamaModelInfo, type LlamaProgress } from "./client.ts";
 import { llamaDraftOwners } from "./drafts.ts";
 import type { HuggingFaceModel } from "./huggingface.ts";
 
@@ -33,15 +33,9 @@ interface ProgressState extends LlamaProgress {
 }
 
 function contextLabel(model: LlamaModelInfo): string | undefined {
-	const context = model.meta?.n_ctx ?? model.meta?.n_ctx_train;
-	if (context) return context >= 1000 ? `${Math.round(context / 1000)}k` : String(context);
-	const args = model.status.args ?? [];
-	for (let index = 0; index < args.length - 1; index++) {
-		if (args[index] !== "--ctx-size" && args[index] !== "-c" && args[index] !== "-ctx") continue;
-		const value = Number(args[index + 1]);
-		if (Number.isFinite(value) && value > 0) return value >= 1000 ? `${Math.round(value / 1000)}k` : String(value);
-	}
-	return undefined;
+	const context = llamaContextWindow(model);
+	if (!context) return undefined;
+	return context >= 1000 ? `${Math.round(context / 1000)}k` : String(context);
 }
 
 function modelDescription(model: LlamaModelInfo, draftFor?: readonly string[]): string {

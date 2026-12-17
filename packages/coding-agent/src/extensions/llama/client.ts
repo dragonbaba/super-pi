@@ -3,6 +3,7 @@ export type LlamaModelStatus = "unloaded" | "loading" | "loaded" | "downloading"
 export interface LlamaModelInfo {
 	id: string;
 	aliases?: string[];
+	context_length?: number;
 	status: {
 		value: LlamaModelStatus;
 		args?: string[];
@@ -21,6 +22,28 @@ export interface LlamaModelInfo {
 		size?: number;
 		ftype?: string;
 	};
+}
+
+export const DEFAULT_LLAMA_CONTEXT_WINDOW = 128000;
+
+function positiveWindow(value?: number): value is number {
+	return value !== undefined && Number.isSafeInteger(value) && value > 0;
+}
+
+export function llamaContextWindow(model: LlamaModelInfo, cached?: number): number | undefined {
+	if (positiveWindow(model.meta?.n_ctx)) return model.meta.n_ctx;
+	const args = model.status.args;
+	if (Array.isArray(args)) {
+		for (let i = 0; i + 1 < args.length; i++) {
+			if (args[i] !== "--ctx-size" && args[i] !== "-c" && args[i] !== "-ctx") continue;
+			const value = Number(args[i + 1]);
+			if (positiveWindow(value)) return value;
+		}
+	}
+	// Legacy entries also stored the fallback when no window was reported.
+	if (positiveWindow(cached) && cached !== DEFAULT_LLAMA_CONTEXT_WINDOW) return cached;
+	if (positiveWindow(model.meta?.n_ctx_train)) return model.meta.n_ctx_train;
+	return positiveWindow(model.context_length) ? model.context_length : undefined;
 }
 
 export interface LlamaModelsResponse {
@@ -198,7 +221,9 @@ export class LlamaClient {
 	async props(options: { model?: string; signal?: AbortSignal } = {}): Promise<LlamaServerProps> {
 		const query = options.model === undefined ? "" : `?${new URLSearchParams({ model: options.model, autoload: "false" })}`;
 		const payload = await this.request(`/props${query}`, { signal: options.signal });
-		if (typeof payload !== "object" || payload === null) return {};
+		if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+			throw new Error("Invalid llama.cpp properties");
+		}
 		const { models_autoload, chat_template, chat_template_caps } = payload as Record<string, unknown>;
 		const result: LlamaServerProps = {};
 		if (typeof models_autoload === "boolean") result.models_autoload = models_autoload;
