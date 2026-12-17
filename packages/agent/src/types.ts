@@ -489,8 +489,8 @@ export interface NestedToolResultMessage extends ToolResultMessage {
 /** Tool definition used by the agent runtime. */
 export interface AgentToolExecutionContext {
 	readonly parentToolCallId: string;
-	/** Executes through the current run's hooks; never creates a new Agent run. */
-	callTool(name: string, args: Record<string, unknown>, options?: { allowFailure?: boolean; review?: boolean }): Promise<NestedToolResultMessage>;
+	/** Executes through the current run's hooks. expectedTool pins a late resolution across queueing. */
+	callTool(name: string, args: Record<string, unknown>, options?: { allowFailure?: boolean; review?: boolean; expectedTool?: AgentTool<any> }): Promise<NestedToolResultMessage>;
 	/**
 	 * Tools of the active turn context (the live tools when there is none). These host objects never
 	 * enter the sandbox. Later live changes are not reflected here; authorize a name with findTool().

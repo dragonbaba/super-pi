@@ -393,6 +393,7 @@ function createExtensionAPI(
 		registerTool(tool: ToolDefinition): void {
 			assertActive();
 			extension.tools.set(tool.name, {
+				namespaceOwner: namespaceOwner ??= Symbol(),
 				definition: tool,
 				sourceInfo: extension.sourceInfo,
 			});

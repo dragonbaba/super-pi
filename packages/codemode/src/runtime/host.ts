@@ -122,6 +122,7 @@ interface PendingCall {
 }
 
 interface ExecutionOptions {
+	pendingNamespaces?: readonly string[];
 	code: string;
 	tools: ReadonlyMap<string, CodemodeTool>;
 	globals: ReadonlyMap<string, CodemodeTool>;
@@ -230,6 +231,7 @@ class Execution {
 		const workerData: WorkerData = {
 			code: options.code,
 			tools: options.toolCatalog,
+			pendingNamespaces: options.pendingNamespaces,
 			globals: options.globalCatalog,
 			wasm,
 			memoryLimitBytes: options.memoryLimitBytes,
@@ -521,7 +523,18 @@ export class CodemodeSandbox {
 			}
 			this.toolSnapshot = new Map(this.toolsByName);
 		}
+		const pending = options.pendingNamespaces;
+		if (pending?.length) {
+			if (pending.length > MAX_TOOLS) throw new RangeError("Too many pending namespaces");
+			let chars = 0;
+			for (const name of pending) {
+				if (typeof name !== "string" || !name) throw new TypeError("Expected a namespace name");
+				chars += name.length;
+				if (chars > MAX_CATALOG_CHARS) throw new RangeError("Pending namespace text exceeds its limit");
+			}
+		}
 		const execution = new Execution({
+			pendingNamespaces: pending?.slice(),
 			code,
 			tools: this.toolSnapshot,
 			globals: this.globalsByName,

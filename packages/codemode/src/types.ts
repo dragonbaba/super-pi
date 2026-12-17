@@ -151,6 +151,8 @@ export interface CodemodeSandboxOptions {
 }
 
 export interface CodemodeExecuteOptions {
+	/** Pending canonical namespaces. A missing tools.NAME within one uses the host's callTool global. */
+	pendingNamespaces?: readonly string[];
 	signal?: AbortSignal;
 	/** Overrides the sandbox default for this execution. */
 	timeoutMs?: number;

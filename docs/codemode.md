@@ -66,7 +66,7 @@ await show((await tools.bash({ command, timeout: 2400 })).ref);
 
 工具名称和参数以当前目录与 schema 为准，旧会话调用、压缩摘要和保存文档不是当前工具契约。已知有效工具直接复用；只在需要未激活工具时发现。先用 `"tool_search" in tools` 检查本脚本能否发现 Pi 工具。可用时，用 `tools.tool_search({query:name,exact:true})` 核对历史名称，只匹配完整注册名，不因其中的关键词激活其他工具。查无匹配后，选择当前可用的同类能力；目录未改变前不重复查找，不猜兼容别名，也不重跑历史成功项。默认不传 `exact` 时仍按能力或类别搜索。顶层控制工具按直接 schema 调用，MCP 工具发现仍由其当前注册服务器目录负责。
 
-独立调用使用 `batch` 的字符串工具名描述符。`tools.NAME` 不存在会在读取属性时同步抛错；即使用 `Promise.allSettled([tools.NAME(...)])`，异常也会在数组构造期间发生，早于组合器调用。未捕获的 Script 异常结束执行并取消仍未完成的子调用，已经完成的效果保留且不自动重试。
+独立调用使用 `batch` 的字符串工具名描述符。`tools.NAME` 不存在且不属于脚本启动时的待就绪组时，会在读取属性时同步抛错；即使用 `Promise.allSettled([tools.NAME(...)])`，异常也会在数组构造期间发生，早于组合器调用。未捕获的 Script 异常结束执行并取消仍未完成的子调用，已经完成的效果保留且不自动重试。
 
 ```js
 const result = await tools.read({ path: "package.json" });
@@ -274,6 +274,8 @@ CodeMode 的 provider 入口说明固定。本地和 MCP 工具的激活、顺�
 会话活动工具按准确注册名稳定排序，顶层声明、提示中的工具简述及规则使用一致顺序；仅重排同一工具集合不再改变前缀。普通工具的通用能力提示、Skills 展示条件和作用于该工具的规则，从允许的注册目录生成，激活/停用不会重写这些前置内容。目录和规则不授予权限，实际调用仍检查活动集、当前 Schema、Plan/Goal 及执行授权。真实规则内容更新和顶层控制工具增删仍如实发送，不保留过期契约来制造命中。跨 provider 发送边界验证见[记录](evidence/provider-prefix-matrix-2026-11-16.md)。
 
 扩展可用 `pi.registerPendingNamespace({ name: "mcp__docs", aliases: ["docs"] }, ready, { signal })` 声明正在加载的工具组。工具按 `mcp__docs__search` 形式另行注册，完成后再兑现 `ready`。`pi.getPendingNamespaces()` 返回当前快照，等待其中一项的 `.ready` 后应重新查询活动工具。同一扩展实例可替换自己的声明，其他实例不能覆盖同名声明。加载失败、取消、替换和重载会拒绝相关等待并移除旧声明。声明只提供就绪信息，不会启用工具或授予权限。兼容旧宿主时需先检查这两个方法是否存在。
+
+脚本开始时，CodeMode 会记录待就绪组。已知限定名可通过 `describeTools(["docs__lookup"])`、`callTool("docs__lookup", args)` 或 `tools.docs__lookup(args)` 等待相应组，单次请求最多等一分钟。多个前缀重叠时选最长的组，成员拼写有歧义时使用准确注册名。等待结束后仍需同一扩展拥有该工具，工具已激活且允许嵌套调用。取消、失败、组被替换或等待超时都不会重放调用。MCP 目录可用时，`tools.mcp_search_tools({mode:"servers"})` 会直接列出可见服务和正在连接的服务。尚未激活的工具仍需明确搜索并激活。
 
 `ALL_TOOLS` 包含当前脚本可用工具的简述、`name`（`tools[name]` 的 JavaScript 属性）和 `toolName`（准确注册名）。使用目录中的准确名称。脚本访问 `tools.MCP__Docs__search` 或 `tools["mcp.docs.search"]` 时，大小写和标点变体可匹配唯一的活动注册名。发生冲突时使用目录中的准确属性名，带冲突后缀的生成名称也应照写。`describeTools`、`callTool` 使用 `toolName`。使用不熟悉的工具前，先读取当前完整说明和 Schema；TypeScript 摘要包含可容纳的参数约束，返回值为实际 `ToolResult`。
 

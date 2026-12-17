@@ -42,6 +42,25 @@ test("pending namespace snapshots own their names and expose readiness without r
 	assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
 
+test("script lookup timeouts and aborts detach independently from shared discovery", async t => {
+	const { pi, runtime } = await fixture(t);
+	const gate = deferred();
+	pi.registerPendingNamespace({ name: "shared" }, gate.promise);
+	const group = runtime.pendingNamespaces.groups()![0];
+	const controller = new AbortController(), signal = controller.signal;
+	await assert.rejects(group.registration.wait(signal, 1), /TOOL_NAMESPACE_TIMEOUT/);
+	assert.equal(getEventListeners(signal, "abort").length, 0);
+	const cancelled = assert.rejects(group.registration.wait(signal, 5000), /abort/i);
+	const other = group.registration.wait(new AbortController().signal, 5000);
+	controller.abort();
+	await cancelled;
+	assert.equal(getEventListeners(signal, "abort").length, 0);
+	assert.equal(pi.getPendingNamespaces().length, 1);
+	gate.finish();
+	await other;
+	assert.equal(runtime.pendingNamespaces.groups(), undefined);
+});
+
 test("only the owner can replace an entry and late failures cannot remove its successor", async t => {
 	const { pi, other } = await fixture(t);
 	const earlier = deferred(), next = deferred(), namespace = { name: "__proto__" };

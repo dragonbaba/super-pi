@@ -503,3 +503,22 @@ test("nested authorization follows a next-turn tool replacement that leaves agen
 	assert.deepEqual(outcomes, [true, false, false, true, false, false]);
 	assert.deepEqual([victimRuns, addedRuns, lateRuns], [0, 2, 2]);
 });
+
+test("a queued late lookup cannot move to a replacement under the same registered name", async () => {
+	let substituted = 0, blocked: NestedToolResultMessage | undefined;
+	const original = tool("docs__read", async () => result("original"));
+	const replacement = tool("docs__read", async () => { substituted++; return result("wrong owner"); });
+	const first = tool("switch", async () => {
+		f.agent.state.tools = [replacement];
+		return result();
+	});
+	const f = fixture(async context => {
+		const switching = context.callTool("switch", {});
+		const waiting = context.callTool("docs__read", {}, { expectedTool: original });
+		await switching;
+		blocked = await waiting;
+	}, [first, original]);
+	await f.agent.prompt("queue");
+	assert.equal(substituted, 0);
+	assert.equal(blocked?.executionStatus, "not_executed");
+});

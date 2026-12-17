@@ -16,7 +16,7 @@
  * JSON text passed in as `storeJson`, and the keys the script wrote are reported
  * with a successful "done".
  *
- * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson) => { compile, settle, run, stalled }`.
+ * Evaluates to a function `(bridge, toolsJson, globalsJson, storeJson, pendingJson) => { compile, settle, run, stalled }`.
  * `toolsJson` lists `{ name, jsName, description }`: `tools[jsName]` and `tools[name]` call the
  * tool, and `ALL_TOOLS` lists `{ name: jsName, toolName: name, description }`.
  * `stalled()` reports a script that has neither pending host calls nor timers.
@@ -32,7 +32,7 @@ import {
 const IMAGE_HELPER_EXPECTS =
 	"image expects a non-empty image URL string, an object with image_url, or a raw MCP image block";
 
-export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson, storeJson) {
+export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson) {
 	"use strict";
 	// The script shares these intrinsics with the bridge. Capturing JSON.stringify
 	// alone does not protect its own records/arrays from an inherited toJSON patch.
@@ -200,6 +200,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			});
 	}
 
+	const pendingNames = pendingJson ? parse(pendingJson) : undefined;
 	const tools = Object.create(null);
 	const allTools = [];
 	for (const { name, jsName, description } of parse(toolsJson)) {
@@ -243,6 +244,15 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 				}
 				const wanted = comparable(property);
 				if (object === tools) {
+					// A qualified late name must not fall through to an unrelated
+					// active tool that only matches after stripping punctuation.
+					if (pendingNames && typeof batchCaller === "function") {
+						const lower = property.toLowerCase();
+						for (const ns of pendingNames) {
+							const prefix = ns.toLowerCase() + "__";
+							if (lower.startsWith(prefix) && lower.length > prefix.length) return batchCaller.bind(undefined, property);
+						}
+					}
 					const match = resolveToolSpelling(wanted);
 					if (match) return match;
 				}

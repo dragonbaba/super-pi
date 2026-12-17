@@ -580,6 +580,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	orchestration?: boolean;
 	modelOnly?: boolean;
 	modelExposure?: "nested";
+	/** Tool names reached through this tool. An empty list means it handles late discovery itself. */
+	reachesTools?: (input: Record<string, unknown>) => "all" | readonly string[];
 	executionMode?: ToolExecutionMode;
 
 	/** Execute the tool. */
@@ -1850,6 +1852,8 @@ export type InlineExtension =
 // ============================================================================
 
 export interface RegisteredTool {
+	/** Instance identity for matching a late registration, never serialized. */
+	namespaceOwner?: symbol;
 	definition: ToolDefinition;
 	sourceInfo: SourceInfo;
 }
@@ -1899,7 +1903,7 @@ export type GetSessionNameHandler = () => string | undefined;
 export type GetActiveToolsHandler = () => string[];
 
 /** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
-export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "supportsManagedBackground"> & {
+export type ToolInfo = Pick<ToolDefinition, "name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "supportsManagedBackground" | "reachesTools"> & {
 	/** The tool requires top-level invocation even when the CodeMode gateway is available. */
 	directControl?: boolean;
 	/** False when host/probe state prevents ordinary activation; does not grant authorization. */

@@ -171,7 +171,7 @@ import { collectSkillUsage } from "./skill-usage.ts";
 import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, sessionEntryToContextMessages, treeNavigationLeafId, type SessionHeader } from "./session-manager.ts";
 import type { SettingsManager } from "./settings-manager.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
-import { createSyntheticSourceInfo, type SourceInfo } from "./source-info.ts";
+import { createSyntheticSourceInfo } from "./source-info.ts";
 import { type BuildSystemPromptOptions, buildSystemPromptComposition, promptTail, retargetPrompt, type SystemPromptComposition } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions, getDefaultToolNames } from "./tools/index.ts";
@@ -568,11 +568,6 @@ export interface SessionStats {
 	};
 	cost: number;
 	contextUsage?: ContextUsage;
-}
-
-interface ToolDefinitionEntry {
-	definition: ToolDefinition;
-	sourceInfo: SourceInfo;
 }
 
 /** Compare JSON checkpoint snapshots without materializing a serialized copy.
@@ -1092,7 +1087,7 @@ export class AgentSession {
 	private readonly _sandboxNetwork = new SandboxNetworkSession();
 	private _createWorkspaceSandbox?: () => WorkspaceSandboxTools;
 	private readonly _emitCodemodeRead = async (event: CodemodeReadEvent): Promise<void> => { await this._extensionRunner.emit(event); };
-	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
+	private _toolDefinitions: Map<string, RegisteredTool> = new Map();
 	private _toolPromptSnippets: Map<string, string> = new Map();
 	private _toolPromptGuidelines: Map<string, string[]> = new Map();
 	private readonly _powerShellToolState = createPowerShellToolState();
@@ -1211,7 +1206,11 @@ export class AgentSession {
 		this.settingsManager = config.settingsManager;
 		this._codemode = new CodemodeController(values => { this.sessionManager.appendCustomEntry(CODEMODE_STORE_ENTRY, { version: 1, values }); },
 			entry => { this.sessionManager.appendCustomEntry(CODEMODE_CALL_ENTRY, entry); },
-			entry => { this.sessionManager.appendCustomEntry(CODEMODE_RESULT_ENTRY, entry); });
+			entry => { this.sessionManager.appendCustomEntry(CODEMODE_RESULT_ENTRY, entry); },
+			{
+				groups: () => this._resourceLoader.getExtensions().runtime.pendingNamespaces.groups(),
+				owner: name => this._toolDefinitions.get(name)?.namespaceOwner,
+			});
 		const permissionMode = this.settingsManager.getPermissionMode();
 		const parentExecution = config.resourceLoader.getExtensions().runtime.parentExecution;
 		if (parentExecution) this.agent.toolExecution = "sequential";
@@ -2777,6 +2776,7 @@ export class AgentSession {
 			outputSchema: definition.outputSchema,
 			supportsManagedBackground: definition.supportsManagedBackground,
 			promptGuidelines: definition.promptGuidelines,
+			reachesTools: definition.reachesTools,
 			sourceInfo,
 		});
 		return tools;
@@ -5448,7 +5448,7 @@ export class AgentSession {
 				sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
 			});
 		}
-		const definitionRegistry = new Map<string, ToolDefinitionEntry>();
+		const definitionRegistry = new Map<string, RegisteredTool>();
 		for (const [name, definition] of this._baseToolDefinitions) {
 			if (nativePolicy && !nativePolicy.supports(definition)) continue;
 			if (!isAllowedTool(name)) continue;
@@ -5458,10 +5458,7 @@ export class AgentSession {
 			});
 		}
 		for (const tool of allCustomTools) {
-			definitionRegistry.set(tool.definition.name, {
-				definition: tool.definition,
-				sourceInfo: tool.sourceInfo,
-			});
+			definitionRegistry.set(tool.definition.name, tool);
 		}
 		this._toolDefinitions = definitionRegistry;
 		if (this._operationOptions) {

@@ -1,3 +1,5 @@
+import { ScriptNamespaces, type NamespaceCatalog } from "./codemode-namespaces.ts";
+import { DEFAULT_TIMEOUT_MS } from "@super-pi/codemode/limits";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import type { AgentTool, AgentToolExecutionContext, AgentToolResult } from "@super-pi/agent-core";
@@ -33,6 +35,7 @@ interface CodemodeResultEntry { version: 1; parentToolCallId: string; result: To
 type ChildFact = CodemodeChildDisplay;
 interface DisplayedRead extends CodemodeReadEvent { projectedContentIndex: number; }
 interface Invocation {
+	namespaces?: ScriptNamespaces;
 	context: AgentToolExecutionContext;
 	extensionContext?: ExtensionContext;
 	signal?: AbortSignal;
@@ -61,6 +64,8 @@ interface Invocation {
 	pending: number;
 	resolveIdle: (() => void) | undefined;
 }
+const SELF_DISCOVERY: readonly string[] = Object.freeze([]);
+function reachesTools(): readonly string[] { return SELF_DISCOVERY; }
 const EMPTY_TOOLS: readonly AgentTool<any>[] = Object.freeze([]);
 const MAX_SHOWN_READS = 64;
 /** Codemode calls in one assistant batch whose shown reads await the shared projection. */
@@ -179,18 +184,20 @@ export class CodemodeController {
 	private pendingStore: { id: string; writes: CodemodeStoreWrites } | undefined;
 	private restoreError: string | undefined;
 	private closed = false;
+	private readonly namespaces?: NamespaceCatalog;
 	private readonly saveStore: (values: Readonly<Record<string, unknown>>) => void;
 	private readonly saveCall: ((entry: unknown) => void) | undefined;
 	private readonly saveResult: ((entry: unknown) => void) | undefined;
 
-	constructor(saveStore: (values: Readonly<Record<string, unknown>>) => void, saveCall?: (entry: unknown) => void, saveResult?: (entry: unknown) => void) {
+	constructor(saveStore: (values: Readonly<Record<string, unknown>>) => void, saveCall?: (entry: unknown) => void, saveResult?: (entry: unknown) => void, namespaces?: NamespaceCatalog) {
+		this.namespaces = namespaces;
 		this.saveStore = saveStore;
 		this.saveCall = saveCall;
 		this.saveResult = saveResult;
 		this.definition = { name: CODEMODE_NAME, label: "Codemode", description: CODEMODE_DESCRIPTION,
 			promptSnippet: "Run JavaScript to call ordinary tools via tools.NAME(args) or callTool(name,args)",
 			promptGuidelines: ["Write JavaScript inside codemode. Put shell text in the shell tool's command string and bind the awaited result before using it. Call control tools directly. Group known independent reads or checks with batch(). Continue computable steps in-script and return only the fields or source ranges needed for your next decision. Native revisions permit same-script edits under normal authorization."],
-			parameters: CODEMODE_PARAMETERS, constrainedSampling: CODEMODE_SAMPLING, orchestration: true, executionMode: "sequential",
+			parameters: CODEMODE_PARAMETERS, constrainedSampling: CODEMODE_SAMPLING, reachesTools, orchestration: true, executionMode: "sequential",
 			prepareArguments: args => typeof args === "string" ? { code: args } : args as { code: string },
 			execute: (_id, args, signal, _update, ctx, context) => this.execute((args as { code: string }).code, context, signal, ctx) };
 	}
@@ -328,7 +335,7 @@ export class CodemodeController {
 		if (!this.current || this.current.signal?.aborted) throw new Error("Codemode invocation ended or was cancelled");
 		return this.current;
 	}
-	private async invoke(name: string, args: unknown, options?: unknown, runtimeCallId?: number): Promise<unknown> {
+	private async invoke(name: string, args: unknown, options?: unknown, runtimeCallId?: number, lookupSignal?: AbortSignal): Promise<unknown> {
 		const invocation = this.requireInvocation();
 		const sequence = ++invocation.started;
 		invocation.pending++;
@@ -340,7 +347,21 @@ export class CodemodeController {
 			}
 			const allowFailure = (options as { allowFailure?: boolean } | undefined)?.allowFailure === true;
 			const review = (options as { review?: boolean } | undefined)?.review === true;
-			return await this.runChild(invocation, name, args, allowFailure, review, sequence, runtimeCallId);
+			let expectedTool: AgentTool<any> | undefined;
+			if (lookupSignal && invocation.namespaces) {
+				try {
+					const group = invocation.namespaces.group(name);
+					if (group) {
+						await group.registration.wait(lookupSignal, DEFAULT_TIMEOUT_MS);
+						lookupSignal.throwIfAborted();
+						this.requireInvocation();
+						name = invocation.namespaces.resolve(group, name, this.identifiers, invocation.context);
+						expectedTool = invocation.context.findTool(name);
+						if (!expectedTool) throw new Error("[TOOL_NAMESPACE_UNAVAILABLE] Tool is no longer active.");
+					}
+				} catch (error) { throw new ChildToolFailure(message(error)); }
+			}
+			return await this.runChild(invocation, name, args, allowFailure, review, sequence, runtimeCallId, expectedTool);
 		}
 		catch (error) {
 			const systemFailure = !(error instanceof ChildToolFailure);
@@ -360,13 +381,13 @@ export class CodemodeController {
 			if (--invocation.pending === 0) { invocation.resolveIdle?.(); invocation.resolveIdle = undefined; }
 		}
 	}
-	private async runChild(invocation: Invocation, name: string, args: unknown, allowFailure: boolean, review: boolean, sequence: number, runtimeCallId?: number): Promise<unknown> {
+	private async runChild(invocation: Invocation, name: string, args: unknown, allowFailure: boolean, review: boolean, sequence: number, runtimeCallId?: number, expectedTool?: AgentTool<any>): Promise<unknown> {
 		if (!args || typeof args !== "object" || Array.isArray(args)) throw new ChildToolFailure("Tool arguments must be an object");
 		const input = args as Record<string, unknown>;
 		// Validate before effects; argument objects are never retained by the ref cache.
 		this.serializer.stringify(input, 256 * 1024);
 		const startedAt = Date.now();
-		const raw = await invocation.context.callTool(name, input, review ? allowFailure ? REVIEW_ALLOW_FAILURE : REQUEST_REVIEW : allowFailure ? ALLOW_FAILURE : undefined);
+		const raw = await invocation.context.callTool(name, input, expectedTool ? { allowFailure, review, expectedTool } : review ? allowFailure ? REVIEW_ALLOW_FAILURE : REQUEST_REVIEW : allowFailure ? ALLOW_FAILURE : undefined);
 		const systemFailure = !!raw.observationFailure || invocation.signal?.aborted === true || raw.details?.requiresVerification === true
 			|| invocation.failedRecordings?.includes(raw.toolCallId) === true;
 		const batchPartial = raw.isError && name === "file_batch" && completedFileBatchFailure(raw.details) && !systemFailure;
@@ -589,7 +610,21 @@ export class CodemodeController {
 		} catch (error) { record.fact.recoveryError = message(error).slice(0, 512); }
 		finally { record.recoveryPending = undefined; }
 	}
-	private describe(names: unknown, options?: unknown): string {
+	private async describePending(invocation: Invocation, names: unknown[], options: unknown, signal: AbortSignal): Promise<string> {
+		const namespaces = invocation.namespaces!;
+		const selected = await namespaces.documents(names, signal);
+		signal.throwIfAborted();
+		if (this.requireInvocation() !== invocation) throw new Error("Codemode invocation ended");
+		for (let i = 0; i < names.length; i++) {
+			const name = names[i];
+			if (typeof name !== "string") continue;
+			const group = selected.get(name);
+			if (group) names[i] = namespaces.resolve(group, name, this.identifiers, invocation.context);
+		}
+		return this.describe(names, options);
+	}
+
+	private describe(names: unknown, options?: unknown, signal?: AbortSignal): string | Promise<string> {
 		const invocation = this.requireInvocation();
 		if (!Array.isArray(names) || names.length > MAX_DESCRIBE_TOOLS) throw new Error("describeTools expects up to 16 names");
 		if (options !== undefined && (options === null || typeof options !== "object" || Array.isArray(options))) throw new Error("describeTools options must be an object");
@@ -598,6 +633,7 @@ export class CodemodeController {
 			throw new Error("describeTools expects offset >= 0, limit 256..16000, and format 'typescript' or 'json'");
 		}
 		if (offset > 0 && revision === undefined) throw new Error("describeTools continuation requires the revision returned by page one; restart at offset:0.");
+		if (signal && invocation.namespaces) return this.describePending(invocation, names, options, signal);
 		// Revalidate the live selection before reusing serialized schema text. Full descriptions
 		// remain query-owned references; no work is added to child/progress delivery.
 		const described: AgentTool<any>[] = [];
@@ -693,7 +729,7 @@ export class CodemodeController {
 			{ name: "callTool", spread: true, execute: (args, context) => {
 				const [name, input, options] = args as unknown[];
 				if (typeof name !== "string") { this.requireInvocation().failed = true; throw new Error("callTool requires a tool name"); }
-				return this.invoke(name, input, options, context.callId);
+				return this.invoke(name, input, options, context.callId, context.signal);
 			} },
 			{ name: "show", execute: ref => this.show(ref) },
 			{ name: "readOutput", spread: true, execute: (args, context) => {
@@ -701,9 +737,9 @@ export class CodemodeController {
 				const [ref, options] = args as unknown[];
 				return this.outputs.read(ref, options, context.signal);
 			} },
-			{ name: "describeTools", spread: true, execute: args => {
+			{ name: "describeTools", spread: true, execute: (args, context) => {
 				const [names, options] = args as unknown[];
-				return this.describe(names, options);
+				return this.describe(names, options, context.signal);
 			} },
 		] });
 		return this.sandbox;
@@ -723,8 +759,18 @@ export class CodemodeController {
 		this.current = invocation;
 		let result: CodemodeResult;
 		try {
+			const catalog = this.namespaces;
+			const groups = catalog?.groups();
+			if (catalog && groups) {
+				if (!context.findTool("mcp_search_tools")) {
+					for (let i = groups.length - 1; i >= 0; i--) {
+						if (groups[i]!.name.toLowerCase().startsWith("mcp__")) groups.splice(i, 1);
+					}
+				}
+				if (groups.length) invocation.namespaces = new ScriptNamespaces(catalog, groups, this.identifiers);
+			}
 			const sandbox = await this.ensureSandbox();
-			result = await sandbox.execute(parsed.code, { signal, timeoutMs: parsed.options.timeoutMs, store: this.store.snapshot });
+			result = await sandbox.execute(parsed.code, { signal, pendingNamespaces: invocation.namespaces?.names, timeoutMs: parsed.options.timeoutMs, store: this.store.snapshot });
 			let ordinaryFailuresHandled = result.ok && !result.unobservedGlobals?.length;
 			for (const call of result.calls) if (call.status !== "ok" && !(call.status === "error" && call.failureHandled)) ordinaryFailuresHandled = false;
 			const childFailed = await context.finish(ordinaryFailuresHandled);
@@ -810,7 +856,7 @@ export class CodemodeController {
 				summary += `\n${fact.toolName.slice(0, 80)}: ${fact.backgroundTaskId ? "background task accepted · " + fact.backgroundTaskId : fact.executionStatus ?? (fact.isError ? "failed" : "completed")}`;
 				if (shell && fact.executionStatus) summary += "; exit=" + (fact.exitCode ?? "unknown");
 				if (fact.outputTruncated) summary += "; output truncated";
-				if (fact.isError) summary += " — " + codemodeFailureReason(fact.preview, "model") + " [" + fact.ref + "]";
+				if (fact.isError) summary += " — " + codemodeFailureReason(fact.preview, "model") + (fact.ref ? " [" + fact.ref + "]" : "");
 				else if (shell && fact.executionStatus === "exited" && typeof fact.exitCode === "number" && fact.exitCode !== 0 && fact.preview)
 					summary += " — " + codemodeFailureReason(fact.preview, "model", fact.toolName === "powershell");
 				if (fact.outputPath) summary += " Output: " + fact.outputPath;

@@ -1749,6 +1749,84 @@ for (const [label, code, allowed] of [
 	});
 }
 
+function namespaceGate() {
+	let finish!: () => void;
+	let fail!: (error: Error) => void;
+	const ready = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+	return { ready, finish, fail };
+}
+
+test("pending namespace documents and calls join only their owner and preserve the script catalog", async t => {
+	const gate = namespaceGate(), slow = namespaceGate();
+	let calls = 0;
+	const f = await fixture(t, {}, [pi => {
+		pi.registerPendingNamespace({ name: "docs" }, gate.ready);
+		pi.registerPendingNamespace({ name: "docs__fast" }, slow.ready);
+		pi.registerTool({ name: "publish", label: "publish", description: "publish", parameters: Type.Object({}), execute: async () => {
+			pi.registerTool({ name: "docs__fast__look_up", label: "lookup", description: "current definition", parameters: Type.Object({}), execute: async () => {
+				calls++;
+				return { content: [{ type: "text", text: "current result" }], details: {} };
+			} });
+			pi.setActiveTools(["publish", "docs__fast__look_up"]);
+			slow.finish();
+			return { content: [], details: {} };
+		} });
+	}]);
+	const gateway = f.session.getAllTools().find(tool => tool.name === "codemode");
+	assert.deepEqual(gateway?.reachesTools?.({ code: "await tools.docs__fast__look_up({})" }), []);
+	const run = await f.run([`
+		const docs = describeTools(["docs__fast__look_up"]);
+		const lookup = tools.DOCS__FAST__Lookup({});
+		await tools.publish({});
+		text(await docs);
+		text((await lookup).content);
+		text((await callTool("docs__fast__look_up",{})).content);
+		text(ALL_TOOLS.some(t=>t.toolName==="docs__fast__look_up") ? "snapshot changed" : "stable snapshot");
+	`]);
+	gate.finish();
+	const result = run.results[0]!;
+	assert.equal(result.isError, false, JSON.stringify(result.content));
+	const body = JSON.stringify(result.content);
+	assert.match(body, /current definition/);
+	assert.match(body, /current result/);
+	assert.match(body, /stable snapshot/);
+	assert.equal(calls, 2);
+	assert.deepEqual((result.details as any).codemode.calls.map((call: any) => call.toolName).sort(), ["docs__fast__look_up", "docs__fast__look_up", "publish"]);
+});
+
+for (const mode of ["inactive", "different owner", "ambiguous", "failure", "replacement"] as const) {
+	test("pending namespace refuses " + mode + " without disclosing or invoking tools", async t => {
+		const gate = namespaceGate();
+		let calls = 0, other!: import("../packages/coding-agent/src/core/extensions/types.ts").ExtensionAPI;
+		const f = await fixture(t, {}, [pi => { other = pi; }, pi => {
+			pi.registerPendingNamespace({ name: "late" }, gate.ready);
+			pi.registerTool({ name: "publish", label: "publish", description: "publish", parameters: Type.Object({}), execute: async () => {
+				const owner = mode === "different owner" ? other : pi;
+				const names = mode === "ambiguous" ? ["late__look_up", "late__look-up"] : ["late__lookup"];
+				for (const name of names) owner.registerTool({ name, label: name, description: "PRIVATE_DEFINITION", parameters: Type.Object({}), execute: async () => {
+					calls++;
+					return { content: [], details: {} };
+				} });
+				pi.setActiveTools(mode === "inactive" ? ["publish"] : ["publish", ...names]);
+				if (mode === "replacement") pi.registerPendingNamespace({ name: "late" }, Promise.resolve());
+				if (mode === "failure") gate.fail(new Error("PRIVATE_DETAILS"));
+				else gate.finish();
+				return { content: [], details: {} };
+			} });
+		}]);
+		const run = await f.run([`
+			const both = Promise.allSettled([describeTools(["late__lookup"]), callTool("late__lookup", {})]);
+			await tools.publish({});
+			for (const item of await both) text(String(item.reason ?? item.value));
+		`]);
+		const body = JSON.stringify(run.results[0]!.content);
+		assert.doesNotMatch(body, /PRIVATE_/);
+		assert.match(body, mode === "inactive" || mode === "different owner" ? /TOOL_NAMESPACE_UNAVAILABLE/ :
+			mode === "ambiguous" ? /TOOL_NAMESPACE_AMBIGUOUS/ : /TOOL_NAMESPACE_FAILED/);
+		assert.equal(calls, 0);
+	});
+}
+
 test("tool discovery changes are callable within the same script through the current catalog", async t => {
 	const extra: InlineExtension = pi => {
 		pi.registerTool({ name: "activate", label: "activate", description: "fixture", parameters: Type.Object({}), execute: async () => {

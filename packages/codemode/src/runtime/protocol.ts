@@ -10,6 +10,7 @@ import { MAX_ARGUMENT_CHARS, MAX_BRIDGE_CHARS, MAX_CALLS, MAX_TIMERS, MAX_ERROR_
 
 export interface WorkerData {
 	code: string;
+	pendingNamespaces?: readonly string[];
 	/** `jsName` is the identifier the script uses; `description` is listed in `ALL_TOOLS`. */
 	tools: { name: string; jsName: string; description: string }[];
 	globals: { name: string; spread: boolean }[];

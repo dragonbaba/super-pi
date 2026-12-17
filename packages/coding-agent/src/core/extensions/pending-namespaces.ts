@@ -10,10 +10,22 @@ interface PendingState {
 	resolve: () => void;
 	reject: (error: unknown) => void;
 	signal?: AbortSignal;
+	waiters?: Set<() => void>;
+}
+
+export interface PendingToolGroup {
+	readonly name: string;
+	readonly registration: PendingRegistration;
+}
+
+interface PendingRegistration {
+	readonly owner: symbol;
+	wait(signal: AbortSignal, timeoutMs: number): Promise<void>;
 }
 
 /** A source may outlive its extension. Leave its callbacks with no reference to the registry or descriptor. */
-class Registration {
+class Registration implements PendingRegistration {
+	private succeeded = false;
 	readonly owner: symbol;
 	state?: PendingState;
 
@@ -27,10 +39,34 @@ class Registration {
 		this.state = undefined;
 		state.signal?.removeEventListener("abort", this.onAbort);
 		state.entries.delete(state.view.namespace.name);
+		if (state.waiters) for (const wake of state.waiters) wake();
 		return state;
 	}
 
-	readonly succeed = (): void => { this.release()?.resolve(); };
+	/** Unlike racing ready, a cancelled or timed out lookup detaches from even a never-settling source. */
+	async wait(signal: AbortSignal, timeoutMs: number): Promise<void> {
+		signal.throwIfAborted();
+		const state = this.state;
+		if (state) {
+			const waiters = state.waiters ??= new Set();
+			let wake!: () => void;
+			const done = new Promise<void>(resolve => { wake = resolve; });
+			waiters.add(wake);
+			signal.addEventListener("abort", wake, { once: true });
+			const timer = setTimeout(wake, timeoutMs);
+			try { await done; }
+			finally {
+				clearTimeout(timer);
+				signal.removeEventListener("abort", wake);
+				waiters.delete(wake);
+			}
+			signal.throwIfAborted();
+			if (this.state) throw new Error("[TOOL_NAMESPACE_TIMEOUT] Still connecting. No tool was called.");
+		}
+		if (!this.succeeded) throw new Error("[TOOL_NAMESPACE_FAILED] Discovery failed or was replaced. Check the current catalog.");
+	}
+
+	readonly succeed = (): void => { if (this.state) { this.succeeded = true; this.release()?.resolve(); } };
 	readonly fail = (error: unknown): void => { this.release()?.reject(error); };
 	readonly onAbort = (): void => { this.fail(this.state?.signal?.reason); };
 }
@@ -75,6 +111,13 @@ export class PendingNamespaces {
 		this.entries.set(descriptor.name, pending);
 		if (signal?.aborted) pending.onAbort();
 		else signal?.addEventListener("abort", pending.onAbort, { once: true });
+	}
+
+	groups(): PendingToolGroup[] | undefined {
+		if (!this.entries.size) return undefined;
+		const groups: PendingToolGroup[] = [];
+		for (const [name, registration] of this.entries) groups.push({ name, registration });
+		return groups;
 	}
 
 	list(): PendingNamespace[] {
