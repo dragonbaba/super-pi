@@ -1108,8 +1108,8 @@ function buildParams(
 
 	// DashScope rejects thinking_budget alongside effort. vLLM's existing field remains independent.
 	const budgetField = compat.thinkingTokenBudgetField ?? (compat.supportsThinkingTokenBudget ? "thinking_token_budget" : undefined);
-	const qwenBudget = compat.thinkingFormat === "qwen" || budgetField === "thinking_budget";
-	if (budgetField && options?.reasoningEffort && reasoningEnabled && !(qwenBudget && params.reasoning_effort !== undefined)) {
+	const protectQwenControls = compat.thinkingFormat === "qwen" || budgetField === "thinking_budget";
+	if (budgetField && options?.reasoningEffort && reasoningEnabled && !(budgetField === "thinking_budget" && params.reasoning_effort !== undefined)) {
 		const requested = thinkingBudgetForLevel(options.reasoningEffort, options.thinkingBudgets);
 		const ceiling = (params as { max_tokens?: number }).max_tokens ?? params.max_completion_tokens ?? model.maxTokens;
 		// Always leave room for the answer, otherwise the budget recreates the bug it prevents.
@@ -1140,7 +1140,7 @@ function buildParams(
 	mergeSamplingParams(
 		params as unknown as Record<string, unknown>,
 		resolveSamplingParams(model, thinkingLevel, options?.samplingParams),
-		qwenBudget ? QWEN_CHAT_SAMPLING_RESERVED_KEYS : OPENAI_CHAT_SAMPLING_RESERVED_KEYS,
+		protectQwenControls ? QWEN_CHAT_SAMPLING_RESERVED_KEYS : OPENAI_CHAT_SAMPLING_RESERVED_KEYS,
 	);
 	sanitizeCapabilityRequest(model, params as unknown as Record<string, unknown>);
 

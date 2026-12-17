@@ -64,6 +64,17 @@ test("explicit budget field, answer reserve, legacy vLLM and effort exclusion at
 	assert.equal((await wire(base, { ...medium, thinkingBudgets: { medium: 999 } })).thinking_budget, 999);
 	const legacy: ChatModel = { ...base, provider: "fixture", compat: { thinkingFormat: "chat-template", supportsThinkingTokenBudget: true } };
 	assert.equal((await wire(legacy, medium)).thinking_token_budget, 8192);
+	const localQwen: ChatModel = { ...legacy, compat: {
+		thinkingFormat: "qwen", supportsReasoningEffort: true, supportsThinkingTokenBudget: true,
+	} };
+	const capped = await wire(localQwen, medium);
+	assert.equal(capped.reasoning_effort, "medium");
+	assert.equal(capped.thinking_token_budget, 8192);
+	assert.equal(capped.thinking_budget, undefined);
+	const localOff = await wire(localQwen, {});
+	assert.equal(localOff.thinking_token_budget, undefined);
+	assert.equal(localOff.reasoning_effort, undefined);
+	assert.equal(localOff.enable_thinking, false);
 	const explicit = await wire({ ...legacy, compat: { ...legacy.compat, thinkingTokenBudgetField: "thinking_budget" } }, medium);
 	assert.equal(explicit.thinking_token_budget, undefined);
 	assert.equal(explicit.thinking_budget, 8192);
