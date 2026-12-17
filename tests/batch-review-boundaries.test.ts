@@ -91,7 +91,7 @@ function anchors(read: any) {
   return { snapshot: text.slice(i, i + 27), edits: [{ kind: "replace", start: text.split("\n").find((r: string) => r.startsWith("1#"))!.split("|")[0], newLines: ["after"] }] };
 }
 async function aliasFixture(t: test.TestContext) {
-  const f = await mutationFixture(t); const cwd = realpathSync.native(f.cwd), alias = join(cwd, "alias");
+  const f = await mutationFixture(t); const cwd = realpathSync.native(f.cwd), alias = join(cwd, "@alias");
   for (const name of ["one", "two"]) { mkdirSync(join(cwd, name, "inner"), { recursive: true }); writeFileSync(join(cwd, name, "inner/file"), "before\n"); await f.call("read", { path: join(cwd, name, "inner/file") }, `read-${name}`); }
   symlinkSync(join(cwd, "one"), alias, process.platform === "win32" ? "junction" : "dir");
   const read = await f.call("read", { path: join(alias, "inner/file") }, "read-alias");
@@ -117,7 +117,7 @@ test("N2 batch commit selection reuses one invocation callback and releases its 
 for (const kind of ["exact", "overwrite", "snapshot", "create", "delete", "move"]) test(`R1 intent alias drift: ${kind}`, async t => {
   const f = await aliasFixture(t);
   f.onRecord(data => { if (data.phase === "intent" && data.itemId === "batch:1") f.drift(); });
-  const path = kind === "create" ? "@alias/inner/new/file" : kind === "delete" || kind === "move" ? "alias/inner/file" : "@alias/inner/file";
+  const path = kind === "create" ? "@alias/inner/new/file" : "@alias/inner/file";
   const item = kind === "create" || kind === "overwrite" ? { operation: "write", mode: kind, path, content: "after\n" }
     : kind === "delete" || kind === "move" ? { operation: kind, path, ...(kind === "move" ? { destination: "moved" } : {}) }
     : { operation: "edit", path, ...(kind === "snapshot" ? anchors(f.read) : { edits: [{ oldText: "before", newText: "after" }] }) };

@@ -145,7 +145,10 @@ export function parseImagePaths(text: string, explicit = false): string[] | unde
 /** Explicit local path only. The media reader checks the WAV header and sample format. */
 export function parseAudioPath(text: string): string | undefined {
 	const path = parseAttachmentPaths(text, true, true)?.[0];
-	if (!path || path.startsWith("@") || IMAGE_NETWORK_PATH_PATTERN.test(path) || IMAGE_REMOTE_URL_PATTERN.test(path) || IMAGE_FILE_URI_PATTERN.test(path)) return;
+	if (!path) return;
+	// Reject remote-looking attachment syntax too, without rewriting the selected filename.
+	const check = path.startsWith("@") ? path.slice(1) : path;
+	if (IMAGE_NETWORK_PATH_PATTERN.test(check) || IMAGE_REMOTE_URL_PATTERN.test(check) || IMAGE_FILE_URI_PATTERN.test(check)) return;
 	return path;
 }
 

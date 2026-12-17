@@ -141,6 +141,8 @@ export function primaryReadResultText(content: unknown, detailsValue: unknown): 
   return text;
 }
 async function legacyReadTarget(cwd: string, path: string): Promise<string | undefined> {
+  // Pre-migration reads stripped @. Without a producer binding the target is ambiguous.
+  if (path.startsWith("@")) return undefined;
   const lexical = resolveToolPath(cwd, path);
   const target = await realpath(lexical), identity = await stat(target, { bigint: true });
   let probe = lexical, checked = false;
@@ -223,13 +225,19 @@ async function restoreMutation(
 ): Promise<void> {
   const path = call.input.path;
   if (typeof path !== "string") return;
-  const details = message.details as { sha256?: unknown; ok?: unknown } | undefined;
+  const details = message.details as { sha256?: unknown; ok?: unknown; target?: unknown } | undefined;
   if (details?.ok !== true || typeof details.sha256 !== "string") {
     await guard.invalidate(cwd, path);
     return;
   }
   try {
-    await guard.recordMutationSnapshot(cwd, path, details.sha256, toolCallId, RESTORED_TURN_GENERATION);
+    // A hash alone cannot distinguish @name from an identical pre-migration sibling.
+    let target: string | undefined;
+    if (path.startsWith("@")) {
+      if (!safeReceiptPath(details.target)) return;
+      target = details.target;
+    }
+    await guard.recordMutationSnapshot(cwd, path, details.sha256, toolCallId, RESTORED_TURN_GENERATION, target);
   } catch {
     await guard.invalidate(cwd, path);
   }

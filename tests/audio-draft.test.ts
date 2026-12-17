@@ -24,6 +24,9 @@ test("audio path syntax is explicit and local, with no implication for pasted te
 	assert.equal(parseAudioPath(' "a b.wav" '), "a b.wav");
 	assert.equal(parseAudioPath(String.raw`"C:\work\a b.wav"`), String.raw`C:\work\a b.wav`);
 	assert.equal(parseImagePaths('"/work/clip.wav"'), undefined);
+	assert.equal(parseAudioPath("@clip.wav"), "@clip.wav");
+	assert.deepEqual(parseImagePaths("@photo.png", true), ["@photo.png"]);
+	assert.equal(parseImagePaths("@photo.png"), undefined);
 	for (const path of ["", "a b", '"a" "b"', '"a', "http://example.test/a", "//server/share/a", "@//server/share/a", "a\nb", "file:///tmp/x"])
 		assert.equal(parseAudioPath(path), undefined, path);
 });
@@ -35,7 +38,7 @@ test("TUI reads only on explicit selection, keeps a failed preflight and submits
 	try {
 		await f.mode.init();
 		const ui = f.internal;
-		const path = join(f.root, "clip one.wav");
+		const path = join(f.root, "@clip one.wav");
 		writeFileSync(path, fixtureWav());
 		f.session.agent.state.model = codex;
 		f.input.write(`\x1b[200~"${path}"\x1b[201~`);
@@ -49,11 +52,11 @@ test("TUI reads only on explicit selection, keeps a failed preflight and submits
 		const history: string[] = [];
 		const add = ui.editor.addToHistory.bind(ui.editor);
 		ui.editor.addToHistory = (text: string) => { history.push(text); add(text); };
-		f.input.write('/audio "clip one.wav"\r');
+		f.input.write('/audio "@clip one.wav"\r');
 		await submitted;
 		const draft = ui.audioDraft?.ready;
 		assert.ok(draft);
-		assert.equal(draft.audio.source, "clip one.wav");
+		assert.equal(draft.audio.source, "@clip one.wav");
 		assert.equal(draft.audio.durationSeconds, 1);
 		const bytes = Buffer.from(draft.audio.data, "base64");
 		assert.equal(bytes.length, 32044);

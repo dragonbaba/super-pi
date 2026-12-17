@@ -147,7 +147,7 @@ export const screenshotTool = defineTool({
 		savePath: Type.Optional(
 			Type.String({
 				description:
-					"Screenshot is always saved as a PNG file. Optional output path; omitted defaults to a unique temp file. Relative paths resolve from the current working directory. A single leading @ is stripped to match Pi file-mention paths. Existing regular files are replaced.",
+					"Screenshot is always saved as a PNG file. Optional output path; omitted defaults to a unique temp file. Relative paths resolve from the current working directory. A leading @ is part of the filename. Existing regular files are replaced.",
 			}),
 		),
 	}),

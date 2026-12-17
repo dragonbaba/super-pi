@@ -74,7 +74,7 @@ test("A+B+C actual SDK Session: mixed tools, final handoffs, partial receipts an
   const beforeBatch = approvals;
   assert.equal((await call("file_batch", { operations: [{ operation: "delete", path: "delete-me" }, { operation: "delete", path: "@literal" }, { operation: "write", mode: "create", path: "@new/a", content: "a" }, { operation: "write", mode: "create", path: "new/b", content: "b" }] })).isError, false);
   assert.equal(approvals, beforeBatch + 1, "one necessary authorization for the whole batch");
-  assert.equal(readFileSync(join(cwd, "new/a"), "utf8"), "a"); assert.equal(existsSync(join(cwd, "@new")), false); assert.equal(existsSync(join(cwd, "@literal")), false);
+  assert.equal(readFileSync(join(cwd, "@new/a"), "utf8"), "a"); assert.equal(existsSync(join(cwd, "new/a")), false); assert.equal(existsSync(join(cwd, "@literal")), false);
   const append = manager.appendCustomEntry.bind(manager);
   let failAfterFirst = true;
   t.mock.method(manager, "appendCustomEntry", function(kind: string, data: any) {

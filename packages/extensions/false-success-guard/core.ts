@@ -507,10 +507,9 @@ function commonAncestor(left: string, right: string): string {
 }
 
 function normalizeAbsolute(value: string, cwd: string): string {
-  const stripped = value.startsWith("@") ? value.slice(1) : value;
-  const absolute = isAbsolute(stripped) || WINDOWS_ABSOLUTE_RE.test(stripped)
-    ? resolve(stripped)
-    : resolve(cwd, stripped);
+  const absolute = isAbsolute(value) || WINDOWS_ABSOLUTE_RE.test(value)
+    ? resolve(value)
+    : resolve(cwd, value);
   return absolute.replaceAll("\\", "/").replace(TRAILING_SEPARATOR_RE, "").toLowerCase();
 }
 

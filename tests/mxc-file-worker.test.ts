@@ -55,3 +55,13 @@ test("packaged controlled worker loads its real module assets and emits facts (h
   assert.equal(result.status, 0, result.stderr); const reply = JSON.parse(result.stdout);
   assert.equal(reply.ok, true); assert.equal(reply.search.outputMode, "content"); assert.equal(reply.search.coverageComplete, true); assert.equal(reply.text, "hits:1:needle needle\nhits:2:needle");
 });
+
+test("MXC worker reads and searches literal @ paths", t => {
+  const f = mxcFileFixture(t);
+  for (const name of ["types", "@types"]) {
+    fs.mkdirSync(path.join(f.input, name));
+    fs.writeFileSync(path.join(f.input, name, "file.txt"), name);
+  }
+  assert.match(f.invoke("read", { path: "@types/file.txt" }).text, /@types/);
+  assert.equal(f.invoke("grep", { path: "@types", pattern: "types" }).text, path.join("@types", "file.txt") + ":1:@types");
+});

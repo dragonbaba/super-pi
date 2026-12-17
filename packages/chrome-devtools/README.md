@@ -128,8 +128,8 @@ chrome_devtools_screenshot({
 });
 ```
 
-Relative `savePath` values resolve from Pi's current working directory. A single leading `@`
-is stripped to match Pi file-mention paths. Absolute paths are accepted only when they stay
+Relative `savePath` values resolve from Pi's current working directory. A leading `@`
+is part of the filename. Absolute paths are accepted only when they stay
 inside the current working directory or the OS temp directory. Paths containing `..` segments,
 NUL bytes, symlinked parent directories, directories as targets, final symbolic-link targets, or
 other non-regular file targets are rejected. Existing regular files at the target path are

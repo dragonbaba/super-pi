@@ -67,19 +67,18 @@ export function resolveScreenshotPath(
 		};
 	}
 
-	const normalizedPath = stripLeadingAtPath(savePath);
-	if (!normalizedPath.trim()) {
+	if (!savePath.trim()) {
 		throw new Error("Screenshot savePath must not be empty.");
 	}
-	if (normalizedPath.includes("\0")) {
+	if (savePath.includes("\0")) {
 		throw new Error("Screenshot savePath must not contain NUL bytes.");
 	}
-	if (hasParentPathSegment(normalizedPath)) {
+	if (hasParentPathSegment(savePath)) {
 		throw new Error("Screenshot savePath must not contain '..' path segments.");
 	}
 
-	const isAbsolutePath = isAbsolute(normalizedPath);
-	const path = isAbsolutePath ? resolve(normalizedPath) : resolve(cwdRoot, normalizedPath);
+	const isAbsolutePath = isAbsolute(savePath);
+	const path = isAbsolutePath ? resolve(savePath) : resolve(cwdRoot, savePath);
 	const allowedRoots = isAbsolutePath ? unique([cwdRoot, tempRoot]) : [cwdRoot];
 	if (!allowedRoots.some((root) => isPathInsideRoot(path, root))) {
 		throw new Error(
@@ -88,10 +87,6 @@ export function resolveScreenshotPath(
 	}
 
 	return { path, allowedRoots, isDefault: false };
-}
-
-function stripLeadingAtPath(path: string) {
-	return path.startsWith("@") ? path.slice(1) : path;
 }
 
 export function hasParentPathSegment(path: string) {

@@ -290,3 +290,12 @@ test('worker-only stale identities, changed content and foreign manifests fail b
     { readyHash: 'a'.repeat(64), intentId: '12345678' });
   assert.equal(bad.items[0].receipt.status, 'failed_no_change'); await assert.rejects(lstat(join(g.workspace, 'new-file')), { code: 'ENOENT' });
 });
+
+test('worker creates a literal @ target alongside the plain file', async t => {
+  const f = await fixture(t, [{ operation: 'write', mode: 'create', path: '@paper.txt', content: 'literal' }]);
+  await writeFile(join(f.workspace, 'paper.txt'), 'plain');
+  const prepared = await f.prepare(), validated = await f.validate(prepared);
+  assert.equal((await f.execute(0, prepared, validated)).status, 'succeeded');
+  assert.equal(await readFile(join(f.workspace, '@paper.txt'), 'utf8'), 'literal');
+  assert.equal(await readFile(join(f.workspace, 'paper.txt'), 'utf8'), 'plain');
+});

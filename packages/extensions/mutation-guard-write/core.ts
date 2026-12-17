@@ -121,10 +121,6 @@ export interface MutationWriteSuccess {
   commit?: FileCommitReceipt;
 }
 
-export function normalizeToolPath(path: string): string {
-  return path.startsWith("@") ? path.slice(1) : path;
-}
-
 export async function canonicalExistingPath(path: string): Promise<string> {
   return realpath(resolve(path));
 }

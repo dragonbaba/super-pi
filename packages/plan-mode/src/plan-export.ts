@@ -115,12 +115,11 @@ export function resolvePlanExportPath(
 	defaultPath = DEFAULT_PLAN_EXPORT_PATH,
 ) {
 	const rawPath = requestedPath?.trim() || defaultPath;
-	const normalizedPath = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
-	if (!normalizedPath.trim()) throw new Error("Plan export path must not be empty.");
-	if (normalizedPath.includes("\0")) {
+	if (!rawPath.trim()) throw new Error("Plan export path must not be empty.");
+	if (rawPath.includes("\0")) {
 		throw new Error("Plan export path must not contain NUL bytes.");
 	}
-	return resolve(cwd, normalizedPath);
+	return resolve(cwd, rawPath);
 }
 
 function safeNotification(value: string) {

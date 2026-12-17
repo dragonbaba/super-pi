@@ -29,7 +29,7 @@ export async function pathExists(filePath: string): Promise<boolean> {
 }
 
 export function expandPath(filePath: string): string {
-	return normalizePath(filePath, { normalizeUnicodeSpaces: true, stripAtPrefix: true });
+	return normalizePath(filePath, { normalizeUnicodeSpaces: true });
 }
 
 /**
@@ -37,7 +37,7 @@ export function expandPath(filePath: string): string {
  * Handles ~ expansion and absolute paths.
  */
 export function resolveToCwd(filePath: string, cwd: string): string {
-	return resolvePath(filePath, cwd, { normalizeUnicodeSpaces: true, stripAtPrefix: true });
+	return resolvePath(filePath, cwd, { normalizeUnicodeSpaces: true });
 }
 
 // Vary only the spelling supplied by the caller. Expanding cwd or ~ first
