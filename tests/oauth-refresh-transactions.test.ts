@@ -158,6 +158,68 @@ for (const entry of ["request", "catalog"]) {
 	});
 }
 
+for (const method of ["checkAuth", "getAvailable"] as const) {
+	test(method + " uses one credential snapshot even when a login completes during the read", async () => {
+		const store = new InMemoryCredentialStore();
+		const read = store.read.bind(store);
+		let reads = 0, rotations = 0, resolutions = 0;
+		store.read = async (id, options) => {
+			const snapshot = await read(id, options);
+			if (++reads === 1) await store.modify(id, async () => credential("new-login"));
+			return snapshot;
+		};
+		const { models } = fixture(store, async () => {
+			rotations++;
+			return credential("rotated", Date.now() + 3_600_000);
+		});
+		const provider = models.getProvider(providerId)!;
+		models.setProvider({ ...provider, auth: { ...provider.auth, apiKey: {
+			name: "fixture",
+			async resolve({ credential }) {
+				resolutions++;
+				assert.equal(credential, undefined);
+				return { source: "ambient", auth: { apiKey: "fixture" } };
+			},
+		} } });
+		const result = await models[method](providerId);
+		assert.deepEqual({ reads, rotations, resolutions }, { reads: 1, rotations: 0, resolutions: 1 });
+		if (method === "checkAuth") assert.deepEqual(result, { type: "api_key", source: "ambient" });
+		assert.deepEqual(await models.checkAuth(providerId), { type: "oauth", source: "OAuth" });
+		assert.equal(reads, 2);
+		assert.equal(rotations, 0);
+		await models.getAuth(providerId);
+		assert.equal(rotations, 1, "only a real request may rotate");
+	});
+}
+
+test("the API key fallback preserves stored values, errors and cancellation after reading", async () => {
+	const store = new InMemoryCredentialStore();
+	await store.modify(providerId, async () => ({ type: "api_key", key: "fixture" }));
+	const { models } = fixture(store, async () => { throw new Error("unexpected refresh"); });
+	const controller = new AbortController();
+	let attempts = 0;
+	const provider = models.getProvider(providerId)!;
+	models.setProvider({ ...provider, auth: { apiKey: {
+		name: "fixture",
+		async resolve({ credential, signal }) {
+			attempts++;
+			assert.equal(credential?.key, "fixture");
+			assert.equal(signal.aborted, false);
+			throw new Error("fixture unavailable");
+		},
+	} } });
+	await assert.rejects(models.checkAuth(providerId), { code: "auth", message: /fixture unavailable/ });
+	const read = store.read.bind(store);
+	store.read = async (id, options) => {
+		const snapshot = await read(id, options);
+		controller.abort(new Error("fixture cancelled"));
+		return snapshot;
+	};
+	await assert.rejects(models.getAvailable(providerId, { signal: controller.signal }), /fixture cancelled/);
+	await nextTask();
+	assert.equal(attempts, 1);
+});
+
 test("superseding a catalog refresh reuses the committed rotation and suppresses the old network phase", { timeout: 5000 }, async (t) => {
 	const store = await storage(t, "memory"), started = deferred(), finish = deferred();
 	let refreshes = 0;

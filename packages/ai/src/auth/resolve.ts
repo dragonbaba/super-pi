@@ -203,7 +203,7 @@ async function resolveStoredOAuth(
 	}
 }
 
-async function resolveApiKey(
+export async function resolveApiKey(
 	authContext: AuthContext,
 	apiKey: ApiKeyAuth,
 	providerId: string,
