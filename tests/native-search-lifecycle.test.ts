@@ -6,11 +6,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { join, win32 } from "node:path";
 import test from "node:test";
 import { rgPath } from "@vscode/ripgrep";
-import { createFindTool } from "../packages/coding-agent/src/core/tools/find.ts";
+import { createFindTool, createFindToolDefinition } from "../packages/coding-agent/src/core/tools/find.ts";
 import { createGrepToolDefinition } from "../packages/coding-agent/src/core/tools/grep.ts";
 import { runNativeSearch } from "../packages/coding-agent/src/core/tools/native-search-process.ts";
 import { killTrackedDetachedChildren, windowsTaskkillPath } from "../packages/coding-agent/src/utils/shell.ts";
 import { WindowsSearchJob, windowsShellJobDiagnostics } from "../packages/coding-agent/src/utils/windows-shell-job.ts";
+import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 
 test("find waits for the real search child to close before reporting cancellation", async t => {
@@ -45,6 +46,23 @@ test("find waits for the real search child to close before reporting cancellatio
 });
 
 const winJob = process.platform === "win32" && (process.arch === "x64" || process.arch === "arm64");
+
+test("find keeps a cleanup warning visible exactly once across collapsed and expanded previews", () => {
+  initTheme("dark");
+  const find = createFindToolDefinition(process.cwd());
+  const cleanupError = "Tree cleanup unconfirmed";
+  for (const count of [1, 21]) {
+    const paths = Array.from({ length: count }, (_, i) => `file-${i + 1}.ts`).join("\n");
+    const text = `${paths}\n\n[${cleanupError}]`;
+    for (const expanded of [false, true]) {
+      const result = find.renderResult!({ content: [{ type: "text", text }], details: { cleanupError } },
+        { expanded, isPartial: false }, theme, { showImages: false } as never);
+      const preview = result.render(120).join("\n");
+      assert.equal(preview.split(cleanupError).length, 2);
+      assert.equal(preview.includes("file-21.ts"), expanded && count === 21);
+    }
+  }
+});
 
 test("find keeps partial results and both tools report secondary cleanup failures", { skip: !winJob }, async t => {
   const owner = createOwnedTaskFixture("search-failure-");
