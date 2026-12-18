@@ -2,7 +2,7 @@
 
 基线 `deeab6aa2`。原先 find 取消时可在进程关闭前返回，实测拒绝时 `closed=false`。grep 达到限制只停止启动器，后代仍可写满管道。现在两个工具[共享收尾逻辑](../../packages/coding-agent/src/core/tools/native-search-process.ts)，等待关闭及已开始的清理。fd 保留原生结果上限。grep 保留最后一条命中的尾部上下文。
 
-Windows x64 直接启动并同步绑定 Job。正常关闭不轮询，异常停止查询成员计数。无法绑定时暂停读取，等待系统 taskkill 再销毁管道。退出 128 无法确认清理，保留有效命中并提供诊断。POSIX 追踪独立进程组至关闭或停止流程结束。
+Windows x64 和 arm64 直接启动并同步绑定 Job，以下实测使用 x64。正常关闭不轮询，异常停止查询成员计数。无法绑定时暂停读取，等待系统 taskkill 再销毁管道。退出 128 无法确认清理，保留有效命中并提供诊断。#552 在 POSIX 追踪独立进程组至关闭或停止流程结束。后续对关闭时仍存活的后代和未确认退出的处理见[搜索清理异常验证](native-search-cleanup-diagnostics.md)。
 
 ## 同机对照
 
@@ -26,9 +26,11 @@ Node 启动器的后代报告 PID 后静默 40 ms 再取消，6/6 次返回时�
 本机类型检查、离线构建、17 个测试文件（206 通过、7 跳过）、托管子代理 28/28（含真实 Windows MXC）通过。另以 CodeMode 会话夹具执行一次 find 与 grep 批次，返回预期文件名和正文。模型使用夹具，POSIX 组长先退出用例由 Linux CI 验证。
 
 ```powershell
-npm run check
-npm run build:offline
-node --expose-gc --import tsx --test tests/native-search-lifecycle.test.ts tests/grep-context-allocation.test.ts tests/grep-context-stream.test.ts
+npm.cmd run check
+npm.cmd run build:offline
+$suites = 'grep-display-path grep-context-stream grep-context-allocation grep-config-isolation native-execution-policy tui-hot-paths native-search-trust native-search-ignore tools-manager read-path-spellings native-search-lifecycle shell-observation-hot-paths shell-process-observation bundled-extensions source-invariants background-shell-tasks extension-exec-process-tree'.Split(' ')
+$files = foreach ($suite in $suites) { "tests/$suite.test.ts" }
+node --expose-gc --import tsx --test --test-concurrency=2 @files
 node --import tsx scripts/bench/native-search-lifecycle.ts
 # 可在上一行末尾追加已安装的启动器绝对路径
 foreach ($phase in 'counts','profile','lifecycle') { node --expose-gc --experimental-strip-types scripts/bench/grep-context.ts $phase 4096 1 }

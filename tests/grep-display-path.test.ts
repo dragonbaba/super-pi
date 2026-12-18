@@ -57,4 +57,15 @@ test("grep distinguishes same-name files under dotted directory names in summari
   }
   const single = await native.execute("single", { path: files[2]!, pattern: "needle" }, undefined, undefined, undefined!);
   assert.deepEqual(single.details?.files, ["ok.txt"]);
+  const ctrl = new AbortController();
+  const aborting = createGrepToolDefinition(root, { operations: {
+    isDirectory: async file => (await stat(file)).isDirectory(),
+    async readFile(file) {
+      const text = await readFile(file, "utf8");
+      ctrl.abort();
+      return text;
+    },
+  } });
+  await assert.rejects(aborting.execute("abort-read", { path: files[2]!, pattern: "needle", context: 1 },
+    ctrl.signal, undefined, undefined!), /Operation aborted/);
 });

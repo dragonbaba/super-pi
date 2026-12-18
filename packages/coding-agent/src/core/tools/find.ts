@@ -1,4 +1,4 @@
-import { runNativeSearch } from "./native-search-process.ts";
+import { runNativeSearch, searchFailure } from "./native-search-process.ts";
 import type { AgentTool } from "@super-pi/agent-core";
 import { Text } from "@super-pi/tui";
 import path from "path";
@@ -44,6 +44,7 @@ export type FindToolInput = Static<typeof findSchema>;
 const DEFAULT_LIMIT = 1000;
 
 export interface FindToolDetails {
+	cleanupError?: string;
 	truncation?: TruncationResult;
 	resultLimitReached?: number;
 }
@@ -100,6 +101,8 @@ function formatFindResult(
 		text += `\n${displayLines.map((line) => theme.fg("toolOutput", line)).join("\n")}`;
 		if (remaining > 0) {
 			text += `${theme.fg("muted", `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+			// The appended notice is outside this preview. Full output already includes it.
+			if (result.details?.cleanupError) text += `\n${theme.fg("warning", result.details.cleanupError)}`;
 		}
 	}
 
@@ -246,18 +249,18 @@ export function createFindToolDefinition(
 						// The native process now owns cancellation until close and cleanup.
 						signal?.removeEventListener("abort", onAbort);
 						const lines: string[] = [];
-						const { code, stderr } = await runNativeSearch(
+						const { code, stderr, cleanupError } = await runNativeSearch(
 							"fd", fdPath, args, undefined, authorization, signal, line => { lines.push(line); },
 						);
 						if (!lines.length || (lines.length === 1 && !lines[0])) {
 							if (code !== 0) {
-								settle(() => reject(new Error(stderr.trim() || `fd exited with code ${code}`)));
+								settle(() => reject(searchFailure(stderr.trim() || `fd exited with code ${code}`, cleanupError)));
 								return;
 							}
 							settle(() =>
 								resolve({
-									content: [{ type: "text", text: "No files found matching pattern" }],
-									details: undefined,
+									content: [{ type: "text", text: cleanupError ? `No files found matching pattern\n\n[${cleanupError}]` : "No files found matching pattern" }],
+									details: cleanupError ? { cleanupError } : undefined,
 								}),
 							);
 							return;
@@ -276,6 +279,10 @@ export function createFindToolDefinition(
 						let resultOutput = truncation.content;
 						const details: FindToolDetails = {};
 						const notices: string[] = [];
+						if (cleanupError) {
+							details.cleanupError = cleanupError;
+							notices.push(cleanupError);
+						}
 						if (resultLimitReached) {
 							notices.push(
 								`${effectiveLimit} results limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`,

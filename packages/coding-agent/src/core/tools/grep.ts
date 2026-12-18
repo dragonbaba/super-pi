@@ -1,5 +1,5 @@
 import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
-import { runNativeSearch } from "./native-search-process.ts";
+import { runNativeSearch, searchFailure } from "./native-search-process.ts";
 import type { AgentTool } from "@super-pi/agent-core";
 import { Text } from "@super-pi/tui";
 import path from "path";
@@ -410,6 +410,7 @@ function formatGrepResult(
 			if (summary.treeLines.length > 0) {
 				text += `\n${summary.treeLines.map((line) => theme.fg("toolOutput", line)).join("\n")}`;
 			}
+			if (result.details?.cleanupError) text += `\n${theme.fg("warning", result.details.cleanupError)}`;
 		} else {
 			const lines = output.split("\n");
 			const maxLines = options.expanded ? lines.length : 15;
@@ -616,12 +617,15 @@ export function createGrepToolDefinition(
 							);
 							if (!killedDueToLimit && code !== 0 && code !== 1) {
 								const errorMsg = stderr.trim() || `ripgrep exited with code ${code}`;
-								settle(() => reject(new Error(errorMsg)));
+								settle(() => reject(searchFailure(errorMsg, cleanupError)));
 								return;
 							}
 							if (matchCount === 0) {
 								settle(() =>
-									resolve({ content: [{ type: "text", text: "No matches found" }], details: undefined }),
+									resolve({
+										content: [{ type: "text", text: cleanupError ? `No matches found\n\n[${cleanupError}]` : "No matches found" }],
+										details: cleanupError ? { cleanupError } : undefined,
+									}),
 								);
 								return;
 							}
@@ -647,6 +651,7 @@ export function createGrepToolDefinition(
 									outputLines.push(`${relativePath}:${match.lineNumber}: ${truncatedText}`);
 								} else {
 									const block = await formatBlock(match.filePath, match.displayPath, match.lineNumber);
+									if (signal?.aborted) throw new Error("Operation aborted", { cause: cleanupError });
 									outputLines.push(...block);
 								}
 							}

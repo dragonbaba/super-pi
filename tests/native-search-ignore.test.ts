@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import cp from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, delimiter, dirname, join, parse, sep } from "node:path";
 import test from "node:test";
 import { rgPath } from "@vscode/ripgrep";
+import { createFindTool } from "../packages/coding-agent/src/core/tools/find.ts";
 import { createGrepToolDefinition } from "../packages/coding-agent/src/core/tools/grep.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 
-test("native grep opts in only outside Git, including single files and worktree markers", async t => {
+test("native grep and find opt in only outside Git, including single files and worktree markers", async t => {
   const fixture = createOwnedTaskFixture("grep-ignore-");
   t.after(fixture.cleanup);
   const root = join(fixture.root, "project"), src = join(root, "src");
@@ -20,6 +21,8 @@ test("native grep opts in only outside Git, including single files and worktree 
     writeFileSync(join(root, name), "needle\n");
   }
   const oldPath = process.env.PATH, oldAgent = process.env.SP_CODING_AGENT_DIR;
+  mkdirSync(join(fixture.root, "bin"));
+  copyFileSync(rgPath, join(fixture.root, "bin", process.platform === "win32" ? "fd.exe" : "fd"));
   process.env.PATH = dirname(rgPath) + delimiter + (oldPath ?? "");
   process.env.SP_CODING_AGENT_DIR = fixture.root;
   const access = fs.access, spawn = cp.spawn;
@@ -42,10 +45,21 @@ test("native grep opts in only outside Git, including single files and worktree 
   };
   cp.spawn = ((command: string, args: string[], options: cp.SpawnOptions) => {
     commands.push(args);
+    // CI has no fd dependency. Capture the production fd argv and run a real child.
+    if (args[0] === "--glob") return spawn(process.execPath, ["-e", "console.log('main.ts')"], options);
     return spawn(command, args, options);
   }) as typeof cp.spawn;
   syncBuiltinESMExports();
   const grep = createGrepToolDefinition(root);
+  const find = createFindTool(root);
+  async function checkFind(outside: boolean) {
+    probes.length = 0; commands.length = 0;
+    await find.execute("ignore-find", { path: "src", pattern: "*.ts" });
+    assert.equal(commands.length, 1);
+    assert.equal(commands[0]![0], "--glob");
+    assert.equal(commands[0]!.includes("--no-require-git"), outside);
+    assert.equal(commands[0]!.includes("--no-ignore-parent"), false);
+  }
   async function search(path: string, outside: boolean) {
     probes.length = 0; commands.length = 0;
     const result = await grep.execute("ignore", { path, pattern: "needle" }, undefined, undefined, undefined!);
@@ -54,16 +68,19 @@ test("native grep opts in only outside Git, including single files and worktree 
     assert.equal(commands[0]!.includes("--no-ignore-parent"), false);
     return result.details?.files;
   }
+  await checkFind(true);
   assert.deepEqual(await search("src", true), ["main.ts"]);
   assert.equal(probes.at(-1), join(parse(src).root, ".git"));
   assert.deepEqual(await search("src/debug.log", true), ["debug.log"]);
   assert.equal(probes[0], join(src, ".git"));
   assert.deepEqual(await search("ignored", true), ["keep.txt"]);
   writeFileSync(join(root, ".git"), "gitdir: ../worktree\n");
+  await checkFind(false);
   assert.deepEqual(await search("src", false), ["main.ts"]);
   assert.deepEqual(probes, [join(src, ".git"), join(root, ".git")]);
   await fs.unlink(join(root, ".git"));
   mkdirSync(join(root, ".git"));
+  await checkFind(false);
   mkdirSync(join(root, "nested", ".git"), { recursive: true });
   writeFileSync(join(root, ".gitignore"), "nested/\n*.gen\n");
   writeFileSync(join(root, "nested", "a.gen"), "needle\n");

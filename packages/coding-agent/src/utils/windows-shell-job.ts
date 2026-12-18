@@ -55,6 +55,8 @@ async function waitForEmptyJob(native: Bindings, job: unknown, accounting: Buffe
 export class WindowsSearchJob {
 	private readonly native: Bindings;
 	private job: unknown;
+	private stopping?: Promise<string | undefined>;
+	handleError?: string;
 	private constructor(native: Bindings, job: unknown) {
 		this.native = native;
 		this.job = job;
@@ -63,8 +65,12 @@ export class WindowsSearchJob {
 	static async prepare(): Promise<WindowsSearchJob | undefined> {
 		if (process.platform !== "win32" || (process.arch !== "x64" && process.arch !== "arm64")) return;
 		let native: Bindings;
-		try { native = await (bindings ??= loadBindings()); }
-		catch { return; }
+		const pending = bindings ??= loadBindings();
+		try { native = await pending; }
+		catch {
+			if (bindings === pending) bindings = undefined;
+			return;
+		}
 		const job = native.create(null, null);
 		if (!job) return;
 		handles++; created++;
@@ -81,8 +87,9 @@ export class WindowsSearchJob {
 		processHandles++;
 		try { return !!this.native.assign(this.job, handle); }
 		finally {
-			if (!this.native.close(handle)) throw new Error(`CloseHandle(process) failed (${this.native.error()})`);
-			processHandles--;
+			// Closing the temporary process handle does not undo a successful assignment.
+			if (this.native.close(handle)) processHandles--;
+			else this.handleError = `CloseHandle(process) failed (${this.native.error()})`;
 		}
 	}
 
@@ -91,7 +98,10 @@ export class WindowsSearchJob {
 	hasConsole(): boolean { return this.native.consoleCP() !== 0; }
 
 	/** Normal close already delivered all output. Only abnormal stops wait for accounting. */
-	async stop(): Promise<string | undefined> {
+	stop(): Promise<string | undefined> { return this.stopping ??= this.stopAndRelease(); }
+
+	private async stopAndRelease(): Promise<string | undefined> {
+		if (!this.job) return;
 		try {
 			if (!this.native.terminate(this.job, 1)) return `TerminateJobObject failed (${this.native.error()})`;
 			return await waitForEmptyJob(this.native, this.job, Buffer.alloc(48));
@@ -99,6 +109,7 @@ export class WindowsSearchJob {
 	}
 
 	finish(): void {
+		if (!this.job || this.stopping) return;
 		try {
 			if (!this.native.terminate(this.job, 0)) throw new Error(`TerminateJobObject failed (${this.native.error()})`);
 		} finally { this.release(); }
@@ -108,8 +119,8 @@ export class WindowsSearchJob {
 		if (!this.job) return;
 		const job = this.job;
 		this.job = undefined;
-		if (!this.native.close(job)) throw new Error(`CloseHandle(job) failed (${this.native.error()})`);
-		handles--;
+		if (this.native.close(job)) handles--;
+		else this.handleError ??= `CloseHandle(job) failed (${this.native.error()})`;
 	}
 }
 

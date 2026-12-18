@@ -1,5 +1,5 @@
 import { existsSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
+import { delimiter, isAbsolute, join, resolve, sep, win32 } from "node:path";
 import { spawn, spawnSync } from "child_process";
 import { setTimeout as cleanupDelay } from "node:timers/promises";
 import { getBinDir } from "../config.ts";
@@ -364,25 +364,53 @@ export function sanitizeBinaryOutput(str: string): string {
  * shutdown signals (SIGHUP/SIGTERM).
  */
 const trackedDetachedChildPids = new Set<number>();
+const unconfirmedGroups = new Set<number>();
+let groupCheck: NodeJS.Timeout | undefined;
+
+// A failed group stop can outlive its invocation. Retain shutdown coverage only
+// while that group still exists. Never retry against a recycled positive PID.
+function checkUnconfirmedGroups(): void {
+	for (const pid of unconfirmedGroups) {
+		try { process.kill(-pid, 0); }
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ESRCH") untrackDetachedChildPid(pid);
+		}
+	}
+}
+
+export function watchUnconfirmedGroup(pid: number): void {
+	if (process.platform === "win32" || !trackedDetachedChildPids.has(pid)) return;
+	unconfirmedGroups.add(pid);
+	groupCheck ??= setInterval(checkUnconfirmedGroups, 1000).unref();
+}
 
 export function trackDetachedChildPid(pid: number): void {
+	if (unconfirmedGroups.has(pid)) untrackDetachedChildPid(pid);
 	trackedDetachedChildPids.add(pid);
 }
 
 export function untrackDetachedChildPid(pid: number): void {
 	trackedDetachedChildPids.delete(pid);
+	if (unconfirmedGroups.delete(pid) && !unconfirmedGroups.size) {
+		clearInterval(groupCheck);
+		groupCheck = undefined;
+	}
 }
 
 export function killTrackedDetachedChildren(): void {
 	for (const pid of trackedDetachedChildPids) {
-		killProcessTree(pid);
+		if (process.platform === "win32") killProcessTree(pid);
+		else {
+			// All tracked Unix children are launched detached, as group leaders.
+			try { process.kill(-pid, "SIGKILL"); } catch { /* Already gone or not observable. */ }
+		}
+		untrackDetachedChildPid(pid);
 	}
-	trackedDetachedChildPids.clear();
 }
 
-function windowsTaskkillPath(): string {
-	const root = process.env.SystemRoot;
-	return join(root && isAbsolute(root) ? root : "C:\\Windows", "System32", "taskkill.exe");
+export function windowsTaskkillPath(root = process.env.SystemRoot): string {
+	const driveRooted = root && root[1] === ":" && win32.parse(root).root.length === 3;
+	return win32.join(driveRooted ? root : "C:\\Windows", "System32", "taskkill.exe");
 }
 
 /** Kill a process and all its children (cross-platform). */
