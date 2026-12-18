@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter, getEventListeners } from "node:events";
-import { join, parse } from "node:path";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { basename, join, parse, resolve } from "node:path";
 import { setImmediate as tick } from "node:timers/promises";
 import { Session as InspectorSession } from "node:inspector/promises";
 import { Type } from "typebox";
 import { Agent } from "../packages/agent/src/agent.ts";
+import { canonicalizeProspectivePath } from "../packages/coding-agent/src/core/files/protected-path-policy.ts";
 import { isSameOrAncestor, SubagentExecution, SubagentExecutionServer, SubagentParentClient, WORKSPACE_MESSAGE_PREFIX } from "../packages/coding-agent/src/core/files/subagent-execution.ts";
+import { consumeSearchExclusions, type SearchExclusionBinding } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
 import type { AgentTool } from "../packages/agent/src/types.ts";
+
+function patchFsPromise<K extends "realpath" | "lstat">(method: K, wrapper: (orig: (typeof fsPromises)[K], ...args: any[]) => any): () => void {
+  const orig = fsPromises[method];
+  (fsPromises as any)[method] = (...args: any[]) => wrapper(orig, ...args);
+  syncBuiltinESMExports();
+  return () => { (fsPromises as any)[method] = orig; syncBuiltinESMExports(); };
+}
 
 function fixture(execute: AgentTool["execute"]) {
   const tool: AgentTool = { name: "read", label: "Read", description: "Owned probe", parameters: Type.Object({ path: Type.String() }), execute };
@@ -84,7 +95,7 @@ test("parent task channel has one request slot and releases cancellation ownersh
   f.signal.abort(); await pending; await f.owner.dispose(); release();
   assert.equal(f.authorizations, 1); assert.equal(f.agent.state.isStreaming, false); assert.equal(before, 1);
   assert.equal(getEventListeners(f.signal.signal, "abort").length, 0);
-  for (const field of ["agent", "check", "scope", "pending", "session"]) assert.equal((f.owner as any)[field], undefined);
+  for (const field of ["agent", "check", "scope", "pending", "requestController", "session"]) assert.equal((f.owner as any)[field], undefined);
   assert.equal((f.owner as any).delegationPrefix, "");
   assert.equal((f.owner as any).tools.length + f.owner.descriptors.length, 0);
   assert.throws(() => f.owner.execute("read", { path: "sample.txt" }), /closed/);
@@ -177,7 +188,7 @@ test("exact-path auth.json guard respects custom options.agentDir without enteri
   } finally { await owner.dispose(); }
 });
 
-test("auth.json guard blocks ancestor grep and copy/move/delete sources without blocking siblings, ls/find or destinations", async () => {
+test("auth.json guard blocks exact matches and ancestor copy/move/delete while excluding auth.json on ancestor grep", async () => {
   const winAuth = "c:/users/a/.sp/agent/config/auth.json";
   const posixAuth = "/home/a/.sp/agent/config/auth.json";
   assert.equal(isSameOrAncestor(winAuth, winAuth), true);
@@ -198,12 +209,38 @@ test("auth.json guard blocks ancestor grep and copy/move/delete sources without 
 
   const customAgentDir = join(process.cwd(), "custom-agent-dir-ancestor");
   const configDir = join(customAgentDir, "config");
+  const authPath = join(configDir, "auth.json");
   const siblingDir = join(customAgentDir, "config-other");
+  const norm = (value: string) => {
+    const slash = resolve(value).replaceAll("\\", "/");
+    return process.platform === "win32" ? slash.toLowerCase() : slash;
+  };
+  const rootKey = norm(parse(customAgentDir).root);
+  const rootRel = norm(authPath).slice(rootKey.length);
+  const cwdKey = norm(process.cwd());
+  const wsRel = norm(authPath).slice(cwdKey.length + (cwdKey.endsWith("/") ? 0 : 1));
+
   const names = ["grep", "ls", "find", "copy", "move", "delete", "file_batch"] as const;
   const defs = new Map<string, any>();
   const toolMap = new Map<string, AgentTool>();
+  let consumeInTool = true;
+  let throwInTool = false;
+  let lastGrepCallId = "";
+  let lastBinding: SearchExclusionBinding | undefined;
+  const resetBinding = (): void => { lastBinding = undefined; };
+  const readBinding = (): SearchExclusionBinding | undefined => lastBinding;
   for (const name of names) {
-    const tool: AgentTool = { name, label: name, description: "Owned probe", parameters: Type.Object({}, { additionalProperties: true }), execute: async () => smallResult };
+    const tool: AgentTool = {
+      name, label: name, description: "Owned probe", parameters: Type.Object({}, { additionalProperties: true }),
+      execute: async (id) => {
+        if (name === "grep") {
+          lastGrepCallId = id;
+          if (consumeInTool) lastBinding = consumeSearchExclusions(id);
+          if (throwInTool) throw new Error("probe grep failure");
+        }
+        return smallResult;
+      },
+    };
     defs.set(name, tool);
     toolMap.set(name, tool);
   }
@@ -219,11 +256,9 @@ test("auth.json guard blocks ancestor grep and copy/move/delete sources without 
   try {
     const out = join(process.cwd(), "cloned-config");
     const blocked: Array<[string, Record<string, unknown>]> = [
-      ["grep", { pattern: "refresh" }],
-      ["grep", { pattern: "refresh", path: configDir }],
-      ["grep", { pattern: "refresh", path: customAgentDir }],
-      ["grep", { pattern: "refresh", path: parse(customAgentDir).root }],
+      ["grep", { pattern: "refresh", path: authPath }],
       ["grep", { pattern: "refresh", path: siblingDir, file_path: configDir }],
+      ["grep", { pattern: "refresh", path: siblingDir, file_path: authPath }],
       ["copy", { path: configDir, destination: out }],
       ["copy", { items: [{ path: configDir, destination: out }] }],
       ["move", { path: configDir, destination: out }],
@@ -241,6 +276,38 @@ test("auth.json guard blocks ancestor grep and copy/move/delete sources without 
     }
     assert.equal(authorizations, 0);
 
+    const excludedGrep: Array<[Record<string, unknown>, string]> = [
+      [{ pattern: "refresh" }, "auth.json"],
+      [{ pattern: "refresh", path: configDir }, "auth.json"],
+      [{ pattern: "refresh", path: customAgentDir }, "config/auth.json"],
+      [{ pattern: "refresh", path: process.cwd() }, wsRel],
+      [{ pattern: "refresh", path: parse(customAgentDir).root }, rootRel],
+    ];
+    for (const [input, expected] of excludedGrep) {
+      resetBinding();
+      const res = await owner.execute("grep", input);
+      assert.equal(res.isError, false, JSON.stringify(input));
+      const observed = readBinding();
+      assert.equal(observed?.first, expected, JSON.stringify(input));
+      assert.equal(observed?.second, undefined, JSON.stringify(input));
+      assert.equal(consumeSearchExclusions(lastGrepCallId), undefined, "exclusion must be consumed/released");
+    }
+
+    // Verify unconsumed exclusions are released in finally on both success and tool error.
+    consumeInTool = false;
+    lastGrepCallId = "";
+    assert.equal((await owner.execute("grep", { pattern: "refresh", path: configDir })).isError, false);
+    assert.ok(lastGrepCallId);
+    assert.equal(consumeSearchExclusions(lastGrepCallId), undefined);
+    throwInTool = true;
+    lastGrepCallId = "";
+    assert.equal((await owner.execute("grep", { pattern: "refresh", path: configDir })).isError, true);
+    assert.ok(lastGrepCallId);
+    assert.equal(consumeSearchExclusions(lastGrepCallId), undefined);
+    consumeInTool = true;
+    throwInTool = false;
+
+    const authBeforeAllowed = authorizations;
     const allowed: Array<[string, Record<string, unknown>]> = [
       ["grep", { pattern: "ok", path: siblingDir }],
       ["ls", { path: configDir }],
@@ -252,10 +319,12 @@ test("auth.json guard blocks ancestor grep and copy/move/delete sources without 
       ["file_batch", { operations: [{ operation: "copy", path: join(siblingDir, "a.txt"), destination: join(configDir, "a.txt") }] }],
     ];
     for (const [toolName, input] of allowed) {
+      resetBinding();
       const res = await owner.execute(toolName, input);
       assert.equal(res.isError, false, `${toolName} ${JSON.stringify(input)}`);
+      if (toolName === "grep") assert.equal(readBinding(), undefined, "non-ancestor grep must bind nothing");
     }
-    assert.equal(authorizations, allowed.length);
+    assert.equal(authorizations - authBeforeAllowed, allowed.length);
   } finally { await owner.dispose(); }
 
   const sandboxOwner = new SubagentExecution(agent, defs, toolMap, {
@@ -263,9 +332,263 @@ test("auth.json guard blocks ancestor grep and copy/move/delete sources without 
     toolCallId: "sandbox-ancestor-task", tools: ["grep"], signal: signal.signal, assertCurrent() { signal.signal.throwIfAborted(); },
     agentDir: customAgentDir,
   });
+  let lstatCalls = 0;
+  const restoreLstat = patchFsPromise("lstat", (orig, ...args) => { lstatCalls++; return (orig as any)(...args); });
   try {
-    const guestInput = Object.freeze({ pattern: "ok", path: join(siblingDir, "nonexistent-guest-only") });
+    resetBinding();
+    const guestInput = Object.freeze({ pattern: "ok", path: join(siblingDir, "nonexistent\u3000guest-only") });
     const res = await sandboxOwner.execute("grep", guestInput);
     assert.equal(res.isError, false);
-  } finally { await sandboxOwner.dispose(); }
+    assert.equal(lstatCalls, 0, "sandbox-mode grep must skip resolveReadPathAsync");
+    assert.equal(readBinding(), undefined);
+
+    resetBinding();
+    const ancestorRes = await sandboxOwner.execute("grep", { pattern: "ok", path: configDir });
+    assert.equal(ancestorRes.isError, false);
+    assert.equal(readBinding()?.first, "auth.json");
+    assert.equal(consumeSearchExclusions(lastGrepCallId), undefined);
+  } finally {
+    restoreLstat();
+    await sandboxOwner.dispose();
+  }
+});
+
+test("canonicalizeProspectivePath stops immediately when aborted across missing segments", async () => {
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let calls: string[] = [];
+  const restore = patchFsPromise("realpath", async (orig, target, ...rest) => {
+    calls.push(String(target));
+    if (calls.length === 1 && !ac.signal.aborted) {
+      ac.abort();
+      const err: NodeJS.ErrnoException = new Error("ENOENT");
+      err.code = "ENOENT";
+      throw err;
+    }
+    return (orig as any)(target, ...rest);
+  });
+  const ac = new AbortController();
+  try {
+    const deep = join(process.cwd(), "missing-a", "missing-b", "missing-c");
+    await assert.rejects(canonicalizeProspectivePath(deep, preAborted.signal), { name: "AbortError" });
+    assert.equal(calls.length, 0);
+    await assert.rejects(canonicalizeProspectivePath(deep, ac.signal), { name: "AbortError" });
+    assert.equal(calls.length, 1, `expected stop after first segment, got ${JSON.stringify(calls)}`);
+    assert.equal(basename(calls[0]!), "missing-c");
+  } finally { restore(); }
+});
+
+test("cancelRequest during inspectAuthStorage stops remaining targets, skips tool execution, and keeps IPC channel healthy", async t => {
+  let deleteCalls = 0;
+  let readCalls = 0;
+  const deleteTool: AgentTool = { name: "delete", label: "Delete", description: "Delete probe", parameters: Type.Object({ paths: Type.Array(Type.String()) }), execute: async () => { deleteCalls++; return smallResult; } };
+  const readTool: AgentTool = { name: "read", label: "Read", description: "Read probe", parameters: Type.Object({ path: Type.String() }), execute: async () => { readCalls++; return smallResult; } };
+  const defs = new Map<string, any>([["delete", deleteTool], ["read", readTool]]);
+  const toolMap = new Map<string, AgentTool>([["delete", deleteTool], ["read", readTool]]);
+  const agent = new Agent({ initialState: { tools: [deleteTool, readTool] }, streamFn: () => { throw new Error("No provider may start"); } });
+  const parentAbort = new AbortController();
+  const owner = new SubagentExecution(agent, defs, toolMap, {
+    profile: { mode: "host-write", workspace: process.cwd(), directories: [], generation: 0, cwd: process.cwd(), writable: true },
+    toolCallId: "cancel-preflight-task", tools: ["delete", "read"], signal: parentAbort.signal, assertCurrent() { parentAbort.signal.throwIfAborted(); },
+  });
+  const proc: any = new EventEmitter();
+  const failures: string[] = [];
+  const replies: any[] = [];
+  proc.connected = true;
+  proc.send = (raw: string, done: (error: null) => void) => {
+    replies.push(JSON.parse(raw.slice(WORKSPACE_MESSAGE_PREFIX.length)));
+    queueMicrotask(() => (process as EventEmitter).emit("message", raw));
+    done(null);
+  };
+  const oldConnected = Object.getOwnPropertyDescriptor(process, "connected");
+  const oldSend = Object.getOwnPropertyDescriptor(process, "send");
+  Object.defineProperty(process, "connected", { value: true, configurable: true });
+  Object.defineProperty(process, "send", { value: (raw: string, done: (error: null) => void) => { proc.emit("message", raw); done(null); }, configurable: true });
+  const server = new SubagentExecutionServer(owner);
+  const client = new SubagentParentClient();
+  server.attach(proc, reason => { failures.push(reason); process.emit("disconnect"); });
+
+  let enteredT1!: () => void;
+  let releaseT1!: () => void;
+  const t1Ready = new Promise<void>(r => { enteredT1 = r; });
+  const t1Gate = new Promise<void>(r => { releaseT1 = r; });
+  const seen: string[] = [];
+  const restore = patchFsPromise("realpath", async (orig, target, ...rest) => {
+    const name = basename(String(target));
+    if (name.startsWith("cancel-preflight-t")) seen.push(name);
+    if (name === "cancel-preflight-t1.txt") {
+      enteredT1();
+      await t1Gate;
+    }
+    return (orig as any)(target, ...rest);
+  });
+  t.after(async () => {
+    releaseT1?.();
+    restore();
+    client.dispose();
+    await server.dispose();
+    if (oldConnected) Object.defineProperty(process, "connected", oldConnected); else delete (process as any).connected;
+    if (oldSend) Object.defineProperty(process, "send", oldSend); else delete (process as any).send;
+  });
+
+  await client.initialize();
+  const reqAbort = new AbortController();
+  const pending = client.definitions().delete.execute("c1", { paths: ["cancel-preflight-t1.txt", "cancel-preflight-t2.txt", "cancel-preflight-t3.txt"] }, reqAbort.signal, undefined, {} as any);
+  await t1Ready;
+  reqAbort.abort();
+  await tick();
+  releaseT1();
+  const cancelled = await pending;
+  assert.deepEqual(seen, ["cancel-preflight-t1.txt"]);
+  assert.equal(deleteCalls, 0);
+  assert.deepEqual(failures, []);
+  assert.equal(replies[1]?.ok, true);
+  assert.equal(replies[1]?.result?.isError, true);
+  assert.equal(replies[1]?.result?.executionStatus, "not_executed");
+  assert.deepEqual(replies[1]?.result?.content, [{ type: "text", text: "Operation aborted" }]);
+  assert.deepEqual(replies[1]?.result?.details, {});
+  assert.equal(cancelled.isError, true);
+
+  const next = await client.definitions().read.execute("c2", { path: "sample.txt" }, undefined, undefined, {} as any);
+  assert.equal(next.isError, false);
+  assert.equal(readCalls, 1);
+  assert.deepEqual(failures, []);
+});
+
+test("dispose and parentSignal abort during inspectAuthStorage stop cleanly, wait for settlement, and bound stalls", async () => {
+  const makeOwner = (id: string) => {
+    let calls = 0;
+    const tool: AgentTool = { name: "delete", label: "Delete", description: "Delete probe", parameters: Type.Object({ paths: Type.Array(Type.String()) }), execute: async () => { calls++; return smallResult; } };
+    const agent = new Agent({ initialState: { tools: [tool] }, streamFn: () => { throw new Error("No provider may start"); } });
+    const signal = new AbortController();
+    const owner = new SubagentExecution(agent, new Map([[tool.name, tool as any]]), new Map([[tool.name, tool]]), {
+      profile: { mode: "host-write", workspace: process.cwd(), directories: [], generation: 0, cwd: process.cwd(), writable: true },
+      toolCallId: id, tools: ["delete"], signal: signal.signal, assertCurrent() { signal.signal.throwIfAborted(); },
+    });
+    return { owner, signal, get calls() { return calls; } };
+  };
+
+  let entered!: () => void;
+  let release!: () => void;
+  let gateTarget = "";
+  const seen: string[] = [];
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  const restore = patchFsPromise("realpath", async (orig, target, ...rest) => {
+    const name = basename(String(target));
+    if (name.startsWith("dispose-preflight-") || name.startsWith("revoke-preflight-") || name.startsWith("stall-preflight-")) seen.push(name);
+    if (name === gateTarget) {
+      entered();
+      await gate;
+    }
+    return (orig as any)(target, ...rest);
+  });
+  let ready = Promise.resolve();
+  let gate = Promise.resolve();
+  const armGate = (target: string) => {
+    gateTarget = target;
+    seen.length = 0;
+    ready = new Promise<void>(r => { entered = r; });
+    gate = new Promise<void>(r => { release = r; });
+  };
+
+  try {
+    // 1. Cooperative dispose waits for in-flight preflight settlement and does not touch t2.
+    armGate("dispose-preflight-d1.txt");
+    const d = makeOwner("dispose-preflight");
+    const dPending = d.owner.execute("delete", { paths: ["dispose-preflight-d1.txt", "dispose-preflight-d2.txt"] });
+    await ready;
+    let disposeDone = false;
+    const disposing = d.owner.dispose().then(() => { disposeDone = true; });
+    await tick();
+    assert.equal(disposeDone, false, "dispose must wait for in-flight preflight");
+    release();
+    await disposing;
+    const dRes = await dPending;
+    assert.equal(dRes.isError, true);
+    assert.equal(dRes.executionStatus, "not_executed");
+    assert.deepEqual(seen, ["dispose-preflight-d1.txt"]);
+    assert.equal(d.calls, 0);
+    for (const field of ["agent", "check", "scope", "pending", "requestController", "session"]) assert.equal((d.owner as any)[field], undefined);
+
+    // 2. parentSignal abort (revoke) mid-preflight stops p2, does not run tool, and closes future execute().
+    armGate("revoke-preflight-p1.txt");
+    const r = makeOwner("revoke-preflight");
+    const rPending = r.owner.execute("delete", { paths: ["revoke-preflight-p1.txt", "revoke-preflight-p2.txt"] });
+    await ready;
+    r.signal.abort();
+    release();
+    const rRes = await rPending;
+    assert.equal(rRes.isError, true);
+    assert.equal(rRes.executionStatus, "not_executed");
+    assert.deepEqual(seen, ["revoke-preflight-p1.txt"]);
+    assert.equal(r.calls, 0);
+    assert.throws(() => r.owner.execute("delete", { paths: ["after.txt"] }), { name: "AbortError" });
+    await r.owner.dispose();
+
+    // 3. Stalled realpath outliving disposeGraceMs reports cleanup failure with no unhandled rejection.
+    armGate("stall-preflight-s1.txt");
+    const s = makeOwner("stall-preflight");
+    (s.owner as any).disposeGraceMs = 15;
+    const sPending = s.owner.execute("delete", { paths: ["stall-preflight-s1.txt", "stall-preflight-s2.txt"] });
+    await ready;
+    await assert.rejects(s.owner.dispose(), /effects may still be running/);
+    for (const field of ["agent", "check", "scope", "pending", "requestController", "session"]) assert.equal((s.owner as any)[field], undefined);
+    release();
+    const sRes = await sPending;
+    assert.equal(sRes.executionStatus, "not_executed");
+    await tick();
+    assert.deepEqual(unhandled, []);
+  } finally {
+    release?.();
+    restore();
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("inspectAuthStorage handles malformed mutation inputs without crashing or dropping auth.json", async () => {
+  const customAgentDir = join(process.cwd(), "custom-agent-malformed");
+  const configDir = join(customAgentDir, "config");
+  const authPath = join(configDir, "auth.json");
+  const names = ["copy", "move", "delete", "file_batch"] as const;
+  const defs = new Map<string, any>();
+  const toolMap = new Map<string, AgentTool>();
+  for (const name of names) {
+    const tool: AgentTool = { name, label: name, description: name, parameters: Type.Object({}, { additionalProperties: true }), execute: async () => smallResult };
+    defs.set(name, tool);
+    toolMap.set(name, tool);
+  }
+  const agent = new Agent({ initialState: { tools: [...toolMap.values()] }, streamFn: () => { throw new Error("No provider may start"); } });
+  const signal = new AbortController();
+  const owner = new SubagentExecution(agent, defs, toolMap, {
+    profile: { mode: "host-write", workspace: process.cwd(), directories: [], generation: 0, cwd: process.cwd(), writable: true },
+    toolCallId: "malformed-task", tools: [...names], signal: signal.signal, assertCurrent() { signal.signal.throwIfAborted(); },
+    agentDir: customAgentDir,
+  });
+  try {
+    // Must not crash on non-array/non-object entries.
+    for (const [name, input] of [
+      ["delete", { paths: "abc" }],
+      ["copy", { items: { length: 2 } }],
+      ["file_batch", { operations: ["abc"] }],
+      ["file_batch", { operations: [null] }],
+    ] as const) {
+      const res = await owner.execute(name, input as any);
+      assert.equal(res.isError, false, `${name} ${JSON.stringify(input)}`);
+    }
+    // Must not drop authPath/configDir in mixed or partially malformed payloads.
+    for (const [name, input] of [
+      ["copy", { paths: ["a"], items: [{ path: authPath }] }],
+      ["copy", { paths: "abc", items: [{ path: authPath }] }],
+      ["copy", { items: [null, { path: authPath }] }],
+      ["delete", { paths: "abc", path: authPath }],
+      ["file_batch", { operations: ["abc", null, { operation: "delete", path: configDir }] }],
+    ] as const) {
+      const res = await owner.execute(name, input as any);
+      assert.equal(res.isError, true, `${name} ${JSON.stringify(input)}`);
+      assert.equal(res.executionStatus, "not_executed");
+      assert.match(JSON.stringify(res.content), /authentication storage/);
+    }
+  } finally { await owner.dispose(); }
 });

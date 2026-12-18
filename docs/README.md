@@ -78,7 +78,7 @@
 - [压缩后的用量校准与请求余量](evidence/compaction-usage-epoch-2026-11-17.md)：校验当前压缩代次的供应商用量，修复连续工具调用和新请求的阈值检查，避免历史参数反复序列化。
 - [CodeMode 存储容量恢复](evidence/codemode-store-recovery-2026-11-17.md)：查看键名和占用、独立清理、失败写入不提交以及成功工具不重放。
 - [后台任务](background-tasks.md)：普通命令与子代理的统一管理、并发上限、取消和会话生命周期。
-- [子代理权限继承与 `auth.json` 防护](evidence/subagent-permission-inheritance.md)记录托管子代理退役 `child-guard` `tool_call`、父侧精确路径 `auth.json` 防护、脱敏只读探针与离线回归结果。
+- [子代理权限继承与 `auth.json` 防护](evidence/subagent-permission-inheritance.md)记录托管子代理退役 `child-guard` `tool_call`、`read` 拒绝规则覆盖、父侧 `auth.json` 精确拦截与祖先搜索排除、脱敏只读探针与离线回归结果。
 - [子代理用量核算](evidence/subagent-session-usage.md)记录父会话统计、缓存命中率、后台完成以及增量渲染的验证结果。
 - [并发提示接纳](evidence/concurrent-prompt-admission.md)记录用户输入与后台完成同时到达时的排队、上下文归属和图片草稿恢复。
 - [会话树可编辑消息](evidence/tree-editable-targets.md)记录当前叶节点返回编辑器、分支摘要范围以及长历史上的遍历成本。

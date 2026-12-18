@@ -17,7 +17,7 @@ import {
 	GREP_TRAILING_LINE_FEED_PATTERN,
 } from "./grep-regex.ts";
 import { checkPathSignal, probeToolPath, resolveReadPathAsync } from "./path-utils.ts";
-import { consumeToolPathBinding } from "../files/tool-path-authorization.ts";
+import { consumeSearchExclusions, consumeToolPathBinding } from "../files/tool-path-authorization.ts";
 import { getTextOutput, invalidArgText, shortenPath, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
@@ -51,6 +51,77 @@ export const grepToolSystemPromptContribution = {
 export type GrepToolInput = Static<typeof grepSchema>;
 const DEFAULT_LIMIT = 100;
 const GREP_TREE_MAX_LINES = 12;
+const IGNORE_CASE = process.platform === "win32";
+
+function escapeGlobLiteral(value: string): string {
+	let escaped = "";
+	for (let index = skipLeadingDotSlash(value); index < value.length; index++) {
+		const ch = value.charCodeAt(index);
+		if (IGNORE_CASE && ch === 92) {
+			escaped += "/";
+			continue;
+		}
+		// Escape ripgrep glob metacharacters: \ * ? [ ] { } !
+		if (ch === 92 || ch === 42 || ch === 63 || ch === 91 || ch === 93 || ch === 123 || ch === 125 || ch === 33) {
+			escaped += "\\";
+		}
+		escaped += value[index]!;
+	}
+	return escaped;
+}
+
+function skipLeadingDotSlash(value: string): number {
+	let index = 0;
+	while (index + 1 < value.length && value.charCodeAt(index) === 46) {
+		const next = value.charCodeAt(index + 1);
+		if (next !== 47 && next !== 92) break;
+		index += 2;
+	}
+	return index;
+}
+
+function foldAscii(code: number): number {
+	return IGNORE_CASE && code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+function hasNonAscii(value: string, start: number): boolean {
+	for (let index = start; index < value.length; index++) {
+		if (value.charCodeAt(index) >= 128) return true;
+	}
+	return false;
+}
+
+function normalizeLowerSlash(value: string, start: number): string {
+	return (start === 0 ? value : value.slice(start)).replaceAll("\\", "/").toLowerCase();
+}
+
+function sameRelativePath(left: string, right: string): boolean {
+	if (left === right) return true;
+	const leftStart = skipLeadingDotSlash(left);
+	const rightStart = skipLeadingDotSlash(right);
+	const length = left.length - leftStart;
+	if (length !== right.length - rightStart) {
+		return IGNORE_CASE && (hasNonAscii(left, leftStart) || hasNonAscii(right, rightStart))
+			&& normalizeLowerSlash(left, leftStart) === normalizeLowerSlash(right, rightStart);
+	}
+	for (let offset = 0; offset < length; offset++) {
+		let lc = left.charCodeAt(leftStart + offset);
+		let rc = right.charCodeAt(rightStart + offset);
+		if (lc === 92) lc = 47;
+		if (rc === 92) rc = 47;
+		if (foldAscii(lc) !== foldAscii(rc)) {
+			if (IGNORE_CASE && (lc >= 128 || rc >= 128)) {
+				return normalizeLowerSlash(left, leftStart) === normalizeLowerSlash(right, rightStart);
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
+function matchesExcluded(displayPath: string, first: string, second: string | undefined): boolean {
+	return sameRelativePath(displayPath, first) || (second !== undefined && sameRelativePath(displayPath, second));
+}
 
 export interface GrepToolDetails {
 	truncation?: TruncationResult;
@@ -337,6 +408,7 @@ export function createGrepToolDefinition(
 		) {
 			const { pattern, path: searchDir, glob, ignoreCase, literal, context, limit } = input;
 			const authorization = consumeToolPathBinding(input, "grep", _toolCallId);
+			const excluded = consumeSearchExclusions(_toolCallId);
 			const authorizedPath = authorization?.canonical;
 			return new Promise((resolve, reject) => {
 				if (signal?.aborted) {
@@ -410,11 +482,24 @@ export function createGrepToolDefinition(
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
 						if (glob) args.push("--glob", glob);
+						const excludedKey1 = isDirectory ? excluded?.first : undefined;
+						const excludedKey2 = isDirectory ? excluded?.second : undefined;
+						if (excludedKey1 !== undefined) {
+							const globFlag = IGNORE_CASE ? "--iglob" : "--glob";
+							args.push(globFlag, "!/" + escapeGlobLiteral(excludedKey1));
+							if (excludedKey2 !== undefined) args.push(globFlag, "!/" + escapeGlobLiteral(excludedKey2));
+						}
 						if (streamedContext) args.push("--context", String(contextValue));
 						args.push("--", pattern, searchPath);
 
 						authorization?.assertCurrent();
-						const child = spawn(rgPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+						const child = spawn(
+							rgPath,
+							args,
+							excludedKey1 !== undefined
+								? { stdio: ["ignore", "pipe", "pipe"], cwd: searchPath }
+								: { stdio: ["ignore", "pipe", "pipe"] },
+						);
 						const rl = createInterface({ input: child.stdout });
 						let stderr = "";
 						let matchCount = 0;
@@ -426,6 +511,7 @@ export function createGrepToolDefinition(
 						let lastMatchEnd = 0;
 						let currentFile: string | undefined;
 						let currentDisplayPath = "";
+						let currentExcluded = false;
 						const outputLines: string[] = [];
 
 						const cleanup = () => {
@@ -487,7 +573,13 @@ export function createGrepToolDefinition(
 							const lineNumber = event.data?.line_number;
 							if (!filePath || typeof lineNumber !== "number") return;
 							if (streamedContext && matchLimitReached && (filePath !== lastMatchFile || lineNumber > lastMatchEnd)) { stopChild(true); return; }
-							if (currentFile !== filePath) { currentFile = filePath; currentDisplayPath = formatPath(filePath); }
+							if (currentFile !== filePath) {
+								currentFile = filePath;
+								currentDisplayPath = formatPath(filePath);
+								currentExcluded =
+									excludedKey1 !== undefined && matchesExcluded(currentDisplayPath, excludedKey1, excludedKey2);
+							}
+							if (currentExcluded) return;
 							const lineText = decodeRipgrepText(event.data?.lines);
 							if (streamedContext && lineText !== undefined) streamedContext.append(currentFile, currentDisplayPath, lineNumber, lineText);
 							if (event.type === "match" && matchCount < effectiveLimit) {

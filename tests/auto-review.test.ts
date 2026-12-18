@@ -281,6 +281,33 @@ test("Auto never replaces an inherited read ask for media with a model decision"
   assert.equal(f.requests.length, 0);
 });
 
+test("Auto never replaces an inherited read ask for grep or ast_search with a model decision", async t => {
+  const scoped = await fixture(t, "host-auto", ["APPROVE: inspect files"], { rules: [
+    { tool: "grep", decision: "allow" }, { tool: "ast_search", decision: "allow" }, { tool: "read", decision: "ask", path: "secret" },
+  ] });
+  await fs.mkdir(path.join(scoped.root, "secret"));
+  await fs.writeFile(path.join(scoped.root, "secret/a.ts"), "x");
+  assert.equal(await scoped.decide("grep", { path: ".", pattern: "x" }, true), "asked");
+  assert.equal(await scoped.decide("grep", { path: "secret", pattern: "x" }, true), "asked");
+  assert.equal(await scoped.decide("ast_search", { path: "secret/a.ts", pattern: "x" }, true), "asked");
+  assert.equal(scoped.dialogs.length, 3);
+  assert.equal(scoped.requests.length, 0);
+
+  const broad = await fixture(t, "host-auto", ["APPROVE: inspect external"], { rules: [
+    { tool: "grep", decision: "allow" }, { tool: "ast_search", decision: "allow" }, { tool: "read", decision: "ask" },
+  ] });
+  const outsideFile = path.join(broad.outside, "a.ts");
+  await fs.writeFile(outsideFile, "x");
+  assert.equal(await broad.decide("grep", { path: broad.outside, pattern: "x" }), "asked");
+  assert.equal(await broad.decide("ast_search", { path: outsideFile, pattern: "x" }), "asked");
+  assert.equal(broad.dialogs.length, 2);
+  assert.equal(broad.requests.length, 0);
+  broad.ctx.hasUI = false;
+  assert.match(await broad.decide("grep", { path: broad.outside, pattern: "x" }), /APPROVAL_REQUIRED/);
+  assert.match(await broad.decide("ast_search", { path: outsideFile, pattern: "x" }), /APPROVAL_REQUIRED/);
+  assert.equal(broad.requests.length, 0);
+});
+
 test("risk-selective Auto preserves external read authorization and explicit denials", async t => {
   const f = await fixture(t, "host-auto", ["APPROVE: inspect the requested external file"], { rules: [{ tool: "forbidden", decision: "deny" }] });
   const outside = path.join(f.outside, "read.txt"); await fs.writeFile(outside, "outside");

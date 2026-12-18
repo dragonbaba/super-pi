@@ -7,6 +7,8 @@ import { assertPermissionMode } from "../permission-mode.ts";
 import { resolveReadPathAsync, resolveToCwd } from "../tools/path-utils.ts";
 import { getAgentDir, getConfigDir } from "../../config.ts";
 import { canonicalizeProspectivePath } from "./protected-path-policy.ts";
+import { fileMutationItem, fileMutationItemCount, fileMutationItemOperation, isFileMutationOperation } from "./file-mutation-input.ts";
+import { bindSearchExclusions, releaseSearchExclusions } from "./tool-path-authorization.ts";
 import { assertCheckpointJson } from "../tasks/checkpoints.ts";
 import { resolveToolPath } from "./file-path.ts";
 import type { TSchema } from "typebox";
@@ -21,8 +23,57 @@ const FILE_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls", "write",
 const READ_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls"]);
 const SEARCH_TOOLS = new Set(["grep", "find", "ls"]);
 const READY_TIMEOUT_MS = 30_000;
+// Matches NESTED_CANCEL_GRACE_MS in packages/agent/src/nested-tool-dispatch.ts.
+const DISPOSE_CANCEL_GRACE_MS = 5_000;
 const PARENT_EXECUTION_TOOL = Symbol.for("pi.parent-execution-tool.v1");
 const AUTH_STORAGE_HIDDEN = "Pi authentication storage is hidden from subagents";
+const ABANDONED_CLEANUP_FAILURE = "Delegated tool ignored cancellation; effects may still be running. Execution must remain closed.";
+
+type AuthMatchMode = "exact" | "block-ancestor" | "exclude";
+interface AuthInspection {
+    readonly blocked: boolean;
+    readonly aborted?: boolean;
+    readonly exclude1?: string;
+    readonly exclude2?: string;
+}
+interface AuthInspectionState {
+    readonly signal: AbortSignal;
+    readonly resolveRead: boolean;
+    authCanonical?: string;
+    exclude1?: string;
+    exclude2?: string;
+}
+const AUTH_CLEAR: AuthInspection = Object.freeze({ blocked: false });
+const AUTH_BLOCKED: AuthInspection = Object.freeze({ blocked: true });
+const AUTH_ABORTED: AuthInspection = Object.freeze({ blocked: false, aborted: true });
+
+function isRecord(value: unknown): value is Record<string, any> {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function observeRejection(): void {}
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise.then(() => true, () => true),
+            new Promise<boolean>(resolve => { timer = setTimeout(resolve, ms, false); }),
+        ]);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+    }
+}
+function abortedToolResult(toolCallId: string, toolName: string): NestedToolResultMessage {
+    return {
+        role: "toolResult",
+        toolCallId,
+        toolName,
+        content: [{ type: "text", text: "Operation aborted" }],
+        details: {},
+        isError: true,
+        executionStatus: "not_executed",
+        timestamp: Date.now(),
+    };
+}
 
 function normalizeAuthKey(target: string): string {
     const resolved = resolve(target).replaceAll("\\", "/");
@@ -38,50 +89,39 @@ export function isSameOrAncestor(candidate: string, target: string): boolean {
 function isSubtreeMutation(operation: unknown): boolean {
     return operation === "copy" || operation === "move" || operation === "delete";
 }
-function isAuthTarget(candidate: string, authCanonical: string, authRaw: string, blocksAncestor: boolean): boolean {
-    return blocksAncestor
-        ? isSameOrAncestor(candidate, authCanonical) || isSameOrAncestor(candidate, authRaw)
-        : candidate === authCanonical || candidate === authRaw;
+function matchesRawAuth(candidate: string, target: string, mode: AuthMatchMode): boolean {
+    return candidate === target || (mode === "block-ancestor" && isSameOrAncestor(candidate, target));
 }
-async function canonicalOrResolved(target: string): Promise<string> {
-    try { return await canonicalizeProspectivePath(target); }
-    catch { return resolve(target); }
+function relativeDescendant(ancestor: string, target: string): string | undefined {
+    if (ancestor.length === 0 || target.length <= ancestor.length || ancestor === target) return undefined;
+    if (ancestor.endsWith("/")) return target.startsWith(ancestor) ? target.slice(ancestor.length) : undefined;
+    return target.startsWith(ancestor) && target.charCodeAt(ancestor.length) === 47 ? target.slice(ancestor.length + 1) : undefined;
+}
+function addExclusion(state: AuthInspectionState, value: string | undefined): void {
+    if (!value) return;
+    if (state.exclude1 === undefined) state.exclude1 = value;
+    else if (state.exclude1 !== value && state.exclude2 === undefined) state.exclude2 = value;
+}
+async function canonicalOrResolved(target: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    try {
+        const canonical = await canonicalizeProspectivePath(target, signal);
+        signal.throwIfAborted();
+        return canonical;
+    } catch (error) {
+        if (signal.aborted) throw error;
+        return resolve(target);
+    }
 }
 async function resolveReadCandidate(target: string, cwd: string, signal: AbortSignal): Promise<string> {
-    try { return await resolveReadPathAsync(target, cwd, signal); }
-    catch (error) {
+    signal.throwIfAborted();
+    try {
+        const resolved = await resolveReadPathAsync(target, cwd, signal);
+        signal.throwIfAborted();
+        return resolved;
+    } catch (error) {
         if (signal.aborted) throw error;
         return target;
-    }
-}
-function pushPath(out: string[], ancestors: boolean[], value: unknown, blocksAncestor: boolean, cwd?: string): void {
-    if (typeof value === "string" && value.length > 0) {
-        out.push(cwd ? resolveToCwd(value, cwd) : value);
-        ancestors.push(blocksAncestor);
-    }
-}
-function collectFilePaths(name: string, args: Record<string, any>, cwd: string, out: string[], ancestors: boolean[]): void {
-    const mutation = isSubtreeMutation(name);
-    pushPath(out, ancestors, args.path, name === "grep" || mutation);
-    pushPath(out, ancestors, args.file_path, name === "grep", cwd);
-    pushPath(out, ancestors, args.destination, false);
-    if (name === "file_batch" && Array.isArray(args.operations)) {
-        for (const item of args.operations) {
-            if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-            pushPath(out, ancestors, item.path, isSubtreeMutation(item.operation));
-            pushPath(out, ancestors, item.file_path, false, cwd);
-            pushPath(out, ancestors, item.destination, false);
-        }
-    } else if (mutation) {
-        if (Array.isArray(args.paths)) for (const value of args.paths) pushPath(out, ancestors, value, true);
-        if (Array.isArray(args.items)) {
-            for (const item of args.items) {
-                if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-                pushPath(out, ancestors, item.path, true);
-                pushPath(out, ancestors, item.file_path, false, cwd);
-                pushPath(out, ancestors, item.destination, false);
-            }
-        }
     }
 }
 
@@ -137,21 +177,31 @@ export class SubagentExecution {
     private check?: () => void;
     private scope?: NestedToolDispatch;
     private pending?: Promise<NestedToolResultMessage>;
+    private requestController?: AbortController;
     private readonly controller = new AbortController();
     private readonly parentSignal: AbortSignal;
     private readonly authPath: string;
+    private readonly authRaw: string;
+    private disposeGraceMs = DISPOSE_CANCEL_GRACE_MS;
     private delegationPrefix: string;
     private session?: ReadonlySessionManager;
     private readonly tools: AgentTool[] = [];
     private sequence = 0;
     private cleanupFailure?: string;
-    private readonly revoke = (): void => { this.controller.abort(); void this.scope?.close(); };
+    private readonly revoke = (): void => {
+        this.controller.abort();
+        const requestController = this.requestController;
+        this.requestController = undefined;
+        requestController?.abort();
+        void this.scope?.close();
+    };
     failureReason?: string;
     constructor(agent: Agent, definitions: ReadonlyMap<string, ToolDefinition>, tools: ReadonlyMap<string, AgentTool>, options: SubagentExecutionOptions, session?: ReadonlySessionManager) {
         options.assertCurrent(); options.signal.throwIfAborted();
         this.agent = agent; this.check = options.assertCurrent; this.profile = options.profile;
         this.parentSignal = options.signal; this.session = session;
         this.authPath = join(getConfigDir(options.agentDir ?? getAgentDir()), "auth.json");
+        this.authRaw = normalizeAuthKey(this.authPath);
         const parentId = options.toolCallId.length <= 128 ? options.toolCallId : createHash("sha256").update(options.toolCallId).digest("hex");
         this.delegationPrefix = `${parentId}:delegated:${randomUUID()}:`;
         for (const name of options.tools) {
@@ -183,15 +233,29 @@ export class SubagentExecution {
         }
         else if (name === "file_batch") {
             if (!Array.isArray(args.operations)) throw new Error("Expected file batch operations");
-            const operations = []; for (const item of args.operations) operations.push(this.rebase(item, item.operation)); args.operations = operations;
+            const operations = [];
+            for (const item of args.operations) operations.push(isRecord(item) ? this.rebase(item, typeof item.operation === "string" ? item.operation : "") : item);
+            args.operations = operations;
         } else if (name === "copy" || name === "move" || name === "delete") {
-            if (Array.isArray(args.items)) { const items = []; for (const item of args.items) items.push(this.rebase(item, name)); args.items = items; }
-            if (Array.isArray(args.paths)) { const paths = []; for (const path of args.paths) paths.push(resolve(this.profile.cwd, path)); args.paths = paths; }
+            if (Array.isArray(args.items)) {
+                const items = [];
+                for (const item of args.items) items.push(isRecord(item) ? this.rebase(item, name) : item);
+                args.items = items;
+            }
+            if (Array.isArray(args.paths)) {
+                const paths = [];
+                for (const path of args.paths) paths.push(typeof path === "string" ? resolve(this.profile.cwd, path) : path);
+                args.paths = paths;
+            }
             Object.assign(args, this.rebase(args, name));
         } else Object.assign(args, this.rebase(args, name));
         const parentCallId = `${this.delegationPrefix}${++this.sequence}`;
-        this.scope = this.agent.createDelegatedToolDispatch(parentCallId, this.controller.signal, observeToolEvent, this.tools);
-        this.pending = this.run(name, args, this.scope, `${parentCallId}:nested:1`);
+        const nestedToolCallId = `${parentCallId}:nested:1`;
+        const requestController = new AbortController();
+        const scope = this.agent.createDelegatedToolDispatch(parentCallId, this.controller.signal, observeToolEvent, this.tools);
+        this.requestController = requestController;
+        this.scope = scope;
+        this.pending = this.run(name, args, scope, nestedToolCallId, requestController);
         return this.pending;
     }
     /** No result cache or parent-history scan: only a trusted nested-call source
@@ -214,32 +278,145 @@ export class SubagentExecution {
         if (typeof args.destination === "string") args.destination = resolve(this.profile.cwd, args.destination);
         return args;
     }
-    private async touchesAuthStorage(name: string, args: Record<string, any>): Promise<boolean> {
-        if (!FILE_TOOLS.has(name)) return false;
-        const candidates: string[] = [];
-        const blocksAncestor: boolean[] = [];
-        collectFilePaths(name, args, this.profile.cwd, candidates, blocksAncestor);
-        if (candidates.length === 0) return false;
-        const authRaw = normalizeAuthKey(this.authPath);
-        const authCanonical = normalizeAuthKey(await canonicalOrResolved(this.authPath));
-        for (let i = 0; i < candidates.length; i++) {
-            const candidate = candidates[i]!;
-            const checkAncestor = blocksAncestor[i]!;
-            const target = READ_TOOLS.has(name) ? await resolveReadCandidate(candidate, this.profile.cwd, this.controller.signal) : candidate;
-            const resolved = normalizeAuthKey(target);
-            if (isAuthTarget(resolved, authCanonical, authRaw, checkAncestor)) return true;
-            const canonical = normalizeAuthKey(await canonicalOrResolved(target));
-            if (isAuthTarget(canonical, authCanonical, authRaw, checkAncestor)) return true;
+    private async inspectCandidate(state: AuthInspectionState, value: unknown, mode: AuthMatchMode, rebaseToCwd: boolean): Promise<AuthInspection | undefined> {
+        if (state.signal.aborted) return AUTH_ABORTED;
+        if (typeof value !== "string" || value.length === 0) return undefined;
+        const candidate = rebaseToCwd ? resolveToCwd(value, this.profile.cwd) : value;
+        const raw = normalizeAuthKey(candidate);
+        if (matchesRawAuth(raw, this.authRaw, mode)) return AUTH_BLOCKED;
+        let target = candidate;
+        if (state.resolveRead) {
+            if (state.signal.aborted) return AUTH_ABORTED;
+            target = await resolveReadCandidate(candidate, this.profile.cwd, state.signal);
+            if (state.signal.aborted) return AUTH_ABORTED;
         }
-        return false;
+        const resolved = target === candidate ? raw : normalizeAuthKey(target);
+        if (resolved !== raw && matchesRawAuth(resolved, this.authRaw, mode)) return AUTH_BLOCKED;
+        if (state.authCanonical === undefined) {
+            if (state.signal.aborted) return AUTH_ABORTED;
+            state.authCanonical = normalizeAuthKey(await canonicalOrResolved(this.authPath, state.signal));
+            if (state.signal.aborted) return AUTH_ABORTED;
+        }
+        if (matchesRawAuth(resolved, state.authCanonical, mode)) return AUTH_BLOCKED;
+        if (state.signal.aborted) return AUTH_ABORTED;
+        const canonical = normalizeAuthKey(await canonicalOrResolved(target, state.signal));
+        if (state.signal.aborted) return AUTH_ABORTED;
+        if (matchesRawAuth(canonical, this.authRaw, mode) || matchesRawAuth(canonical, state.authCanonical, mode)) return AUTH_BLOCKED;
+        if (mode === "exclude") {
+            addExclusion(state, relativeDescendant(resolved, this.authRaw));
+            addExclusion(state, relativeDescendant(canonical, state.authCanonical));
+        }
+        return undefined;
     }
-    private async run(name: string, args: Record<string, unknown>, scope: NestedToolDispatch, toolCallId: string): Promise<NestedToolResultMessage> {
+    private async inspectRecordPaths(state: AuthInspectionState, record: Record<string, any>, pathMode: AuthMatchMode, includeDestination = true): Promise<AuthInspection | undefined> {
+        const pathRes = await this.inspectCandidate(state, record.path, pathMode, false);
+        if (pathRes) return pathRes;
+        const filePathRes = await this.inspectCandidate(state, record.file_path, "exact", true);
+        if (filePathRes) return filePathRes;
+        if (includeDestination) {
+            const destRes = await this.inspectCandidate(state, record.destination, "exact", false);
+            if (destRes) return destRes;
+        }
+        return undefined;
+    }
+    private async inspectAuthStorage(name: string, args: Record<string, any>, signal: AbortSignal): Promise<AuthInspection> {
+        if (!FILE_TOOLS.has(name)) return AUTH_CLEAR;
+        if (signal.aborted) return AUTH_ABORTED;
+        const isSandbox = this.profile.mode === "read-only" || this.profile.mode === "sandbox-write";
+        const state: AuthInspectionState = { signal, resolveRead: !isSandbox && READ_TOOLS.has(name) };
+        if (isFileMutationOperation(name)) {
+            if (name === "file_batch") {
+                const top = await this.inspectRecordPaths(state, args, "exact");
+                if (top) return top;
+                if (Array.isArray(args.operations)) {
+                    const count = fileMutationItemCount(name, args);
+                    for (let i = 0; i < count; i++) {
+                        if (signal.aborted) return AUTH_ABORTED;
+                        if (!isRecord(args.operations[i])) continue;
+                        const item = fileMutationItem(name, args, i);
+                        const op = fileMutationItemOperation(name, args, i);
+                        const res = await this.inspectRecordPaths(state, item, isSubtreeMutation(op) ? "block-ancestor" : "exact");
+                        if (res) return res;
+                    }
+                }
+            } else if (isSubtreeMutation(name)) {
+                const top = await this.inspectRecordPaths(state, args, "block-ancestor");
+                if (top) return top;
+                const hasPaths = Array.isArray(args.paths);
+                const hasItems = Array.isArray(args.items);
+                // Guard file-mutation-input helpers against non-array/mixed inputs where nativeItemCount/nativeItemInput read truthy paths first.
+                if (hasPaths && args.items === undefined) {
+                    const count = fileMutationItemCount(name, args);
+                    for (let i = 0; i < count; i++) {
+                        if (signal.aborted) return AUTH_ABORTED;
+                        const item = fileMutationItem(name, args, i);
+                        const res = await this.inspectRecordPaths(state, item, "block-ancestor", false);
+                        if (res) return res;
+                    }
+                } else if (hasItems && args.paths === undefined) {
+                    const count = fileMutationItemCount(name, args);
+                    for (let i = 0; i < count; i++) {
+                        if (signal.aborted) return AUTH_ABORTED;
+                        const rawItem = args.items[i];
+                        if (!isRecord(rawItem)) continue;
+                        const item = fileMutationItem(name, args, i);
+                        const res = await this.inspectRecordPaths(state, item, "block-ancestor");
+                        if (res) return res;
+                        if (rawItem.file_path !== undefined) {
+                            const fp = await this.inspectCandidate(state, rawItem.file_path, "exact", true);
+                            if (fp) return fp;
+                        }
+                    }
+                } else {
+                    if (hasPaths) {
+                        for (let i = 0; i < args.paths.length; i++) {
+                            if (signal.aborted) return AUTH_ABORTED;
+                            const res = await this.inspectCandidate(state, args.paths[i], "block-ancestor", false);
+                            if (res) return res;
+                        }
+                    }
+                    if (hasItems) {
+                        for (let i = 0; i < args.items.length; i++) {
+                            if (signal.aborted) return AUTH_ABORTED;
+                            const item = args.items[i];
+                            if (!isRecord(item)) continue;
+                            const res = await this.inspectRecordPaths(state, item, "block-ancestor");
+                            if (res) return res;
+                        }
+                    }
+                }
+            } else {
+                const res = await this.inspectRecordPaths(state, fileMutationItem(name, args, 0), "exact");
+                if (res) return res;
+            }
+        } else {
+            const pathRes = await this.inspectCandidate(state, args.path, name === "grep" ? "exclude" : "exact", false);
+            if (pathRes) return pathRes;
+            const filePathRes = await this.inspectCandidate(state, args.file_path, name === "grep" ? "block-ancestor" : "exact", true);
+            if (filePathRes) return filePathRes;
+            const destRes = await this.inspectCandidate(state, args.destination, "exact", false);
+            if (destRes) return destRes;
+        }
+        if (signal.aborted) return AUTH_ABORTED;
+        if (state.exclude1 === undefined) return AUTH_CLEAR;
+        return { blocked: false, exclude1: state.exclude1, exclude2: state.exclude2 };
+    }
+    private async run(name: string, args: Record<string, unknown>, scope: NestedToolDispatch, toolCallId: string, requestController: AbortController): Promise<NestedToolResultMessage> {
+        let exclusionBound = false;
         try {
-            const touchesAuth = await this.touchesAuthStorage(name, args as Record<string, any>);
-            this.controller.signal.throwIfAborted();
+            const signal = requestController.signal;
+            let inspection: AuthInspection;
+            try {
+                inspection = await this.inspectAuthStorage(name, args as Record<string, any>, signal);
+            } catch (error) {
+                if (signal.aborted || this.controller.signal.aborted) return abortedToolResult(toolCallId, name);
+                throw error;
+            }
+            if (signal.aborted || this.controller.signal.aborted || inspection.aborted) return abortedToolResult(toolCallId, name);
             if (!this.check) throw new Error("Subagent execution is closed");
             this.check();
-            if (touchesAuth) {
+            if (signal.aborted || this.controller.signal.aborted) return abortedToolResult(toolCallId, name);
+            if (inspection.blocked) {
                 return {
                     role: "toolResult",
                     toolCallId,
@@ -251,6 +428,10 @@ export class SubagentExecution {
                     executionStatus: "not_executed",
                 };
             }
+            if (inspection.exclude1 !== undefined) {
+                bindSearchExclusions(toolCallId, inspection.exclude1, inspection.exclude2);
+                exclusionBound = true;
+            }
             const result = await scope.callTool(name, args, { allowFailure: true });
             if (result.isError) {
                 for (const part of result.content) if (part.type === "text" &&
@@ -260,17 +441,33 @@ export class SubagentExecution {
             }
             return result;
         } finally {
+            if (exclusionBound) releaseSearchExclusions(toolCallId);
             await scope.close();
-            if (scope.abandonedCalls) this.cleanupFailure = "Delegated tool ignored cancellation; effects may still be running. Execution must remain closed.";
-            this.scope = undefined; this.pending = undefined;
+            if (scope.abandonedCalls) this.cleanupFailure = ABANDONED_CLEANUP_FAILURE;
+            if (this.scope === scope) {
+                this.scope = undefined;
+                this.pending = undefined;
+            }
+            if (this.requestController === requestController) this.requestController = undefined;
         }
     }
-    cancelRequest(): void { void this.scope?.close(); }
+    cancelRequest(): void {
+        this.requestController?.abort();
+        void this.scope?.close();
+    }
     async dispose(): Promise<void> {
-        this.parentSignal.removeEventListener("abort", this.revoke); this.revoke();
-        const scope = this.scope; await scope?.close();
-        if (scope?.abandonedCalls) this.cleanupFailure = "Delegated tool ignored cancellation; effects may still be running. Execution must remain closed.";
-        // Scope close imposes the existing bounded cancellation grace. An abandoned call is reported by that owner.
+        const pending = this.pending;
+        const scope = this.scope;
+        this.parentSignal.removeEventListener("abort", this.revoke);
+        this.revoke();
+        await scope?.close();
+        if (scope?.abandonedCalls) this.cleanupFailure = ABANDONED_CLEANUP_FAILURE;
+        if (pending && !(await settlesWithin(pending, this.disposeGraceMs))) {
+            void pending.catch(observeRejection);
+            this.cleanupFailure ??= ABANDONED_CLEANUP_FAILURE;
+        }
+        // Scope close and settlesWithin impose the bounded cancellation grace. An abandoned call is reported by that owner.
+        this.requestController = undefined;
         this.agent = undefined; this.check = undefined; this.scope = undefined; this.pending = undefined; this.session = undefined; this.delegationPrefix = "";
         this.descriptors.length = 0;
         this.tools.length = 0;

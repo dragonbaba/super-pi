@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs/promises";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
@@ -18,6 +18,7 @@ import { SessionManager } from "../packages/coding-agent/src/core/session-manage
 import { disposeNativeFileWorker } from "../packages/coding-agent/src/core/files/native-file-client.ts";
 import { AssistantMessageEventStream } from "../packages/ai/src/utils/event-stream.ts";
 import { emitSessionShutdownEvent } from "../packages/coding-agent/src/core/extensions/runner.ts";
+import { getBinDir } from "../packages/coding-agent/src/config.ts";
 import { getToolPath } from "../packages/coding-agent/src/utils/tools-manager.ts";
 import { FileResultWriter } from "../packages/coding-agent/src/core/files/file-result-store.ts";
 import { mutationRequestHash } from "../packages/coding-agent/src/core/files/file-invocation.ts";
@@ -28,6 +29,27 @@ import type { AgentSession } from "../packages/coding-agent/src/core/agent-sessi
 const owned = createOwnedTaskFixture("subagent-parent-execution-"), agentDir = join(owned.root, "agent");
 const keys = ["TMP", "TEMP", "TMPDIR", "SP_CODING_AGENT_DIR", "SP_SOURCE_LAUNCHER", "SP_BUNDLED_AGENTS_DIR", "SP_OFFLINE"];
 const old = keys.map(key => process.env[key]);
+let savedPathKey: string | undefined;
+let savedPathValue: string | undefined;
+{
+  const hostFd = getToolPath("fd", { workspace: owned.root });
+  if (hostFd) {
+    const norm = (value: string) => process.platform === "win32" ? resolve(value).toLowerCase() : resolve(value);
+    const fdDir = dirname(hostFd);
+    let binDir = getBinDir();
+    try { binDir = realpathSync(binDir); } catch { /* keep configured bin dir */ }
+    if (norm(fdDir) === norm(binDir)) {
+      const pathKey = (process.platform === "win32" ? Object.keys(process.env).find(key => key.toLowerCase() === "path") : undefined) ?? "PATH";
+      const current = process.env[pathKey] ?? "";
+      const entries = current.split(delimiter).filter(Boolean).map(entry => norm(entry.replace(/^["']|["']$/g, "")));
+      if (!entries.includes(norm(fdDir))) {
+        savedPathKey = pathKey;
+        savedPathValue = process.env[pathKey];
+        process.env[pathKey] = current ? `${current}${delimiter}${fdDir}` : fdDir;
+      }
+    }
+  }
+}
 for (const key of keys.slice(0, 3)) process.env[key] = owned.root;
 process.env.SP_CODING_AGENT_DIR = agentDir;
 process.env.SP_OFFLINE = "1";
@@ -40,11 +62,16 @@ const { default: subagent } = await import("../packages/extensions/subagent/inde
 test.after(async () => {
   await disposeNativeFileWorker();
   keys.forEach((key, index) => { if (old[index] === undefined) delete process.env[key]; else process.env[key] = old[index]; });
+  if (savedPathKey !== undefined) {
+    if (savedPathValue === undefined) delete process.env[savedPathKey];
+    else process.env[savedPathKey] = savedPathValue;
+  }
   owned.cleanup();
 });
 
-async function fixture(t: test.TestContext, environment?: "trusted-host" | "sandbox", hasUI = true, shellCommandPrefix?: string, mode: "host-restricted" | "host-write" | "read-only" | "sandbox-write" = "host-write", extensionFactories = [subagent], executionPermissions: { approval?: "interactive" | "never"; rules?: any[] } = { rules: [{ tool: "*", decision: "allow" }] }) {
+async function fixture(t: test.TestContext, environment?: "trusted-host" | "sandbox", hasUI = true, shellCommandPrefix?: string, mode: "host-restricted" | "host-auto" | "host-write" | "read-only" | "sandbox-write" = "host-write", extensionFactories = [subagent], executionPermissions: { approval?: "interactive" | "never"; rules?: any[] } = { rules: [{ tool: "*", decision: "allow" }] }, agentDirRelative?: string) {
   const root = await fs.realpath(await fs.mkdtemp(join(owned.root, "case-"))), cwd = join(root, "project 中文 space");
+  const sessionAgentDir = agentDirRelative ? join(cwd, agentDirRelative) : agentDir;
   await fs.mkdir(cwd); await fs.writeFile(join(cwd, "sample.txt"), "marker\n");
   await fs.writeFile(join(agentDir, "config", "settings.json"), JSON.stringify({ executionEnvironment: environment, compaction: { enabled: false },
     powershellStatus: mode === "host-write" ? undefined : { available: false } }));
@@ -57,10 +84,10 @@ async function fixture(t: test.TestContext, environment?: "trusted-host" | "sand
   }
   // Prefix compatibility also exercises the same Windows directory with a different spelling.
   const sessionCwd = shellCommandPrefix && process.platform === "win32" ? cwd.toUpperCase() : cwd;
-  const resources = new DefaultResourceLoader({ cwd: sessionCwd, agentDir, settingsManager: settings, noExtensions: true,
+  const resources = new DefaultResourceLoader({ cwd: sessionCwd, agentDir: sessionAgentDir, settingsManager: settings, noExtensions: true,
     noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true, extensionFactories });
   await resources.reload(); assert.deepEqual(resources.getExtensions().errors, []);
-  const { session } = await createAgentSession({ cwd: sessionCwd, agentDir, resourceLoader: resources, settingsManager: settings,
+  const { session } = await createAgentSession({ cwd: sessionCwd, agentDir: sessionAgentDir, resourceLoader: resources, settingsManager: settings,
     sessionManager: SessionManager.create(sessionCwd, join(root, "sessions")), model: ALPHA_MODEL, modelRuntime: alphaModelRuntime() });
   const runtime = resources.getExtensions().runtime, notices: string[] = []; let dialogs = 0, requests = 0;
   await session.bindExtensions(hasUI ? { mode: "tui", uiContext: { notify: (text: string) => { notices.push(text); },
@@ -428,12 +455,13 @@ test("hosted ls/find/grep do not reject large trees or dirs with .env, .pem, bro
   }
 });
 
-test("hosted parent relay blocks auth.json directly and across ancestor grep/copy/file_batch sources without killing child", { timeout: 60000 }, async t => {
+test("hosted parent relay blocks exact auth.json and ancestor copy/move/delete while excluding auth.json from ancestor grep", { timeout: 60000 }, async t => {
   const f = await fixture(t, "trusted-host", true, undefined, "host-write");
   const configDir = join(agentDir, "config");
   const configOther = join(agentDir, "config-other");
   const authPath = join(configDir, "auth.json");
   const unrelated = join(configDir, "unrelated-note.txt");
+  const visibleSibling = join(configDir, "grep-visible.txt");
   const copiedIntoAgent = join(agentDir, "copied.txt");
   const configLink = join(f.cwd, "config-link");
   const fileLink = join(f.cwd, "auth-file-link.json");
@@ -444,6 +472,7 @@ test("hosted parent relay blocks auth.json directly and across ancestor grep/cop
   const linkType = process.platform === "win32" ? "junction" : "dir";
   await fs.mkdir(configOther, { recursive: true });
   await fs.writeFile(join(configOther, "note.txt"), "sibling-marker\n");
+  await fs.writeFile(visibleSibling, "fixture-auth-visible-sibling\n");
   await fs.writeFile(authPath, sentinel);
   await fs.symlink(configDir, configLink, linkType);
   let hasFileLink = false;
@@ -487,22 +516,36 @@ test("hosted parent relay blocks auth.json directly and across ancestor grep/cop
     await assert.rejects(fs.stat(copiedBatchDir), { code: "ENOENT" });
 
     const hasRg = !!getToolPath("rg", { workspace: f.cwd });
-    const readChecks = [
-      `["grep-config", await callTool("grep",{path:${JSON.stringify(configDir)},pattern:"fixture-auth"},{allowFailure:true})]`,
-      `["grep-agent", await callTool("grep",{path:${JSON.stringify(agentDir)},pattern:"fixture-auth"},{allowFailure:true})]`,
-      `["grep-link", await callTool("grep",{path:${JSON.stringify(configLink)},pattern:"fixture-auth"},{allowFailure:true})]`,
+    const exactBlockedGrep = [
+      `["grep-auth", await callTool("grep",{path:${JSON.stringify(authPath)},pattern:"fixture-auth"},{allowFailure:true})]`,
+      `["grep-link-file", await callTool("grep",{path:${JSON.stringify(join(configLink, "auth.json"))},pattern:"fixture-auth"},{allowFailure:true})]`,
+      ...(hasFileLink ? [`["grep-file-link", await callTool("grep",{path:${JSON.stringify(fileLink)},pattern:"fixture-auth"},{allowFailure:true})]`] : []),
     ];
-    const readResult = await f.run(`const checks = [${readChecks.join(",")}];
-      for (const [label, res] of checks) {
+    const readResult = await f.run(`const blocked = [${exactBlockedGrep.join(",")}];
+      for (const [label, res] of blocked) {
         if (!res.isError || !JSON.stringify(res.content).includes("authentication storage")) throw new Error(label + ":" + JSON.stringify(res));
       }
+      const ancestor = [
+        ["grep-config", await callTool("grep",{path:${JSON.stringify(configDir)},pattern:"fixture-auth"},{allowFailure:true})],
+        ["grep-agent", await callTool("grep",{path:${JSON.stringify(agentDir)},pattern:"fixture-auth"},{allowFailure:true})],
+        ["grep-link", await callTool("grep",{path:${JSON.stringify(configLink)},pattern:"fixture-auth"},{allowFailure:true})],
+      ];
+      const globbed = await callTool("grep",{path:${JSON.stringify(configDir)},pattern:"fixture-auth",glob:"auth.json",context:2},{allowFailure:true});
       const listed = await tools.ls({path:${JSON.stringify(configDir)}});
       const sibling = await callTool("grep",{path:${JSON.stringify(configOther)},pattern:"sibling-marker"},{allowFailure:true});
-      console.log(JSON.stringify({ listed: !!listed, siblingErr: !!sibling.isError, siblingText: JSON.stringify(sibling.content) }));`, "reader", f.cwd, { readOnly: true });
+      console.log(JSON.stringify({ ancestor: ancestor.map(([label, r]) => [label, !!r.isError, JSON.stringify(r.content)]), globbedErr: !!globbed.isError, globbedText: JSON.stringify(globbed.content), listed: !!listed, siblingErr: !!sibling.isError, siblingText: JSON.stringify(sibling.content) }));`, "reader", f.cwd, { readOnly: true });
     assert.equal(readResult?.isError, false, JSON.stringify(readResult));
     const readObs = await f.observations();
     assert.doesNotMatch(JSON.stringify(readObs), /fixture-auth-sentinel/);
-    const siblingCall = readObs.filter(entry => entry.event === "result" && entry.name === "grep").at(-1);
+    const grepCalls = readObs.filter(entry => entry.event === "result" && entry.name === "grep").slice(exactBlockedGrep.length);
+    const [grepConfig, grepAgent, grepLink, grepGlob, siblingCall] = grepCalls;
+    for (const [label, call] of [["grep-config", grepConfig], ["grep-agent", grepAgent], ["grep-link", grepLink]] as const) {
+      assert.equal(call?.isError, !hasRg, `${label}: ${JSON.stringify(call)}`);
+      assert.match(JSON.stringify(call?.content), hasRg ? /fixture-auth-visible-sibling/ : /is not installed outside the authorized workspaces/, label);
+      assert.doesNotMatch(JSON.stringify(call?.content), /fixture-auth-sentinel/, label);
+    }
+    assert.equal(grepGlob?.isError, !hasRg, JSON.stringify(grepGlob));
+    assert.doesNotMatch(JSON.stringify(grepGlob?.content), /fixture-auth-sentinel/);
     assert.equal(siblingCall?.isError, !hasRg, JSON.stringify(siblingCall));
     assert.match(JSON.stringify(siblingCall?.content), hasRg ? /sibling-marker/ : /is not installed outside the authorized workspaces/);
     assert.equal(f.dialogs, 0);
@@ -510,12 +553,168 @@ test("hosted parent relay blocks auth.json directly and across ancestor grep/cop
     await fs.rm(fileLink, { force: true });
     await fs.rm(configLink, { recursive: true, force: true });
     await fs.rm(authPath, { force: true });
+    await fs.rm(visibleSibling, { force: true });
     await fs.rm(unrelated, { force: true });
     await fs.rm(copiedIntoAgent, { force: true });
     await fs.rm(copiedDir, { recursive: true, force: true });
     await fs.rm(copiedBatchDir, { recursive: true, force: true });
     await fs.rm(configOther, { recursive: true, force: true });
   }
+});
+
+test("hosted workspace-local agentDir allows root grep (absent or present auth.json) while blocking ancestor mutations", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", true, undefined, "host-write", [subagent], { rules: [{ tool: "*", decision: "allow" }] }, "inside-agent");
+  const insideConfig = join(f.cwd, "inside-agent", "config");
+  const insideAuth = join(insideConfig, "auth.json");
+  const hasRg = !!getToolPath("rg", { workspace: f.cwd });
+  await fs.writeFile(join(f.cwd, "normal.txt"), "workspace-grep-marker-normal\n");
+  await assert.rejects(fs.stat(insideAuth), { code: "ENOENT" });
+
+  const absentRes = await f.run(`console.log(await callTool("grep",{path:${JSON.stringify(f.cwd)},pattern:"workspace-grep-marker"},{allowFailure:true}));`, "reader", f.cwd, { readOnly: true });
+  assert.equal(absentRes?.isError, false, JSON.stringify(absentRes));
+  const absentGrep = (await f.observations()).filter(entry => entry.event === "result" && entry.name === "grep").at(-1);
+  assert.equal(absentGrep?.isError, !hasRg, JSON.stringify(absentGrep));
+  assert.match(JSON.stringify(absentGrep?.content), hasRg ? /workspace-grep-marker-normal/ : /is not installed outside the authorized workspaces/);
+
+  await fs.mkdir(insideConfig, { recursive: true });
+  await fs.writeFile(insideAuth, "workspace-grep-marker-secret\n");
+  await fs.writeFile(join(insideConfig, "note.txt"), "workspace-grep-marker-sibling\n");
+  const presentRes = await f.run(`console.log(await callTool("grep",{path:${JSON.stringify(f.cwd)},pattern:"workspace-grep-marker"},{allowFailure:true}));`, "reader", f.cwd, { readOnly: true });
+  assert.equal(presentRes?.isError, false, JSON.stringify(presentRes));
+  const presentGrep = (await f.observations()).filter(entry => entry.event === "result" && entry.name === "grep").at(-1);
+  assert.equal(presentGrep?.isError, !hasRg, JSON.stringify(presentGrep));
+  if (hasRg) {
+    const text = JSON.stringify(presentGrep?.content);
+    assert.match(text, /workspace-grep-marker-normal/);
+    assert.match(text, /workspace-grep-marker-sibling/);
+    assert.doesNotMatch(text, /workspace-grep-marker-secret/);
+  }
+
+  const outCopy = join(f.cwd, "out-copy");
+  const outMove = join(f.cwd, "out-move");
+  const mutRes = await f.run(`const checks = [
+    ["copy", await callTool("copy",{path:${JSON.stringify(insideConfig)},destination:${JSON.stringify(outCopy)}},{allowFailure:true})],
+    ["move", await callTool("move",{path:${JSON.stringify(insideConfig)},destination:${JSON.stringify(outMove)}},{allowFailure:true})],
+    ["delete", await callTool("delete",{path:${JSON.stringify(insideConfig)},recursive:true},{allowFailure:true})],
+  ];
+  for (const [label, res] of checks) {
+    if (!res.isError || !JSON.stringify(res.content).includes("authentication storage")) throw new Error(label + ":" + JSON.stringify(res));
+  }
+  console.log("INSIDE_MUTATIONS_BLOCKED");`, "writer");
+  assert.equal(mutRes?.isError, false, JSON.stringify(mutRes));
+  assert.equal(await fs.readFile(insideAuth, "utf8"), "workspace-grep-marker-secret\n");
+  await assert.rejects(fs.stat(outCopy), { code: "ENOENT" });
+  await assert.rejects(fs.stat(outMove), { code: "ENOENT" });
+});
+
+test("hosted host-auto runs workspace reads directly, routes external reads to Auto review, and keeps explicit read ask with user", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", true, undefined, "host-auto", [subagent], { rules: [{ tool: "read", decision: "ask", path: "asked.txt" }] });
+  const answers = ["APPROVE: inspect external fixture", "DENY: block second external fixture"];
+  const reviews: string[] = [];
+  f.runtime.withSupplementalSummary = (async (_signal: AbortSignal, run: (stream: any) => Promise<unknown>) => run(async (_model: unknown, context: any) => {
+    reviews.push(context.messages[0].content);
+    const text = answers.shift() ?? "DENY: unexpected review";
+    return { result: async () => ({ stopReason: "stop", content: [{ type: "text", text }] }) };
+  })) as any;
+  const external = join(f.root, "ext-auto");
+  const extOne = join(external, "one.txt");
+  const extTwo = join(external, "two.txt");
+  await fs.mkdir(external);
+  await fs.writeFile(extOne, "external-one\n");
+  await fs.writeFile(extTwo, "external-two\n");
+  await fs.writeFile(join(f.cwd, "asked.txt"), "asked-content\n");
+
+  const inside = await f.run('console.log(await tools.read({path:"sample.txt"}));', "reader", f.cwd, { readOnly: true });
+  assert.equal(inside?.isError, false, JSON.stringify(inside));
+  assert.equal(reviews.length, 0);
+  assert.equal(f.dialogs, 0);
+
+  const reviewed = await f.run(`const r1 = await callTool("read",{path:${JSON.stringify(extOne)}},{allowFailure:true});
+    const r2 = await callTool("read",{path:${JSON.stringify(extTwo)}},{allowFailure:true});
+    const r3 = await callTool("read",{path:"asked.txt"},{allowFailure:true});
+    console.log(JSON.stringify({ r1: [!r1.isError, JSON.stringify(r1.content)], r2: [!r2.isError, JSON.stringify(r2.content)], r3: [!r3.isError, JSON.stringify(r3.content)] }));`, "reader", f.cwd, { readOnly: true });
+  assert.equal(reviewed?.isError, false, JSON.stringify(reviewed));
+  const reads = (await f.observations()).filter(entry => entry.event === "result" && entry.name === "read").slice(-3);
+  assert.equal(reads[0]?.isError, false, JSON.stringify(reads[0]));
+  assert.match(JSON.stringify(reads[0]?.content), /external-one/);
+  assert.equal(reads[1]?.isError, true, JSON.stringify(reads[1]));
+  assert.match(JSON.stringify(reads[1]?.content), /AUTO_REVIEW_DENIED/);
+  assert.equal(reads[2]?.isError, false, JSON.stringify(reads[2]));
+  assert.match(JSON.stringify(reads[2]?.content), /asked-content/);
+  assert.equal(reviews.length, 2, "only the two external reads should hit Auto review");
+  assert.equal(f.dialogs, 1, "explicit read ask must stay with the user");
+});
+
+test("hosted read deny rule blocks grep, ast_search, read and copy source while allowing ls and find", { timeout: 60000 }, async t => {
+  const inspectorPath = join(agentDir, "agents", "inspector.md");
+  await fs.writeFile(inspectorPath, "---\nname: inspector\ndescription: Owned inspector\ntools: read,grep,ast_search,ls,find,copy\n---\nInspect fixture.");
+  try {
+    const f = await fixture(t, "trusted-host", false, undefined, "host-write", [subagent], { rules: [{ tool: "read", decision: "deny", path: "secret" }] });
+    await fs.mkdir(join(f.cwd, "secret"));
+    await fs.writeFile(join(f.cwd, "secret", "data.ts"), 'export const token = "secret-value";\n');
+    const hasFd = !!getToolPath("fd", { workspace: f.cwd });
+    const res = await f.run(`const denied = [
+      ["read", await callTool("read",{path:"secret/data.ts"},{allowFailure:true})],
+      ["grep-dir", await callTool("grep",{path:"secret",pattern:"secret-value"},{allowFailure:true})],
+      ["grep-root", await callTool("grep",{pattern:"secret-value"},{allowFailure:true})],
+      ["ast", await callTool("ast_search",{path:"secret/data.ts",pattern:"const $K = $V"},{allowFailure:true})],
+      ["copy", await callTool("copy",{path:"secret/data.ts",destination:"copied-secret.ts"},{allowFailure:true})],
+    ];
+    for (const [label, r] of denied) {
+      if (!r.isError || !JSON.stringify(r.content).includes("POLICY_BLOCKED")) throw new Error(label + ":" + JSON.stringify(r));
+    }
+    const listed = await tools.ls({path:"secret"});
+    const found = await callTool("find",{path:"secret",pattern:"data.ts"},{allowFailure:true});
+    console.log(JSON.stringify({ listed: !!listed, foundErr: !!found.isError, foundText: JSON.stringify(found.content) }));`, "inspector");
+    assert.equal(res?.isError, false, JSON.stringify(res));
+    const obs = await f.observations();
+    assert.doesNotMatch(JSON.stringify(obs), /secret-value/);
+    const findCall = obs.filter(entry => entry.event === "result" && entry.name === "find").at(-1);
+    assert.equal(findCall?.isError, !hasFd, JSON.stringify(findCall));
+    assert.doesNotMatch(JSON.stringify(findCall?.content), /POLICY_BLOCKED/);
+    await assert.rejects(fs.stat(join(f.cwd, "copied-secret.ts")), { code: "ENOENT" });
+  } finally {
+    await fs.rm(inspectorPath, { force: true });
+  }
+});
+
+test("mid-run executionBoundary generation transition revokes an active hosted subagent and stops subsequent calls", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", true, undefined, "host-write");
+  await fs.writeFile(join(f.cwd, "gate.txt"), "gate\n");
+  const boundary = f.runtime.executionBoundary;
+  const origBefore = f.session.agent.beforeToolCall;
+  let enteredGate!: () => void;
+  let releaseGate!: () => void;
+  const gateReached = new Promise<void>(r => { enteredGate = r; });
+  const gateDone = new Promise<void>(r => { releaseGate = r; });
+  f.session.agent.beforeToolCall = async (context, signal) => {
+    const args = context.toolCall.arguments as Record<string, unknown> | undefined;
+    if (context.toolCall.name === "read" && typeof args?.path === "string" && args.path.endsWith("gate.txt")) {
+      const stop = () => releaseGate();
+      signal?.addEventListener("abort", stop, { once: true });
+      boundary.signal.addEventListener("abort", stop, { once: true });
+      enteredGate();
+      await gateDone;
+      signal?.removeEventListener("abort", stop);
+      boundary.signal.removeEventListener("abort", stop);
+    }
+    return origBefore ? origBefore(context, signal) : undefined;
+  };
+  const genBefore = boundary.generation;
+  const running = Promise.allSettled([f.run('await tools.write({path:"step1.txt",content:"ok"}); await callTool("read",{path:"gate.txt"},{allowFailure:true}); await tools.write({path:"step2.txt",content:"must-not-run"});', "writer")]);
+  try {
+    await gateReached;
+    assert.equal(await fs.readFile(join(f.cwd, "step1.txt"), "utf8"), "ok");
+    await boundary.transition(() => undefined);
+    await running;
+  } finally {
+    releaseGate();
+    f.session.agent.beforeToolCall = origBefore;
+  }
+  assert.equal(boundary.generation, genBefore + 1);
+  await assert.rejects(fs.stat(join(f.cwd, "step2.txt")), { code: "ENOENT" });
+  const after = await f.run('console.log(await tools.read({path:"sample.txt"}));', "reader", f.cwd, { readOnly: true });
+  assert.equal(after?.isError, false, JSON.stringify(after));
 });
 
 test("hosted bash inherits parent policy without bashRiskReason, honors deny rules and rejects background: true", { timeout: 60000 }, async t => {

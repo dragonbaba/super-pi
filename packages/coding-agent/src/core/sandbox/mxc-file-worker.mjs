@@ -15,6 +15,30 @@ import { FILE_LIMIT, IMAGE_LIMIT, SEARCH_ROWS, SEARCH_ENTRIES, TEXT_LIMIT, SEARC
 
 const DIRECTORY_OPTIONS = Object.freeze({ bufferSize: DIRECTORY_READ_BUFFER });
 const PROTECTED_NAMES = new Set(['.git', '.sp']);
+const IGNORE_CASE = process.platform === 'win32' || path.sep === '\\';
+function hasNonAscii(value) {
+  for (let index = 0; index < value.length; index++) {
+    if (value.charCodeAt(index) >= 128) return true;
+  }
+  return false;
+}
+function samePath(left, right) {
+  if (left === right) return true;
+  if (!IGNORE_CASE) return false;
+  if (left.length !== right.length) {
+    return (hasNonAscii(left) || hasNonAscii(right)) && left.toLowerCase() === right.toLowerCase();
+  }
+  for (let index = 0; index < left.length; index++) {
+    let lc = left.charCodeAt(index), rc = right.charCodeAt(index);
+    if (lc >= 65 && lc <= 90) lc += 32;
+    if (rc >= 65 && rc <= 90) rc += 32;
+    if (lc !== rc) {
+      if (lc < 128 && rc < 128) return false;
+      return left.toLowerCase() === right.toLowerCase();
+    }
+  }
+  return true;
+}
 let unverifiedPublication = false;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function need(value, message) { if (!value) throw new Error(message); }
@@ -95,19 +119,40 @@ function searchFacts(operation, outputMode = operation === 'grep' ? 'content' : 
     visitedEntries: 0, scannedFiles: 0, observedRecords: 0, returnedRecords: 0, outputUnits: 0,
     skippedTooLarge: 0, skippedNonUtf8: 0, skippedNul: 0, excludedProtected: 0, excludedLinks: 0 };
 }
-function search(root, operation, scope, pattern, outputMode) {
+function search(root, operation, scope, pattern, outputMode, excludedPaths) {
   if (operation === 'grep') {
     need(typeof pattern === 'string' && pattern.length > 0, 'Literal search pattern required');
     need(outputMode === undefined || outputMode === 'content' || outputMode === 'files' || outputMode === 'count', 'Unknown grep outputMode');
+  }
+  let excluded1 = '', excluded2 = '', excludedParent1 = '', excludedBase1 = '', excludedParent2 = '', excludedBase2 = '';
+  if (excludedPaths !== undefined) {
+    need(Array.isArray(excludedPaths) && excludedPaths.length >= 1 && excludedPaths.length <= 2, 'Invalid excludedPaths');
+    const scopeRoot = local(root, scope);
+    for (let index = 0; index < excludedPaths.length; index++) {
+      const entry = excludedPaths[index];
+      need(typeof entry === 'string' && entry.length > 0 && !path.isAbsolute(entry), 'Invalid excluded path');
+      const resolved = local(scopeRoot, entry);
+      if (index === 0) {
+        excluded1 = resolved; excludedParent1 = path.dirname(resolved); excludedBase1 = path.basename(resolved);
+      } else {
+        excluded2 = resolved; excludedParent2 = path.dirname(resolved); excludedBase2 = path.basename(resolved);
+      }
+    }
   }
   // One call-owned record. Pending and output arrays are cleared on every exit.
   const state = searchFacts(operation, operation === 'grep' ? outputMode : 'files');
   const pending = [scope], rows = [];
   try {
     while (pending.length && state.scanComplete) {
-      const name = pending.pop(), file = local(root, name), stat = fs.lstatSync(file);
+      const name = pending.pop(), file = local(root, name);
+      if (excluded1 !== '' && samePath(file, excluded1) || excluded2 !== '' && samePath(file, excluded2)) {
+        state.excludedProtected++; continue;
+      }
+      const stat = fs.lstatSync(file);
       if (stat.isSymbolicLink()) { state.excludedLinks++; continue; }
       if (stat.isDirectory()) {
+        const checkEx1 = excluded1 !== '' && samePath(file, excludedParent1);
+        const checkEx2 = excluded2 !== '' && samePath(file, excludedParent2);
         // The native iterator owns at most one fixed batch, even for a huge directory.
         const directory = fs.opendirSync(file, DIRECTORY_OPTIONS);
         try {
@@ -115,6 +160,9 @@ function search(root, operation, scope, pattern, outputMode) {
           while ((entry = directory.readSync()) !== null) {
             if (PROTECTED_NAMES.has(entry.name.toLowerCase())) { state.excludedProtected++; continue; }
             if (entry.isSymbolicLink()) { state.excludedLinks++; continue; }
+            if (checkEx1 && samePath(entry.name, excludedBase1) || checkEx2 && samePath(entry.name, excludedBase2)) {
+              state.excludedProtected++; continue;
+            }
             if (state.visitedEntries === SEARCH_ENTRIES) { stopSearch(state, 'entry-limit', false); break; }
             state.visitedEntries++;
             const child = name === '.' ? entry.name : path.join(name, entry.name);
@@ -280,7 +328,8 @@ function runFileWorker(preparsedRequest) {
     const file = local(root, input.path), bytes = read(file);
     reply.text = matchSandboxSource(input.path, bytes, input.pattern);
   } else if (operation === 'ls' || operation === 'find' || operation === 'grep') {
-    phase = 'read'; const result = search(root, operation, input.path || '.', input.pattern, input.outputMode);
+    phase = 'read';
+    const result = search(root, operation, input.path || '.', input.pattern, input.outputMode, operation === 'grep' ? request.excludedPaths : undefined);
     reply.text = result.text; reply.search = result.search;
   } else {
     throw new Error('File mutations require the prepared v3 RPC');

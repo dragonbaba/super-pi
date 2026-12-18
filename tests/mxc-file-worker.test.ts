@@ -65,3 +65,77 @@ test("MXC worker reads and searches literal @ paths", t => {
   assert.match(f.invoke("read", { path: "@types/file.txt" }).text, /@types/);
   assert.equal(f.invoke("grep", { path: "@types", pattern: "types" }).text, path.join("@types", "file.txt") + ":1:@types");
 });
+
+test("MXC grep enforces top-level excludedPaths across scopes and rejects invalid entries", t => {
+  const f = mxcFileFixture(t);
+  const dist = new URL("../packages/coding-agent/dist/core/sandbox/", import.meta.url);
+  for (const [source, name] of MXC_FILE_RUNTIME_ASSETS) {
+    const target = path.join(f.runtime, name); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.copyFileSync(new URL(source, dist), target);
+  }
+  const write = (rel: string, content: string) => {
+    const full = path.join(f.input, rel); fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, content);
+  };
+  write("custom-agent/config/auth.json", "sentinel-custom-auth");
+  write("custom-agent/config/settings.json", "sentinel-custom-settings");
+  write("extra-agent/config/auth.json", "sentinel-extra-auth");
+  write(".sp/agent/config/auth.json", "sentinel-sp-auth");
+  write(".sp/agent/config/settings.json", "sentinel-sp-settings");
+  write("absent-agent/config/settings.json", "sentinel-absent-settings");
+  write("src/ok.ts", "sentinel-src");
+  if (process.platform === "win32") {
+    write("mixed-agent/Config/AUTH.JSON", "sentinel-mixed-auth");
+    write("mixed-agent/Config/ok.json", "sentinel-mixed-ok");
+  }
+  const requestFile = path.join(f.runtime, "request.json"), worker = path.join(f.runtime, MXC_FILE_WORKER_PATH);
+  const run = (input: Record<string, unknown>, excludedPaths?: unknown) => {
+    const payload: Record<string, unknown> = { id: "ex", workspaces: [f.input], exchange: f.exchange, mode: "read-only", operation: "grep", input };
+    if (excludedPaths !== undefined) payload.excludedPaths = excludedPaths;
+    fs.writeFileSync(requestFile, JSON.stringify(payload));
+    const result = spawnSync(process.execPath, [worker, requestFile], { encoding: "utf8", timeout: 5000,
+      env: { ...process.env, TMP: f.root, TEMP: f.root, TMPDIR: f.root } });
+    return JSON.parse(result.stdout);
+  };
+  const root = run({ pattern: "sentinel" }, ["custom-agent/config/auth.json", "extra-agent/config/auth.json"]);
+  assert.equal(root.ok, true); assert.equal(root.search.coverageComplete, true);
+  assert.doesNotMatch(root.text, /sentinel-custom-auth|sentinel-extra-auth|sentinel-sp-auth/);
+  assert.match(root.text, /sentinel-custom-settings/); assert.match(root.text, /sentinel-src/);
+  assert.equal(root.search.excludedProtected >= 3, true);
+
+  const files = run({ pattern: "sentinel", outputMode: "files" }, ["custom-agent/config/auth.json", "extra-agent/config/auth.json"]);
+  assert.equal(files.ok, true); assert.doesNotMatch(files.text, /auth\.json/);
+
+  const sp = run({ path: ".sp/agent/config", pattern: "sentinel" }, ["auth.json"]);
+  assert.equal(sp.ok, true); assert.equal(sp.search.excludedProtected, 1); assert.equal(sp.search.coverageComplete, true);
+  assert.doesNotMatch(sp.text, /sentinel-sp-auth/); assert.match(sp.text, /sentinel-sp-settings/);
+
+  if (process.platform === "win32") {
+    const mixed = run({ path: "mixed-agent", pattern: "sentinel" }, ["config/auth.json"]);
+    assert.equal(mixed.ok, true); assert.equal(mixed.search.excludedProtected, 1);
+    assert.doesNotMatch(mixed.text, /sentinel-mixed-auth/); assert.match(mixed.text, /sentinel-mixed-ok/);
+    write("CAFÉ/config/auth.json", "sentinel-cafe-auth");
+    write("CAFÉ/config/ok.json", "sentinel-cafe-ok");
+    write("Iİ/config/auth.json", "sentinel-dotted-auth");
+    write("Iİ/config/ok.json", "sentinel-dotted-ok");
+    const unicode = run({ path: ".", pattern: "sentinel" }, ["CAFÉ/config/auth.json".toLowerCase(), "Iİ/config/auth.json".toLowerCase()]);
+    assert.equal(unicode.ok, true); assert.equal(unicode.search.coverageComplete, true);
+    assert.doesNotMatch(unicode.text, /sentinel-cafe-auth|sentinel-dotted-auth/);
+    assert.match(unicode.text, /sentinel-cafe-ok/); assert.match(unicode.text, /sentinel-dotted-ok/);
+    assert.equal(unicode.search.excludedProtected, 3);
+  }
+
+  const absent = run({ path: "absent-agent/config", pattern: "sentinel" }, ["auth.json"]);
+  assert.equal(absent.ok, true); assert.equal(absent.search.excludedProtected, 0); assert.equal(absent.search.coverageComplete, true);
+  assert.match(absent.text, /sentinel-absent-settings/);
+
+  const exact = run({ path: "custom-agent/config/auth.json", pattern: "sentinel" }, ["."]);
+  assert.equal(exact.ok, true); assert.equal(exact.text, "(no matches)");
+  assert.equal(exact.search.excludedProtected, 1); assert.equal(exact.search.scannedFiles, 0);
+
+  const spoof = run({ pattern: "sentinel-src", excludedPaths: ["src/ok.ts"] });
+  assert.equal(spoof.ok, true); assert.match(spoof.text, /sentinel-src/);
+
+  for (const invalid of [["../outside"], ["a", "b", "c"], [], [""], [path.join(f.input, "src", "ok.ts")], "auth.json"]) {
+    const bad = run({ pattern: "sentinel" }, invalid);
+    assert.equal(bad.ok, false, JSON.stringify(invalid)); assert.equal(bad.noEffects, true);
+  }
+});

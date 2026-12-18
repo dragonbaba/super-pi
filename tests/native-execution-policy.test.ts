@@ -12,7 +12,7 @@ import type { SessionPermissionMode } from "../packages/coding-agent/src/core/pe
 import { consumePermissionPathApproval } from "../packages/coding-agent/src/core/files/file-invocation.ts";
 import { createReadToolDefinition } from "../packages/coding-agent/src/core/tools/read.ts";
 import { createLsToolDefinition } from "../packages/coding-agent/src/core/tools/ls.ts";
-import { consumeToolPath, consumeToolPathBinding } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
+import { bindSearchExclusions, consumeSearchExclusions, consumeToolPath, consumeToolPathBinding, releaseSearchExclusions } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
 import { consumeBrowserExecAuthorization } from "../packages/coding-agent/src/core/files/extension-permissions.ts";
 import { consumeDelegatedTaskPolicies } from "../packages/extensions/subagent/delegation.ts";
 import { parentExecutionTool } from "../packages/coding-agent/src/core/files/subagent-execution.ts";
@@ -626,4 +626,132 @@ test("authorization scans only new branch entries and rechecks a different branc
         assert.equal((owner as any).denied.size, 0); assert.equal((owner as any).refusalManager, undefined);
         assert.equal((owner as any).scannedLeaf, undefined); assert.equal((owner as any).refusalCursor, 0);
     }
+});
+
+test("explicit read deny and ask rules cover grep, ast_search, read_media and copy sources without blocking ls/find or widening", async t => {
+    for (const [env, mode] of [["trusted-host", "host-write"], ["sandbox", "sandbox-write"]] as const) {
+        const f = await fixture(t, { rules: [{ tool: "read", decision: "deny", path: "secret" }] }, env, mode);
+        await fs.mkdir(path.join(f.root, "secret")); await fs.mkdir(path.join(f.root, "other")); await fs.mkdir(path.join(f.root, "secret-other"));
+        await fs.writeFile(path.join(f.root, "secret/a.ts"), "x"); await fs.writeFile(path.join(f.root, "secret/clip.wav"), "x");
+        await fs.writeFile(path.join(f.root, "other/a.ts"), "x");
+        await fs.symlink(path.join(f.root, "secret"), path.join(f.root, "secret-link"), process.platform === "win32" ? "junction" : "dir");
+        const def = (name: string) => env === "sandbox" ? f.definition(name) : { name } as any;
+        const allow = async (tool: string, input: object) => { (await f.owner.authorize(f.event(tool, input), f.ctx, def(tool))).release(); };
+        const deny = (tool: string, input: object) => assert.rejects(f.owner.authorize(f.event(tool, input), f.ctx, def(tool)), /Explicitly denied/);
+        await deny("read", { path: "secret/a.ts" });
+        await deny("read_media", { path: "secret/clip.wav", mode: "info" });
+        await deny("copy", { path: "secret/a.ts", destination: "other/copied.ts" });
+        await deny("copy", { path: "secret", destination: "other/copied-dir" });
+        await deny("file_batch", { operations: [{ operation: "copy", path: "secret/a.ts", destination: "other/batch.ts" }] });
+        for (const input of [{ pattern: "x" }, { path: ".", pattern: "x" }, { path: "secret", pattern: "x" },
+            { path: "secret/a.ts", pattern: "x" }, { path: "secret-link", pattern: "x" }]) await deny("grep", input);
+        await deny("ast_search", { path: "secret/a.ts", pattern: "x" });
+        await deny("ast_search", { path: "secret", pattern: "x" });
+        await allow("grep", { path: "other", pattern: "x" });
+        await allow("grep", { path: "secret-other", pattern: "x" });
+        await allow("ast_search", { path: "other/a.ts", pattern: "x" });
+        for (const tool of ["ls", "find"]) { await allow(tool, { path: "." }); await allow(tool, { path: "secret" }); }
+    }
+    const deniedWithAllow = await fixture(t, { rules: [
+        { tool: "*", decision: "allow" }, { tool: "grep", decision: "allow" }, { tool: "read", decision: "deny" },
+    ] }, "trusted-host", "host-write");
+    await fs.writeFile(path.join(deniedWithAllow.root, "a.ts"), "x");
+    await assert.rejects(deniedWithAllow.owner.authorize(deniedWithAllow.event("grep", { path: ".", pattern: "x" }), deniedWithAllow.ctx), /Explicitly denied/);
+    await assert.rejects(deniedWithAllow.owner.authorize(deniedWithAllow.event("ast_search", { path: "a.ts", pattern: "x" }), deniedWithAllow.ctx), /Explicitly denied/);
+
+    const ask = await fixture(t, { rules: [
+        { tool: "grep", decision: "allow" }, { tool: "read", decision: "ask", path: "secret" },
+    ] }, "trusted-host", "host-write");
+    await fs.mkdir(path.join(ask.root, "secret")); await fs.mkdir(path.join(ask.root, "other"));
+    await fs.writeFile(path.join(ask.root, "secret/a.ts"), "x"); await fs.writeFile(path.join(ask.root, "other/a.ts"), "x");
+    for (const input of [{ pattern: "x" }, { path: ".", pattern: "x" }, { path: "secret", pattern: "x" }, { path: "secret/a.ts", pattern: "x" }])
+        await assert.rejects(ask.owner.authorize(ask.event("grep", input), ask.ctx), /APPROVAL_REQUIRED/);
+    await assert.rejects(ask.owner.authorize(ask.event("ast_search", { path: "secret/a.ts", pattern: "x" }), ask.ctx), /APPROVAL_REQUIRED/);
+    (await ask.owner.authorize(ask.event("grep", { path: "other", pattern: "x" }), ask.ctx)).release();
+    (await ask.owner.authorize(ask.event("ast_search", { path: "other/a.ts", pattern: "x" }), ask.ctx)).release();
+    (await ask.owner.authorize(ask.event("ls", { path: "secret" }), ask.ctx)).release();
+
+    const noWiden = await fixture(t, { rules: [
+        { tool: "read", decision: "allow" }, { tool: "grep", decision: "ask" }, { tool: "ast_search", decision: "deny" },
+    ] }, "trusted-host", "host-write");
+    await fs.writeFile(path.join(noWiden.root, "a.ts"), "x");
+    await assert.rejects(noWiden.owner.authorize(noWiden.event("grep", { path: ".", pattern: "x" }), noWiden.ctx), /APPROVAL_REQUIRED/);
+    await assert.rejects(noWiden.owner.authorize(noWiden.event("ast_search", { path: "a.ts", pattern: "x" }), noWiden.ctx), /Explicitly denied/);
+
+    const noDowngrade = await fixture(t, { rules: [
+        { tool: "grep", decision: "deny" }, { tool: "read", decision: "ask" },
+    ] }, "trusted-host", "host-write");
+    await assert.rejects(noDowngrade.owner.authorize(noDowngrade.event("grep", { path: ".", pattern: "x" }), noDowngrade.ctx), /Explicitly denied/);
+
+    const legacy = await fixture(t, { rules: [{ tool: "read", decision: "allow" }] }, "sandbox");
+    await assert.rejects(legacy.owner.authorize(legacy.event("grep", { path: ".", pattern: "x" }), legacy.ctx, legacy.definition("grep")), /APPROVAL_REQUIRED/);
+    await assert.rejects(legacy.owner.authorize(legacy.event("ast_search", { path: "a.ts", pattern: "x" }), legacy.ctx, legacy.definition("ast_search")), /APPROVAL_REQUIRED/);
+});
+
+test("search exclusion bindings are frozen, single-consume, released and bounded", () => {
+    assert.throws(() => bindSearchExclusions("", "auth.json"), /Invalid/);
+    assert.throws(() => bindSearchExclusions("k", ""), /Invalid/);
+    assert.throws(() => bindSearchExclusions("k", "auth.json", ""), /Invalid/);
+    bindSearchExclusions("single", "config/auth.json");
+    assert.throws(() => bindSearchExclusions("single", "other/auth.json"), /Duplicate/);
+    const one = consumeSearchExclusions("single");
+    assert.deepEqual(one, { first: "config/auth.json" });
+    assert.equal(Object.isFrozen(one), true);
+    assert.equal(consumeSearchExclusions("single"), undefined);
+    bindSearchExclusions("pair", "a/auth.json", "b/auth.json");
+    assert.deepEqual(consumeSearchExclusions("pair"), { first: "a/auth.json", second: "b/auth.json" });
+    bindSearchExclusions("drop", "auth.json");
+    releaseSearchExclusions("drop");
+    assert.equal(consumeSearchExclusions("drop"), undefined);
+    const ids: string[] = [];
+    try {
+        for (let i = 0; i < 256; i++) { const id = "cap-" + i; ids.push(id); bindSearchExclusions(id, "auth.json"); }
+        assert.throws(() => bindSearchExclusions("cap-overflow", "auth.json"), /capacity/);
+    } finally {
+        for (const id of ids) releaseSearchExclusions(id);
+    }
+});
+
+test("grep exclusions handle non-ASCII and length-changing Unicode case folds on win32", { skip: process.platform !== "win32" }, async t => {
+    const { rgPath } = await import("@vscode/ripgrep");
+    const { createGrepToolDefinition } = await import("../packages/coding-agent/src/core/tools/grep.ts");
+    const f = await fixture(t, {}, "trusted-host", "host-write");
+    const priorPath = process.env.PATH, priorAgent = process.env.SP_CODING_AGENT_DIR;
+    process.env.PATH = path.dirname(rgPath) + path.delimiter + (priorPath ?? "");
+    process.env.SP_CODING_AGENT_DIR = f.root;
+    t.after(() => {
+        if (priorPath === undefined) Reflect.deleteProperty(process.env, "PATH"); else process.env.PATH = priorPath;
+        if (priorAgent === undefined) Reflect.deleteProperty(process.env, "SP_CODING_AGENT_DIR"); else process.env.SP_CODING_AGENT_DIR = priorAgent;
+    });
+    for (const [rel, text] of [
+        ["CAFÉ/config/auth.json", "top\nsentinel-cafe-auth\nbottom\n"],
+        ["CAFÉ/config/ok.json", "sentinel-cafe-ok\n"],
+        ["Iİ/config/auth.json", "top\nsentinel-dotted-auth\nbottom\n"],
+        ["Iİ/config/ok.json", "sentinel-dotted-ok\n"],
+    ] as const) {
+        const full = path.join(f.root, rel);
+        await fs.mkdir(path.dirname(full), { recursive: true });
+        await fs.writeFile(full, text);
+    }
+    const cafeKey = "CAFÉ/config/auth.json".toLowerCase();
+    const dottedKey = "Iİ/config/auth.json".toLowerCase();
+    const tool = createGrepToolDefinition(f.root);
+    bindSearchExclusions("unicode-stream", cafeKey, dottedKey);
+    const streamed = await tool.execute("unicode-stream", { pattern: "sentinel", path: ".", glob: "auth.json", context: 1 }, undefined, undefined, f.ctx);
+    assert.equal((streamed.content[0] as any).text, "No matches found");
+
+    const readFiles: string[] = [];
+    const custom = createGrepToolDefinition(f.root, {
+        operations: {
+            isDirectory: async target => (await fs.stat(target)).isDirectory(),
+            readFile: target => { readFiles.push(target); return fs.readFile(target, "utf8"); },
+        },
+    });
+    bindSearchExclusions("unicode-custom", cafeKey, dottedKey);
+    const result = await custom.execute("unicode-custom", { pattern: "sentinel", path: ".", context: 1 }, undefined, undefined, f.ctx);
+    const text = (result.content[0] as any).text;
+    assert.doesNotMatch(text, /sentinel-cafe-auth|sentinel-dotted-auth|top|bottom/);
+    assert.match(text, /sentinel-cafe-ok/); assert.match(text, /sentinel-dotted-ok/);
+    assert.equal(readFiles.length, 2);
+    assert.equal(readFiles.some(file => file.toLowerCase().endsWith("auth.json")), false);
 });

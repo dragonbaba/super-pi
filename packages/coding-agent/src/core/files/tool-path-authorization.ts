@@ -29,3 +29,26 @@ function checkedPath(input: object & { path?: unknown }, tool: string, id: strin
     if (grant.tool !== tool || grant.id !== id || grant.raw !== input.path) throw new Error("[POLICY_BLOCKED] Authorized tool path changed");
     return grant;
 }
+// Bounded cold out-of-band exclusions (max 256); owners release in finally, consumers delete synchronously on entry.
+const MAX_SEARCH_EXCLUSIONS = 256;
+const searchExclusions = new Map<string, SearchExclusionBinding>();
+export interface SearchExclusionBinding {
+    readonly first: string;
+    readonly second?: string;
+}
+export function bindSearchExclusions(toolCallId: string, first: string, second?: string): void {
+    if (typeof toolCallId !== "string" || !toolCallId || typeof first !== "string" || !first
+        || second !== undefined && (typeof second !== "string" || !second))
+        throw new Error("[POLICY_BLOCKED] Invalid search exclusion binding");
+    if (searchExclusions.has(toolCallId)) throw new Error("[POLICY_BLOCKED] Duplicate search exclusion binding");
+    if (searchExclusions.size >= MAX_SEARCH_EXCLUSIONS) throw new Error("[POLICY_BLOCKED] Search exclusion binding capacity reached");
+    searchExclusions.set(toolCallId, Object.freeze(second === undefined ? { first } : { first, second }));
+}
+export function consumeSearchExclusions(toolCallId: string): SearchExclusionBinding | undefined {
+    const binding = searchExclusions.get(toolCallId);
+    if (binding !== undefined) searchExclusions.delete(toolCallId);
+    return binding;
+}
+export function releaseSearchExclusions(toolCallId: string): void {
+    searchExclusions.delete(toolCallId);
+}

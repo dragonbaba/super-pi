@@ -70,6 +70,9 @@ const SEARCHES = new Set([...RECURSIVE_SEARCHES, "ast_search"]);
 function isFileRead(name: string): boolean {
     return name === "read" || name === "read_media";
 }
+function inheritedReadScope(name: string): boolean | undefined {
+    return name === "read_media" || name === "grep" ? true : name === "ast_search" ? false : undefined;
+}
 const RECURSIVE_SCOPES = new Set([...RECURSIVE_SEARCHES, "subagent", "copy", "move", "delete", "file_batch"]);
 const SAFE = new Set(["codemode", "tool_search", "tasks", "file_result"]);
 const SANDBOX_TOOLS = new Set<string>([...SAFE, ...WORKSPACE_TOOL_NAMES]);
@@ -434,7 +437,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
     private async ruleAsks(tool: string, input: Record<string, any>, paths: readonly string[], cwd: string,
         definition: McpRuleIdentity | undefined): Promise<boolean> {
         if (await this.decision(tool, input.command, paths, cwd, "allow", definition) === "ask") return true;
-        if (tool === "read_media") return await this.decision("read", undefined, paths, cwd, "allow", undefined, true) === "ask";
+        const readScope = inheritedReadScope(tool);
+        if (readScope !== undefined) return await this.decision("read", undefined, paths, cwd, "allow", undefined, readScope) === "ask";
         if (!isFileMutationOperation(tool)) return false;
         let index = 0; const itemCount = fileMutationItemCount(tool, input);
         for (let itemIndex = 0; itemIndex < itemCount; itemIndex++) {
@@ -703,11 +707,13 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             for (let index = 0; index < paths.length; index++) if (targetRoles[index] !== "read") decisionPaths.push(paths[index]);
         }
         let decision = await this.decision(event.toolName, input.command, decisionPaths, ctx.cwd, fallback, definition); check();
-        if (event.toolName === "read_media") {
-            const readDecision = await this.decision("read", undefined, paths, ctx.cwd, decision, undefined, true); check();
+        const readScope = inheritedReadScope(event.toolName);
+        if (readScope !== undefined) {
+            const readDecision = await this.decision("read", undefined, paths, ctx.cwd, decision, undefined, readScope); check();
             if (readDecision === "deny" || decision !== "deny" && readDecision === "ask") decision = readDecision;
+            if (readDecision === "ask") liftable = false;
             const readVerdict = project ? project.toolDecision("read") : RULE_NONE;
-            if (readVerdict > projectVerdict) projectVerdict = readVerdict;
+            if (readVerdict >= RULE_ASK && readVerdict > projectVerdict) projectVerdict = readVerdict;
         }
         if (event.toolName === "file_batch") {
             let index = 0;

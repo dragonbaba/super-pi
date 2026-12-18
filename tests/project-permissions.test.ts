@@ -287,3 +287,25 @@ test("a shell analysis owner shared with the rule check is released", async t =>
     owner.release();
     assert.equal(owner.size, 0);
 });
+
+test("project read rules cover grep and ast_search without blocking ls/find or widening", async t => {
+    const host = await fixture(t, "trusted-host", "host-restricted"), outside = await temporary(t, "sp-project-read-outside-");
+    await fs.writeFile(path.join(host.root, "a.ts"), "x");
+    await fs.writeFile(path.join(outside, "b.ts"), "x");
+    await host.writeRules([{ tool: "read", decision: "deny" }]);
+    assert.equal(await host.decide("grep", { path: ".", pattern: "x" }), "deny");
+    assert.equal(await host.decide("ast_search", { path: "a.ts", pattern: "x" }), "deny");
+    assert.equal(await host.decide("ls", { path: "." }), "allow");
+    assert.equal(await host.decide("find", { path: "." }), "allow");
+    await host.writeRules([{ tool: "read", decision: "ask" }]);
+    assert.equal(await host.decide("grep", { path: ".", pattern: "x" }), "ask");
+    assert.equal(await host.decide("ast_search", { path: "a.ts", pattern: "x" }), "ask");
+    assert.equal(await host.decide("ls", { path: "." }), "allow");
+    assert.equal(await host.decide("find", { path: "." }), "allow");
+    await host.writeRules([{ tool: "read", decision: "allow" }, { tool: "grep", decision: "ask" }, { tool: "ast_search", decision: "deny" }]);
+    assert.equal(await host.decide("grep", { path: ".", pattern: "x" }), "ask");
+    assert.equal(await host.decide("ast_search", { path: "a.ts", pattern: "x" }), "deny");
+    await host.writeRules([{ tool: "read", decision: "allow" }]);
+    assert.equal(await host.decide("grep", { path: outside, pattern: "x" }), "ask");
+    assert.equal(await host.decide("ast_search", { path: path.join(outside, "b.ts"), pattern: "x" }), "ask");
+});
