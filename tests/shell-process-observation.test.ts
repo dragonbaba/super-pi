@@ -15,6 +15,7 @@ import { setImmediate as tick } from "node:timers/promises";
 import { waitForChildProcess, type ChildProcessObservation } from "../packages/coding-agent/src/utils/child-process.ts";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { win32 } from "node:path";
 import type { ChildProcess } from "node:child_process";
 
 const operations = createLocalShellOperations("fixture", () => ({ shell: process.execPath, args: ["-e"] }));
@@ -43,7 +44,9 @@ for (const killExit of [0, 1, "spawn-error"] as const) test(`Windows cancellatio
   const controller = new AbortController(); let kills = 0, settled = false, ready!: () => void;
   const spawned = new Promise<void>(resolve => { ready = resolve; });
   t.mock.method(childProcess, "spawn", (command: string, args: string[]) => {
-    if (command === "taskkill") { kills++; assert.deepEqual(args, ["/F", "/T", "/PID", "123"]); return killer; }
+    if (command === win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe")) {
+      kills++; assert.deepEqual(args, ["/F", "/T", "/PID", "123"]); return killer;
+    }
     assert.equal(command, process.execPath);
     setImmediate(() => { child.emit("spawn"); ready(); });
     return child;

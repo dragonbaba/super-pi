@@ -30,7 +30,7 @@
     - 热缓存 `createGrepToolDefinition`：`500 ms` / `477 ms`（约 `500 ms`）；直接调用 `rg` 在第 5 条命中后终止（不销毁 stdout）：`tKill` 约 `39–41 ms`、`tExit` `44 ms`、`tClose` `492–576 ms`（缓冲 `23,820` 行）。
     - `rg --files`：默认（`--hidden`）`20,823` 个文件（含 `.godot/` `9,903` 个），加 `--no-require-git` 降至 `10,343` 个文件（`.godot/` `0` 个）；`rg --stats --count` 搜索耗时 `0.722 s` 降至 `0.228 s`（`3.2×` 提速）。
     - **缓冲排空消融**：仅 `child.kill()` 排空 `8,085,000` 字节 / `23,820` 行（`tClose = 534 ms`）；追加 `rl.close(); child.stdout.destroy()` 降至 `2,876` 字节 / `11` 行（`tClose = 51 ms`，约 `10×` 提速）。
-    - **结论**：`60.7 s` 冷启动离群值并非来自 `ensureTool`/`resolveReadPathAsync`/`subagent-execution.ts`，而是因为 `primary` 无 `.git/` 且 `grep.ts` 未传 `--no-require-git`，导致 `rg` 在冷 OS 缓存与 Defender 实时扫描下遍历 `9,903` 个未忽略的 `.godot/` 文件（约 `5.56 GB`），叠加 `stopChild()` 排空约 `8 MB` / `23,820` 行缓冲输出。这两项 `grep.ts` 性能改动（`--no-require-git` 与 `rl.close(); child.stdout.destroy()`）保持在本 PR 范围之外，后续单独处理。
+    - **后续复核**（保留 #549 历史测量）。`60.7 s` 单次离群值无法分解为各因素耗时。旧版未传 `--no-require-git`，候选集多出约 5.56 GB 工程缓存。另一次早停观察到约 8 MB / 23,820 行额外输出。使用 Chocolatey 启动器时，仅停止启动器还可能让后代继续扫描和向管道写入。冷缓存和实时防护的贡献未单独测量。后续验证见[非 Git 忽略规则](grep-non-git-ignore.md)和[宿主搜索进程收尾](native-search-process-lifecycle.md)。
 - **已知限制**：
   - 隔离测试在覆写 `SP_CODING_AGENT_DIR` 前按 `getToolPath("fd")` 只读复用托管 `bin` 目录中的 `fd`（不复制或修改用户配置）；CI 未安装 `fd`/`rg` 时仍跳过或断言缺失二进制错误。
   - `host-write` 中已显式开放的 `bash` 仍不属父侧文件工具 `auth.json` 守卫或 shell 沙箱；未显式声明 `bash` 的角色（默认 `read, grep, find, ls`）以及 `readOnly: true` 或父级 `read-only` 任务不会获得 `bash`（示例 `scout`/`reviewer` 角色若声明 `bash` 则按显式配置继承父策略）。

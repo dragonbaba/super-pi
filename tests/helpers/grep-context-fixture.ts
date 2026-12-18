@@ -42,6 +42,7 @@ let child: ReturnType<typeof cp.spawn> | undefined, reads = 0, readBytes = 0;
 const controller = new AbortController();
 cp.spawnSync = (() => assert.fail("grep preparation must not execute a version or availability subprocess")) as typeof cp.spawnSync;
 cp.spawn = ((command: string, args: string[], options: SpawnOptions) => {
+  if (process.platform === "win32" && command.endsWith("\\System32\\taskkill.exe")) return originalSpawn(command, args, options);
   const startedAt = new Date().toISOString(); child = originalSpawn(command, args, options);
   const record = { pid: child.pid, startedAt, code: null as number | null, purpose: "grep" }; processes.push(record);
   child.once("close", code => { record.code = code; });
