@@ -71,3 +71,31 @@ test("grep context callbacks use owner state without per-record closures or asyn
   for (const body of selected) visit(body);
   assert.deepEqual(violations, []); assert.equal(matchRecords, 1, "existing accepted-match metadata only; no per-context wrapper");
 });
+
+test("native search attaches synchronously and shares callbacks for the lifetime of a search", () => {
+  const source = readFileSync(new URL("../packages/coding-agent/src/core/tools/native-search-process.ts", import.meta.url), "utf8");
+  const file = ts.createSourceFile("native-search-process.ts", source, ts.ScriptTarget.Latest, true);
+  const prepare = source.indexOf("await WindowsSearchJob.prepare()");
+  const start = source.indexOf("authorization?.assertCurrent()");
+  const spawn = source.indexOf("const child = spawn(");
+  const attach = source.indexOf("job.attach(child.pid)");
+  assert.ok(prepare >= 0 && start > prepare && spawn > start && attach > spawn);
+  assert.doesNotMatch(source.slice(start, attach), /\bawait\b/);
+  const callbacks: string[] = [];
+  function inspect(node: ts.Node) {
+    if (ts.isCatchClause(node)) return; // Converting thrown values is exceptional.
+    assert.ok(!ts.isFunctionLike(node) && !ts.isNewExpression(node) && !ts.isAwaitExpression(node), node.getText(file));
+    ts.forEachChild(node, inspect);
+  }
+  function visit(node: ts.Node) {
+    if (ts.isVariableDeclaration(node) && ["onLine", "onStderr"].includes(node.name.getText(file))) {
+      assert.ok(node.initializer && ts.isArrowFunction(node.initializer));
+      assert.equal(node.initializer.modifiers?.length ?? 0, 0);
+      callbacks.push(node.name.getText(file));
+      inspect(node.initializer.body);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  assert.deepEqual(callbacks, ["onLine", "onStderr"]);
+});

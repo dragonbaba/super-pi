@@ -1,7 +1,6 @@
-import { createInterface } from "node:readline";
+import { runNativeSearch } from "./native-search-process.ts";
 import type { AgentTool } from "@super-pi/agent-core";
 import { Text } from "@super-pi/tui";
-import { spawn } from "child_process";
 import path from "path";
 import { type Static, Type } from "typebox";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
@@ -144,16 +143,13 @@ export function createFindToolDefinition(
 				}
 
 				let settled = false;
-				let stopChild: (() => void) | undefined;
 				const settle = (fn: () => void) => {
 					if (settled) return;
 					settled = true;
 					signal?.removeEventListener("abort", onAbort);
-					stopChild = undefined;
 					fn();
 				};
 				const onAbort = () => {
-					stopChild?.();
 					settle(() => reject(new Error("Operation aborted")));
 				};
 				signal?.addEventListener("abort", onAbort, { once: true });
@@ -247,95 +243,61 @@ export function createFindToolDefinition(
 						}
 						args.push("--", effectivePattern, searchPath);
 
-						authorization?.assertCurrent();
-						const child = spawn(fdPath, args, { stdio: ["ignore", "pipe", "pipe"] });
-						const rl = createInterface({ input: child.stdout });
-						let stderr = "";
+						// The native process now owns cancellation until close and cleanup.
+						signal?.removeEventListener("abort", onAbort);
 						const lines: string[] = [];
-
-						stopChild = () => {
-							if (!child.killed) {
-								child.kill();
-							}
-						};
-
-						const cleanup = () => {
-							rl.close();
-						};
-
-						child.stderr?.on("data", (chunk) => {
-							stderr += chunk.toString();
-						});
-
-						rl.on("line", (line) => {
-							lines.push(line);
-						});
-
-						child.on("error", (error) => {
-							cleanup();
-							settle(() => reject(new Error(`Failed to run fd: ${error.message}`)));
-						});
-
-						child.on("close", (code) => {
-							cleanup();
-							if (signal?.aborted) {
-								settle(() => reject(new Error("Operation aborted")));
-								return;
-							}
-							const output = lines.join("\n");
+						const { code, stderr } = await runNativeSearch(
+							"fd", fdPath, args, undefined, authorization, signal, line => { lines.push(line); },
+						);
+						if (!lines.length || (lines.length === 1 && !lines[0])) {
 							if (code !== 0) {
-								const errorMsg = stderr.trim() || `fd exited with code ${code}`;
-								if (!output) {
-									settle(() => reject(new Error(errorMsg)));
-									return;
-								}
-							}
-							if (!output) {
-								settle(() =>
-									resolve({
-										content: [{ type: "text", text: "No files found matching pattern" }],
-										details: undefined,
-									}),
-								);
+								settle(() => reject(new Error(stderr.trim() || `fd exited with code ${code}`)));
 								return;
-							}
-
-							const relativized: string[] = [];
-							for (const rawLine of lines) {
-								const line = (rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine).trim();
-								if (!line) continue;
-								relativized.push(relativizeFindResultPath(line, searchPath));
-							}
-
-							const resultLimitReached = relativized.length >= effectiveLimit;
-							const rawOutput = relativized.join("\n");
-							const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
-							let resultOutput = truncation.content;
-							const details: FindToolDetails = {};
-							const notices: string[] = [];
-							if (resultLimitReached) {
-								notices.push(
-									`${effectiveLimit} results limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`,
-								);
-								details.resultLimitReached = effectiveLimit;
-							}
-							if (truncation.truncated) {
-								notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
-								details.truncation = truncation;
-							}
-							if (notices.length > 0) {
-								resultOutput += `\n\n[${notices.join(". ")}]`;
 							}
 							settle(() =>
 								resolve({
-									content: [{ type: "text", text: resultOutput }],
-									details: Object.keys(details).length > 0 ? details : undefined,
+									content: [{ type: "text", text: "No files found matching pattern" }],
+									details: undefined,
 								}),
 							);
-						});
+							return;
+						}
+
+						const relativized: string[] = [];
+						for (const rawLine of lines) {
+							const line = (rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine).trim();
+							if (!line) continue;
+							relativized.push(relativizeFindResultPath(line, searchPath));
+						}
+
+						const resultLimitReached = relativized.length >= effectiveLimit;
+						const rawOutput = relativized.join("\n");
+						const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
+						let resultOutput = truncation.content;
+						const details: FindToolDetails = {};
+						const notices: string[] = [];
+						if (resultLimitReached) {
+							notices.push(
+								`${effectiveLimit} results limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`,
+							);
+							details.resultLimitReached = effectiveLimit;
+						}
+						if (truncation.truncated) {
+							notices.push(`${formatSize(DEFAULT_MAX_BYTES)} limit reached`);
+							details.truncation = truncation;
+						}
+						if (notices.length > 0) {
+							resultOutput += `\n\n[${notices.join(". ")}]`;
+						}
+						settle(() =>
+							resolve({
+								content: [{ type: "text", text: resultOutput }],
+								details: Object.keys(details).length > 0 ? details : undefined,
+							}),
+						);
 					} catch (e) {
 						if (signal?.aborted) {
-							settle(() => reject(new Error("Operation aborted")));
+							settle(() => reject(e instanceof Error && e.message === "Operation aborted" ? e : new Error("Operation aborted")));
 							return;
 						}
 						const error = e instanceof Error ? e : new Error(String(e));

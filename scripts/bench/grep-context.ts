@@ -64,6 +64,7 @@ cp.spawn = ((command: string, args: string[], options: SpawnOptions) => {
   const start = new Date().toISOString(), child = originalSpawn(command, args, options);
   const record = { pid: child.pid, start, code: null as number | null }; processes.push(record);
   child.once("close", code => { record.code = code; });
+  if (process.platform === "win32" && command.endsWith("\\System32\\taskkill.exe")) return child;
   child.stdout?.on("data", observeHeap);
   if (phase === "lifecycle") children.push(child);
   return child;

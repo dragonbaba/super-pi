@@ -8,6 +8,8 @@
 | B | `fix/grep-non-git-ignore` | 目录搜索遵守项目忽略规则，保留嵌套仓库边界 |
 | C | `fix/native-search-process-lifecycle` | 两个宿主工具都能收尾，取消和早停可验证，错误可区分 |
 
+实施记录见 [A 路径与统计](evidence/grep-relative-path-display.md)、[B 忽略规则](evidence/grep-non-git-ignore.md)和 [C 进程收尾](evidence/native-search-process-lifecycle.md)。
+
 保留 [#549 的权限语义](evidence/subagent-permission-inheritance.md)、工具发现与可执行文件授权、MXC 行为和现有工具参数。交互界面与其他包的同类前缀判断另行评估。
 
 ## A · 路径与文件统计

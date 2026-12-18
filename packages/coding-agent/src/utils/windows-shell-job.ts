@@ -21,6 +21,7 @@ async function loadBindings() {
 	// kernel32 is a KnownDLL. No request controls the library or symbol names.
 	const kernel = koffi.load("kernel32.dll");
 	return {
+		consoleCP: kernel.func("uint32_t __stdcall GetConsoleCP()"),
 		create: kernel.func("void * __stdcall CreateJobObjectW(void *attributes, str16 name)"),
 		set: kernel.func("int __stdcall SetInformationJobObject(void *job, int kind, void *info, uint32_t size)"),
 		open: kernel.func("void * __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)"),
@@ -33,6 +34,84 @@ async function loadBindings() {
 }
 type Bindings = Awaited<ReturnType<typeof loadBindings>>;
 let bindings: Promise<Bindings> | undefined;
+
+// 64-bit JOBOBJECT_EXTENDED_LIMIT_INFORMATION. Input-only, never mutated after initialization.
+const limits = Buffer.alloc(144);
+limits.writeUInt32LE(0x2000, 16); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+
+async function waitForEmptyJob(native: Bindings, job: unknown, accounting: Buffer): Promise<string | undefined> {
+	const deadline = performance.now() + 5000;
+	for (;;) {
+		cleanupChecks++;
+		if (!native.query(job, 1, accounting, accounting.length, null)) return `QueryInformationJobObject failed (${native.error()})`;
+		if (accounting.readUInt32LE(40) === 0) return;
+		if (performance.now() >= deadline) return "job still has active processes after 5000ms";
+		await delay(10);
+	}
+}
+
+/** Direct native search only. Unlike the gated shell host, this cannot cover
+ * descendants created by a launcher before attach. Keep spawn and attach synchronous. */
+export class WindowsSearchJob {
+	private readonly native: Bindings;
+	private job: unknown;
+	private constructor(native: Bindings, job: unknown) {
+		this.native = native;
+		this.job = job;
+	}
+
+	static async prepare(): Promise<WindowsSearchJob | undefined> {
+		if (process.platform !== "win32" || (process.arch !== "x64" && process.arch !== "arm64")) return;
+		let native: Bindings;
+		try { native = await (bindings ??= loadBindings()); }
+		catch { return; }
+		const job = native.create(null, null);
+		if (!job) return;
+		handles++; created++;
+		const owner = new WindowsSearchJob(native, job);
+		try { if (native.set(job, 9, limits, limits.length)) return owner; }
+		catch (error) { owner.release(); throw error; }
+		owner.release();
+		return;
+	}
+
+	attach(pid: number): boolean {
+		const handle = this.native.open(0x101, 0, pid);
+		if (!handle) return false;
+		processHandles++;
+		try { return !!this.native.assign(this.job, handle); }
+		finally {
+			if (!this.native.close(handle)) throw new Error(`CloseHandle(process) failed (${this.native.error()})`);
+			processHandles--;
+		}
+	}
+
+	// A console application can inherit an existing console without opening a
+	// window. Forcing a separate hidden console there starts another conhost.
+	hasConsole(): boolean { return this.native.consoleCP() !== 0; }
+
+	/** Normal close already delivered all output. Only abnormal stops wait for accounting. */
+	async stop(): Promise<string | undefined> {
+		try {
+			if (!this.native.terminate(this.job, 1)) return `TerminateJobObject failed (${this.native.error()})`;
+			return await waitForEmptyJob(this.native, this.job, Buffer.alloc(48));
+		} finally { this.release(); }
+	}
+
+	finish(): void {
+		try {
+			if (!this.native.terminate(this.job, 0)) throw new Error(`TerminateJobObject failed (${this.native.error()})`);
+		} finally { this.release(); }
+	}
+
+	release(): void {
+		if (!this.job) return;
+		const job = this.job;
+		this.job = undefined;
+		if (!this.native.close(job)) throw new Error(`CloseHandle(job) failed (${this.native.error()})`);
+		handles--;
+	}
+}
 
 /** One Windows background invocation; job membership survives MSYS reparenting. */
 export class WindowsShellJob {
@@ -71,7 +150,6 @@ export class WindowsShellJob {
 		try {
 			// JOBOBJECT_EXTENDED_LIMIT_INFORMATION, 64-bit ABI. Kill on last close;
 			// no breakaway flags. Child jobs remain inside this job's ownership.
-			const limits = Buffer.alloc(144); limits.writeUInt32LE(0x2000, 16);
 			if (!native.set(job, 9, limits, limits.length)) throw new Error(`SetInformationJobObject failed (${native.error()}).`);
 			child = spawn(process.execPath, ["--input-type=commonjs", "-e", HOST_SOURCE], {
 				cwd, env: { ...env, [SHELL_COMMAND_ENV_VAR]: undefined, NODE_OPTIONS: "", NODE_PATH: "" }, windowsHide: true,
@@ -107,14 +185,8 @@ export class WindowsShellJob {
 		try {
 			if (!this.native.terminate(this.job, 1)) failure = `TerminateJobObject failed (${this.native.error()})`;
 			// Bounded cancellation deadline only; no timer while output is delivered.
-			const deadline = performance.now() + 5000;
-			for (;;) {
-				cleanupChecks++;
-				if (!this.native.query(this.job, 1, this.accounting, this.accounting.length, null)) { failure ??= `QueryInformationJobObject failed (${this.native.error()})`; break; }
-				if (this.accounting.readUInt32LE(40) === 0) break;
-				if (performance.now() >= deadline) { failure ??= "job still has active processes after 5000ms"; break; }
-				await delay(10);
-			}
+			const accountingFailure = await waitForEmptyJob(this.native, this.job, this.accounting);
+			failure ??= accountingFailure;
 		} catch (error) { failure ??= error instanceof Error ? error.message : String(error); }
 		finally {
 			try { if (this.native.close(this.job)) handles--; else failure ??= `CloseHandle failed (${this.native.error()})`; }

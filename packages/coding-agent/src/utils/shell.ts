@@ -380,14 +380,17 @@ export function killTrackedDetachedChildren(): void {
 	trackedDetachedChildPids.clear();
 }
 
-/**
- * Kill a process and all its children (cross-platform)
- */
+function windowsTaskkillPath(): string {
+	const root = process.env.SystemRoot;
+	return join(root && isAbsolute(root) ? root : "C:\\Windows", "System32", "taskkill.exe");
+}
+
+/** Kill a process and all its children (cross-platform). */
 export function killProcessTree(pid: number): void {
 	if (process.platform === "win32") {
 		// Use taskkill on Windows to kill process tree
 		try {
-			spawn("taskkill", ["/F", "/T", "/PID", String(pid)], {
+			spawn(windowsTaskkillPath(), ["/F", "/T", "/PID", String(pid)], {
 				stdio: "ignore",
 				detached: true,
 				windowsHide: true,
@@ -414,7 +417,7 @@ export function killProcessTree(pid: number): void {
 export async function killProcessTreeAndWait(pid: number): Promise<string | undefined> {
 	if (process.platform !== "win32") { killProcessTree(pid); return; }
 	try {
-		const killer = spawn("taskkill", ["/F", "/T", "/PID", String(pid)], {
+		const killer = spawn(windowsTaskkillPath(), ["/F", "/T", "/PID", String(pid)], {
 			stdio: "ignore", windowsHide: true,
 		});
 		const code = await waitForChildProcess(killer);
