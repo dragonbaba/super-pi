@@ -43,7 +43,8 @@ test("grep context callbacks use owner state without per-record closures or asyn
     }
     if (ts.isFunctionDeclaration(node) && [
       "decodeRipgrepText",
-      "relativeForExclusion",
+      "relativeGrepPath",
+      "formatGrepPath",
       "sameOrInsideRelativePath",
       "matchesExcluded",
       "skipLeadingDotSlash",
@@ -54,7 +55,9 @@ test("grep context callbacks use owner state without per-record closures or asyn
     ].includes(node.name?.text ?? "")) selected.push(node.body!);
     ts.forEachChild(node, locate);
   }
-  locate(file); assert.equal(selected.length, 13);
+  locate(file); assert.equal(selected.length, 14);
+  const onLine = selected.find(body => body.getText(file).includes("currentExcluded ="))!.getText(file);
+  assert.match(onLine, /matchesExcluded\(relative, excludedPaths\);\s*if \(currentExcluded\) return;\s*currentDisplayPath = formatGrepPath/);
   const violations: string[] = []; let matchRecords = 0;
   function visit(node: ts.Node): void {
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isAwaitExpression(node) || ts.isNewExpression(node) || ts.isArrayLiteralExpression(node) || ts.isSpreadAssignment(node) || ts.isSpreadElement(node) || node.kind === ts.SyntaxKind.RegularExpressionLiteral) violations.push(node.getText(file));

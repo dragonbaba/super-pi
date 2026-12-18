@@ -79,6 +79,8 @@
 - [CodeMode 存储容量恢复](evidence/codemode-store-recovery-2026-11-17.md)：查看键名和占用、独立清理、失败写入不提交以及成功工具不重放。
 - [后台任务](background-tasks.md)：普通命令与子代理的统一管理、并发上限、取消和会话生命周期。
 - [子代理权限继承与 `auth.json` 防护](evidence/subagent-permission-inheritance.md)记录托管子代理退役 `child-guard` `tool_call`、`read` 拒绝规则覆盖、父侧 `auth.json` 精确拦截与祖先搜索排除、脱敏只读探针与离线回归结果。
+- [宿主搜索实施计划](native-search-implementation-plan.md)按路径显示、非 Git 工程忽略规则、进程生命周期三个 PR 串行交付。
+- [grep 路径与统计验证](evidence/grep-relative-path-display.md)覆盖同名文件、双点前缀目录、跨根路径与上下文。
 - [子代理用量核算](evidence/subagent-session-usage.md)记录父会话统计、缓存命中率、后台完成以及增量渲染的验证结果。
 - [并发提示接纳](evidence/concurrent-prompt-admission.md)记录用户输入与后台完成同时到达时的排队、上下文归属和图片草稿恢复。
 - [会话树可编辑消息](evidence/tree-editable-targets.md)记录当前叶节点返回编辑器、分支摘要范围以及长历史上的遍历成本。
