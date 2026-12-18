@@ -160,6 +160,10 @@ export function sameOrInsideRelativePath(candidate: string, excluded: string): b
 	return true;
 }
 
+function relativeForExclusion(searchPath: string, filePath: string): string {
+	return path.relative(searchPath, path.resolve(searchPath, filePath));
+}
+
 export function matchesExcluded(displayPath: string, excluded: readonly string[]): boolean {
 	for (let index = 0; index < excluded.length; index++) {
 		if (sameOrInsideRelativePath(displayPath, excluded[index]!)) return true;
@@ -620,11 +624,14 @@ export function createGrepToolDefinition(
 							if (streamedContext && matchLimitReached && (filePath !== lastMatchFile || lineNumber > lastMatchEnd)) { stopChild(true); return; }
 							if (currentFile !== filePath) {
 								currentFile = filePath;
-								currentDisplayPath = formatPath(filePath);
 								currentExcluded =
-									excludedPaths !== undefined && matchesExcluded(currentDisplayPath, excludedPaths);
+									excludedPaths !== undefined
+									&& matchesExcluded(relativeForExclusion(searchPath, filePath), excludedPaths);
+								if (currentExcluded) return;
+								currentDisplayPath = formatPath(filePath);
+							} else if (currentExcluded) {
+								return;
 							}
-							if (currentExcluded) return;
 							const lineText = decodeRipgrepText(event.data?.lines);
 							if (streamedContext && lineText !== undefined) streamedContext.append(currentFile, currentDisplayPath, lineNumber, lineText);
 							if (event.type === "match" && matchCount < effectiveLimit) {

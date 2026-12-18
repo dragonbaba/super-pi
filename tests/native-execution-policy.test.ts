@@ -854,6 +854,9 @@ test("search exclusion path matching avoids string case-folding on ASCII, CJK, a
         assert.equal(sameOrInsideRelativePath("secret-other/a.ts", "secret"), false);
         assert.equal(sameOrInsideRelativePath("private.txt.bak", "private.txt"), false);
         assert.equal(sameOrInsideRelativePath("sub/private.txt", "private.txt"), false);
+        assert.equal(sameOrInsideRelativePath("..secret\\private.txt", "..secret/private.txt"), true);
+        assert.equal(sameOrInsideRelativePath("..secret-other\\ok.txt", "..secret"), false);
+        assert.equal(sameOrInsideRelativePath("..CAF\u00c9\\config\\ok.txt", "ok.txt"), false);
         assert.equal(sameOrInsideRelativePath("项目A", "项目B"), false);
         assert.equal(sameOrInsideRelativePath("项目", "目录"), false);
         assert.equal(sameOrInsideRelativePath("D:\\项目\\src", "D:\\项目\\config"), false);
@@ -869,6 +872,7 @@ test("search exclusion path matching avoids string case-folding on ASCII, CJK, a
 
         // Exact correctness on Unicode case folds.
         assert.equal(sameOrInsideRelativePath("CAF\u00c9/a.ts", "caf\u00e9"), win);
+        assert.equal(sameOrInsideRelativePath("..CAF\u00c9\\config\\auth.json", "..caf\u00e9/config/auth.json"), win);
         assert.equal(sameOrInsideRelativePath("I\u0130/a.ts", "ii\u0307"), win);
         assert.equal(sameOrInsideRelativePath("\u0130i\u0307/a.ts", "i\u0307\u0130"), win);
         assert.equal(sameOrInsideRelativePath("\u0130/a", "i\u0307"), win);
@@ -932,4 +936,66 @@ test("grep exclusions handle non-ASCII and length-changing Unicode case folds on
     assert.match(text, /sentinel-cafe-ok/); assert.match(text, /sentinel-dotted-ok/);
     assert.equal(readFiles.length, 2);
     assert.equal(readFiles.some(file => file.toLowerCase().endsWith("auth.json")), false);
+});
+
+test("grep exclusions match full relative paths for in-root directories starting with '..' on win32", { skip: process.platform !== "win32" }, async t => {
+    const { rgPath } = await import("@vscode/ripgrep");
+    const { createGrepToolDefinition } = await import("../packages/coding-agent/src/core/tools/grep.ts");
+    const f = await fixture(t, {}, "trusted-host", "host-write");
+    const priorPath = process.env.PATH, priorAgent = process.env.SP_CODING_AGENT_DIR;
+    process.env.PATH = path.dirname(rgPath) + path.delimiter + (priorPath ?? "");
+    process.env.SP_CODING_AGENT_DIR = f.root;
+    t.after(() => {
+        if (priorPath === undefined) Reflect.deleteProperty(process.env, "PATH"); else process.env.PATH = priorPath;
+        if (priorAgent === undefined) Reflect.deleteProperty(process.env, "SP_CODING_AGENT_DIR"); else process.env.SP_CODING_AGENT_DIR = priorAgent;
+    });
+    for (const [rel, text] of [
+        ["..CAF\u00c9/config/auth.json", "top\nsentinel-dotdot-cafe-auth\nbottom\n"],
+        ["..CAF\u00c9/config/ok.txt", "sentinel-dotdot-cafe-ok\n"],
+        ["..secret/private.txt", "top\nsentinel-dotdot-secret-private\nbottom\n"],
+        ["..secret/ok.txt", "sentinel-dotdot-secret-ok\n"],
+        ["..secret-other/ok.txt", "sentinel-dotdot-secret-other\n"],
+    ] as const) {
+        const full = path.join(f.root, rel);
+        await fs.mkdir(path.dirname(full), { recursive: true });
+        await fs.writeFile(full, text);
+    }
+    const cafeKey = "..CAF\u00c9/config/auth.json".toLowerCase();
+    const secretKey = "..secret/private.txt";
+    const tool = createGrepToolDefinition(f.root);
+
+    // Streamed context: Unicode fallback (..CAFÉ) and ASCII (..secret) both drop match and context lines.
+    bindSearchExclusions("dotdot-stream-auth", cafeKey, secretKey);
+    const streamedAuth = await tool.execute("dotdot-stream-auth", { pattern: "sentinel", path: ".", glob: "auth.json", context: 1 }, undefined, undefined, f.ctx);
+    assert.equal((streamedAuth.content[0] as any).text, "No matches found");
+
+    bindSearchExclusions("dotdot-stream-secret", cafeKey, secretKey);
+    const streamedSecret = await tool.execute("dotdot-stream-secret", { pattern: "sentinel", path: ".", glob: "private.txt", context: 1 }, undefined, undefined, f.ctx);
+    assert.equal((streamedSecret.content[0] as any).text, "No matches found");
+
+    // Directory-level '..secret' excludes '..secret/*' while keeping '..secret-other/ok.txt', and root 'ok.txt' does not hide '..CAFÉ/config/ok.txt'.
+    bindSearchExclusions("dotdot-stream-dir", "..secret", "ok.txt");
+    const streamedDir = await tool.execute("dotdot-stream-dir", { pattern: "sentinel-dotdot-", path: ".", context: 0 }, undefined, undefined, f.ctx);
+    const dirText = (streamedDir.content[0] as any).text;
+    assert.doesNotMatch(dirText, /sentinel-dotdot-secret-private|sentinel-dotdot-secret-ok/);
+    assert.match(dirText, /sentinel-dotdot-secret-other/);
+    assert.match(dirText, /sentinel-dotdot-cafe-ok/);
+
+    // Custom operations: readFile is never called on excluded '..CAFÉ/config/auth.json' or '..secret/private.txt', while siblings match.
+    const readFiles: string[] = [];
+    const custom = createGrepToolDefinition(f.root, {
+        operations: {
+            isDirectory: async target => (await fs.stat(target)).isDirectory(),
+            readFile: target => { readFiles.push(target); return fs.readFile(target, "utf8"); },
+        },
+    });
+    bindSearchExclusions("dotdot-custom", cafeKey, secretKey);
+    const result = await custom.execute("dotdot-custom", { pattern: "sentinel", path: ".", context: 1 }, undefined, undefined, f.ctx);
+    const text = (result.content[0] as any).text;
+    assert.doesNotMatch(text, /sentinel-dotdot-cafe-auth|sentinel-dotdot-secret-private|top|bottom/);
+    assert.match(text, /sentinel-dotdot-cafe-ok/);
+    assert.match(text, /sentinel-dotdot-secret-ok/);
+    assert.match(text, /sentinel-dotdot-secret-other/);
+    assert.equal(readFiles.length, 3);
+    assert.equal(readFiles.some(file => file.toLowerCase().endsWith("auth.json") || file.toLowerCase().endsWith("private.txt")), false);
 });
