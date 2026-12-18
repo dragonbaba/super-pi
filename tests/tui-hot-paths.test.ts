@@ -40,6 +40,7 @@ const HOT_REGEX_FREE_FILES = [
 	"packages/coding-agent/src/core/image-attachments.ts",
 	"packages/coding-agent/src/core/tools/find.ts",
 	"packages/coding-agent/src/core/tools/grep.ts",
+	"packages/coding-agent/src/core/tools/native-search-process.ts",
 	"packages/coding-agent/src/core/tools/render-utils.ts",
 	"packages/coding-agent/src/modes/interactive/components/diff.ts",
 	"packages/coding-agent/src/modes/interactive/components/visual-truncate.ts",

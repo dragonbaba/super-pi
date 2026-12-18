@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
-	killProcessTreeAndWait, stopOwnedProcessGroup, trackDetachedChildPid, untrackDetachedChildPid,
+	killProcessTreeAndWait, stopOwnedProcessGroup, trackDetachedChildPid, untrackDetachedChildPid, watchUnconfirmedGroup,
 } from "../../utils/shell.ts";
 import { WindowsSearchJob } from "../../utils/windows-shell-job.ts";
 import type { AuthorizedPath } from "../files/tool-path-authorization.ts";
@@ -9,28 +9,39 @@ import { checkPathSignal } from "./path-utils.ts";
 
 const windows = process.platform === "win32";
 
+function cleanupFailure(error: unknown): string {
+	return `Search cleanup failed: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+export function searchFailure(message: string, cleanupError?: string): Error {
+	return cleanupError ? new Error(`${message}\n${cleanupError}`, { cause: cleanupError }) : new Error(message);
+}
+
 async function stopSearch(child: ChildProcess, job: WindowsSearchJob | undefined): Promise<string | undefined> {
+	let diagnostic: string | undefined;
 	try {
-		if (!child.pid) return;
-		if (!windows || job) {
+		if (child.pid && windows && !job) {
+			// Keep launcher and pipes alive while taskkill enumerates the tree.
+			if (child.exitCode !== null || child.signalCode !== null) diagnostic = "Launcher already exited. Tree cleanup unconfirmed.";
+			else diagnostic = await killProcessTreeAndWait(child.pid);
+		} else if (child.pid) {
 			const pending = job ? job.stop() : stopOwnedProcessGroup(child.pid);
 			child.stdout?.destroy();
 			child.stderr?.destroy();
-			return await pending;
+			diagnostic = await pending;
 		}
-		// Only a live launcher can identify its tree. Do not close the pipes or
-		// kill the launcher before taskkill has finished enumerating children.
-		if (child.exitCode !== null || child.signalCode !== null) return "Launcher already exited. Tree cleanup unconfirmed.";
-		return await killProcessTreeAndWait(child.pid);
 	} catch (error) {
-		return `Search cleanup failed: ${error instanceof Error ? error.message : String(error)}`;
+		diagnostic = cleanupFailure(error);
 	} finally {
-		if (windows && !job) {
-			if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+		if (!child.pid || (windows && !job)) {
+			try {
+				if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+			} catch (error) { diagnostic ??= cleanupFailure(error); }
 			child.stdout?.destroy();
 			child.stderr?.destroy();
 		}
 	}
+	return diagnostic;
 }
 
 /** One search owns the child, line reader, listeners and cleanup until both
@@ -60,15 +71,15 @@ export async function runNativeSearch(
 		}
 		if (!windows && child.pid) trackDetachedChildPid(child.pid);
 
-		const reader = createInterface({ input: child.stdout });
+		let reader: ReturnType<typeof createInterface> | undefined;
 		let stderr = "";
 		let limited = false;
 		let stopping: Promise<string | undefined> | undefined;
 		const stop = () => {
 			if (stopping) return;
-			reader.removeListener("line", onLine);
-			reader.close();
-			child.stdout.pause();
+			reader?.removeListener("line", onLine);
+			reader?.close();
+			child.stdout?.pause();
 			stopping = stopSearch(child, job);
 		};
 		const onError = (error: Error) => {
@@ -87,29 +98,46 @@ export async function runNativeSearch(
 		const onStderr = (chunk: Buffer) => { if (!stopping) stderr += chunk.toString(); };
 		const closed = new Promise<number | null>(resolve => child.once("close", resolve));
 		child.on("error", onError);
-		child.stderr.on("error", onError);
-		child.stderr.on("data", onStderr);
-		reader.on("error", onError);
-		reader.on("line", onLine);
-		signal?.addEventListener("abort", stop, { once: true });
-		if (failure || signal?.aborted) stop();
+		// readline drops its stream error handler on close, before taskkill finishes.
+		child.stdout?.on("error", onError);
+		child.stderr?.on("error", onError);
 		try {
+			try {
+				if (child.stdout) {
+					reader = createInterface({ input: child.stdout });
+					reader.on("error", onError);
+					reader.on("line", onLine);
+				}
+				child.stderr?.on("data", onStderr);
+				signal?.addEventListener("abort", stop, { once: true });
+			} catch (error) { onError(error instanceof Error ? error : new Error(String(error))); }
+			if (failure || signal?.aborted) stop();
 			const code = await closed;
-			if (!stopping && job && code !== 0 && !(name === "ripgrep" && code === 1)) stopping = job.stop();
-			const cleanupError = stopping ? await stopping : undefined;
-			if (!stopping) job?.finish();
+			// A launcher may close all stdio while a silent group member is still running.
+			if (!windows || (job && code !== 0 && !(name === "ripgrep" && code === 1))) stop();
+			let cleanupError: string | undefined;
+			try {
+				if (stopping) cleanupError = await stopping;
+				else job?.finish();
+			} catch (error) { cleanupError = cleanupFailure(error); }
+			if (prepared?.handleError) cleanupError = cleanupError ? `${cleanupError}\n${prepared.handleError}` : prepared.handleError;
+			if (!windows && child.pid) {
+				if (cleanupError) watchUnconfirmedGroup(child.pid);
+				else untrackDetachedChildPid(child.pid);
+			}
 			if (signal?.aborted) throw new Error("Operation aborted", { cause: cleanupError });
-			if (failure) throw new Error(`Failed to run ${name}: ${failure.message}`, { cause: failure });
+			if (failure) throw new Error(`Failed to run ${name}: ${failure.message}${cleanupError ? "\n" + cleanupError : ""}`, { cause: failure });
+			if (code === null && !limited && child.signalCode && !stderr) stderr = `${name} terminated by ${child.signalCode}`;
 			return { code, stderr, limited, cleanupError };
 		} finally {
 			signal?.removeEventListener("abort", stop);
 			child.removeListener("error", onError);
-			child.stderr.removeListener("error", onError);
-			child.stderr.removeListener("data", onStderr);
-			reader.removeListener("error", onError);
-			reader.removeListener("line", onLine);
-			reader.close();
-			if (!windows && child.pid) untrackDetachedChildPid(child.pid);
+			child.stdout?.removeListener("error", onError);
+			child.stderr?.removeListener("error", onError);
+			child.stderr?.removeListener("data", onStderr);
+			reader?.removeListener("error", onError);
+			reader?.removeListener("line", onLine);
+			reader?.close();
 		}
 	} finally { prepared?.release(); }
 }

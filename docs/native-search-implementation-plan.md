@@ -1,6 +1,6 @@
 # 宿主文件搜索一致性与进程生命周期实施计划
 
-基线为 `00ea4a31c4`（[#549](https://github.com/dragonbaba/super-pi/pull/549)）。按 A → B → C 串行交付。以每次合并后的最新 `main` 为下一项起点，保持主工作树已有改动。每项使用独立工作树，按 [仓库约定](../AGENTS.md) 完成手动审查、最终提交的全部 CI 和线程复核后合并。每次推送后重新请求审查。
+**已完成，保留作历史计划。** 从 [#549](https://github.com/dragonbaba/super-pi/pull/549) 的 `00ea4a31c4` 开始，依次合并了 [#550](https://github.com/dragonbaba/super-pi/pull/550)、[#551](https://github.com/dragonbaba/super-pi/pull/551) 和 [#552](https://github.com/dragonbaba/super-pi/pull/552)。后续异常处理见[搜索清理异常验证](evidence/native-search-cleanup-diagnostics.md)。
 
 | 顺序 | 分支 | 交付条件 |
 | --- | --- | --- |

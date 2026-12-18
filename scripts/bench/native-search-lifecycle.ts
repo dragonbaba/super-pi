@@ -42,9 +42,10 @@ try {
       assert.equal(result.limited, rows >= 5);
       samples.push({ ms: done - start, stopMs: stop ? done - stop : 0, bytes, hits, cleanup: result.cleanupError });
     }
+    const unconfirmed = samples.filter(x => x.cleanup).length;
     const first = samples.shift();
     samples.sort((a, b) => a.ms - b.ms);
-    console.log(JSON.stringify({ file, first, medianRun: samples[2], max: samples[4], unconfirmed: samples.filter(x => x.cleanup).length }));
+    console.log(JSON.stringify({ file, first, medianRun: samples[2], max: samples[4], unconfirmed }));
   }
   const jobs = windowsShellJobDiagnostics();
   assert.equal(searches, 18);
