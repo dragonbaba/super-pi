@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { Agent } from "../packages/agent/src/agent.ts";
 import { canonicalizeProspectivePath } from "../packages/coding-agent/src/core/files/protected-path-policy.ts";
 import { isSameOrAncestor, SubagentExecution, SubagentExecutionServer, SubagentParentClient, WORKSPACE_MESSAGE_PREFIX } from "../packages/coding-agent/src/core/files/subagent-execution.ts";
-import { consumeSearchExclusions, type SearchExclusionBinding } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
+import { consumeSearchExclusions } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
 import type { AgentTool } from "../packages/agent/src/types.ts";
 
 function patchFsPromise<K extends "realpath" | "lstat">(method: K, wrapper: (orig: (typeof fsPromises)[K], ...args: any[]) => any): () => void {
@@ -226,9 +226,9 @@ test("auth.json guard blocks exact matches and ancestor copy/move/delete while e
   let consumeInTool = true;
   let throwInTool = false;
   let lastGrepCallId = "";
-  let lastBinding: SearchExclusionBinding | undefined;
+  let lastBinding: readonly string[] | undefined;
   const resetBinding = (): void => { lastBinding = undefined; };
-  const readBinding = (): SearchExclusionBinding | undefined => lastBinding;
+  const readBinding = (): readonly string[] | undefined => lastBinding;
   for (const name of names) {
     const tool: AgentTool = {
       name, label: name, description: "Owned probe", parameters: Type.Object({}, { additionalProperties: true }),
@@ -288,8 +288,7 @@ test("auth.json guard blocks exact matches and ancestor copy/move/delete while e
       const res = await owner.execute("grep", input);
       assert.equal(res.isError, false, JSON.stringify(input));
       const observed = readBinding();
-      assert.equal(observed?.first, expected, JSON.stringify(input));
-      assert.equal(observed?.second, undefined, JSON.stringify(input));
+      assert.deepEqual(observed, [expected], JSON.stringify(input));
       assert.equal(consumeSearchExclusions(lastGrepCallId), undefined, "exclusion must be consumed/released");
     }
 
@@ -345,7 +344,7 @@ test("auth.json guard blocks exact matches and ancestor copy/move/delete while e
     resetBinding();
     const ancestorRes = await sandboxOwner.execute("grep", { pattern: "ok", path: configDir });
     assert.equal(ancestorRes.isError, false);
-    assert.equal(readBinding()?.first, "auth.json");
+    assert.deepEqual(readBinding(), ["auth.json"]);
     assert.equal(consumeSearchExclusions(lastGrepCallId), undefined);
   } finally {
     restoreLstat();

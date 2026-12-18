@@ -7,7 +7,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { MAX_WRITE_BYTES } from "../files/write-limits.ts";
-import type { SearchExclusionBinding } from "../files/tool-path-authorization.ts";
 import { canonicalizeProspectivePath, canonicalWorkspaceMetadata } from "../files/protected-path-policy.ts";
 import { containsDirectory } from "../session-execution-profile.ts";
 import { workspaceInput } from "./workspace-paths.ts";
@@ -20,7 +19,7 @@ import { parseSandboxNetwork, type SandboxNetwork, type SandboxNetworkSession } 
 import { HOST_PATH_QUERY, refreshedHostEnvironment } from "./host-path.ts";
 import { SandboxToolchains } from "./mxc-toolchains.mjs";
 import { MxcProcess } from "./mxc-process.ts";
-import { IMAGE_LIMIT, READ_LINES, SEARCH_ROWS, SEARCH_ENTRIES, TEXT_LIMIT, FILE_PROTOCOL_LIMIT, normalizeReadOffset, normalizeReadLimit } from "./mxc-file-limits.mjs";
+import { IMAGE_LIMIT, READ_LINES, SEARCH_ROWS, SEARCH_ENTRIES, TEXT_LIMIT, FILE_PROTOCOL_LIMIT, MAX_SEARCH_EXCLUSIONS_PER_CALL, normalizeReadOffset, normalizeReadLimit } from "./mxc-file-limits.mjs";
 
 export interface WorkspaceSandboxOptions {
   settings?: { include?: string[]; exclude?: string[] }; powershellPath?: string;
@@ -161,7 +160,7 @@ export class WorkspaceSandboxBackend {
     for (const root of this.toolchains?.mountRoots ?? []) if (containsDirectory(root, canonical)) return HOST_PATH_TOOL;
     return HOST_PATH_HOST_ONLY;
   }
-  invoke(operation: string, input: Record<string, unknown>, signal?: AbortSignal, excludedPaths?: SearchExclusionBinding): Promise<WorkspaceReply> {
+  invoke(operation: string, input: Record<string, unknown>, signal?: AbortSignal, excludedPaths?: readonly string[]): Promise<WorkspaceReply> {
     if (this.closed) return Promise.reject(new Error("[SANDBOX_CLOSED] MXC workspace owner is closed"));
     if (operation === "bash") return Promise.reject(new Error("[SANDBOX_UNSUPPORTED] Windows sandbox provides PowerShell 7 only"));
     if (operation !== "read" && operation !== "read_media" && operation !== "grep" && operation !== "ast_search" && operation !== "find" && operation !== "ls" && operation !== "powershell")
@@ -300,7 +299,7 @@ export class WorkspaceSandboxBackend {
         ui: { isolation: "desktop", desktopSystemControl: false, systemSettings: "none", ime: false } } };
     const file = path.join(this.tools!, "policy.json"); await fs.writeFile(file, JSON.stringify(policy)); return file;
   }
-  private async run(operation: string, input: Record<string, unknown>, signal: AbortSignal, excludedPaths?: SearchExclusionBinding): Promise<WorkspaceReply> {
+  private async run(operation: string, input: Record<string, unknown>, signal: AbortSignal, excludedPaths?: readonly string[]): Promise<WorkspaceReply> {
     signal.throwIfAborted();
     input = workspaceInput(this.workspace(), operation, input, this.options.directories ?? []);
     await this.ensureStarted(signal);
@@ -329,7 +328,8 @@ export class WorkspaceSandboxBackend {
     } else {
       const payload: Record<string, unknown> = { id, mode: this.mode, workspaces: this.roots, operation, input, exchange: this.exchange, maxWriteBytes: MAX_WRITE_BYTES };
       if (operation === "grep" && excludedPaths !== undefined) {
-        payload.excludedPaths = excludedPaths.second !== undefined ? [excludedPaths.first, excludedPaths.second] : [excludedPaths.first];
+        need(excludedPaths.length >= 1 && excludedPaths.length <= MAX_SEARCH_EXCLUSIONS_PER_CALL, "Invalid excludedPaths");
+        payload.excludedPaths = excludedPaths;
       }
       const request = JSON.stringify(payload);
       need(Buffer.byteLength(request) <= FILE_RPC_REQUEST_BYTES, "Request too large");

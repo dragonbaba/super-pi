@@ -14,6 +14,7 @@ import { AutoReviewBreaker, autoReviewSessionFiles, autoReviewTranscript, parseA
 import { nativeFileSession } from "./helpers/sandbox-file-session.ts";
 import { disposeNativeFileWorker } from "../packages/coding-agent/src/core/files/native-file-client.ts";
 import { ProjectPermissionStore } from "../packages/coding-agent/src/core/project-permissions.ts";
+import { consumeSearchExclusions } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
 
 test("auto review verdicts, breaker and trimmed transcript", () => {
   assert.deepEqual(parseAutoReviewVerdict("APPROVE: runs the tests the user asked for"), { approved: true, reason: "runs the tests the user asked for" });
@@ -306,6 +307,19 @@ test("Auto never replaces an inherited read ask for grep or ast_search with a mo
   assert.match(await broad.decide("grep", { path: broad.outside, pattern: "x" }), /APPROVAL_REQUIRED/);
   assert.match(await broad.decide("ast_search", { path: outsideFile, pattern: "x" }), /APPROVAL_REQUIRED/);
   assert.equal(broad.requests.length, 0);
+
+  // Strict-descendant read deny must not mask a coexisting read ask in ruleAsks, and stays attached once approved.
+  const combined = await fixture(t, "host-auto", ["APPROVE: inspect files"], { rules: [
+    { tool: "read", decision: "deny", path: "private.txt" },
+    { tool: "read", decision: "ask", path: "secret" },
+  ] });
+  await fs.mkdir(path.join(combined.root, "secret"));
+  combined.choices.push("允许一次");
+  const input = { path: ".", pattern: "x" };
+  assert.equal(await combined.decide("grep", input, true), "allow");
+  assert.equal(combined.dialogs.length, 1);
+  assert.equal(combined.requests.length, 0);
+  assert.deepEqual(consumeSearchExclusions("c", input), ["private.txt"]);
 });
 
 test("risk-selective Auto preserves external read authorization and explicit denials", async t => {

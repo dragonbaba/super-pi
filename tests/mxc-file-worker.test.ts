@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { mxcFileFixture } from "./helpers/mxc-file-fixture.ts";
 import { MXC_FILE_RUNTIME_ASSETS, MXC_FILE_WORKER_PATH } from "../packages/coding-agent/src/core/files/file-runtime-assets.mjs";
+import { MAX_SEARCH_EXCLUSIONS_PER_CALL } from "../packages/coding-agent/src/core/sandbox/mxc-file-limits.mjs";
 
 test("MXC reads detect growth without expanding the admitted buffer", t => {
   const f = mxcFileFixture(t), file = path.join(f.input, "growing.txt"); fs.writeFileSync(file, "original");
@@ -134,7 +135,30 @@ test("MXC grep enforces top-level excludedPaths across scopes and rejects invali
   const spoof = run({ pattern: "sentinel-src", excludedPaths: ["src/ok.ts"] });
   assert.equal(spoof.ok, true); assert.match(spoof.text, /sentinel-src/);
 
-  for (const invalid of [["../outside"], ["a", "b", "c"], [], [""], [path.join(f.input, "src", "ok.ts")], "auth.json"]) {
+  write("secret/deep.txt", "sentinel-secret-deep");
+  write("secret-other/ok.txt", "sentinel-secret-other");
+  write("many/a.txt", "sentinel-many-a");
+  write("many/b.txt", "sentinel-many-b");
+  write("many/c.txt", "sentinel-many-c");
+  write("many/d.txt", "sentinel-many-d");
+  write("many/e.txt", "sentinel-many-e");
+  write("many/keep.txt", "sentinel-many-keep");
+  const dirAndMany = run({ pattern: "sentinel" }, ["secret", "many/a.txt", "many/b.txt", "many/c.txt", "many/d.txt", "many/e.txt"]);
+  assert.equal(dirAndMany.ok, true); assert.equal(dirAndMany.search.coverageComplete, true);
+  assert.doesNotMatch(dirAndMany.text, /sentinel-secret-deep|sentinel-many-[abcde]/);
+  assert.match(dirAndMany.text, /sentinel-secret-other/);
+  assert.match(dirAndMany.text, /sentinel-many-keep/);
+
+  if (process.platform === "win32") {
+    write("\u212a-dir/hidden.txt", "sentinel-kelvin-hidden");
+    write("\u03a3-dir/hidden.txt", "sentinel-sigma-hidden");
+    write("A\u03a3-dir/hidden.txt", "sentinel-final-sigma-hidden");
+    const fold = run({ pattern: "sentinel" }, ["k-dir", "\u03c3-dir", "a\u03c2-dir"]);
+    assert.equal(fold.ok, true); assert.equal(fold.search.coverageComplete, true);
+    assert.doesNotMatch(fold.text, /sentinel-kelvin-hidden|sentinel-sigma-hidden|sentinel-final-sigma-hidden/);
+  }
+
+  for (const invalid of [["../outside"], new Array(MAX_SEARCH_EXCLUSIONS_PER_CALL + 1).fill("a"), [], [""], [path.join(f.input, "src", "ok.ts")], "auth.json"]) {
     const bad = run({ pattern: "sentinel" }, invalid);
     assert.equal(bad.ok, false, JSON.stringify(invalid)); assert.equal(bad.noEffects, true);
   }

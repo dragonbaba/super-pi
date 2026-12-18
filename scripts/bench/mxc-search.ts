@@ -92,11 +92,11 @@ const directoryIo = {
   },
 };
 const directoryDeclarations = source.statements.filter(node =>
-  ts.isFunctionDeclaration(node) && ["search", "local", "need"].includes(node.name?.text ?? "")
+  ts.isFunctionDeclaration(node) && ["search", "local", "need", "isCaseIsolated", "hasDottedI", "samePath", "matchesAnyBase"].includes(node.name?.text ?? "")
   || ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration =>
-    ["DIRECTORY_OPTIONS", "PROTECTED_NAMES"].includes(declaration.name.getText(source))));
+    ["DIRECTORY_OPTIONS", "PROTECTED_NAMES", "IGNORE_CASE"].includes(declaration.name.getText(source))));
 const directorySearch = new Function("fs", "path", "limits",
-  "const {SEARCH_ROWS,SEARCH_ENTRIES,TEXT_LIMIT,SEARCH_CLIPPED_MARK,DIRECTORY_READ_BUFFER}=limits;\n"
+  "const {SEARCH_ROWS,SEARCH_ENTRIES,TEXT_LIMIT,SEARCH_CLIPPED_MARK,DIRECTORY_READ_BUFFER,MAX_SEARCH_EXCLUSIONS_PER_CALL}=limits;\n"
   + functions.map(node => node.getText(source)).join("\n") + "\n"
   + directoryDeclarations.map(node => node.getText(source)).join("\n") + "\nreturn search;")(directoryIo, path, limits);
 function directoryCycle() {

@@ -53,9 +53,16 @@ const DEFAULT_LIMIT = 100;
 const GREP_TREE_MAX_LINES = 12;
 const IGNORE_CASE = process.platform === "win32";
 
+function isPathSep(code: number): boolean {
+	return code === 47 || code === 92;
+}
+
 function escapeGlobLiteral(value: string): string {
+	const start = skipLeadingDotSlash(value);
+	let end = value.length;
+	while (end > start && isPathSep(value.charCodeAt(end - 1))) end--;
 	let escaped = "";
-	for (let index = skipLeadingDotSlash(value); index < value.length; index++) {
+	for (let index = start; index < end; index++) {
 		const ch = value.charCodeAt(index);
 		if (IGNORE_CASE && ch === 92) {
 			escaped += "/";
@@ -73,8 +80,7 @@ function escapeGlobLiteral(value: string): string {
 function skipLeadingDotSlash(value: string): number {
 	let index = 0;
 	while (index + 1 < value.length && value.charCodeAt(index) === 46) {
-		const next = value.charCodeAt(index + 1);
-		if (next !== 47 && next !== 92) break;
+		if (!isPathSep(value.charCodeAt(index + 1))) break;
 		index += 2;
 	}
 	return index;
@@ -84,43 +90,81 @@ function foldAscii(code: number): number {
 	return IGNORE_CASE && code >= 65 && code <= 90 ? code + 32 : code;
 }
 
-function hasNonAscii(value: string, start: number): boolean {
-	for (let index = start; index < value.length; index++) {
-		if (value.charCodeAt(index) >= 128) return true;
-	}
-	return false;
+function isCaseIsolated(code: number): boolean {
+	return (code >= 0x2e80 && code <= 0xa4cf)
+		|| (code >= 0xac00 && code <= 0xd7af)
+		|| (code >= 0xf900 && code <= 0xfaff)
+		|| (code >= 0xff00 && code <= 0xff20)
+		|| code >= 0xff5b;
 }
 
-function normalizeLowerSlash(value: string, start: number): string {
-	return (start === 0 ? value : value.slice(start)).replaceAll("\\", "/").toLowerCase();
+function hasDottedI(value: string, start: number): boolean {
+	return value.indexOf("\u0130", start) >= 0;
 }
 
-function sameRelativePath(left: string, right: string): boolean {
-	if (left === right) return true;
-	const leftStart = skipLeadingDotSlash(left);
-	const rightStart = skipLeadingDotSlash(right);
-	const length = left.length - leftStart;
-	if (length !== right.length - rightStart) {
-		return IGNORE_CASE && (hasNonAscii(left, leftStart) || hasNonAscii(right, rightStart))
-			&& normalizeLowerSlash(left, leftStart) === normalizeLowerSlash(right, rightStart);
+function normalizeLowerSlash(value: string, start: number, length: number): string {
+	const slice = start === 0 && length === value.length ? value : value.slice(start, start + length);
+	return slice.replaceAll("\\", "/").toLowerCase();
+}
+
+function fallbackSameOrInside(candidate: string, candStart: number, candLen: number, excluded: string, exStart: number, exLen: number): boolean {
+	const cl = normalizeLowerSlash(candidate, candStart, candLen);
+	const el = normalizeLowerSlash(excluded, exStart, exLen);
+	return cl === el || (cl.length > el.length && cl.startsWith(el) && cl.charCodeAt(el.length) === 47);
+}
+
+export function sameOrInsideRelativePath(candidate: string, excluded: string): boolean {
+	const candStart = skipLeadingDotSlash(candidate);
+	const exStart = skipLeadingDotSlash(excluded);
+	let exEnd = excluded.length;
+	while (exEnd > exStart && isPathSep(excluded.charCodeAt(exEnd - 1))) exEnd--;
+	const candLen = candidate.length - candStart;
+	const exLen = exEnd - exStart;
+	if (exLen === 0) return false;
+	if (candStart === 0 && exStart === 0 && exLen === excluded.length && candidate === excluded) return true;
+	if (!IGNORE_CASE) {
+		if (candLen < exLen) return false;
+		if (candLen > exLen && !isPathSep(candidate.charCodeAt(candStart + exLen))) return false;
+		for (let offset = 0; offset < exLen; offset++) {
+			let lc = candidate.charCodeAt(candStart + offset);
+			let rc = excluded.charCodeAt(exStart + offset);
+			if (lc === 92) lc = 47;
+			if (rc === 92) rc = 47;
+			if (lc !== rc) return false;
+		}
+		return true;
 	}
-	for (let offset = 0; offset < length; offset++) {
-		let lc = left.charCodeAt(leftStart + offset);
-		let rc = right.charCodeAt(rightStart + offset);
+	if (candLen < exLen) {
+		return hasDottedI(candidate, candStart) && fallbackSameOrInside(candidate, candStart, candLen, excluded, exStart, exLen);
+	}
+	if (candLen > exLen && !isPathSep(candidate.charCodeAt(candStart + exLen))) {
+		return (hasDottedI(candidate, candStart) || hasDottedI(excluded, exStart))
+			&& fallbackSameOrInside(candidate, candStart, candLen, excluded, exStart, exLen);
+	}
+	for (let offset = 0; offset < exLen; offset++) {
+		let lc = candidate.charCodeAt(candStart + offset);
+		let rc = excluded.charCodeAt(exStart + offset);
 		if (lc === 92) lc = 47;
 		if (rc === 92) rc = 47;
-		if (foldAscii(lc) !== foldAscii(rc)) {
-			if (IGNORE_CASE && (lc >= 128 || rc >= 128)) {
-				return normalizeLowerSlash(left, leftStart) === normalizeLowerSlash(right, rightStart);
-			}
-			return false;
+		if (lc === rc) continue;
+		lc = foldAscii(lc);
+		rc = foldAscii(rc);
+		if (lc === rc) continue;
+		if ((lc === 107 && rc === 0x212a) || (rc === 107 && lc === 0x212a)) continue;
+		if ((lc < 128 && rc !== 0x0130) || (rc < 128 && lc !== 0x0130) || isCaseIsolated(lc) || isCaseIsolated(rc)) {
+			return (hasDottedI(candidate, candStart) || hasDottedI(excluded, exStart))
+				&& fallbackSameOrInside(candidate, candStart, candLen, excluded, exStart, exLen);
 		}
+		return fallbackSameOrInside(candidate, candStart, candLen, excluded, exStart, exLen);
 	}
 	return true;
 }
 
-function matchesExcluded(displayPath: string, first: string, second: string | undefined): boolean {
-	return sameRelativePath(displayPath, first) || (second !== undefined && sameRelativePath(displayPath, second));
+export function matchesExcluded(displayPath: string, excluded: readonly string[]): boolean {
+	for (let index = 0; index < excluded.length; index++) {
+		if (sameOrInsideRelativePath(displayPath, excluded[index]!)) return true;
+	}
+	return false;
 }
 
 export interface GrepToolDetails {
@@ -408,7 +452,7 @@ export function createGrepToolDefinition(
 		) {
 			const { pattern, path: searchDir, glob, ignoreCase, literal, context, limit } = input;
 			const authorization = consumeToolPathBinding(input, "grep", _toolCallId);
-			const excluded = consumeSearchExclusions(_toolCallId);
+			const excluded = consumeSearchExclusions(_toolCallId, input);
 			const authorizedPath = authorization?.canonical;
 			return new Promise((resolve, reject) => {
 				if (signal?.aborted) {
@@ -482,12 +526,13 @@ export function createGrepToolDefinition(
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
 						if (glob) args.push("--glob", glob);
-						const excludedKey1 = isDirectory ? excluded?.first : undefined;
-						const excludedKey2 = isDirectory ? excluded?.second : undefined;
-						if (excludedKey1 !== undefined) {
+						const excludedPaths = isDirectory && excluded !== undefined ? excluded : undefined;
+						if (excludedPaths !== undefined) {
 							const globFlag = IGNORE_CASE ? "--iglob" : "--glob";
-							args.push(globFlag, "!/" + escapeGlobLiteral(excludedKey1));
-							if (excludedKey2 !== undefined) args.push(globFlag, "!/" + escapeGlobLiteral(excludedKey2));
+							for (let index = 0; index < excludedPaths.length; index++) {
+								const escaped = escapeGlobLiteral(excludedPaths[index]!);
+								if (escaped.length > 0) args.push(globFlag, "!/" + escaped);
+							}
 						}
 						if (streamedContext) args.push("--context", String(contextValue));
 						args.push("--", pattern, searchPath);
@@ -496,7 +541,7 @@ export function createGrepToolDefinition(
 						const child = spawn(
 							rgPath,
 							args,
-							excludedKey1 !== undefined
+							excludedPaths !== undefined
 								? { stdio: ["ignore", "pipe", "pipe"], cwd: searchPath }
 								: { stdio: ["ignore", "pipe", "pipe"] },
 						);
@@ -577,7 +622,7 @@ export function createGrepToolDefinition(
 								currentFile = filePath;
 								currentDisplayPath = formatPath(filePath);
 								currentExcluded =
-									excludedKey1 !== undefined && matchesExcluded(currentDisplayPath, excludedKey1, excludedKey2);
+									excludedPaths !== undefined && matchesExcluded(currentDisplayPath, excludedPaths);
 							}
 							if (currentExcluded) return;
 							const lineText = decodeRipgrepText(event.data?.lines);

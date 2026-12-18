@@ -8,5 +8,6 @@ export const SEARCH_EXCERPT: number;
 export const FILE_PROTOCOL_LIMIT: number;
 export const SEARCH_CLIPPED_MARK: string;
 export const DIRECTORY_READ_BUFFER: number;
+export const MAX_SEARCH_EXCLUSIONS_PER_CALL: number;
 export function normalizeReadOffset(offset: unknown): number;
 export function normalizeReadLimit(limit: unknown): number;

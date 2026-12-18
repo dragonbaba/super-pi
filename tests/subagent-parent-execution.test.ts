@@ -340,6 +340,86 @@ test("live parent pause cancels a real child command and queued MXC request befo
   t.diagnostic(JSON.stringify({ mxcCommandStarted: true, pausedProcessReleased: true, queuedBackendCalls: 0, afterPauseWrites: 0, reusedPolicyOwner: true }));
 });
 
+test("live MXC grep excludes workspace auth.json and read-deny paths across read-only and sandbox-write modes", { skip: !liveSandbox, timeout: 240000 }, async t => {
+  for (const mode of ["read-only", "sandbox-write"] as const) {
+    const f = await fixture(t, "trusted-host", false, undefined, mode, [subagent], {
+      rules: [
+        { tool: "read", decision: "deny", path: "private.txt" },
+        { tool: "read", decision: "deny", path: "secret" },
+      ],
+    }, "inside-agent");
+    const owner = (f.session as any)._workspaceSandbox;
+    await fs.mkdir(join(f.cwd, "inside-agent", "config"), { recursive: true });
+    await fs.mkdir(join(f.cwd, "secret"), { recursive: true });
+    await fs.writeFile(join(f.cwd, "inside-agent", "config", "auth.json"), "live-mxc-marker-AUTH-ONLY\n");
+    await fs.writeFile(join(f.cwd, "inside-agent", "config", "ok.txt"), "live-mxc-marker-AUTH-SIBLING\n");
+    await fs.writeFile(join(f.cwd, "private.txt"), "live-mxc-marker-PRIVATE-ONLY\n");
+    await fs.writeFile(join(f.cwd, "secret", "deep.txt"), "live-mxc-marker-SECRET-DIR\n");
+    await fs.writeFile(join(f.cwd, "public.txt"), "live-mxc-marker-PUBLIC\n");
+
+    const script = `const modes = ["content", "files", "count"];
+      for (const outputMode of modes) {
+        const r = await callTool("grep", { path: ".", pattern: "live-mxc-marker", outputMode }, { allowFailure: true });
+        if (r.isError) throw new Error("grep failed:" + outputMode + ":" + JSON.stringify(r));
+        if (r.details?.search?.coverageComplete !== true) throw new Error("incomplete:" + outputMode + ":" + JSON.stringify(r.details));
+      }
+      const blocked = [
+        ["grep-private", await callTool("grep", { path: "private.txt", pattern: "live-mxc-marker" }, { allowFailure: true }), "POLICY_BLOCKED"],
+        ["grep-secret", await callTool("grep", { path: "secret", pattern: "live-mxc-marker" }, { allowFailure: true }), "POLICY_BLOCKED"],
+        ["read-private", await callTool("read", { path: "private.txt" }, { allowFailure: true }), "POLICY_BLOCKED"],
+        ["grep-auth", await callTool("grep", { path: "inside-agent/config/auth.json", pattern: "live-mxc-marker" }, { allowFailure: true }), "authentication storage"],
+        ["read-auth", await callTool("read", { path: "inside-agent/config/auth.json" }, { allowFailure: true }), "authentication storage"],
+      ];
+      for (const [label, r, expected] of blocked) {
+        if (!r.isError || !JSON.stringify(r.content).includes(expected)) throw new Error(label + ":" + JSON.stringify(r));
+      }
+      console.log("LIVE_MXC_EXCLUSION_OK");`;
+    const result = await f.run(script, "reader", f.cwd);
+    assert.equal((result as any)?.isError, false, `${mode}: ${JSON.stringify(result)}`);
+    const obs = await f.observations();
+    const codemode = obs.find(entry => entry.event === "result" && entry.name === "codemode");
+    assert.match(JSON.stringify(codemode?.content), /LIVE_MXC_EXCLUSION_OK/, `${mode}: ${JSON.stringify(codemode)}`);
+    const grepResults = obs.filter(entry => entry.event === "result" && entry.name === "grep").slice(0, 3);
+    assert.equal(grepResults.length, 3, mode);
+    const outputModes = ["content", "files", "count"] as const;
+    for (let index = 0; index < outputModes.length; index++) {
+      const outputMode = outputModes[index]!;
+      const entry = grepResults[index]!;
+      assert.equal(entry.isError, false, `${mode}/${outputMode}: ${JSON.stringify(entry)}`);
+      const text = (entry.content as Array<{ text?: string }>).map(part => part.text ?? "").join("\n");
+      assert.doesNotMatch(text, /AUTH-ONLY|PRIVATE-ONLY|SECRET-DIR/, `${mode}/${outputMode}: ${text}`);
+      const keptLines: Array<{ normPath: string; line: string }> = [];
+      for (const rawLine of text.split("\n")) {
+        if (!rawLine) continue;
+        const colon = rawLine.indexOf(":");
+        const recordPath = outputMode === "files" || colon < 0 ? rawLine : rawLine.slice(0, colon);
+        const normPath = recordPath.replaceAll("\\", "/");
+        if (normPath === "child-request.json" || normPath === "child-observation.jsonl"
+          || normPath === "request.json" || normPath.endsWith("/request.json")) continue;
+        const lower = normPath.toLowerCase();
+        assert.notEqual(lower, "inside-agent/config/auth.json", `${mode}/${outputMode}: ${rawLine}`);
+        assert.notEqual(lower, "private.txt", `${mode}/${outputMode}: ${rawLine}`);
+        assert.equal(lower.startsWith("secret/"), false, `${mode}/${outputMode}: ${rawLine}`);
+        keptLines.push({ normPath, line: rawLine });
+      }
+      const okLine = keptLines.find(item => item.normPath === "inside-agent/config/ok.txt");
+      const publicLine = keptLines.find(item => item.normPath === "public.txt");
+      assert.ok(okLine, `${mode}/${outputMode} missing ok.txt: ${text}`);
+      assert.ok(publicLine, `${mode}/${outputMode} missing public.txt: ${text}`);
+      if (outputMode === "count") {
+        assert.ok(okLine.line.endsWith(":1"), `${mode}/${outputMode}: ${okLine.line}`);
+        assert.ok(publicLine.line.endsWith(":1"), `${mode}/${outputMode}: ${publicLine.line}`);
+      } else if (outputMode === "content") {
+        assert.match(okLine.line, /AUTH-SIBLING/, `${mode}/${outputMode}: ${okLine.line}`);
+        assert.match(publicLine.line, /PUBLIC/, `${mode}/${outputMode}: ${publicLine.line}`);
+      }
+    }
+    assert.equal(owner.diagnostics.starts, 1, mode);
+    assert.equal(owner.diagnostics.reservations, 0, mode);
+    t.diagnostic(JSON.stringify({ mode, liveMxcExclusions: "pass", ...owner.diagnostics }));
+  }
+});
+
 function assertDiscoveryCalls(entries: any[], scope: { workspace: string; directories?: string[] }) {
   const calls = entries.filter(entry => entry.event === "result" && entry.name !== "codemode");
   assert.deepEqual(calls.map(entry => entry.name), ["read", "ls", "find", "grep"], JSON.stringify(entries));
@@ -645,34 +725,74 @@ test("hosted host-auto runs workspace reads directly, routes external reads to A
   assert.equal(f.dialogs, 1, "explicit read ask must stay with the user");
 });
 
-test("hosted read deny rule blocks grep, ast_search, read and copy source while allowing ls and find", { timeout: 60000 }, async t => {
+test("hosted read deny rule excludes strict descendants during ancestor grep and blocks exact grep, ast_search, read and copy source while allowing ls and find", { timeout: 60000 }, async t => {
   const inspectorPath = join(agentDir, "agents", "inspector.md");
   await fs.writeFile(inspectorPath, "---\nname: inspector\ndescription: Owned inspector\ntools: read,grep,ast_search,ls,find,copy\n---\nInspect fixture.");
   try {
-    const f = await fixture(t, "trusted-host", false, undefined, "host-write", [subagent], { rules: [{ tool: "read", decision: "deny", path: "secret" }] });
+    const f = await fixture(t, "trusted-host", false, undefined, "host-write", [subagent], {
+      rules: [
+        { tool: "read", decision: "deny", path: "secret" },
+        { tool: "read", decision: "deny", path: "private.txt" },
+      ],
+    }, "inside-agent");
     await fs.mkdir(join(f.cwd, "secret"));
-    await fs.writeFile(join(f.cwd, "secret", "data.ts"), 'export const token = "secret-value";\n');
+    await fs.mkdir(join(f.cwd, "inside-agent", "config"), { recursive: true });
+    await fs.writeFile(join(f.cwd, "secret", "data.ts"), 'export const token = "read-deny-marker-HIDDEN";\n');
+    await fs.writeFile(join(f.cwd, "visible.ts"), 'export const ok = "read-deny-marker-VISIBLE";\n');
+    await fs.writeFile(join(f.cwd, "inside-agent", "config", "auth.json"), "read-deny-marker-AUTH\n");
+    await fs.writeFile(join(f.cwd, "inside-agent", "config", "ok.txt"), "read-deny-marker-SIBLING\n");
+    await assert.rejects(fs.stat(join(f.cwd, "private.txt")), { code: "ENOENT" });
     const hasFd = !!getToolPath("fd", { workspace: f.cwd });
+    const hasRg = !!getToolPath("rg", { workspace: f.cwd });
     const res = await f.run(`const denied = [
       ["read", await callTool("read",{path:"secret/data.ts"},{allowFailure:true})],
-      ["grep-dir", await callTool("grep",{path:"secret",pattern:"secret-value"},{allowFailure:true})],
-      ["grep-root", await callTool("grep",{pattern:"secret-value"},{allowFailure:true})],
+      ["grep-dir", await callTool("grep",{path:"secret",pattern:"read-deny-marker"},{allowFailure:true})],
       ["ast", await callTool("ast_search",{path:"secret/data.ts",pattern:"const $K = $V"},{allowFailure:true})],
       ["copy", await callTool("copy",{path:"secret/data.ts",destination:"copied-secret.ts"},{allowFailure:true})],
     ];
     for (const [label, r] of denied) {
       if (!r.isError || !JSON.stringify(r.content).includes("POLICY_BLOCKED")) throw new Error(label + ":" + JSON.stringify(r));
     }
+    const grepRoot = await callTool("grep",{pattern:"read-deny-marker"},{allowFailure:true});
+    const grepGlob = await callTool("grep",{path:".",pattern:"read-deny-marker",glob:"*.ts"},{allowFailure:true});
     const listed = await tools.ls({path:"secret"});
     const found = await callTool("find",{path:"secret",pattern:"data.ts"},{allowFailure:true});
-    console.log(JSON.stringify({ listed: !!listed, foundErr: !!found.isError, foundText: JSON.stringify(found.content) }));`, "inspector");
+    console.log(JSON.stringify({ listed: !!listed, grepRootErr: !!grepRoot.isError, grepGlobErr: !!grepGlob.isError, foundErr: !!found.isError }));`, "inspector");
     assert.equal(res?.isError, false, JSON.stringify(res));
     const obs = await f.observations();
-    assert.doesNotMatch(JSON.stringify(obs), /secret-value/);
+    assert.doesNotMatch(JSON.stringify(obs), /read-deny-marker-HIDDEN|read-deny-marker-AUTH/);
+    const grepCalls = obs.filter(entry => entry.event === "result" && entry.name === "grep");
+    const grepRoot = grepCalls.at(-2);
+    const grepGlob = grepCalls.at(-1);
+    assert.equal(grepRoot?.isError, !hasRg, JSON.stringify(grepRoot));
+    assert.equal(grepGlob?.isError, !hasRg, JSON.stringify(grepGlob));
+    if (hasRg) {
+      const rootText = JSON.stringify(grepRoot?.content);
+      assert.match(rootText, /read-deny-marker-VISIBLE/);
+      assert.match(rootText, /read-deny-marker-SIBLING/);
+      assert.doesNotMatch(rootText, /read-deny-marker-HIDDEN|read-deny-marker-AUTH/);
+      const globText = JSON.stringify(grepGlob?.content);
+      assert.match(globText, /read-deny-marker-VISIBLE/);
+      assert.doesNotMatch(globText, /read-deny-marker-HIDDEN/);
+    }
     const findCall = obs.filter(entry => entry.event === "result" && entry.name === "find").at(-1);
     assert.equal(findCall?.isError, !hasFd, JSON.stringify(findCall));
     assert.doesNotMatch(JSON.stringify(findCall?.content), /POLICY_BLOCKED/);
     await assert.rejects(fs.stat(join(f.cwd, "copied-secret.ts")), { code: "ENOENT" });
+
+    // Also verify existing private.txt is excluded alongside auth.json in one grep.
+    await fs.writeFile(join(f.cwd, "private.txt"), "read-deny-marker-PRIVATE\n");
+    const res2 = await f.run(`console.log(await callTool("grep",{path:".",pattern:"read-deny-marker"},{allowFailure:true}));`, "inspector");
+    assert.equal(res2?.isError, false, JSON.stringify(res2));
+    const obs2 = await f.observations();
+    const grepCombined = obs2.filter(entry => entry.event === "result" && entry.name === "grep").at(-1);
+    assert.equal(grepCombined?.isError, !hasRg, JSON.stringify(grepCombined));
+    if (hasRg) {
+      const text2 = JSON.stringify(grepCombined?.content);
+      assert.match(text2, /read-deny-marker-VISIBLE/);
+      assert.match(text2, /read-deny-marker-SIBLING/);
+      assert.doesNotMatch(text2, /read-deny-marker-HIDDEN|read-deny-marker-AUTH|read-deny-marker-PRIVATE/);
+    }
   } finally {
     await fs.rm(inspectorPath, { force: true });
   }
