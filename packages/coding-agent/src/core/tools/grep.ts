@@ -160,8 +160,16 @@ export function sameOrInsideRelativePath(candidate: string, excluded: string): b
 	return true;
 }
 
-function relativeForExclusion(searchPath: string, filePath: string): string {
-	return path.relative(searchPath, path.resolve(searchPath, filePath));
+function relativeGrepPath(searchPath: string, filePath: string): string {
+	return path.relative(searchPath, path.isAbsolute(filePath) ? filePath : path.resolve(searchPath, filePath));
+}
+
+/** The relative path comes from path.relative. An empty value also denotes a single-file search. */
+export function formatGrepPath(relative: string, filePath: string, paths: path.PlatformPath = path): string {
+	if (!relative || relative === ".." || relative.startsWith(".." + paths.sep) || paths.isAbsolute(relative)) {
+		return paths.basename(filePath);
+	}
+	return paths.sep === "\\" ? relative.replace(GREP_BACKSLASH_PATTERN, "/") : relative;
 }
 
 export function matchesExcluded(displayPath: string, excluded: readonly string[]): boolean {
@@ -500,15 +508,6 @@ export function createGrepToolDefinition(
 
 						const contextValue = context && context > 0 ? Math.floor(context) : 0;
 						const effectiveLimit = Math.max(1, limit ?? DEFAULT_LIMIT);
-						const formatPath = (filePath: string): string => {
-							if (isDirectory) {
-								const relative = path.relative(searchPath, filePath);
-								if (relative && !relative.startsWith("..")) {
-									return relative.replace(GREP_BACKSLASH_PATTERN, "/");
-								}
-							}
-							return path.basename(filePath);
-						};
 
 						const streamedContext = !customOps && contextValue > 0 ? new GrepContextBuffer() : undefined;
 						const fileCache = new Map<string, string[]>();
@@ -586,8 +585,7 @@ export function createGrepToolDefinition(
 						};
 						child.stderr?.on("data", onStderr);
 
-						const formatBlock = async (filePath: string, lineNumber: number): Promise<string[]> => {
-							const relativePath = formatPath(filePath);
+						const formatBlock = async (filePath: string, relativePath: string, lineNumber: number): Promise<string[]> => {
 							const lines = await getFileLines(filePath);
 							if (!lines.length) return [`${relativePath}:${lineNumber}: (unable to read file)`];
 							const block: string[] = [];
@@ -624,11 +622,10 @@ export function createGrepToolDefinition(
 							if (streamedContext && matchLimitReached && (filePath !== lastMatchFile || lineNumber > lastMatchEnd)) { stopChild(true); return; }
 							if (currentFile !== filePath) {
 								currentFile = filePath;
-								currentExcluded =
-									excludedPaths !== undefined
-									&& matchesExcluded(relativeForExclusion(searchPath, filePath), excludedPaths);
+								const relative = isDirectory ? relativeGrepPath(searchPath, filePath) : "";
+								currentExcluded = excludedPaths !== undefined && matchesExcluded(relative, excludedPaths);
 								if (currentExcluded) return;
-								currentDisplayPath = formatPath(filePath);
+								currentDisplayPath = formatGrepPath(relative, filePath);
 							} else if (currentExcluded) {
 								return;
 							}
@@ -691,7 +688,7 @@ export function createGrepToolDefinition(
 										if (wasTruncated) linesTruncated = true;
 										outputLines.push(`${relativePath}:${match.lineNumber}: ${truncatedText}`);
 									} else {
-										const block = await formatBlock(match.filePath, match.lineNumber);
+										const block = await formatBlock(match.filePath, match.displayPath, match.lineNumber);
 										outputLines.push(...block);
 									}
 								}
