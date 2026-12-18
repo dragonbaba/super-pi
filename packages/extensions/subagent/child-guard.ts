@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@super-pi/coding-agent";
+import { getSessionFiles } from "@super-pi/coding-agent/internal/files/file-host";
 import {
 	bashRiskReason,
 	canonicalWorkspace,
@@ -15,11 +16,15 @@ const RECURSIVE_FILE_TOOLS = new Set(["grep", "find", "ls"]);
 type FileInput = { path?: unknown; file_path?: unknown; destination?: unknown };
 
 export default function childGuard(pi: ExtensionAPI): void {
-	const parentExecution = process.env.SP_SUBAGENT_PARENT_EXECUTION === "1";
+	const parentExecution = process.env.SP_SUBAGENT_PARENT_EXECUTION === "1"
+		&& getSessionFiles(pi)?.hasParentExecution === true;
 	installChildControl(pi);
 	pi.on("before_agent_start", (event) => ({
-		systemPrompt: `${event.systemPrompt}\n\n<subagent-security>\nDo not inspect credentials, secret environment values, Pi auth storage, browser profiles, or private key files. Stay within the assigned task scope. ${parentExecution ? "Workspace operations execute in the parent under its original workspace and permissions; the assigned cwd grants no additional permission. Use only the shell tools exposed by the parent execution profile." : "Access files only inside the assigned canonical workspace. Bash is available only when explicitly permitted; PowerShell is disabled."}\n</subagent-security>`,
+		systemPrompt: `${event.systemPrompt}\n\n<subagent-security>\n${parentExecution
+			? "Workspace file and shell operations execute in the parent under its permissions. The assigned cwd is only the base for relative paths and grants no extra permission. Do not inspect or modify Pi authentication storage. Use only the tools exposed by the parent execution profile."
+			: "Do not inspect credentials, secret environment values, Pi auth storage, browser profiles, or private key files. Stay within the assigned task scope. Access files only inside the assigned canonical workspace. Bash is available only when explicitly permitted; PowerShell is disabled."}\n</subagent-security>`,
 	}));
+	if (parentExecution) return;
 
 	pi.on("tool_call", (event, ctx) => {
 		let workspace: string;

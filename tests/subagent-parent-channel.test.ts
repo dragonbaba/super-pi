@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter, getEventListeners } from "node:events";
+import { join } from "node:path";
 import { setImmediate as tick } from "node:timers/promises";
 import { Session as InspectorSession } from "node:inspector/promises";
 import { Type } from "typebox";
@@ -87,9 +88,10 @@ test("parent task channel has one request slot and releases cancellation ownersh
   assert.equal((f.owner as any).delegationPrefix, "");
   assert.equal((f.owner as any).tools.length + f.owner.descriptors.length, 0);
   assert.throws(() => f.owner.execute("read", { path: "sample.txt" }), /closed/);
-  let finish!: (value: typeof smallResult) => void;
-  const uncooperative = fixture(() => new Promise(resolve => { finish = resolve; }));
-  const ignored = uncooperative.owner.execute("read", { path: "sample.txt" }); await tick();
+  let finish!: (value: typeof smallResult) => void, enteredUncooperative!: () => void;
+  const startedUncooperative = new Promise<void>(resolve => { enteredUncooperative = resolve; });
+  const uncooperative = fixture(() => new Promise(resolve => { finish = resolve; enteredUncooperative(); }));
+  const ignored = uncooperative.owner.execute("read", { path: "sample.txt" }); await startedUncooperative;
   const scope = (uncooperative.owner as any).scope;
   assert.equal(scope.cancelGraceMs, 5000); scope.cancelGraceMs = 10; // Same owner, shorter test deadline only.
   const refused = assert.rejects(ignored, /ignored cancellation/);
@@ -104,13 +106,19 @@ test("oversized completed results are bounded before JSON materialization and re
   const stringify = JSON.stringify;
   t.mock.method(JSON, "stringify", (value: any, ...args: any[]) => { if (value?.result) largeSerializations++; return (stringify as any)(value, ...args); });
   const proc: any = new EventEmitter(), replies: any[] = [], failures: string[] = [];
+  let replied!: () => void;
+  const secondReply = new Promise<void>(resolve => { replied = resolve; });
   proc.connected = true;
-  proc.send = (raw: string, done: (error: null) => void) => { replies.push(JSON.parse(raw.slice(WORKSPACE_MESSAGE_PREFIX.length))); done(null); };
-  const server = new SubagentExecutionServer(f.owner); server.attach(proc, reason => { failures.push(reason); });
+  proc.send = (raw: string, done: (error: null) => void) => {
+    replies.push(JSON.parse(raw.slice(WORKSPACE_MESSAGE_PREFIX.length)));
+    if (replies.length >= 2) replied();
+    done(null);
+  };
+  const server = new SubagentExecutionServer(f.owner); server.attach(proc, reason => { failures.push(reason); replied(); });
   try {
     proc.emit("message", WORKSPACE_MESSAGE_PREFIX + stringify({ id: 1, kind: "ready" })); await tick();
     proc.emit("message", WORKSPACE_MESSAGE_PREFIX + stringify({ id: 2, kind: "tool", name: "read", input: { path: "sample.txt" } }));
-    for (let index = 0; replies.length < 2 && index < 50; index++) await tick();
+    await secondReply;
     assert.equal(replies.length, 2); assert.equal(replies[1].ok, false); assert.match(replies[1].reason, /Tool finished.*Effects may already exist/);
     assert.equal(executions, 1); assert.equal(largeSerializations, 0); assert.deepEqual(failures, []);
   } finally { await server.dispose(); }
@@ -138,4 +146,33 @@ test("delegated request allocations and task references remain bounded after suc
     assert.equal(f.authorizations, 1020); assert.equal((f.owner as any).scope, undefined);
     t.diagnostic(JSON.stringify({ requests: 1000, requestSlot: 1, providerRequests: 0, retainedScopes: 0, taskReferences: 16, liveTaskReferences: 0, sampledBytes: sampled, sampledBytesPerRequest: sampled / 1000 }));
   } finally { profiler.disconnect(); await f.owner.dispose(); }
+});
+
+test("exact-path auth.json guard respects custom options.agentDir without entering tool dispatch or IPC profile", async () => {
+  const customAgentDir = join(process.cwd(), "custom-agent-dir-fixture");
+  const authPath = join(customAgentDir, "config", "auth.json");
+  const tool: AgentTool = { name: "read", label: "Read", description: "Owned probe", parameters: Type.Object({ path: Type.Optional(Type.String()), file_path: Type.Optional(Type.String()) }), execute: async () => smallResult };
+  const agent = new Agent({ initialState: { tools: [tool] }, streamFn: () => { throw new Error("No provider may start"); } });
+  let authorizations = 0;
+  agent.beforeToolCall = async () => { authorizations++; return undefined; };
+  const signal = new AbortController();
+  const owner = new SubagentExecution(agent, new Map([[tool.name, tool as any]]), new Map([[tool.name, tool]]), {
+    profile: { mode: "host-write", workspace: process.cwd(), directories: [], generation: 0, cwd: process.cwd(), writable: false },
+    toolCallId: "custom-agent-task", tools: ["read"], signal: signal.signal, assertCurrent() { signal.signal.throwIfAborted(); },
+    agentDir: customAgentDir,
+  });
+  try {
+    assert.equal("agentDir" in owner.profile, false, "agentDir must not be placed on IPC profile");
+    const direct = await owner.execute("read", { path: authPath });
+    assert.equal(direct.isError, true);
+    assert.equal(direct.executionStatus, "not_executed");
+    assert.match(JSON.stringify(direct.content), /authentication storage/);
+    const viaFilePath = await owner.execute("read", { file_path: authPath });
+    assert.equal(viaFilePath.isError, true);
+    assert.match(JSON.stringify(viaFilePath.content), /authentication storage/);
+    assert.equal(authorizations, 0);
+    const other = await owner.execute("read", { path: join(customAgentDir, "config", "settings.json") });
+    assert.equal(other.isError, false);
+    assert.equal(authorizations, 1);
+  } finally { await owner.dispose(); }
 });

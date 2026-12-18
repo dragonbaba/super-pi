@@ -1,10 +1,12 @@
 import type { ChildProcess } from "node:child_process";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { Agent, AgentEvent, AgentTool, NestedToolResultMessage } from "@super-pi/agent-core";
 import type { ToolDefinition } from "../extensions/types.ts";
 import type { SessionPermissionMode } from "../permission-mode.ts";
 import { assertPermissionMode } from "../permission-mode.ts";
-import { resolveToCwd } from "../tools/path-utils.ts";
+import { resolveReadPathAsync, resolveToCwd } from "../tools/path-utils.ts";
+import { getAgentDir, getConfigDir } from "../../config.ts";
+import { canonicalizeProspectivePath } from "./protected-path-policy.ts";
 import { assertCheckpointJson } from "../tasks/checkpoints.ts";
 import { resolveToolPath } from "./file-path.ts";
 import type { TSchema } from "typebox";
@@ -15,10 +17,55 @@ import { parseFileResultReference } from "./file-result-protocol.ts";
 export const WORKSPACE_MESSAGE_PREFIX = "sp-workspace-v1:";
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
 const WORKSPACE_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls", "write", "edit", "copy", "delete", "move", "file_batch", "file_result", "bash", "powershell"]);
+const FILE_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls", "write", "edit", "copy", "delete", "move", "file_batch"]);
 const READ_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls"]);
 const SEARCH_TOOLS = new Set(["grep", "find", "ls"]);
 const READY_TIMEOUT_MS = 30_000;
 const PARENT_EXECUTION_TOOL = Symbol.for("pi.parent-execution-tool.v1");
+const AUTH_STORAGE_HIDDEN = "Pi authentication storage is hidden from subagents";
+
+function normalizeAuthKey(target: string): string {
+    const resolved = resolve(target).replaceAll("\\", "/");
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+async function canonicalOrResolved(target: string): Promise<string> {
+    try { return await canonicalizeProspectivePath(target); }
+    catch { return resolve(target); }
+}
+async function resolveReadCandidate(target: string, cwd: string, signal: AbortSignal): Promise<string> {
+    try { return await resolveReadPathAsync(target, cwd, signal); }
+    catch (error) {
+        if (signal.aborted) throw error;
+        return target;
+    }
+}
+function pushPath(out: string[], value: unknown, cwd?: string): void {
+    if (typeof value === "string" && value.length > 0) out.push(cwd ? resolveToCwd(value, cwd) : value);
+}
+function collectFilePaths(name: string, args: Record<string, any>, cwd: string, out: string[]): void {
+    pushPath(out, args.path);
+    pushPath(out, args.file_path, cwd);
+    pushPath(out, args.destination);
+    if (name === "file_batch" && Array.isArray(args.operations)) {
+        for (const item of args.operations) {
+            if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+            pushPath(out, item.path);
+            pushPath(out, item.file_path, cwd);
+            pushPath(out, item.destination);
+        }
+    } else if (name === "copy" || name === "move" || name === "delete") {
+        if (Array.isArray(args.paths)) for (const value of args.paths) pushPath(out, value);
+        if (Array.isArray(args.items)) {
+            for (const item of args.items) {
+                if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+                pushPath(out, item.path);
+                pushPath(out, item.file_path, cwd);
+                pushPath(out, item.destination);
+            }
+        }
+    }
+}
+
 /** Marks the built-in orchestration definitions, not arbitrary tools with the same name. */
 export function parentExecutionTool<T extends TSchema, D, S = any>(definition: ToolDefinition<T, D, S>): ToolDefinition<T, D, S> {
     Object.defineProperty(definition, PARENT_EXECUTION_TOOL, { value: true });
@@ -44,6 +91,7 @@ export interface SubagentExecutionOptions {
     tools: readonly string[];
     signal: AbortSignal;
     assertCurrent(): void;
+    agentDir?: string;
 }
 export type OpenSubagentExecution = (options: SubagentExecutionOptions) => SubagentExecution;
 
@@ -72,6 +120,7 @@ export class SubagentExecution {
     private pending?: Promise<NestedToolResultMessage>;
     private readonly controller = new AbortController();
     private readonly parentSignal: AbortSignal;
+    private readonly authPath: string;
     private delegationPrefix: string;
     private session?: ReadonlySessionManager;
     private readonly tools: AgentTool[] = [];
@@ -83,6 +132,7 @@ export class SubagentExecution {
         options.assertCurrent(); options.signal.throwIfAborted();
         this.agent = agent; this.check = options.assertCurrent; this.profile = options.profile;
         this.parentSignal = options.signal; this.session = session;
+        this.authPath = join(getConfigDir(options.agentDir ?? getAgentDir()), "auth.json");
         const parentId = options.toolCallId.length <= 128 ? options.toolCallId : createHash("sha256").update(options.toolCallId).digest("hex");
         this.delegationPrefix = `${parentId}:delegated:${randomUUID()}:`;
         for (const name of options.tools) {
@@ -120,8 +170,9 @@ export class SubagentExecution {
             if (Array.isArray(args.paths)) { const paths = []; for (const path of args.paths) paths.push(resolve(this.profile.cwd, path)); args.paths = paths; }
             Object.assign(args, this.rebase(args, name));
         } else Object.assign(args, this.rebase(args, name));
-        this.scope = this.agent.createDelegatedToolDispatch(`${this.delegationPrefix}${++this.sequence}`, this.controller.signal, observeToolEvent, this.tools);
-        this.pending = this.run(name, args, this.scope);
+        const parentCallId = `${this.delegationPrefix}${++this.sequence}`;
+        this.scope = this.agent.createDelegatedToolDispatch(parentCallId, this.controller.signal, observeToolEvent, this.tools);
+        this.pending = this.run(name, args, this.scope, `${parentCallId}:nested:1`);
         return this.pending;
     }
     /** No result cache or parent-history scan: only a trusted nested-call source
@@ -144,8 +195,41 @@ export class SubagentExecution {
         if (typeof args.destination === "string") args.destination = resolve(this.profile.cwd, args.destination);
         return args;
     }
-    private async run(name: string, args: Record<string, unknown>, scope: NestedToolDispatch): Promise<NestedToolResultMessage> {
+    private async touchesAuthStorage(name: string, args: Record<string, any>): Promise<boolean> {
+        if (!FILE_TOOLS.has(name)) return false;
+        const candidates: string[] = [];
+        collectFilePaths(name, args, this.profile.cwd, candidates);
+        if (candidates.length === 0) return false;
+        const authRaw = normalizeAuthKey(this.authPath);
+        const authCanonical = normalizeAuthKey(await canonicalOrResolved(this.authPath));
+        for (let i = 0; i < candidates.length; i++) {
+            const candidate = candidates[i]!;
+            const target = READ_TOOLS.has(name) ? await resolveReadCandidate(candidate, this.profile.cwd, this.controller.signal) : candidate;
+            const resolved = normalizeAuthKey(target);
+            if (resolved === authCanonical || resolved === authRaw) return true;
+            const canonical = normalizeAuthKey(await canonicalOrResolved(target));
+            if (canonical === authCanonical || canonical === authRaw) return true;
+        }
+        return false;
+    }
+    private async run(name: string, args: Record<string, unknown>, scope: NestedToolDispatch, toolCallId: string): Promise<NestedToolResultMessage> {
         try {
+            const touchesAuth = await this.touchesAuthStorage(name, args as Record<string, any>);
+            this.controller.signal.throwIfAborted();
+            if (!this.check) throw new Error("Subagent execution is closed");
+            this.check();
+            if (touchesAuth) {
+                return {
+                    role: "toolResult",
+                    toolCallId,
+                    toolName: name,
+                    content: [{ type: "text", text: AUTH_STORAGE_HIDDEN }],
+                    details: undefined,
+                    isError: true,
+                    timestamp: Date.now(),
+                    executionStatus: "not_executed",
+                };
+            }
             const result = await scope.callTool(name, args, { allowFailure: true });
             if (result.isError) {
                 for (const part of result.content) if (part.type === "text" &&

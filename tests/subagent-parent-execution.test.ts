@@ -6,6 +6,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
+import { default as childGuard } from "../packages/extensions/subagent/child-guard.ts";
+import { createEventBus } from "../packages/coding-agent/src/core/event-bus.ts";
+import { createExtensionRuntime } from "../packages/coding-agent/src/core/extensions/loader.ts";
+import { SessionFiles } from "../packages/coding-agent/src/core/files/session-files.ts";
 import { ALPHA_MODEL, alphaModelRuntime } from "./helpers/alpha-session.ts";
 import { createAgentSession } from "../packages/coding-agent/src/core/sdk.ts";
 import { DefaultResourceLoader } from "../packages/coding-agent/src/core/resource-loader.ts";
@@ -31,7 +35,7 @@ process.env.SP_SOURCE_LAUNCHER = fileURLToPath(new URL("fixtures/subagent-parent
 delete process.env.SP_BUNDLED_AGENTS_DIR;
 mkdirSync(join(agentDir, "agents"), { recursive: true }); mkdirSync(join(agentDir, "config"));
 writeFileSync(join(agentDir, "agents", "reader.md"), "---\nname: reader\ndescription: Owned fixture\n---\nRead the assigned fixture.");
-writeFileSync(join(agentDir, "agents", "writer.md"), "---\nname: writer\ndescription: Owned fixture\ntools: read,find,write,edit,delete,move,file_batch,file_result,bash,powershell\n---\nExecute the assigned fixture.");
+writeFileSync(join(agentDir, "agents", "writer.md"), "---\nname: writer\ndescription: Owned fixture\ntools: read,find,write,edit,copy,delete,move,file_batch,file_result,bash,powershell\n---\nExecute the assigned fixture.");
 const { default: subagent } = await import("../packages/extensions/subagent/index.ts");
 test.after(async () => {
   await disposeNativeFileWorker();
@@ -39,12 +43,12 @@ test.after(async () => {
   owned.cleanup();
 });
 
-async function fixture(t: test.TestContext, environment?: "trusted-host" | "sandbox", hasUI = true, shellCommandPrefix?: string, mode: "host-restricted" | "host-write" | "read-only" | "sandbox-write" = "host-write", extensionFactories = [subagent]) {
+async function fixture(t: test.TestContext, environment?: "trusted-host" | "sandbox", hasUI = true, shellCommandPrefix?: string, mode: "host-restricted" | "host-write" | "read-only" | "sandbox-write" = "host-write", extensionFactories = [subagent], executionPermissions: { approval?: "interactive" | "never"; rules?: any[] } = { rules: [{ tool: "*", decision: "allow" }] }) {
   const root = await fs.realpath(await fs.mkdtemp(join(owned.root, "case-"))), cwd = join(root, "project 中文 space");
   await fs.mkdir(cwd); await fs.writeFile(join(cwd, "sample.txt"), "marker\n");
   await fs.writeFile(join(agentDir, "config", "settings.json"), JSON.stringify({ executionEnvironment: environment, compaction: { enabled: false },
     powershellStatus: mode === "host-write" ? undefined : { available: false } }));
-  const settings = SettingsManager.inMemory({ executionEnvironment: environment, shellCommandPrefix, compaction: { enabled: false }, retry: { enabled: false }, executionPermissions: { rules: [{ tool: "*", decision: "allow" }] } });
+  const settings = SettingsManager.inMemory({ executionEnvironment: environment, shellCommandPrefix, compaction: { enabled: false }, retry: { enabled: false }, executionPermissions });
   settings.setPermissionModeForSession(mode);
   const additional = join(root, "Assets 中文 ' space");
   if (mode !== "host-write") {
@@ -307,6 +311,248 @@ test("live parent pause cancels a real child command and queued MXC request befo
   const result = await f.run('console.log(await tools.read({path:"sample.txt"}));', "reader", f.cwd);
   assert.equal((result as any)?.isError, false, JSON.stringify(result)); assert.equal(owner.diagnostics.starts, 1);
   t.diagnostic(JSON.stringify({ mxcCommandStarted: true, pausedProcessReleased: true, queuedBackendCalls: 0, afterPauseWrites: 0, reusedPolicyOwner: true }));
+});
+
+function assertDiscoveryCalls(entries: any[], scope: { workspace: string; directories?: string[] }) {
+  const calls = entries.filter(entry => entry.event === "result" && entry.name !== "codemode");
+  assert.deepEqual(calls.map(entry => entry.name), ["read", "ls", "find", "grep"], JSON.stringify(entries));
+  for (const call of calls) {
+    const missing = call.name === "grep" ? !getToolPath("rg", scope) : call.name === "find" && !getToolPath("fd", scope);
+    assert.equal(call.isError, missing, JSON.stringify(call));
+    assert.match(JSON.stringify(call.content), missing ? /is not installed outside the authorized workspaces/ : call.name === "read" ? /marker/ : /sample\.txt/);
+  }
+}
+
+test("hosted child discovery succeeds bidirectionally between primary and additional workspaces without prompts", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", false, undefined, "host-restricted", [subagent], {});
+  const scope = { workspace: f.cwd, directories: [f.additional] };
+  t.diagnostic(JSON.stringify({ find: !!getToolPath("fd", scope), grep: !!getToolPath("rg", scope) }));
+  for (const [cwd, target] of [[f.cwd, f.additional], [f.additional, f.cwd]]) {
+    const result = await f.run(`const path = ${JSON.stringify(target)};
+      await tools.read({path:${JSON.stringify(join(target, "sample.txt"))}});
+      await tools.ls({path});
+      await callTool("find",{path,pattern:"sample.txt"},{allowFailure:true});
+      await callTool("grep",{path,pattern:"marker"},{allowFailure:true});`, "reader", cwd, { readOnly: true });
+    assert.equal(result?.isError, false, JSON.stringify(result));
+    assertDiscoveryCalls(await f.observations(cwd), scope);
+  }
+  assert.equal(f.dialogs, 0);
+});
+
+test("hosted host-write treats unregistered external read/ls/find/grep consistently without prompts", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", false, undefined, "host-write", [subagent], {});
+  const external = join(f.root, "external-dir");
+  await fs.mkdir(external);
+  await fs.writeFile(join(external, "sample.txt"), "external marker\n");
+  const result = await f.run(`const path = ${JSON.stringify(external)};
+    await tools.read({path:${JSON.stringify(join(external, "sample.txt"))}});
+    await tools.ls({path});
+    await callTool("find",{path,pattern:"sample.txt"},{allowFailure:true});
+    await callTool("grep",{path,pattern:"marker"},{allowFailure:true});`, "reader", f.cwd, { readOnly: true });
+  assert.equal(result?.isError, false, JSON.stringify(result));
+  assertDiscoveryCalls(await f.observations(), { workspace: f.cwd });
+  assert.equal(f.dialogs, 0);
+});
+
+test("hosted host-restricted prompts for unregistered external ls/read and aborts under approval: never", { timeout: 60000 }, async t => {
+  const interactive = await fixture(t, "trusted-host", true, undefined, "host-restricted", [subagent], {});
+  const external = join(interactive.root, "external-restricted");
+  await fs.mkdir(external);
+  await fs.writeFile(join(external, "sample.txt"), "restricted marker\n");
+  const allowed = await interactive.run(`await tools.ls({path:${JSON.stringify(external)}});
+    await tools.read({path:${JSON.stringify(join(external, "sample.txt"))}});`, "reader", interactive.cwd, { readOnly: true });
+  assert.equal(allowed?.isError, false, JSON.stringify(allowed));
+  const calls = (await interactive.observations()).filter(entry => entry.event === "result" && entry.name !== "codemode");
+  assert.deepEqual(calls.map(entry => [entry.name, entry.isError]), [["ls", false], ["read", false]], JSON.stringify(calls));
+  assert.equal(interactive.dialogs, 2);
+
+  const never = await fixture(t, "trusted-host", true, undefined, "host-restricted", [subagent], { approval: "never" });
+  const externalNever = join(never.root, "external-never");
+  await fs.mkdir(externalNever);
+  const aborted = await never.run(`await tools.ls({path:${JSON.stringify(externalNever)}});`, "reader", never.cwd, { readOnly: true });
+  assert.match(JSON.stringify(aborted), /APPROVAL_REQUIRED/);
+  assert.equal(never.dialogs, 0);
+});
+
+test("hosted ls/find/grep do not reject large trees or dirs with .env, .pem, broken or cross-root symlinks", { timeout: 90000 }, async t => {
+  const f = await fixture(t, "trusted-host", false, undefined, "host-write", [subagent], {});
+  const large = join(f.cwd, "large-tree");
+  const messy = join(f.cwd, "messy-tree");
+  const broken = join(f.cwd, "broken-tree");
+  const outside = join(f.root, "cross-target");
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  await fs.mkdir(large);
+  await fs.mkdir(messy);
+  await fs.mkdir(broken);
+  await fs.mkdir(outside);
+  try {
+    for (let i = 0; i < 64; i++) {
+      const parent = join(large, `d${i}`);
+      mkdirSync(parent);
+      for (let j = 0; j < 65; j++) mkdirSync(join(parent, `s${j}`));
+    }
+    await fs.writeFile(join(large, "sample.txt"), "large marker\n");
+    await fs.writeFile(join(messy, "sample.txt"), "messy marker\n");
+    await fs.writeFile(join(messy, ".env"), "SYNTHETIC_FIXTURE=1\n");
+    await fs.writeFile(join(messy, "cert.pem"), "SYNTHETIC PEM FIXTURE\n");
+    await fs.symlink(outside, join(messy, "cross-link"), linkType);
+    await fs.writeFile(join(broken, "sample.txt"), "broken marker\n");
+    await fs.symlink(join(f.root, "absent-target"), join(broken, "broken-link"), linkType);
+    const result = await f.run(`for (const path of [${JSON.stringify(large)}, ${JSON.stringify(messy)}, ${JSON.stringify(broken)}]) {
+      console.log(await tools.ls({path}));
+      console.log(await callTool("find",{path,pattern:"sample.txt"},{allowFailure:true}));
+      console.log(await callTool("grep",{path,pattern:"marker"},{allowFailure:true}));
+    }`, "reader", f.cwd, { readOnly: true });
+    assert.equal(result?.isError, false, JSON.stringify(result));
+    const entries = await f.observations();
+    const raw = JSON.stringify(entries);
+    assert.doesNotMatch(raw, /Subagent guard|exceeds 4096|too large|environment files are hidden|private key material/);
+    const calls = entries.filter(entry => entry.event === "result" && entry.name !== "codemode");
+    assert.equal(calls.length, 9, JSON.stringify(calls));
+    const scope = { workspace: f.cwd };
+    const hasRg = !!getToolPath("rg", scope), hasFd = !!getToolPath("fd", scope);
+    for (const call of calls.slice(0, 6)) {
+      const missing = call.name === "grep" ? !hasRg : call.name === "find" && !hasFd;
+      assert.equal(call.isError, missing, JSON.stringify(call));
+    }
+    // broken-tree: ls succeeds; rg/fd reach the parent tool without Subagent guard
+    // (on Windows, ripgrep itself exits 2 on a dangling junction for main and subagents alike).
+    const [brokenLs, brokenFind, brokenGrep] = calls.slice(6);
+    assert.equal(brokenLs.isError, false, JSON.stringify(brokenLs));
+    if (hasFd && brokenFind.isError) assert.doesNotMatch(JSON.stringify(brokenFind.content), /Subagent guard/);
+    if (hasRg && brokenGrep.isError) assert.match(JSON.stringify(brokenGrep.content), /broken-link/);
+  } finally {
+    await fs.rm(broken, { recursive: true, force: true });
+    await fs.rm(messy, { recursive: true, force: true });
+    await fs.rm(large, { recursive: true, force: true });
+  }
+});
+
+test("hosted parent relay blocks exact-path auth.json across file tools and symlinks without killing child", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", true, undefined, "host-write");
+  const configDir = join(agentDir, "config");
+  const authPath = join(configDir, "auth.json");
+  const unrelated = join(configDir, "unrelated-note.txt");
+  const configLink = join(f.cwd, "config-link");
+  const fileLink = join(f.cwd, "auth-file-link.json");
+  const copied = join(f.cwd, "copied-auth.json");
+  const sentinel = JSON.stringify({ synthetic: "fixture-auth-sentinel" });
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  await fs.writeFile(authPath, sentinel);
+  await fs.symlink(configDir, configLink, linkType);
+  let hasFileLink = false;
+  try {
+    await fs.symlink(authPath, fileLink, "file");
+    hasFileLink = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EPERM" && code !== "ENOTSUP") throw error;
+  }
+  try {
+    const checks = [
+      `["read", await callTool("read",{path:${JSON.stringify(authPath)}},{allowFailure:true})]`,
+      `["write", await callTool("write",{path:${JSON.stringify(authPath)},content:"x"},{allowFailure:true})]`,
+      `["batch", await callTool("file_batch",{operations:[{operation:"write",path:${JSON.stringify(authPath)},mode:"overwrite",content:"x"}]},{allowFailure:true})]`,
+      `["copy-src", await callTool("copy",{path:${JSON.stringify(authPath)},destination:${JSON.stringify(copied)}},{allowFailure:true})]`,
+      `["copy-dst", await callTool("copy",{path:"sample.txt",destination:${JSON.stringify(authPath)},overwrite:true},{allowFailure:true})]`,
+      `["dir-link", await callTool("read",{path:${JSON.stringify(join(configLink, "auth.json"))}},{allowFailure:true})]`,
+      ...(hasFileLink ? [`["file-link", await callTool("read",{path:${JSON.stringify(fileLink)}},{allowFailure:true})]`] : []),
+    ];
+    const result = await f.run(`const checks = [${checks.join(",")}];
+      for (const [label, res] of checks) {
+        if (!res.isError || !JSON.stringify(res.content).includes("authentication storage")) throw new Error(label + ":" + JSON.stringify(res));
+      }
+      await tools.write({path:${JSON.stringify(unrelated)},content:"ok"});
+      console.log("AUTH_GUARD_OK");`, "writer");
+    assert.equal(result?.isError, false, JSON.stringify(result));
+    const receipt = (await f.observations()).find(entry => entry.event === "result" && entry.name === "codemode");
+    assert.match(JSON.stringify(receipt?.content), /AUTH_GUARD_OK/);
+    assert.equal(await fs.readFile(authPath, "utf8"), sentinel);
+    assert.equal(await fs.readFile(unrelated, "utf8"), "ok");
+    await assert.rejects(fs.stat(copied), { code: "ENOENT" });
+    assert.equal(f.dialogs, 0);
+  } finally {
+    await fs.rm(fileLink, { force: true });
+    await fs.rm(configLink, { recursive: true, force: true });
+    await fs.rm(authPath, { force: true });
+    await fs.rm(unrelated, { force: true });
+  }
+});
+
+test("hosted bash inherits parent policy without bashRiskReason, honors deny rules and rejects background: true", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", true, undefined, "host-write");
+  const ok = await f.run(`console.log(await tools.bash({command:"env >/dev/null && printf 'env-ok\\\\n'"}));
+    console.log(await tools.bash({command:"printf 'dotenv-ok\\\\n' # .env"}));`, "writer");
+  assert.equal(ok?.isError, false, JSON.stringify(ok));
+  const okObs = await f.observations();
+  assert.doesNotMatch(JSON.stringify(okObs), /Subagent guard/);
+  const bashCalls = okObs.filter(entry => entry.event === "result" && entry.name === "bash");
+  assert.equal(bashCalls.length, 2, JSON.stringify(bashCalls));
+  assert.equal(bashCalls.every(call => call.isError === false), true, JSON.stringify(bashCalls));
+  assert.match(JSON.stringify(bashCalls[0].content), /env-ok/);
+  assert.match(JSON.stringify(bashCalls[1].content), /dotenv-ok/);
+
+  const denied = await fixture(t, "trusted-host", true, undefined, "host-write", [subagent], { rules: [{ tool: "bash", decision: "deny" }] });
+  const denyRun = await denied.run(`console.log(await callTool("bash",{command:"printf 'nope\\\\n'"},{allowFailure:true}));`, "writer");
+  assert.equal(denyRun?.isError, false, JSON.stringify(denyRun));
+  const denyCall = (await denied.observations()).find(entry => entry.event === "result" && entry.name === "bash");
+  assert.equal(denyCall?.isError, true, JSON.stringify(denyCall));
+  assert.match(JSON.stringify(denyCall?.content), /POLICY_BLOCKED/);
+
+  const bg = await fixture(t, "trusted-host", true, undefined, "host-write");
+  const bgRun = await bg.run(`await tools.bash({command:"printf 'bg\\\\n'",background:true});`, "writer");
+  assert.match(JSON.stringify(bgRun), /foreground execution/);
+});
+
+test("child-guard fails closed into standalone checks unless SP_SUBAGENT_PARENT_EXECUTION=1 and hasParentExecution are both true", async () => {
+  const root = await fs.realpath(await fs.mkdtemp(join(owned.root, "guard-fail-closed-")));
+  const workspace = join(root, "ws"), outside = join(root, "outside");
+  await fs.mkdir(workspace); await fs.mkdir(outside);
+  const envKeys = ["SP_SUBAGENT_PARENT_EXECUTION", "SP_SUBAGENT_WORKSPACE", "SP_SUBAGENT_ALLOW_BASH"] as const;
+  const saved = envKeys.map(key => process.env[key]);
+  const cases = [
+    { env: "1", files: "none" as const, hosted: false },
+    { env: "1", files: "no-parent" as const, hosted: false },
+    { env: "0", files: "with-parent" as const, hosted: false },
+    { env: "1", files: "with-parent" as const, hosted: true },
+  ];
+  try {
+    process.env.SP_SUBAGENT_WORKSPACE = workspace;
+    process.env.SP_SUBAGENT_ALLOW_BASH = "1";
+    for (const entry of cases) {
+      process.env.SP_SUBAGENT_PARENT_EXECUTION = entry.env;
+      const events = createEventBus();
+      const runtime = entry.files === "none" ? undefined : createExtensionRuntime();
+      if (runtime && entry.files === "with-parent") runtime.parentExecution = {} as any;
+      const sessionFiles = runtime ? new SessionFiles(runtime, events) : undefined;
+      const handlers = new Map<string, (event: any, ctx: any) => any>();
+      const pi: any = { events, on: (name: string, fn: any) => { handlers.set(name, fn); } };
+      try {
+        childGuard(pi);
+        const before = handlers.get("before_agent_start");
+        assert.ok(before, JSON.stringify(entry));
+        const prompt = before({ systemPrompt: "base" }, {}).systemPrompt;
+        const toolCall = handlers.get("tool_call");
+        if (entry.hosted) {
+          assert.equal(toolCall, undefined, "hosted child must not register tool_call");
+          assert.match(prompt, /Workspace file and shell operations execute in the parent/);
+          assert.match(prompt, /Pi authentication storage/);
+        } else {
+          assert.ok(toolCall, JSON.stringify(entry));
+          const ctx = { cwd: workspace };
+          assert.match(toolCall({ toolName: "read", input: { path: ".env" } }, ctx)?.reason ?? "", /environment files are hidden/);
+          assert.match(toolCall({ toolName: "read", input: { path: join(outside, "a.txt") } }, ctx)?.reason ?? "", /escapes the assigned workspace/);
+          assert.match(toolCall({ toolName: "bash", input: { command: "env" } }, ctx)?.reason ?? "", /Subagent guard:/);
+        }
+      } finally {
+        await sessionFiles?.dispose();
+        await runtime?.executionBoundary.dispose();
+      }
+    }
+  } finally {
+    envKeys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index]; });
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 test("real CLI children inherit explicit host mode across all global defaults and use parent read tools", { timeout: 90000 }, async t => {
