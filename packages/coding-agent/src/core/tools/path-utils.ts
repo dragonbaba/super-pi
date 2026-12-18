@@ -1,5 +1,6 @@
 import { constants, lstatSync } from "node:fs";
 import { access, lstat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { readPathSpellings, type ReadPathMatch } from "@super-pi/agent-core/path-spellings";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 
@@ -58,6 +59,20 @@ function isAbsent(error: unknown): boolean {
 
 export function checkPathSignal(signal?: AbortSignal): void {
 	if (signal?.aborted) throw new Error("Operation aborted");
+}
+
+/** A worktree .git file is also a boundary. Inside Git, leave nested-repository
+ * ignore semantics to rg/fd instead of forcing parent rules across them. */
+export async function insideGitRepo(directory: string, signal?: AbortSignal): Promise<boolean> {
+	checkPathSignal(signal);
+	for (let current = directory; ; ) {
+		const found = await pathExists(join(current, ".git"));
+		checkPathSignal(signal);
+		if (found) return true;
+		const parent = dirname(current);
+		if (parent === current) return false;
+		current = parent;
+	}
 }
 
 /** CLI attachment arguments have already consumed exactly one leading @. */

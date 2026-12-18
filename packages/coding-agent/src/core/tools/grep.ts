@@ -16,7 +16,7 @@ import {
 	GREP_CRLF_PATTERN,
 	GREP_TRAILING_LINE_FEED_PATTERN,
 } from "./grep-regex.ts";
-import { checkPathSignal, probeToolPath, resolveReadPathAsync } from "./path-utils.ts";
+import { checkPathSignal, insideGitRepo, probeToolPath, resolveReadPathAsync } from "./path-utils.ts";
 import { consumeSearchExclusions, consumeToolPathBinding } from "../files/tool-path-authorization.ts";
 import { getTextOutput, invalidArgText, shortenPath, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
@@ -526,6 +526,9 @@ export function createGrepToolDefinition(
 						};
 
 						const args: string[] = ["--no-config", "--json", "--line-number", "--color=never", "--hidden"];
+						const inRepo = await insideGitRepo(isDirectory ? searchPath : path.dirname(searchPath), signal);
+						checkPathSignal(signal);
+						if (!inRepo) args.push("--no-require-git");
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
 						if (glob) args.push("--glob", glob);
