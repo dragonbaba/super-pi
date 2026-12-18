@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter, getEventListeners } from "node:events";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { setImmediate as tick } from "node:timers/promises";
 import { Session as InspectorSession } from "node:inspector/promises";
 import { Type } from "typebox";
 import { Agent } from "../packages/agent/src/agent.ts";
-import { SubagentExecution, SubagentExecutionServer, SubagentParentClient, WORKSPACE_MESSAGE_PREFIX } from "../packages/coding-agent/src/core/files/subagent-execution.ts";
+import { isSameOrAncestor, SubagentExecution, SubagentExecutionServer, SubagentParentClient, WORKSPACE_MESSAGE_PREFIX } from "../packages/coding-agent/src/core/files/subagent-execution.ts";
 import type { AgentTool } from "../packages/agent/src/types.ts";
 
 function fixture(execute: AgentTool["execute"]) {
@@ -175,4 +175,97 @@ test("exact-path auth.json guard respects custom options.agentDir without enteri
     assert.equal(other.isError, false);
     assert.equal(authorizations, 1);
   } finally { await owner.dispose(); }
+});
+
+test("auth.json guard blocks ancestor grep and copy/move/delete sources without blocking siblings, ls/find or destinations", async () => {
+  const winAuth = "c:/users/a/.sp/agent/config/auth.json";
+  const posixAuth = "/home/a/.sp/agent/config/auth.json";
+  assert.equal(isSameOrAncestor(winAuth, winAuth), true);
+  assert.equal(isSameOrAncestor("c:/users/a/.sp/agent/config", winAuth), true);
+  assert.equal(isSameOrAncestor("c:/users/a/.sp/agent/config/", winAuth), true);
+  assert.equal(isSameOrAncestor("c:/users/a/.sp/agent", winAuth), true);
+  assert.equal(isSameOrAncestor("c:/", winAuth), true);
+  assert.equal(isSameOrAncestor("c:", winAuth), true);
+  assert.equal(isSameOrAncestor("d:/", winAuth), false);
+  assert.equal(isSameOrAncestor("d:", winAuth), false);
+  assert.equal(isSameOrAncestor("c:/users/a/.sp/agent/config-other", winAuth), false);
+  assert.equal(isSameOrAncestor("c:/users/a/.sp/agent/config.bak", winAuth), false);
+  assert.equal(isSameOrAncestor(`${winAuth}/child`, winAuth), false);
+  assert.equal(isSameOrAncestor("/", posixAuth), true);
+  assert.equal(isSameOrAncestor("/", "/"), true);
+  assert.equal(isSameOrAncestor("/", winAuth), false);
+  assert.equal(isSameOrAncestor("", posixAuth), false);
+
+  const customAgentDir = join(process.cwd(), "custom-agent-dir-ancestor");
+  const configDir = join(customAgentDir, "config");
+  const siblingDir = join(customAgentDir, "config-other");
+  const names = ["grep", "ls", "find", "copy", "move", "delete", "file_batch"] as const;
+  const defs = new Map<string, any>();
+  const toolMap = new Map<string, AgentTool>();
+  for (const name of names) {
+    const tool: AgentTool = { name, label: name, description: "Owned probe", parameters: Type.Object({}, { additionalProperties: true }), execute: async () => smallResult };
+    defs.set(name, tool);
+    toolMap.set(name, tool);
+  }
+  const agent = new Agent({ initialState: { tools: [...toolMap.values()] }, streamFn: () => { throw new Error("No provider may start"); } });
+  let authorizations = 0;
+  agent.beforeToolCall = async () => { authorizations++; return undefined; };
+  const signal = new AbortController();
+  const owner = new SubagentExecution(agent, defs, toolMap, {
+    profile: { mode: "host-write", workspace: process.cwd(), directories: [], generation: 0, cwd: configDir, writable: true },
+    toolCallId: "ancestor-auth-task", tools: [...names], signal: signal.signal, assertCurrent() { signal.signal.throwIfAborted(); },
+    agentDir: customAgentDir,
+  });
+  try {
+    const out = join(process.cwd(), "cloned-config");
+    const blocked: Array<[string, Record<string, unknown>]> = [
+      ["grep", { pattern: "refresh" }],
+      ["grep", { pattern: "refresh", path: configDir }],
+      ["grep", { pattern: "refresh", path: customAgentDir }],
+      ["grep", { pattern: "refresh", path: parse(customAgentDir).root }],
+      ["grep", { pattern: "refresh", path: siblingDir, file_path: configDir }],
+      ["copy", { path: configDir, destination: out }],
+      ["copy", { items: [{ path: configDir, destination: out }] }],
+      ["move", { path: configDir, destination: out }],
+      ["delete", { path: configDir }],
+      ["delete", { paths: [configDir] }],
+      ["file_batch", { operations: [{ operation: "copy", path: configDir, destination: out }] }],
+      ["file_batch", { operations: [{ operation: "move", path: configDir, destination: out }] }],
+      ["file_batch", { operations: [{ operation: "delete", path: configDir }] }],
+    ];
+    for (const [toolName, input] of blocked) {
+      const res = await owner.execute(toolName, input);
+      assert.equal(res.isError, true, `${toolName} ${JSON.stringify(input)}`);
+      assert.equal(res.executionStatus, "not_executed");
+      assert.match(JSON.stringify(res.content), /authentication storage/);
+    }
+    assert.equal(authorizations, 0);
+
+    const allowed: Array<[string, Record<string, unknown>]> = [
+      ["grep", { pattern: "ok", path: siblingDir }],
+      ["ls", { path: configDir }],
+      ["find", { path: configDir, pattern: "*.json" }],
+      ["copy", { path: join(siblingDir, "a.txt"), destination: join(customAgentDir, "copied.txt") }],
+      ["copy", { path: join(siblingDir, "a.txt"), destination: configDir }],
+      ["file_batch", { operations: [{ operation: "write", path: join(configDir, "note.txt"), mode: "create", content: "ok" }] }],
+      ["file_batch", { operations: [{ operation: "edit", path: join(configDir, "settings.json") }] }],
+      ["file_batch", { operations: [{ operation: "copy", path: join(siblingDir, "a.txt"), destination: join(configDir, "a.txt") }] }],
+    ];
+    for (const [toolName, input] of allowed) {
+      const res = await owner.execute(toolName, input);
+      assert.equal(res.isError, false, `${toolName} ${JSON.stringify(input)}`);
+    }
+    assert.equal(authorizations, allowed.length);
+  } finally { await owner.dispose(); }
+
+  const sandboxOwner = new SubagentExecution(agent, defs, toolMap, {
+    profile: { mode: "sandbox-write", workspace: process.cwd(), directories: [], generation: 0, cwd: siblingDir, writable: true },
+    toolCallId: "sandbox-ancestor-task", tools: ["grep"], signal: signal.signal, assertCurrent() { signal.signal.throwIfAborted(); },
+    agentDir: customAgentDir,
+  });
+  try {
+    const guestInput = Object.freeze({ pattern: "ok", path: join(siblingDir, "nonexistent-guest-only") });
+    const res = await sandboxOwner.execute("grep", guestInput);
+    assert.equal(res.isError, false);
+  } finally { await sandboxOwner.dispose(); }
 });

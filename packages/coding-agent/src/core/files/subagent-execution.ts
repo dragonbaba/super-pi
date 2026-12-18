@@ -28,6 +28,21 @@ function normalizeAuthKey(target: string): string {
     const resolved = resolve(target).replaceAll("\\", "/");
     return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
+/** Compare normalized forward-slash paths; handles POSIX "/" and Windows "c:"/"c:/" roots. */
+export function isSameOrAncestor(candidate: string, target: string): boolean {
+    if (candidate.length === 0 || target.length === 0) return false;
+    if (candidate === target) return true;
+    if (candidate.endsWith("/")) return target.startsWith(candidate);
+    return target.length > candidate.length && target.startsWith(candidate) && target.charCodeAt(candidate.length) === 47;
+}
+function isSubtreeMutation(operation: unknown): boolean {
+    return operation === "copy" || operation === "move" || operation === "delete";
+}
+function isAuthTarget(candidate: string, authCanonical: string, authRaw: string, blocksAncestor: boolean): boolean {
+    return blocksAncestor
+        ? isSameOrAncestor(candidate, authCanonical) || isSameOrAncestor(candidate, authRaw)
+        : candidate === authCanonical || candidate === authRaw;
+}
 async function canonicalOrResolved(target: string): Promise<string> {
     try { return await canonicalizeProspectivePath(target); }
     catch { return resolve(target); }
@@ -39,28 +54,32 @@ async function resolveReadCandidate(target: string, cwd: string, signal: AbortSi
         return target;
     }
 }
-function pushPath(out: string[], value: unknown, cwd?: string): void {
-    if (typeof value === "string" && value.length > 0) out.push(cwd ? resolveToCwd(value, cwd) : value);
+function pushPath(out: string[], ancestors: boolean[], value: unknown, blocksAncestor: boolean, cwd?: string): void {
+    if (typeof value === "string" && value.length > 0) {
+        out.push(cwd ? resolveToCwd(value, cwd) : value);
+        ancestors.push(blocksAncestor);
+    }
 }
-function collectFilePaths(name: string, args: Record<string, any>, cwd: string, out: string[]): void {
-    pushPath(out, args.path);
-    pushPath(out, args.file_path, cwd);
-    pushPath(out, args.destination);
+function collectFilePaths(name: string, args: Record<string, any>, cwd: string, out: string[], ancestors: boolean[]): void {
+    const mutation = isSubtreeMutation(name);
+    pushPath(out, ancestors, args.path, name === "grep" || mutation);
+    pushPath(out, ancestors, args.file_path, name === "grep", cwd);
+    pushPath(out, ancestors, args.destination, false);
     if (name === "file_batch" && Array.isArray(args.operations)) {
         for (const item of args.operations) {
             if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-            pushPath(out, item.path);
-            pushPath(out, item.file_path, cwd);
-            pushPath(out, item.destination);
+            pushPath(out, ancestors, item.path, isSubtreeMutation(item.operation));
+            pushPath(out, ancestors, item.file_path, false, cwd);
+            pushPath(out, ancestors, item.destination, false);
         }
-    } else if (name === "copy" || name === "move" || name === "delete") {
-        if (Array.isArray(args.paths)) for (const value of args.paths) pushPath(out, value);
+    } else if (mutation) {
+        if (Array.isArray(args.paths)) for (const value of args.paths) pushPath(out, ancestors, value, true);
         if (Array.isArray(args.items)) {
             for (const item of args.items) {
                 if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-                pushPath(out, item.path);
-                pushPath(out, item.file_path, cwd);
-                pushPath(out, item.destination);
+                pushPath(out, ancestors, item.path, true);
+                pushPath(out, ancestors, item.file_path, false, cwd);
+                pushPath(out, ancestors, item.destination, false);
             }
         }
     }
@@ -198,17 +217,19 @@ export class SubagentExecution {
     private async touchesAuthStorage(name: string, args: Record<string, any>): Promise<boolean> {
         if (!FILE_TOOLS.has(name)) return false;
         const candidates: string[] = [];
-        collectFilePaths(name, args, this.profile.cwd, candidates);
+        const blocksAncestor: boolean[] = [];
+        collectFilePaths(name, args, this.profile.cwd, candidates, blocksAncestor);
         if (candidates.length === 0) return false;
         const authRaw = normalizeAuthKey(this.authPath);
         const authCanonical = normalizeAuthKey(await canonicalOrResolved(this.authPath));
         for (let i = 0; i < candidates.length; i++) {
             const candidate = candidates[i]!;
+            const checkAncestor = blocksAncestor[i]!;
             const target = READ_TOOLS.has(name) ? await resolveReadCandidate(candidate, this.profile.cwd, this.controller.signal) : candidate;
             const resolved = normalizeAuthKey(target);
-            if (resolved === authCanonical || resolved === authRaw) return true;
+            if (isAuthTarget(resolved, authCanonical, authRaw, checkAncestor)) return true;
             const canonical = normalizeAuthKey(await canonicalOrResolved(target));
-            if (canonical === authCanonical || canonical === authRaw) return true;
+            if (isAuthTarget(canonical, authCanonical, authRaw, checkAncestor)) return true;
         }
         return false;
     }

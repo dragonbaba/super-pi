@@ -428,16 +428,22 @@ test("hosted ls/find/grep do not reject large trees or dirs with .env, .pem, bro
   }
 });
 
-test("hosted parent relay blocks exact-path auth.json across file tools and symlinks without killing child", { timeout: 60000 }, async t => {
+test("hosted parent relay blocks auth.json directly and across ancestor grep/copy/file_batch sources without killing child", { timeout: 60000 }, async t => {
   const f = await fixture(t, "trusted-host", true, undefined, "host-write");
   const configDir = join(agentDir, "config");
+  const configOther = join(agentDir, "config-other");
   const authPath = join(configDir, "auth.json");
   const unrelated = join(configDir, "unrelated-note.txt");
+  const copiedIntoAgent = join(agentDir, "copied.txt");
   const configLink = join(f.cwd, "config-link");
   const fileLink = join(f.cwd, "auth-file-link.json");
   const copied = join(f.cwd, "copied-auth.json");
+  const copiedDir = join(f.cwd, "copied-config-dir");
+  const copiedBatchDir = join(f.cwd, "copied-batch-config-dir");
   const sentinel = JSON.stringify({ synthetic: "fixture-auth-sentinel" });
   const linkType = process.platform === "win32" ? "junction" : "dir";
+  await fs.mkdir(configOther, { recursive: true });
+  await fs.writeFile(join(configOther, "note.txt"), "sibling-marker\n");
   await fs.writeFile(authPath, sentinel);
   await fs.symlink(configDir, configLink, linkType);
   let hasFileLink = false;
@@ -454,6 +460,9 @@ test("hosted parent relay blocks exact-path auth.json across file tools and syml
       `["write", await callTool("write",{path:${JSON.stringify(authPath)},content:"x"},{allowFailure:true})]`,
       `["batch", await callTool("file_batch",{operations:[{operation:"write",path:${JSON.stringify(authPath)},mode:"overwrite",content:"x"}]},{allowFailure:true})]`,
       `["copy-src", await callTool("copy",{path:${JSON.stringify(authPath)},destination:${JSON.stringify(copied)}},{allowFailure:true})]`,
+      `["copy-dir", await callTool("copy",{path:${JSON.stringify(configDir)},destination:${JSON.stringify(copiedDir)}},{allowFailure:true})]`,
+      `["copy-link", await callTool("copy",{path:${JSON.stringify(configLink)},destination:${JSON.stringify(copiedDir)}},{allowFailure:true})]`,
+      `["batch-copy-dir", await callTool("file_batch",{operations:[{operation:"copy",path:${JSON.stringify(configDir)},destination:${JSON.stringify(copiedBatchDir)}}]},{allowFailure:true})]`,
       `["copy-dst", await callTool("copy",{path:"sample.txt",destination:${JSON.stringify(authPath)},overwrite:true},{allowFailure:true})]`,
       `["dir-link", await callTool("read",{path:${JSON.stringify(join(configLink, "auth.json"))}},{allowFailure:true})]`,
       ...(hasFileLink ? [`["file-link", await callTool("read",{path:${JSON.stringify(fileLink)}},{allowFailure:true})]`] : []),
@@ -463,19 +472,49 @@ test("hosted parent relay blocks exact-path auth.json across file tools and syml
         if (!res.isError || !JSON.stringify(res.content).includes("authentication storage")) throw new Error(label + ":" + JSON.stringify(res));
       }
       await tools.write({path:${JSON.stringify(unrelated)},content:"ok"});
+      await tools.read({path:${JSON.stringify(unrelated)}});
+      await tools.edit({path:${JSON.stringify(unrelated)},edits:[{oldText:"ok",newText:"edited"}]});
+      await tools.copy({path:"sample.txt",destination:${JSON.stringify(copiedIntoAgent)},overwrite:true});
       console.log("AUTH_GUARD_OK");`, "writer");
     assert.equal(result?.isError, false, JSON.stringify(result));
     const receipt = (await f.observations()).find(entry => entry.event === "result" && entry.name === "codemode");
     assert.match(JSON.stringify(receipt?.content), /AUTH_GUARD_OK/);
     assert.equal(await fs.readFile(authPath, "utf8"), sentinel);
-    assert.equal(await fs.readFile(unrelated, "utf8"), "ok");
+    assert.equal(await fs.readFile(unrelated, "utf8"), "edited");
+    assert.equal(await fs.readFile(copiedIntoAgent, "utf8"), "marker\n");
     await assert.rejects(fs.stat(copied), { code: "ENOENT" });
+    await assert.rejects(fs.stat(copiedDir), { code: "ENOENT" });
+    await assert.rejects(fs.stat(copiedBatchDir), { code: "ENOENT" });
+
+    const hasRg = !!getToolPath("rg", { workspace: f.cwd });
+    const readChecks = [
+      `["grep-config", await callTool("grep",{path:${JSON.stringify(configDir)},pattern:"fixture-auth"},{allowFailure:true})]`,
+      `["grep-agent", await callTool("grep",{path:${JSON.stringify(agentDir)},pattern:"fixture-auth"},{allowFailure:true})]`,
+      `["grep-link", await callTool("grep",{path:${JSON.stringify(configLink)},pattern:"fixture-auth"},{allowFailure:true})]`,
+    ];
+    const readResult = await f.run(`const checks = [${readChecks.join(",")}];
+      for (const [label, res] of checks) {
+        if (!res.isError || !JSON.stringify(res.content).includes("authentication storage")) throw new Error(label + ":" + JSON.stringify(res));
+      }
+      const listed = await tools.ls({path:${JSON.stringify(configDir)}});
+      const sibling = await callTool("grep",{path:${JSON.stringify(configOther)},pattern:"sibling-marker"},{allowFailure:true});
+      console.log(JSON.stringify({ listed: !!listed, siblingErr: !!sibling.isError, siblingText: JSON.stringify(sibling.content) }));`, "reader", f.cwd, { readOnly: true });
+    assert.equal(readResult?.isError, false, JSON.stringify(readResult));
+    const readObs = await f.observations();
+    assert.doesNotMatch(JSON.stringify(readObs), /fixture-auth-sentinel/);
+    const siblingCall = readObs.filter(entry => entry.event === "result" && entry.name === "grep").at(-1);
+    assert.equal(siblingCall?.isError, !hasRg, JSON.stringify(siblingCall));
+    assert.match(JSON.stringify(siblingCall?.content), hasRg ? /sibling-marker/ : /is not installed outside the authorized workspaces/);
     assert.equal(f.dialogs, 0);
   } finally {
     await fs.rm(fileLink, { force: true });
     await fs.rm(configLink, { recursive: true, force: true });
     await fs.rm(authPath, { force: true });
     await fs.rm(unrelated, { force: true });
+    await fs.rm(copiedIntoAgent, { force: true });
+    await fs.rm(copiedDir, { recursive: true, force: true });
+    await fs.rm(copiedBatchDir, { recursive: true, force: true });
+    await fs.rm(configOther, { recursive: true, force: true });
   }
 });
 
