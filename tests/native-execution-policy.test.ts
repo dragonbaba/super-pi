@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import ts from "typescript";
 import { getEventListeners } from "node:events";
 import { SessionExecutionPolicy } from "../packages/coding-agent/src/core/execution-policy.ts";
 import { createExtensionRuntime } from "../packages/coding-agent/src/core/extensions/loader.ts";
@@ -12,7 +14,9 @@ import type { SessionPermissionMode } from "../packages/coding-agent/src/core/pe
 import { consumePermissionPathApproval } from "../packages/coding-agent/src/core/files/file-invocation.ts";
 import { createReadToolDefinition } from "../packages/coding-agent/src/core/tools/read.ts";
 import { createLsToolDefinition } from "../packages/coding-agent/src/core/tools/ls.ts";
-import { consumeToolPath, consumeToolPathBinding } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
+import { attachSearchExclusions, bindSearchExclusions, consumeSearchExclusions, consumeToolPath, consumeToolPathBinding, releaseSearchExclusions } from "../packages/coding-agent/src/core/files/tool-path-authorization.ts";
+import { MAX_SEARCH_EXCLUSIONS_PER_CALL } from "../packages/coding-agent/src/core/sandbox/mxc-file-limits.mjs";
+import { matchesExcluded, sameOrInsideRelativePath } from "../packages/coding-agent/src/core/tools/grep.ts";
 import { consumeBrowserExecAuthorization } from "../packages/coding-agent/src/core/files/extension-permissions.ts";
 import { consumeDelegatedTaskPolicies } from "../packages/extensions/subagent/delegation.ts";
 import { parentExecutionTool } from "../packages/coding-agent/src/core/files/subagent-execution.ts";
@@ -626,4 +630,372 @@ test("authorization scans only new branch entries and rechecks a different branc
         assert.equal((owner as any).denied.size, 0); assert.equal((owner as any).refusalManager, undefined);
         assert.equal((owner as any).scannedLeaf, undefined); assert.equal((owner as any).refusalCursor, 0);
     }
+});
+
+test("explicit read deny and ask rules cover grep, ast_search, read_media and copy sources without blocking ls/find or widening", async t => {
+    for (const [env, mode] of [["trusted-host", "host-write"], ["sandbox", "sandbox-write"]] as const) {
+        const f = await fixture(t, { rules: [{ tool: "read", decision: "deny", path: "secret" }] }, env, mode);
+        await fs.mkdir(path.join(f.root, "secret")); await fs.mkdir(path.join(f.root, "other")); await fs.mkdir(path.join(f.root, "secret-other"));
+        await fs.writeFile(path.join(f.root, "secret/a.ts"), "x"); await fs.writeFile(path.join(f.root, "secret/clip.wav"), "x");
+        await fs.writeFile(path.join(f.root, "other/a.ts"), "x");
+        await fs.symlink(path.join(f.root, "secret"), path.join(f.root, "secret-link"), process.platform === "win32" ? "junction" : "dir");
+        const def = (name: string) => env === "sandbox" ? f.definition(name) : { name } as any;
+        const allow = async (tool: string, input: object) => {
+            (await f.owner.authorize(f.event(tool, input), f.ctx, def(tool))).release();
+            return tool === "grep" ? consumeSearchExclusions("test-call", input) : undefined;
+        };
+        const deny = (tool: string, input: object) => assert.rejects(f.owner.authorize(f.event(tool, input), f.ctx, def(tool)), /Explicitly denied/);
+        await deny("read", { path: "secret/a.ts" });
+        await deny("read_media", { path: "secret/clip.wav", mode: "info" });
+        await deny("copy", { path: "secret/a.ts", destination: "other/copied.ts" });
+        await deny("copy", { path: "secret", destination: "other/copied-dir" });
+        await deny("file_batch", { operations: [{ operation: "copy", path: "secret/a.ts", destination: "other/batch.ts" }] });
+        for (const input of [{ pattern: "x" }, { path: ".", pattern: "x" }]) {
+            assert.deepEqual(await allow("grep", input), ["secret"], `${env} ${JSON.stringify(input)}`);
+        }
+        for (const input of [{ path: "secret", pattern: "x" }, { path: "secret/a.ts", pattern: "x" }, { path: "secret-link", pattern: "x" }]) await deny("grep", input);
+        await deny("ast_search", { path: "secret/a.ts", pattern: "x" });
+        await deny("ast_search", { path: "secret", pattern: "x" });
+        assert.equal(await allow("grep", { path: "other", pattern: "x" }), undefined);
+        assert.equal(await allow("grep", { path: "secret-other", pattern: "x" }), undefined);
+        await allow("ast_search", { path: "other/a.ts", pattern: "x" });
+        for (const tool of ["ls", "find"]) { await allow(tool, { path: "." }); await allow(tool, { path: "secret" }); }
+    }
+    const deniedWithAllow = await fixture(t, { rules: [
+        { tool: "*", decision: "allow" }, { tool: "grep", decision: "allow" }, { tool: "read", decision: "deny" },
+    ] }, "trusted-host", "host-write");
+    await fs.writeFile(path.join(deniedWithAllow.root, "a.ts"), "x");
+    await assert.rejects(deniedWithAllow.owner.authorize(deniedWithAllow.event("grep", { path: ".", pattern: "x" }), deniedWithAllow.ctx), /Explicitly denied/);
+    await assert.rejects(deniedWithAllow.owner.authorize(deniedWithAllow.event("ast_search", { path: "a.ts", pattern: "x" }), deniedWithAllow.ctx), /Explicitly denied/);
+
+    const ask = await fixture(t, { rules: [
+        { tool: "grep", decision: "allow" }, { tool: "read", decision: "ask", path: "secret" },
+    ] }, "trusted-host", "host-write");
+    await fs.mkdir(path.join(ask.root, "secret")); await fs.mkdir(path.join(ask.root, "other"));
+    await fs.writeFile(path.join(ask.root, "secret/a.ts"), "x"); await fs.writeFile(path.join(ask.root, "other/a.ts"), "x");
+    for (const input of [{ pattern: "x" }, { path: ".", pattern: "x" }, { path: "secret", pattern: "x" }, { path: "secret/a.ts", pattern: "x" }])
+        await assert.rejects(ask.owner.authorize(ask.event("grep", input), ask.ctx), /APPROVAL_REQUIRED/);
+    await assert.rejects(ask.owner.authorize(ask.event("ast_search", { path: "secret/a.ts", pattern: "x" }), ask.ctx), /APPROVAL_REQUIRED/);
+    (await ask.owner.authorize(ask.event("grep", { path: "other", pattern: "x" }), ask.ctx)).release();
+    (await ask.owner.authorize(ask.event("ast_search", { path: "other/a.ts", pattern: "x" }), ask.ctx)).release();
+    (await ask.owner.authorize(ask.event("ls", { path: "secret" }), ask.ctx)).release();
+
+    const noWiden = await fixture(t, { rules: [
+        { tool: "read", decision: "allow" }, { tool: "grep", decision: "ask" }, { tool: "ast_search", decision: "deny" },
+    ] }, "trusted-host", "host-write");
+    await fs.writeFile(path.join(noWiden.root, "a.ts"), "x");
+    await assert.rejects(noWiden.owner.authorize(noWiden.event("grep", { path: ".", pattern: "x" }), noWiden.ctx), /APPROVAL_REQUIRED/);
+    await assert.rejects(noWiden.owner.authorize(noWiden.event("ast_search", { path: "a.ts", pattern: "x" }), noWiden.ctx), /Explicitly denied/);
+
+    const noDowngrade = await fixture(t, { rules: [
+        { tool: "grep", decision: "deny" }, { tool: "read", decision: "ask" },
+    ] }, "trusted-host", "host-write");
+    await assert.rejects(noDowngrade.owner.authorize(noDowngrade.event("grep", { path: ".", pattern: "x" }), noDowngrade.ctx), /Explicitly denied/);
+
+    const legacy = await fixture(t, { rules: [{ tool: "read", decision: "allow" }] }, "sandbox");
+    await assert.rejects(legacy.owner.authorize(legacy.event("grep", { path: ".", pattern: "x" }), legacy.ctx, legacy.definition("grep")), /APPROVAL_REQUIRED/);
+    await assert.rejects(legacy.owner.authorize(legacy.event("ast_search", { path: "a.ts", pattern: "x" }), legacy.ctx, legacy.definition("ast_search")), /APPROVAL_REQUIRED/);
+});
+
+test("search exclusion bindings are frozen, single-consume, released and bounded", () => {
+    assert.throws(() => bindSearchExclusions("", "auth.json"), /Invalid/);
+    assert.throws(() => bindSearchExclusions("k", ""), /Invalid/);
+    assert.throws(() => bindSearchExclusions("k", "auth.json", ""), /Invalid/);
+    bindSearchExclusions("single", "config/auth.json");
+    assert.throws(() => bindSearchExclusions("single", "other/auth.json"), /Duplicate/);
+    const one = consumeSearchExclusions("single");
+    assert.deepEqual(one, ["config/auth.json"]);
+    assert.equal(Object.isFrozen(one), true);
+    assert.equal(consumeSearchExclusions("single"), undefined);
+    bindSearchExclusions("pair", "a/auth.json", "b/auth.json");
+    assert.deepEqual(consumeSearchExclusions("pair"), ["a/auth.json", "b/auth.json"]);
+    assert.throws(() => bindSearchExclusions("nul", "a\0b"), /Invalid/);
+    bindSearchExclusions("drop", "auth.json");
+    releaseSearchExclusions("drop");
+    assert.equal(consumeSearchExclusions("drop"), undefined);
+    const ids: string[] = [];
+    try {
+        for (let i = 0; i < 256; i++) { const id = "cap-" + i; ids.push(id); bindSearchExclusions(id, "auth.json"); }
+        assert.throws(() => bindSearchExclusions("cap-overflow", "auth.json"), /capacity/);
+    } finally {
+        for (const id of ids) releaseSearchExclusions(id);
+    }
+
+    // WeakMap policy attachment: validation, empty-clear, toolCallId mismatch, assertCurrent, and merge with id binding.
+    const noop = () => {};
+    const frozenInput = Object.freeze({ pattern: "x" });
+    attachSearchExclusions(frozenInput, "wm-1", ["private.txt"], noop);
+    assert.throws(() => consumeSearchExclusions("wm-wrong", frozenInput), /Authorized search exclusions changed/);
+    assert.equal(consumeSearchExclusions("wm-1", frozenInput), undefined, "failed consume must still delete entry");
+
+    const clearInput = { pattern: "x" };
+    attachSearchExclusions(clearInput, "wm-clear", ["private.txt"], noop);
+    attachSearchExclusions(clearInput, "wm-clear", [], noop);
+    assert.equal(consumeSearchExclusions("wm-clear", clearInput), undefined);
+
+    const expiredInput = { pattern: "x" };
+    attachSearchExclusions(expiredInput, "wm-exp", ["private.txt"], () => { throw new Error("[POLICY_BLOCKED] expired"); });
+    assert.throws(() => consumeSearchExclusions("wm-exp", expiredInput), /expired/);
+    assert.throws(() => attachSearchExclusions({}, "wm-bad", [""], noop), /Invalid/);
+    assert.throws(() => attachSearchExclusions({}, "wm-bad", ["a\0b"], noop), /Invalid/);
+    assert.throws(() => attachSearchExclusions({}, "wm-bad", new Array(MAX_SEARCH_EXCLUSIONS_PER_CALL + 1).fill("a"), noop), /Invalid/);
+
+    const mergeInput = { pattern: "x" };
+    bindSearchExclusions("merge-id", "auth.json");
+    assert.throws(() => bindSearchExclusions("merge-id", "other.json"), /Duplicate/);
+    const dupAuth = process.platform === "win32" ? "AUTH.JSON" : "auth.json";
+    attachSearchExclusions(mergeInput, "merge-id", ["private.txt", "secret", dupAuth], noop);
+    const merged = consumeSearchExclusions("merge-id", mergeInput);
+    assert.deepEqual(merged, ["auth.json", "private.txt", "secret"]);
+    assert.equal(Object.isFrozen(merged), true);
+    assert.equal(consumeSearchExclusions("merge-id", mergeInput), undefined);
+});
+
+test("read deny strict-descendant grep exclusions cover absent files, subdirs, symlinks, 128 rules, read ask, and keep grep/star deny blocking", async t => {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    for (const [env, mode] of [["trusted-host", "host-write"], ["sandbox", "sandbox-write"]] as const) {
+        const f = await fixture(t, {
+            rules: [
+                { tool: "read", decision: "deny", path: "private.txt" },
+                { tool: "read", decision: "deny", path: "sub/private.txt" },
+            ],
+        }, env, mode);
+        await fs.mkdir(path.join(f.root, "sub"));
+        const def = env === "sandbox" ? f.definition("grep") : { name: "grep" } as any;
+        const rootInput = { path: ".", pattern: "x" };
+        (await f.owner.authorize(f.event("grep", rootInput), f.ctx, def)).release();
+        assert.deepEqual(consumeSearchExclusions("test-call", rootInput), ["private.txt", "sub/private.txt"]);
+        const subInput = { path: "sub", pattern: "x" };
+        (await f.owner.authorize(f.event("grep", subInput), f.ctx, def)).release();
+        assert.deepEqual(consumeSearchExclusions("test-call", subInput), ["private.txt"]);
+        // Reusing input on a clean invocation replaces or clears any stale WeakMap entry.
+        const staleInput = { path: "sub", pattern: "x" };
+        attachSearchExclusions(staleInput, "stale-id", ["stale.txt"], () => {});
+        (await f.owner.authorize(f.event("grep", staleInput), f.ctx, def)).release();
+        assert.deepEqual(consumeSearchExclusions("test-call", staleInput), ["private.txt"]);
+        await fs.mkdir(path.join(f.root, "clean"), { recursive: true });
+        const staleClearInput = { path: "clean", pattern: "x" };
+        attachSearchExclusions(staleClearInput, "stale-id-2", ["stale.txt"], () => {});
+        (await f.owner.authorize(f.event("grep", staleClearInput), f.ctx, def)).release();
+        assert.equal(consumeSearchExclusions("test-call", staleClearInput), undefined);
+    }
+
+    // Symlink rule.path inside workspace and pointing outside workspace.
+    const outsideRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "sp-native-outside-")));
+    t.after(async () => { await fs.rm(outsideRoot, { recursive: true, force: true }); });
+    const outsideSecret = path.join(outsideRoot, "secret");
+    await fs.mkdir(outsideSecret);
+    const sym = await fixture(t, {
+        rules: [
+            { tool: "read", decision: "deny", path: "link-in" },
+            { tool: "read", decision: "deny", path: "link-out" },
+        ],
+    }, "trusted-host", "host-write");
+    await fs.mkdir(path.join(sym.root, "real-secret"));
+    await fs.symlink(path.join(sym.root, "real-secret"), path.join(sym.root, "link-in"), linkType);
+    await fs.symlink(outsideSecret, path.join(sym.root, "link-out"), linkType);
+    const symInput = { path: ".", pattern: "x" };
+    (await sym.owner.authorize(sym.event("grep", symInput), sym.ctx)).release();
+    assert.deepEqual(consumeSearchExclusions("test-call", symInput), ["real-secret", "link-in", "link-out"]);
+    await assert.rejects(sym.owner.authorize(sym.event("grep", { path: "link-in", pattern: "x" }), sym.ctx), /Explicitly denied/);
+    await assert.rejects(sym.owner.authorize(sym.event("grep", { path: "real-secret", pattern: "x" }), sym.ctx), /Explicitly denied/);
+    await assert.rejects(sym.owner.authorize(sym.event("grep", { path: "link-out", pattern: "x" }), sym.ctx), /Explicitly denied/);
+
+    // 128 read deny rules.
+    const rules128 = Array.from({ length: 128 }, (_, index) => ({ tool: "read", decision: "deny" as const, path: `d${index}/secret.txt` }));
+    const many = await fixture(t, { rules: rules128 }, "sandbox", "sandbox-write");
+    const manyInput = { path: ".", pattern: "x" };
+    (await many.owner.authorize(many.event("grep", manyInput), many.ctx, many.definition("grep"))).release();
+    assert.deepEqual(consumeSearchExclusions("test-call", manyInput), rules128.map(r => r.path));
+
+    // read deny + read ask together: still asks; once approved, exclusions stay attached.
+    const combined = await fixture(t, {
+        rules: [
+            { tool: "read", decision: "deny", path: "secret" },
+            { tool: "read", decision: "ask", path: "asked" },
+        ],
+    }, "trusted-host", "host-write");
+    await fs.mkdir(path.join(combined.root, "secret"));
+    await fs.mkdir(path.join(combined.root, "asked"));
+    await assert.rejects(combined.owner.authorize(combined.event("grep", { path: ".", pattern: "x" }), combined.ctx), /APPROVAL_REQUIRED/);
+    const approvedCtx = { ...combined.ctx, hasUI: true, ui: { select: async () => "允许一次", notify: () => {} } };
+    const approvedInput = { path: ".", pattern: "x" };
+    (await combined.owner.authorize(combined.event("grep", approvedInput), approvedCtx)).release();
+    assert.deepEqual(consumeSearchExclusions("test-call", approvedInput), ["secret"]);
+
+    // Path-scoped grep deny and * deny still block ancestor `.`.
+    for (const tool of ["grep", "*"] as const) {
+        const blocked = await fixture(t, { rules: [{ tool, decision: "deny", path: "secret" }] }, "trusted-host", "host-write");
+        await fs.mkdir(path.join(blocked.root, "secret"));
+        await assert.rejects(blocked.owner.authorize(blocked.event("grep", { path: ".", pattern: "x" }), blocked.ctx), /Explicitly denied/);
+    }
+});
+
+test("search exclusion path matching avoids string case-folding on ASCII, CJK, and Kelvin while matching Unicode folds", () => {
+    const workerSource = ts.createSourceFile("mxc-file-worker.mjs", readFileSync("packages/coding-agent/src/core/sandbox/mxc-file-worker.mjs", "utf8"), ts.ScriptTarget.Latest, true);
+    const workerHelpers = workerSource.statements.filter(node => ts.isFunctionDeclaration(node)
+        && ["isCaseIsolated", "hasDottedI", "samePath", "matchesAnyBase"].includes(node.name?.text ?? ""));
+    assert.equal(workerHelpers.length, 4);
+    const { samePath } = new Function("const IGNORE_CASE = process.platform === 'win32';\n"
+        + workerHelpers.map(node => node.getText(workerSource)).join("\n") + "\nreturn { samePath };")() as { samePath(a: string, b: string): boolean };
+
+    const origLower = String.prototype.toLowerCase;
+    const origReplaceAll = String.prototype.replaceAll;
+    let lowerCalls = 0, replaceCalls = 0;
+    String.prototype.toLowerCase = function (this: string) { lowerCalls++; return origLower.call(this); };
+    String.prototype.replaceAll = function (this: string, search: any, rep: any) { replaceCalls++; return origReplaceAll.call(this, search, rep); };
+    const win = process.platform === "win32";
+    try {
+        // Zero toLowerCase/replaceAll calls on ASCII, CJK, and Kelvin (U+212A).
+        assert.equal(sameOrInsideRelativePath("secret", "secret"), true);
+        assert.equal(sameOrInsideRelativePath("secret/a.ts", "secret"), true);
+        assert.equal(sameOrInsideRelativePath("secret/a.ts", "secret/"), true);
+        assert.equal(sameOrInsideRelativePath("./secret/a.ts", "secret"), true);
+        assert.equal(sameOrInsideRelativePath("secret-other/a.ts", "secret"), false);
+        assert.equal(sameOrInsideRelativePath("private.txt.bak", "private.txt"), false);
+        assert.equal(sameOrInsideRelativePath("sub/private.txt", "private.txt"), false);
+        assert.equal(sameOrInsideRelativePath("..secret\\private.txt", "..secret/private.txt"), true);
+        assert.equal(sameOrInsideRelativePath("..secret-other\\ok.txt", "..secret"), false);
+        assert.equal(sameOrInsideRelativePath("..CAF\u00c9\\config\\ok.txt", "ok.txt"), false);
+        assert.equal(sameOrInsideRelativePath("项目A", "项目B"), false);
+        assert.equal(sameOrInsideRelativePath("项目", "目录"), false);
+        assert.equal(sameOrInsideRelativePath("D:\\项目\\src", "D:\\项目\\config"), false);
+        assert.equal(sameOrInsideRelativePath("\u212a-dir/a.ts", "k-dir"), win);
+        assert.equal(sameOrInsideRelativePath("SECRET/a.ts", "secret"), win);
+        assert.equal(matchesExcluded("项目/src/a.ts", ["secret", "private.txt", "目录/b.ts"]), false);
+        assert.equal(samePath("项目A", "项目B"), false);
+        assert.equal(samePath("D:\\项目\\src", "D:\\项目\\config"), false);
+        assert.equal(samePath("\u212a-dir", "k-dir"), win);
+        assert.equal(samePath("SECRET", "secret"), win);
+        assert.equal(lowerCalls, 0, "expected 0 toLowerCase calls on ASCII/CJK/Kelvin fast paths");
+        assert.equal(replaceCalls, 0, "expected 0 replaceAll calls on ASCII/CJK/Kelvin fast paths");
+
+        // Exact correctness on Unicode case folds.
+        assert.equal(sameOrInsideRelativePath("CAF\u00c9/a.ts", "caf\u00e9"), win);
+        assert.equal(sameOrInsideRelativePath("..CAF\u00c9\\config\\auth.json", "..caf\u00e9/config/auth.json"), win);
+        assert.equal(sameOrInsideRelativePath("I\u0130/a.ts", "ii\u0307"), win);
+        assert.equal(sameOrInsideRelativePath("\u0130i\u0307/a.ts", "i\u0307\u0130"), win);
+        assert.equal(sameOrInsideRelativePath("\u0130/a", "i\u0307"), win);
+        assert.equal(sameOrInsideRelativePath("i\u0307/a", "\u0130"), win);
+        assert.equal(sameOrInsideRelativePath("\u0130a/b", "i\u0307a"), win);
+        assert.equal(sameOrInsideRelativePath("\u03a3/a.ts", "\u03c3"), win);
+        assert.equal(sameOrInsideRelativePath("A\u03a3/a.ts", "a\u03c2"), win);
+        assert.equal(sameOrInsideRelativePath("A\u03a3/a.ts", "a\u03c3"), false);
+        assert.equal(sameOrInsideRelativePath("\uff21/a.ts", "\uff41"), win);
+        assert.equal(samePath("CAF\u00c9", "caf\u00e9"), win);
+        assert.equal(samePath("I\u0130", "ii\u0307"), win);
+        assert.equal(samePath("\u0130i\u0307", "i\u0307\u0130"), win);
+        assert.equal(samePath("\u03a3", "\u03c3"), win);
+        assert.equal(samePath("A\u03a3", "a\u03c2"), win);
+        assert.equal(samePath("\uff21", "\uff41"), win);
+    } finally {
+        String.prototype.toLowerCase = origLower;
+        String.prototype.replaceAll = origReplaceAll;
+    }
+});
+
+test("grep exclusions handle non-ASCII and length-changing Unicode case folds on win32", { skip: process.platform !== "win32" }, async t => {
+    const { rgPath } = await import("@vscode/ripgrep");
+    const { createGrepToolDefinition } = await import("../packages/coding-agent/src/core/tools/grep.ts");
+    const f = await fixture(t, {}, "trusted-host", "host-write");
+    const priorPath = process.env.PATH, priorAgent = process.env.SP_CODING_AGENT_DIR;
+    process.env.PATH = path.dirname(rgPath) + path.delimiter + (priorPath ?? "");
+    process.env.SP_CODING_AGENT_DIR = f.root;
+    t.after(() => {
+        if (priorPath === undefined) Reflect.deleteProperty(process.env, "PATH"); else process.env.PATH = priorPath;
+        if (priorAgent === undefined) Reflect.deleteProperty(process.env, "SP_CODING_AGENT_DIR"); else process.env.SP_CODING_AGENT_DIR = priorAgent;
+    });
+    for (const [rel, text] of [
+        ["CAFÉ/config/auth.json", "top\nsentinel-cafe-auth\nbottom\n"],
+        ["CAFÉ/config/ok.json", "sentinel-cafe-ok\n"],
+        ["Iİ/config/auth.json", "top\nsentinel-dotted-auth\nbottom\n"],
+        ["Iİ/config/ok.json", "sentinel-dotted-ok\n"],
+    ] as const) {
+        const full = path.join(f.root, rel);
+        await fs.mkdir(path.dirname(full), { recursive: true });
+        await fs.writeFile(full, text);
+    }
+    const cafeKey = "CAFÉ/config/auth.json".toLowerCase();
+    const dottedKey = "Iİ/config/auth.json".toLowerCase();
+    const tool = createGrepToolDefinition(f.root);
+    bindSearchExclusions("unicode-stream", cafeKey, dottedKey);
+    const streamed = await tool.execute("unicode-stream", { pattern: "sentinel", path: ".", glob: "auth.json", context: 1 }, undefined, undefined, f.ctx);
+    assert.equal((streamed.content[0] as any).text, "No matches found");
+
+    const readFiles: string[] = [];
+    const custom = createGrepToolDefinition(f.root, {
+        operations: {
+            isDirectory: async target => (await fs.stat(target)).isDirectory(),
+            readFile: target => { readFiles.push(target); return fs.readFile(target, "utf8"); },
+        },
+    });
+    bindSearchExclusions("unicode-custom", cafeKey, dottedKey);
+    const result = await custom.execute("unicode-custom", { pattern: "sentinel", path: ".", context: 1 }, undefined, undefined, f.ctx);
+    const text = (result.content[0] as any).text;
+    assert.doesNotMatch(text, /sentinel-cafe-auth|sentinel-dotted-auth|top|bottom/);
+    assert.match(text, /sentinel-cafe-ok/); assert.match(text, /sentinel-dotted-ok/);
+    assert.equal(readFiles.length, 2);
+    assert.equal(readFiles.some(file => file.toLowerCase().endsWith("auth.json")), false);
+});
+
+test("grep exclusions match full relative paths for in-root directories starting with '..' on win32", { skip: process.platform !== "win32" }, async t => {
+    const { rgPath } = await import("@vscode/ripgrep");
+    const { createGrepToolDefinition } = await import("../packages/coding-agent/src/core/tools/grep.ts");
+    const f = await fixture(t, {}, "trusted-host", "host-write");
+    const priorPath = process.env.PATH, priorAgent = process.env.SP_CODING_AGENT_DIR;
+    process.env.PATH = path.dirname(rgPath) + path.delimiter + (priorPath ?? "");
+    process.env.SP_CODING_AGENT_DIR = f.root;
+    t.after(() => {
+        if (priorPath === undefined) Reflect.deleteProperty(process.env, "PATH"); else process.env.PATH = priorPath;
+        if (priorAgent === undefined) Reflect.deleteProperty(process.env, "SP_CODING_AGENT_DIR"); else process.env.SP_CODING_AGENT_DIR = priorAgent;
+    });
+    for (const [rel, text] of [
+        ["..CAF\u00c9/config/auth.json", "top\nsentinel-dotdot-cafe-auth\nbottom\n"],
+        ["..CAF\u00c9/config/ok.txt", "sentinel-dotdot-cafe-ok\n"],
+        ["..secret/private.txt", "top\nsentinel-dotdot-secret-private\nbottom\n"],
+        ["..secret/ok.txt", "sentinel-dotdot-secret-ok\n"],
+        ["..secret-other/ok.txt", "sentinel-dotdot-secret-other\n"],
+    ] as const) {
+        const full = path.join(f.root, rel);
+        await fs.mkdir(path.dirname(full), { recursive: true });
+        await fs.writeFile(full, text);
+    }
+    const cafeKey = "..CAF\u00c9/config/auth.json".toLowerCase();
+    const secretKey = "..secret/private.txt";
+    const tool = createGrepToolDefinition(f.root);
+
+    // Streamed context: Unicode fallback (..CAFÉ) and ASCII (..secret) both drop match and context lines.
+    bindSearchExclusions("dotdot-stream-auth", cafeKey, secretKey);
+    const streamedAuth = await tool.execute("dotdot-stream-auth", { pattern: "sentinel", path: ".", glob: "auth.json", context: 1 }, undefined, undefined, f.ctx);
+    assert.equal((streamedAuth.content[0] as any).text, "No matches found");
+
+    bindSearchExclusions("dotdot-stream-secret", cafeKey, secretKey);
+    const streamedSecret = await tool.execute("dotdot-stream-secret", { pattern: "sentinel", path: ".", glob: "private.txt", context: 1 }, undefined, undefined, f.ctx);
+    assert.equal((streamedSecret.content[0] as any).text, "No matches found");
+
+    // Directory-level '..secret' excludes '..secret/*' while keeping '..secret-other/ok.txt', and root 'ok.txt' does not hide '..CAFÉ/config/ok.txt'.
+    bindSearchExclusions("dotdot-stream-dir", "..secret", "ok.txt");
+    const streamedDir = await tool.execute("dotdot-stream-dir", { pattern: "sentinel-dotdot-", path: ".", context: 0 }, undefined, undefined, f.ctx);
+    const dirText = (streamedDir.content[0] as any).text;
+    assert.doesNotMatch(dirText, /sentinel-dotdot-secret-private|sentinel-dotdot-secret-ok/);
+    assert.match(dirText, /sentinel-dotdot-secret-other/);
+    assert.match(dirText, /sentinel-dotdot-cafe-ok/);
+
+    // Custom operations: readFile is never called on excluded '..CAFÉ/config/auth.json' or '..secret/private.txt', while siblings match.
+    const readFiles: string[] = [];
+    const custom = createGrepToolDefinition(f.root, {
+        operations: {
+            isDirectory: async target => (await fs.stat(target)).isDirectory(),
+            readFile: target => { readFiles.push(target); return fs.readFile(target, "utf8"); },
+        },
+    });
+    bindSearchExclusions("dotdot-custom", cafeKey, secretKey);
+    const result = await custom.execute("dotdot-custom", { pattern: "sentinel", path: ".", context: 1 }, undefined, undefined, f.ctx);
+    const text = (result.content[0] as any).text;
+    assert.doesNotMatch(text, /sentinel-dotdot-cafe-auth|sentinel-dotdot-secret-private|top|bottom/);
+    assert.match(text, /sentinel-dotdot-cafe-ok/);
+    assert.match(text, /sentinel-dotdot-secret-ok/);
+    assert.match(text, /sentinel-dotdot-secret-other/);
+    assert.equal(readFiles.length, 3);
+    assert.equal(readFiles.some(file => file.toLowerCase().endsWith("auth.json") || file.toLowerCase().endsWith("private.txt")), false);
 });

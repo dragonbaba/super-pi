@@ -20,7 +20,7 @@ import { prepareShellCwd } from "./tools/shell-cwd.ts";
 import { attachPermissionPathApproval, mutationRequestHash, type PermissionPathApproval } from "./files/file-invocation.ts";
 import { InputReadPolicyLease } from "./files/session-input-read-permission.ts";
 import { resolveReadPathAsync } from "./tools/path-utils.ts";
-import { attachToolPath } from "./files/tool-path-authorization.ts";
+import { attachSearchExclusions, attachToolPath } from "./files/tool-path-authorization.ts";
 import { mutationPathOf } from "./tools/path-utils.ts";
 import { resolveToolPath } from "./files/file-path.ts";
 import { prepareNativeDelegation } from "./files/native-delegation.ts";
@@ -70,6 +70,9 @@ const SEARCHES = new Set([...RECURSIVE_SEARCHES, "ast_search"]);
 function isFileRead(name: string): boolean {
     return name === "read" || name === "read_media";
 }
+function inheritedReadScope(name: string): boolean | undefined {
+    return name === "read_media" || name === "grep" ? true : name === "ast_search" ? false : undefined;
+}
 const RECURSIVE_SCOPES = new Set([...RECURSIVE_SEARCHES, "subagent", "copy", "move", "delete", "file_batch"]);
 const SAFE = new Set(["codemode", "tool_search", "tasks", "file_result"]);
 const SANDBOX_TOOLS = new Set<string>([...SAFE, ...WORKSPACE_TOOL_NAMES]);
@@ -83,9 +86,21 @@ const REMEMBER_CHOICE = "允许，并在本项目不再询问";
 const REMEMBER_CHOICES = [APPROVAL_CHOICES[0]!, REMEMBER_CHOICE, APPROVAL_CHOICES[1]!, APPROVAL_CHOICES[2]!];
 const AUTO_PAUSED_STATUS = "宿主机受限 · Auto 已暂停（改为询问）";
 const assertSignal = AbortSignal.prototype.throwIfAborted;
+const EMPTY_EXCLUSIONS: readonly string[] = Object.freeze([]);
+const IGNORE_EXCLUSION_CASE = process.platform === "win32";
 function inside(root: string, target: string): boolean {
     const part = relative(root, target);
     return part === "" || part !== ".." && !part.startsWith("..\\") && !part.startsWith("../") && !isAbsolute(part);
+}
+function pushUniqueExclusion(exclusions: string[], target: string, candidate: string): void {
+    const rel = relative(target, candidate).replaceAll("\\", "/");
+    if (!rel) return;
+    const key = IGNORE_EXCLUSION_CASE ? rel.toLowerCase() : rel;
+    for (let index = 0; index < exclusions.length; index++) {
+        const existing = exclusions[index]!;
+        if ((IGNORE_EXCLUSION_CASE ? existing.toLowerCase() : existing) === key) return;
+    }
+    exclusions.push(rel);
 }
 function insideCanonical(root: string, target: string): boolean {
     return target === root || target.length > root.length && target.startsWith(root)
@@ -394,7 +409,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         if (shell.uncertain) { host.ask = true; host.details += "已识别变更，但既有分析结果不能确认全部目标；请核对原命令。\n"; }
         return host;
     }
-    private async decision(tool: string, command: unknown, paths: readonly string[], cwd: string, fallback?: PermissionDecision, mcp?: McpRuleIdentity, recursiveScope = false): Promise<PermissionDecision> {
+    private async decision(tool: string, command: unknown, paths: readonly string[], cwd: string, fallback?: PermissionDecision, mcp?: McpRuleIdentity, recursiveScope = false, exclusions?: string[], canonicalWorkspace?: string): Promise<PermissionDecision> {
         let selected: PermissionDecision | undefined;
         for (let index = 0; index < this.rules.length; index++) {
             const rule = this.rules[index]!;
@@ -402,6 +417,14 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             if (rule.path !== undefined) {
                 if (!paths.length) continue;
                 const root = await canonicalizeProspectivePath(resolve(cwd, rule.path));
+                if (exclusions !== undefined && rule.tool === "read" && rule.decision === "deny" && paths.length === 1) {
+                    const target = paths[0]!;
+                    const rawRoot = resolve(canonicalWorkspace ?? cwd, rule.path);
+                    if (inside(root, target) || inside(rawRoot, target)) return "deny";
+                    if (inside(target, root)) pushUniqueExclusion(exclusions, target, root);
+                    if (inside(target, rawRoot)) pushUniqueExclusion(exclusions, target, rawRoot);
+                    continue;
+                }
                 let matches = rule.decision === "allow";
                 for (const target of paths) {
                     const contained = inside(root, target);
@@ -432,9 +455,14 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
     }
     /** An explicit ask rule covers this request (or a batch item), apart from the defaults. */
     private async ruleAsks(tool: string, input: Record<string, any>, paths: readonly string[], cwd: string,
-        definition: McpRuleIdentity | undefined): Promise<boolean> {
+        definition: McpRuleIdentity | undefined, canonicalWorkspace?: string): Promise<boolean> {
         if (await this.decision(tool, input.command, paths, cwd, "allow", definition) === "ask") return true;
-        if (tool === "read_media") return await this.decision("read", undefined, paths, cwd, "allow", undefined, true) === "ask";
+        const readScope = inheritedReadScope(tool);
+        if (readScope !== undefined) {
+            const exclusions = tool === "grep" ? [] : undefined;
+            const workspace = tool === "grep" ? canonicalWorkspace ?? await realpath(cwd) : undefined;
+            return await this.decision("read", undefined, paths, cwd, "allow", undefined, readScope, exclusions, workspace) === "ask";
+        }
         if (!isFileMutationOperation(tool)) return false;
         let index = 0; const itemCount = fileMutationItemCount(tool, input);
         for (let itemIndex = 0; itemIndex < itemCount; itemIndex++) {
@@ -703,11 +731,15 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             for (let index = 0; index < paths.length; index++) if (targetRoles[index] !== "read") decisionPaths.push(paths[index]);
         }
         let decision = await this.decision(event.toolName, input.command, decisionPaths, ctx.cwd, fallback, definition); check();
-        if (event.toolName === "read_media") {
-            const readDecision = await this.decision("read", undefined, paths, ctx.cwd, decision, undefined, true); check();
+        const readScope = inheritedReadScope(event.toolName);
+        let searchExclusions: string[] | undefined;
+        if (readScope !== undefined) {
+            if (event.toolName === "grep" && decision !== "deny") searchExclusions = [];
+            const readDecision = await this.decision("read", undefined, paths, ctx.cwd, decision, undefined, readScope, searchExclusions, resolved?.workspaces[0]); check();
             if (readDecision === "deny" || decision !== "deny" && readDecision === "ask") decision = readDecision;
+            if (readDecision === "ask") liftable = false;
             const readVerdict = project ? project.toolDecision("read") : RULE_NONE;
-            if (readVerdict > projectVerdict) projectVerdict = readVerdict;
+            if (readVerdict >= RULE_ASK && readVerdict > projectVerdict) projectVerdict = readVerdict;
         }
         if (event.toolName === "file_batch") {
             let index = 0;
@@ -775,7 +807,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         // The retry grant identity hashes the whole invocation, batch-level arguments such as `dryRun` included.
         const grant = decision === "ask" && this.autoReview && reviewRisk ? invocationKey ?? fingerprint([session, event.toolName, invocationFingerprint(event.toolName, input)]) : undefined;
         if (grant !== undefined && !this.autoReview!.tripped && this.approval !== "never"
-            && projectVerdict !== RULE_ASK && !await this.ruleAsks(event.toolName, input, paths, ctx.cwd, definition)) {
+            && projectVerdict !== RULE_ASK && !await this.ruleAsks(event.toolName, input, paths, ctx.cwd, definition, resolved?.workspaces[0])) {
             check();
             const verdict = await this.autoApprove(ctx, event.toolName, `${event.toolName} (${this.environment})\ncwd: ${ctx.cwd}\n`
                 + askDetails(input, shell, shellCwd, host, mutation, paths, destructiveMcp, preparedDetails), grant, check, input, shellTool ? shellCwd : mutation ? ctx.cwd : undefined);
@@ -841,6 +873,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         }
         shellBinding?.setAuthority(check);
         invocation.consume(event.input, event.toolCallId, event.toolName, ctx.signal);
+        if (event.toolName === "grep") attachSearchExclusions(input, event.toolCallId, searchExclusions ?? EMPTY_EXCLUSIONS, check);
         if (delegation?.subagent) {
             const signal = this.runtime.executionBoundary.signal;
             const open = this.runtime.openSubagentExecution;

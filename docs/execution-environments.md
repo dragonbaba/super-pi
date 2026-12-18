@@ -34,6 +34,8 @@
 
 文件工具、CodeMode 嵌套调用和子代理请求共用父会话授权与 MXC 执行入口。子代理不能靠更换 cwd 扩大目录授权。MCP、浏览器、LSP、自定义宿主执行和后台任务尚无 MXC 实现的入口明确拒绝。
 
+父会话代理执行时，子代理不再启用子进程侧目录允许列表或 4,096/50,000/64 递归预扫描。`task.cwd` 仅用于解析相对路径，不授予额外权限；`read`、`ls`、`find`、`grep` 在主工作区、附加工作区（`/dirs`）和外部目录上遵循相同的父会话权限模式（受角色工具集与 `readOnly` 收窄）。父会话代理层在结构化文件工具上执行逐路径 `auth.json` 检查，不扫描目录树（复杂度随显式目标数量与缺失路径深度线性增长，与目录树规模无关）：对 `read`、`ast_search`、`ls`、`find`、`write`、`edit`、所有 `destination` 以及精确 `grep` 阻止精确 `auth.json`（含符号链接）；对命中 `auth.json` 祖先目录的 `grep`（如 `<agentDir>/config` 或包含 `<agentDir>` 的工作区）按相对路径排除 `auth.json`，不拒绝无关文件也不扫描目录树（`file_path` 祖先仍拒绝）；`copy`/`move`/`delete` 源路径（含 `file_batch` 内项）继续同时阻止精确 `auth.json` 及其祖先目录；`ls`、`find`、非 `auth.json` 的目标路径及 `<agentDir>` 下的兄弟文件不受影响。预检期间取消会以 `not_executed` 干净中止，不终止工作区通道。`host-write` 中显式开放的 `bash` 仍不属此文件工具守卫或 shell 沙箱。子代理 shell 继承父会话策略，不再运行 `bashRiskReason` 关键字过滤，仍拒绝 `background: true` 并依靠 `WindowsShellJob` / 进程组清理后代进程。
+
 工作区使用原路径，**不扫描或复制整个项目**；原先 20,000 项和快照总大小限制已移除。`.git` / `.sp` 元数据只读。目录和盘符的查询权限支持 Node/npm 初始化，可能看到工作区外的目录名、文件名；这些名称可见性不代表可以读取其内容或写入。链接的真实文件访问仍受操作系统授权限制，搜索不跟随链接。
 
 | 边界 | 当前上限/行为 |
@@ -107,7 +109,7 @@ Git/MSYS 仍有已复现兼容限制：Git Bash 初始化失败；PowerShell 间
 
 旧交互命令 `add_workspace`、`remove_workspace` 和 `/permissions status|scope|approval|...` 已由原生入口接管并提供退役提示。旧 `executionEnvironment: "sandbox"` 搭配 `inputs/writes` 的 VM 入口已退役；SDK/非交互调用应选择 `read-only` 或 `sandbox-write` 会话权限，旧入口返回迁移提示，不静默转换授权。Windows 首次配置写入 `permissionMode: "sandbox-write"`；没有旧 executionEnvironment 的全局原生沙箱默认也用于 SDK/非交互会话，不写回已退役配置。项目设置不能选择权限，存储的宿主模式不作为新授权。已有宿主配置兼容含义不变。
 
-只读、沙箱读写和宿主机完全权限三档内已支持的操作默认按当前模式允许；宿主机受限按上表默认询问的部分不在此列，匹配的 `allow` 规则可免去这些询问，但不越过敏感目标与外部覆盖拒绝。原 `executionPermissions.rules` 中的精确 `deny` / `ask` 继续生效，拒绝优先于询问、询问优先于允许。规则可限定工具名、精确命令和路径；相对规则路径仍以主工作区为基准，附加目录可用绝对规则路径限定，不改变已有规则含义。不猜测 shell 风险等级。`approval: "never"` 仅表示没有交互批准渠道，需要询问的调用返回 `APPROVAL_REQUIRED`。Plan 模式另行拒绝命令与变更。
+只读、沙箱读写和宿主机完全权限三档内已支持的操作默认按当前模式允许；宿主机受限按上表默认询问的部分不在此列，匹配的 `allow` 规则可免去这些询问，但不越过敏感目标与外部覆盖拒绝。原 `executionPermissions.rules` 中的精确 `deny` / `ask` 继续生效，拒绝优先于询问、询问优先于允许；其中 `read` 的 `deny` / `ask` 规则同样覆盖 `grep`、`ast_search`、`read_media` 和 `copy` 源路径（不含仅列文件名的 `ls` / `find`）。当 `grep` 搜索 `read` `deny` 路径规则的严格祖先目录时，改为在当次搜索中排除该目标及其子树（即使目标文件尚不存在），不再拒绝整次调用；精确或后代 `grep`、无路径 `read` `deny`、`read` `ask` 以及 `grep`/`*` `deny` 仍按原规则阻止或询问。规则可限定工具名、精确命令和路径；相对规则路径仍以主工作区为基准，附加目录可用绝对规则路径限定，不改变已有规则含义。不猜测 shell 风险等级。`approval: "never"` 仅表示没有交互批准渠道，需要询问的调用返回 `APPROVAL_REQUIRED`。Plan 模式另行拒绝命令与变更。
 
 人工审批、填写拒绝原因和 `ask_user` 提问都没有等待期限。TUI/RPC 的 `select`、`input`、`confirm` 统一忽略扩展传入的旧 `timeout` 参数，RPC 不再发送对话超时；参数类型保留兼容，主动取消继续使用 `signal`。用户未回答时保持阻断，不自动批准、拒绝或继续执行；明确回答、主动取消或会话停止/切换后才结束等待。机器执行预算不计算人工等待；扩展的项目信任 hook 在 `select`、`input`、`confirm` 等待期间也暂停机器计时，回答后恢复剩余预算。Auto 模型审查的请求期限仍单独生效，审查未完成时转入无超时的人工审批。
 
@@ -127,7 +129,7 @@ MCP 工具在宿主机完全权限默认允许，在宿主机受限默认询问�
 ] }
 ```
 
-- `command` 只用于 `bash` 和 `powershell`，按词匹配：单独的 `*` 匹配任意多个词（`npm test *` 也匹配 `npm test`），词内的 `*` 匹配任意字符（`npm run test*`）。PowerShell 规则不区分大小写（逐个字符折叠，非 ASCII 字母也一样）。不写 `command` 时匹配整个工具，与命令能否解析无关；其他工具只能按精确名称写，`file_batch` 中的每项操作也按各自的工具名匹配。`read` 的 `deny`/`ask` 也约束 `/changes` 的“核对当前状态”（它没有对话框，两者都会阻止）。
+- `command` 只用于 `bash` 和 `powershell`，按词匹配：单独的 `*` 匹配任意多个词（`npm test *` 也匹配 `npm test`），词内的 `*` 匹配任意字符（`npm run test*`）。PowerShell 规则不区分大小写（逐个字符折叠，非 ASCII 字母也一样）。不写 `command` 时匹配整个工具，与命令能否解析无关；其他工具只能按精确名称写，`file_batch` 中的每项操作也按各自的工具名匹配。`read` 的 `deny`/`ask` 规则同样覆盖 `grep`、`ast_search`、`read_media` 和 `copy` 源路径（不含仅列文件名的 `ls`/`find`；`permissions.json` 规则不含 `path` 字段，因此无路径 `read` `deny` 仍直接阻止 `grep`，不触发按路径排除），也约束 `/changes` 的“核对当前状态”（它没有对话框，两者都会阻止）。
 - 复合命令逐段匹配，`deny`/`ask` 会跳过段首的控制结构关键字（如 `then git push`），PowerShell 脚本块里的命令（`try { git push } catch { … }`，大括号紧贴单词也算）逐条匹配，Bash 的 `command`、`sudo`、`env`、`timeout`、`time`、`xargs` 等分派前缀之后的命令、PowerShell 赋值右侧的命令（`$null = git push`）也参与匹配，`git.exe`、`npm.cmd` 和 `/usr/bin/git` 按去掉目录和启动器后缀的名称匹配，`find -exec`/`-execdir` 执行的命令和 `bash -c '…'`、`pwsh -Command …`、`cmd /c …` 的脚本和 PowerShell `@(…)` 的内容（按调用工具的规则）也参与匹配，Bash `case` 的分支模式（`git)`）、PowerShell 哈希表的键（`@{ npm = "10" }`，带引号的键 `'k'=git push` 的值照常匹配）、`switch` 的分支标签和放在命令位置的字符串（`$label = 'npm'`、here-string `@'…'@`，`& 'npm'` 才是调用）不算命令；程序自己的全局选项不归一化（`git -C repo push` 不匹配 `git push *`，可写 `git * push *`），heredoc 正文按数据跳过，正文之后的命令照常匹配；无法确定 heredoc 结束位置时询问。任一段命中 `deny` 即拒绝，命中 `ask` 即询问；拒绝优先于询问，询问优先于允许。`deny`/`ask` 在所有档位生效，与 `executionPermissions.rules` 一起排序。
 - `allow` 只免去宿主机受限的“其他命令”和 MCP 工具询问。要被允许，一段命令须为顶层的字面量简单命令（不含变量、命令替换或后台运行）。允许的命令之后再出现文件命令或文件重定向仍会询问，因为前面的命令可能已经改了文件。含 heredoc 的 Bash 命令不受 `allow` 影响，也不提供“不再询问”。工作区外路径、无法确认的变更目标、写入已有目录、敏感目标拒绝和外部覆盖拒绝都不受 `allow` 影响。
 - 文件解析失败时继续使用上一版规则并提示一次，不会放宽；此时“不再询问”也不写入。保存时先按读取时的限制校验整个文件，多个会话用锁文件依次保存，手动编辑若恰好发生在读取与替换之间，会重新合并。
@@ -146,7 +148,7 @@ MCP 工具在宿主机完全权限默认允许，在宿主机受限默认询问�
 
 一次授权绑定原工具、原参数、当前会话和权限代次；切换后不能复用。用户拒绝保留在当前会话历史，写回时使用稳定的候选内容和版本作为拒绝身份，不因重新生成原生 revision ID 而再次获准。
 
-搜索路径默认是工作区根目录。子目录的 `deny` / `ask` 同样约束覆盖该目录的搜索；限定子目录的 `allow` 不扩大为整个工作区授权。路径规则和目标均解析实际目录身份，目录别名不能绕过规则。宿主模式的 `lsp_fix(write: true)` 属于变更，授权绑定 `root` 与 `path` 对应的文件，并受 Plan、受保护路径和权限撤销约束；预览不取得写入授权。
+搜索路径默认是工作区根目录。对子目录或文件的 `read` `deny` 规则在祖先目录 `grep` 时排除该目标及其子树（即使目标尚不存在）；精确/后代 `grep`、无路径 `read` `deny`、`read` `ask` 与 `grep`/`*` `deny` 仍约束或阻止覆盖该目录的搜索；限定子目录的 `allow` 不扩大为整个工作区授权。路径规则和目标均解析实际目录身份，目录别名不能绕过规则。宿主模式的 `lsp_fix(write: true)` 属于变更，授权绑定 `root` 与 `path` 对应的文件，并受 Plan、受保护路径和权限撤销约束；预览不取得写入授权。
 
 文件工具把前导 `@` 当作文件名的一部分。`paper.txt`、`@paper.txt` 和 `@@paper.txt` 各自匹配权限规则，找不到时不会去掉 `@` 再试。旧提示词或脚本中的 `read("@src/a.ts")` 如需读取普通文件，请改用 `read("src/a.ts")`。TUI 文件补全只插入路径。仅 CLI 附件参数消费一个标记，附加 `@paper.txt` 请用 `@@paper.txt`。旧会话缺少明确目标时需重新读取后再覆盖。
 

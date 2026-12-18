@@ -186,6 +186,7 @@ export class SessionFiles implements ObservationPermissions {
   get requiresPermission(): boolean { return this.boundary !== undefined || this.runtime.nativePermissions !== undefined; }
   get fileObservationEnvironment(): "sandbox" | "trusted-host" { return this.runtime.parentExecution ? "sandbox" : this.runtime.nativePermissions?.environment ?? "trusted-host"; }
   get hasNativeAuthorization(): boolean { return this.runtime.parentExecution !== undefined || this.boundary !== undefined && this.boundary === this.runtime.nativePermissions; }
+  get hasParentExecution(): boolean { return this.runtime.parentExecution !== undefined; }
   setCompatibilityBoundary(boundary: ObservationPermissions): void {
     if (this.boundary && this.boundary !== boundary) throw new Error("Native files already have an access boundary.");
     this.boundary = boundary;

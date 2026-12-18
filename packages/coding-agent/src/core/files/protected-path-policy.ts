@@ -26,14 +26,17 @@ function isCode(error: unknown, code: string): boolean {
   );
 }
 
-export async function canonicalizeProspectivePath(candidate: string): Promise<string> {
+export async function canonicalizeProspectivePath(candidate: string, signal?: AbortSignal): Promise<string> {
   let probe = resolve(candidate);
   const suffix: string[] = [];
   while (true) {
+    signal?.throwIfAborted();
     try {
       const canonicalParent = await realpath(probe);
+      signal?.throwIfAborted();
       return resolve(canonicalParent, ...suffix);
     } catch (error) {
+      signal?.throwIfAborted();
       // A component that is a regular file (ENOTDIR) means the path cannot exist yet either.
       if (!isCode(error, "ENOENT") && !isCode(error, "ENOTDIR")) throw error;
       const parent = dirname(probe);

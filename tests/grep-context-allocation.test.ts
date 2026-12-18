@@ -41,13 +41,24 @@ test("grep context callbacks use owner state without per-record closures or asyn
     if (ts.isClassDeclaration(node) && node.name?.text === "GrepContextBuffer") {
       for (const member of node.members) if (ts.isMethodDeclaration(member)) selected.push(member.body!);
     }
-    if (ts.isFunctionDeclaration(node) && ["decodeRipgrepText"].includes(node.name?.text ?? "")) selected.push(node.body!);
+    if (ts.isFunctionDeclaration(node) && [
+      "decodeRipgrepText",
+      "relativeForExclusion",
+      "sameOrInsideRelativePath",
+      "matchesExcluded",
+      "skipLeadingDotSlash",
+      "foldAscii",
+      "isCaseIsolated",
+      "hasDottedI",
+      "isPathSep",
+    ].includes(node.name?.text ?? "")) selected.push(node.body!);
     ts.forEachChild(node, locate);
   }
-  locate(file); assert.equal(selected.length, 5);
+  locate(file); assert.equal(selected.length, 13);
   const violations: string[] = []; let matchRecords = 0;
   function visit(node: ts.Node): void {
     if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isAwaitExpression(node) || ts.isNewExpression(node) || ts.isArrayLiteralExpression(node) || ts.isSpreadAssignment(node) || ts.isSpreadElement(node) || node.kind === ts.SyntaxKind.RegularExpressionLiteral) violations.push(node.getText(file));
+    if (ts.isCallExpression(node) && /\.(?:split|map|filter)$/.test(node.expression.getText(file))) violations.push(node.getText(file));
     if (ts.isObjectLiteralExpression(node)) {
       assert.deepEqual(node.properties.map(property => property.name?.getText(file)), ["filePath", "displayPath", "lineNumber", "lineText"]);
       matchRecords++;

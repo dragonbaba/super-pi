@@ -998,7 +998,8 @@ export class AgentSession {
 	private _customTools: ToolDefinition[];
 	private _baseToolDefinitions: Map<string, ToolDefinition> = new Map();
 	private readonly _openSubagentExecution: OpenSubagentExecution = options =>
-		new SubagentExecution(this.agent, this._baseToolDefinitions, this._toolRegistry, options, this.sessionManager);
+		new SubagentExecution(this.agent, this._baseToolDefinitions, this._toolRegistry, { ...options, agentDir: this._agentDir }, this.sessionManager);
+	private readonly _agentDir: string;
 	private _cwd: string;
 	private _extensionRunnerRef?: { current?: ExtensionRunner };
 	private _extensionRunnerOptions?: ExtensionRunnerOptions;
@@ -1227,6 +1228,7 @@ export class AgentSession {
 		this._scopedModels = config.scopedModels ?? [];
 		this._resourceLoader = config.resourceLoader;
 		this._customTools = config.customTools ?? [];
+		this._agentDir = config.agentDir ?? getAgentDir();
 		this._cwd = config.cwd;
 		this._modelRuntime = config.modelRuntime;
 		this._providerRequestPayloadBuilder = config.providerRequestPayloadBuilder;

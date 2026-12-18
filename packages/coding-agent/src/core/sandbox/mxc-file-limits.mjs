@@ -10,6 +10,8 @@ export const SEARCH_EXCERPT = 256;
 export { FILE_RPC_REPLY_BYTES as FILE_PROTOCOL_LIMIT } from '../files/file-operation-limits.mjs';
 export const SEARCH_CLIPPED_MARK = ' ...';
 export const DIRECTORY_READ_BUFFER = 32;
+// 128 read-deny rules * 2 (canonical + raw) + 2 subagent auth.json exclusions.
+export const MAX_SEARCH_EXCLUSIONS_PER_CALL = 258;
 
 // Preserve the effective legacy read window for direct and schema-validated calls.
 export function normalizeReadOffset(offset) {

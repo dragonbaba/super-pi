@@ -61,8 +61,8 @@ test("sandbox literal search scans monotonically and bounds rows without line ar
   const helper = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "grepRows") as ts.FunctionDeclaration;
   assert.ok(helper);
   const functions = source.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ["grepRows", "appendSearchRow", "stopSearch", "safeTextEnd", "searchFacts"].includes(node.name?.text ?? "")) as ts.FunctionDeclaration[];
-  assert.equal(functions.length, 5);
+    && ["grepRows", "appendSearchRow", "stopSearch", "safeTextEnd", "searchFacts", "samePath", "isCaseIsolated", "hasDottedI", "matchesAnyBase"].includes(node.name?.text ?? "")) as ts.FunctionDeclaration[];
+  assert.equal(functions.length, 9);
   for (const fn of functions) if (fn.name!.text !== "searchFacts") inspectFileScan(fn.body!);
   const window = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "readWindow") as ts.FunctionDeclaration;
   assert.ok(window);
@@ -79,7 +79,7 @@ test("sandbox literal search scans monotonically and bounds rows without line ar
   }
   inspectDirectory(owner); assert.equal(directoryLoops, 1);
   // Execute the actual pure worker helpers without starting an isolated process.
-  const { grepRows: search, searchFacts } = new Function("limits", "const {SEARCH_ROWS,TEXT_LIMIT,SEARCH_EXCERPT,SEARCH_CLIPPED_MARK}=limits;\n"
+  const { grepRows: search, searchFacts } = new Function("limits", "const IGNORE_CASE=process.platform==='win32';const {SEARCH_ROWS,TEXT_LIMIT,SEARCH_EXCERPT,SEARCH_CLIPPED_MARK}=limits;\n"
     + functions.map(node => node.getText(source)).join("\n") + "\nreturn {grepRows,searchFacts};")(limits);
   function measure(text: string, pattern: string) {
     let patternScans = 0, lineScans = 0, slices = 0; const rows: string[] = [];
