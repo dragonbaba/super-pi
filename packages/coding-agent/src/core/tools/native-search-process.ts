@@ -74,9 +74,12 @@ export async function runNativeSearch(
 		let reader: ReturnType<typeof createInterface> | undefined;
 		let stderr = "";
 		let limited = false;
+		let stopped = false;
 		let stopping: Promise<string | undefined> | undefined;
 		const stop = () => {
-			if (stopping) return;
+			// Closing or pausing the reader can emit events before stopSearch returns.
+			if (stopped) return;
+			stopped = true;
 			reader?.removeListener("line", onLine);
 			reader?.close();
 			child.stdout?.pause();
@@ -86,8 +89,12 @@ export async function runNativeSearch(
 			failure ??= error;
 			stop();
 		};
+		// Pipe resets during teardown cannot invalidate a completed match or stderr.
+		const onPipeError = (error: Error) => {
+			if (!stopped) onError(error);
+		};
 		const onLine = (line: string) => {
-			if (stopping) return;
+			if (stopped) return;
 			try {
 				if (consume(line) === true) {
 					limited = true;
@@ -95,17 +102,17 @@ export async function runNativeSearch(
 				}
 			} catch (error) { onError(error instanceof Error ? error : new Error(String(error))); }
 		};
-		const onStderr = (chunk: Buffer) => { if (!stopping) stderr += chunk.toString(); };
+		const onStderr = (chunk: Buffer) => { if (!stopped) stderr += chunk.toString(); };
 		const closed = new Promise<number | null>(resolve => child.once("close", resolve));
 		child.on("error", onError);
 		// readline drops its stream error handler on close, before taskkill finishes.
-		child.stdout?.on("error", onError);
-		child.stderr?.on("error", onError);
+		child.stdout?.on("error", onPipeError);
+		child.stderr?.on("error", onPipeError);
 		try {
 			try {
 				if (child.stdout) {
 					reader = createInterface({ input: child.stdout });
-					reader.on("error", onError);
+					reader.on("error", onPipeError);
 					reader.on("line", onLine);
 				}
 				child.stderr?.on("data", onStderr);
@@ -132,10 +139,10 @@ export async function runNativeSearch(
 		} finally {
 			signal?.removeEventListener("abort", stop);
 			child.removeListener("error", onError);
-			child.stdout?.removeListener("error", onError);
-			child.stderr?.removeListener("error", onError);
+			child.stdout?.removeListener("error", onPipeError);
+			child.stderr?.removeListener("error", onPipeError);
 			child.stderr?.removeListener("data", onStderr);
-			reader?.removeListener("error", onError);
+			reader?.removeListener("error", onPipeError);
 			reader?.removeListener("line", onLine);
 			reader?.close();
 		}

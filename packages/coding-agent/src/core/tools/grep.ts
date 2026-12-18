@@ -4,7 +4,6 @@ import type { AgentTool } from "@super-pi/agent-core";
 import { Text } from "@super-pi/tui";
 import path from "path";
 import { type Static, Type } from "typebox";
-import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { ensureTool } from "../../utils/tools-manager.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
@@ -17,7 +16,7 @@ import {
 } from "./grep-regex.ts";
 import { checkPathSignal, insideGitRepo, probeToolPath, resolveReadPathAsync } from "./path-utils.ts";
 import { consumeSearchExclusions, consumeToolPathBinding } from "../files/tool-path-authorization.ts";
-import { getTextOutput, invalidArgText, shortenPath, str } from "./render-utils.ts";
+import { getTextOutput, invalidArgText, renderSearchLines, shortenPath, str } from "./render-utils.ts";
 import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -412,14 +411,7 @@ function formatGrepResult(
 			}
 			if (result.details?.cleanupError) text += `\n${theme.fg("warning", result.details.cleanupError)}`;
 		} else {
-			const lines = output.split("\n");
-			const maxLines = options.expanded ? lines.length : 15;
-			const displayLines = lines.slice(0, maxLines);
-			const remaining = lines.length - maxLines;
-			text += `\n${displayLines.map((line) => theme.fg("toolOutput", line)).join("\n")}`;
-			if (remaining > 0) {
-				text += `${theme.fg("muted", `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-			}
+			text = renderSearchLines(output, options.expanded, 15, result.details?.cleanupError, theme);
 		}
 	}
 
@@ -483,6 +475,7 @@ export function createGrepToolDefinition(
 				(async () => {
 					try {
 						const rgPath = await ensureTool("rg", true, authorization?.scope ?? executableScope);
+						checkPathSignal(signal);
 						if (!rgPath) {
 							settle(() => reject(new Error("ripgrep (rg) is not installed outside the authorized workspaces. Use a managed installation or trusted PATH; unchanged discovery need not be repeated.")));
 							return;

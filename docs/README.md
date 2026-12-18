@@ -84,6 +84,7 @@
 - [宿主搜索忽略规则验证](evidence/grep-non-git-ignore.md)覆盖仓库外搜索、worktree 标记、反选与嵌套仓库。
 - [宿主搜索进程收尾验证](evidence/native-search-process-lifecycle.md)覆盖启动器后代、取消、早停与资源释放。
 - [搜索清理异常验证](evidence/native-search-cleanup-diagnostics.md)覆盖二次错误、部分结果和进程组关闭。
+- [搜索停止与预览验证](evidence/native-search-stop.md)覆盖管道重置、发现期间取消和多行警告。
 - [子代理用量核算](evidence/subagent-session-usage.md)记录父会话统计、缓存命中率、后台完成以及增量渲染的验证结果。
 - [并发提示接纳](evidence/concurrent-prompt-admission.md)记录用户输入与后台完成同时到达时的排队、上下文归属和图片草稿恢复。
 - [会话树可编辑消息](evidence/tree-editable-targets.md)记录当前叶节点返回编辑器、分支摘要范围以及长历史上的遍历成本。

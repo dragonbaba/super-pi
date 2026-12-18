@@ -3,7 +3,7 @@ import cp from "node:child_process";
 import { getEventListeners, once } from "node:events";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { join, win32 } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { rgPath } from "@vscode/ripgrep";
 import { createFindTool, createFindToolDefinition } from "../packages/coding-agent/src/core/tools/find.ts";
@@ -47,21 +47,91 @@ test("find waits for the real search child to close before reporting cancellatio
 
 const winJob = process.platform === "win32" && (process.arch === "x64" || process.arch === "arm64");
 
-test("find keeps a cleanup warning visible exactly once across collapsed and expanded previews", () => {
+test("search previews show cleanup warnings once across line and summary boundaries", () => {
   initTheme("dark");
-  const find = createFindToolDefinition(process.cwd());
-  const cleanupError = "Tree cleanup unconfirmed";
-  for (const count of [1, 21]) {
-    const paths = Array.from({ length: count }, (_, i) => `file-${i + 1}.ts`).join("\n");
-    const text = `${paths}\n\n[${cleanupError}]`;
-    for (const expanded of [false, true]) {
-      const result = find.renderResult!({ content: [{ type: "text", text }], details: { cleanupError } },
-        { expanded, isPartial: false }, theme, { showImages: false } as never);
-      const preview = result.render(120).join("\n");
-      assert.equal(preview.split(cleanupError).length, 2);
-      assert.equal(preview.includes("file-21.ts"), expanded && count === 21);
+  for (const tool of [createFindToolDefinition(process.cwd()), createGrepToolDefinition(process.cwd())]) {
+    const find = tool.name === "find";
+    for (const count of find ? [1, 17, 18, 19, 20, 21] : [100, 101]) {
+      const files = Array.from({ length: count }, (_, i) => `file-${i + 1}.ts`);
+      for (const cleanupError of ["Tree cleanup unconfirmed", "Tree cleanup unconfirmed\nHandle failure", "Reset\r\nClosed"]) {
+        const details = { cleanupError, files, fileCount: count, matchCount: count };
+        const extra = cleanupError.includes("\r") ? ". Limit reached" : "";
+        const text = `${files.join("\n")}\n\n[${cleanupError}${extra}]`;
+        for (const expanded of [false, true]) {
+          const result = tool.renderResult!({ content: [{ type: "text", text }], details },
+            { expanded, isPartial: false }, theme, { showImages: false, state: {} } as never);
+          const preview = result.render(120).join("\n");
+          for (const line of cleanupError.split(/\r?\n/)) assert.equal(preview.split(line).length, 2, `${tool.name} ${count} ${expanded}: ${line}`);
+          if (extra && (expanded || count !== 100)) assert.ok(preview.includes(extra));
+          if (find) assert.equal(preview.includes("file-21.ts"), expanded && count === 21);
+          if (count === 101) assert.equal(preview.includes("file-101.ts"), expanded);
+        }
+      }
     }
   }
+});
+
+test("cancellation during grep discovery takes precedence over a missing executable", async t => {
+  const owner = createOwnedTaskFixture("grep-discovery-");
+  t.after(owner.cleanup);
+  const oldPath = process.env.PATH, oldAgent = process.env.SP_CODING_AGENT_DIR;
+  process.env.SP_CODING_AGENT_DIR = process.env.PATH = owner.root;
+  t.after(() => {
+    if (oldAgent === undefined) delete process.env.SP_CODING_AGENT_DIR; else process.env.SP_CODING_AGENT_DIR = oldAgent;
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+  });
+  const grep = createGrepToolDefinition(owner.root);
+  const ctrl = new AbortController();
+  const run = (signal?: AbortSignal) => grep.execute("missing", { pattern: "x" }, signal, undefined, undefined!);
+  const pending = run(ctrl.signal);
+  ctrl.abort();
+  await assert.rejects(pending, /Operation aborted/);
+  await assert.rejects(run(), /ripgrep .*is not installed/);
+});
+
+test("pipe errors respect the stop boundary without suppressing live errors or reentering stop", async t => {
+  const original = cp.spawn;
+  let child: cp.ChildProcess;
+  t.mock.method(cp, "spawn", (exe: string, args: string[], opts: cp.SpawnOptions) => {
+    const launched = original(exe, args, opts);
+    if (exe === process.execPath) child = launched;
+    return launched;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const run = (consume: () => boolean) => runNativeSearch("ripgrep", process.execPath, ["-e", "console.log('match')"],
+    undefined, undefined, undefined, consume);
+  const reset = new Error("read ECONNRESET");
+  await assert.rejects(run(() => {
+    child.stderr!.emit("error", reset);
+    return false;
+  }), /ECONNRESET/);
+  let injected = 0;
+  const result = await run(() => {
+    // pause is synchronous inside reader.close, before the cleanup Promise exists.
+    child.stdout!.once("pause", () => { injected++; child.stdout!.emit("error", reset); });
+    return true;
+  });
+  assert.equal(injected, 1);
+  assert.equal(result.limited, true);
+  assert.equal((await run(() => false)).code, 0);
+});
+
+test("stderr reset during Job cleanup preserves the original rg error", { skip: !winJob }, async t => {
+  const original = cp.spawn, stop = WindowsSearchJob.prototype.stop;
+  let child: cp.ChildProcess;
+  t.mock.method(cp, "spawn", (exe: string, args: string[], opts: cp.SpawnOptions) => child = original(exe, args, opts));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  let injected = false;
+  t.mock.method(WindowsSearchJob.prototype, "stop", function (this: WindowsSearchJob) {
+    queueMicrotask(() => { injected = child.stderr!.emit("error", new Error("late reset")); });
+    return stop.call(this);
+  });
+  const result = await runNativeSearch("ripgrep", rgPath, ["--no-config", "["], undefined, undefined, undefined, () => {});
+  assert.equal(injected, true);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /regex parse error/);
 });
 
 test("find keeps partial results and both tools report secondary cleanup failures", { skip: !winJob }, async t => {
@@ -256,10 +326,11 @@ test("unavailable Job waits for System32 cleanup and preserves a match on exit 1
   t.mock.method(cp, "spawn", (exe: string, args: string[], opts: cp.SpawnOptions) => {
     if (exe === process.execPath) return child = spawn(exe, args, opts);
     calls++;
-    assert.equal(exe, win32.join(process.env.SystemRoot!, "System32", "taskkill.exe"));
+    assert.equal(exe, windowsTaskkillPath());
     assert.deepEqual(args, ["/F", "/T", "/PID", String(child?.pid)]);
     assert.equal(child?.stdout?.destroyed, false);
     assert.ok(child?.stdout?.listenerCount("error"));
+    queueMicrotask(() => child!.stdout!.emit("error", new Error("late reset")));
     return spawn(process.execPath, ["-e", "process.exitCode = 128"], opts);
   });
   syncBuiltinESMExports();
