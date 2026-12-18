@@ -1,6 +1,6 @@
 # 宿主文件搜索一致性与进程生命周期实施计划
 
-**已完成，保留作历史计划。** 从 [#549](https://github.com/dragonbaba/super-pi/pull/549) 的 `00ea4a31c4` 开始，依次合并了 [#550](https://github.com/dragonbaba/super-pi/pull/550)、[#551](https://github.com/dragonbaba/super-pi/pull/551) 和 [#552](https://github.com/dragonbaba/super-pi/pull/552)。后续异常处理见[搜索清理异常验证](evidence/native-search-cleanup-diagnostics.md)。
+**已完成，保留作历史计划。** 从 [#549](https://github.com/dragonbaba/super-pi/pull/549) 的 `00ea4a31c4` 开始，依次合并了 [#550](https://github.com/dragonbaba/super-pi/pull/550)、[#551](https://github.com/dragonbaba/super-pi/pull/551) 和 [#552](https://github.com/dragonbaba/super-pi/pull/552)。后续见 [#553](https://github.com/dragonbaba/super-pi/pull/553) 的[清理异常验证](evidence/native-search-cleanup-diagnostics.md)及[停止期间的错误处理验证](evidence/native-search-stop.md)。
 
 | 顺序 | 分支 | 交付条件 |
 | --- | --- | --- |

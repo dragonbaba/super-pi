@@ -243,6 +243,7 @@ test("secondary panel input, rendering and paging avoid transient callbacks, wra
 });
 
 test("module-level input, rendering and search helpers use stable callbacks", () => {
+	checkFunctions("packages/coding-agent/src/core/tools/render-utils.ts", ["renderSearchLines"]);
 	const dir = "packages/coding-agent/src/modes/interactive/components/";
 	checkFunctions(dir + "session-selector-search.ts", ["filterAndSortSessions", "compareSessions", "matchSession", "parseSearchQuery"]);
 	checkFunctions(dir + "menu-panel.ts", ["panelRow", "metadataSpace", "labelSpace", "panelTitle", "panelHint"]);

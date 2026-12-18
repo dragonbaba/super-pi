@@ -2,6 +2,7 @@ import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 import type { ImageContent, TextContent } from "@super-pi/ai";
 import { getCapabilities, getImageDimensions, hyperlink, imageFallback } from "@super-pi/tui";
+import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { resolveToolPath } from "../files/file-path.ts";
@@ -66,6 +67,31 @@ export function getTextOutput(
 	}
 
 	return output;
+}
+
+/** Both search tools put cleanup first in the final notice. Keep the whole
+ * notice outside the collapsed row budget, even if it spans several lines. */
+export function renderSearchLines(
+	output: string, expanded: boolean, limit: number, cleanupError: string | undefined, theme: Theme,
+): string {
+	// Match getTextOutput's normalization. Replayed previews may omit the notice.
+	const warning = !expanded && cleanupError ? normalizeDisplayText(sanitizeBinaryOutput(stripAnsi(cleanupError))) : "";
+	const notice = warning && output.endsWith("]") ? output.lastIndexOf(`\n\n[${warning}`) : -1;
+	const end = notice < 0 ? output.length : notice;
+	let text = "";
+	let rows = 0;
+	for (let start = 0; start < end;) {
+		const newline = output.indexOf("\n", start);
+		const next = newline < 0 ? end : newline;
+		if (expanded || rows < limit) text += `\n${theme.fg("toolOutput", output.slice(start, next))}`;
+		rows++;
+		start = next + 1;
+	}
+	if (!expanded && rows > limit) {
+		text += `${theme.fg("muted", `\n... (${rows - limit} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
+	}
+	if (warning) text += `\n${theme.fg("warning", notice >= 0 ? output.slice(notice + 2) : warning)}`;
+	return text;
 }
 
 export type ToolRenderResultLike<TDetails> = {

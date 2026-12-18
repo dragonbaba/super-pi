@@ -88,7 +88,7 @@ test("native search attaches synchronously and shares callbacks for the lifetime
     ts.forEachChild(node, inspect);
   }
   function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && ["onLine", "onStderr"].includes(node.name.getText(file))) {
+    if (ts.isVariableDeclaration(node) && ["onPipeError", "onLine", "onStderr"].includes(node.name.getText(file))) {
       assert.ok(node.initializer && ts.isArrowFunction(node.initializer));
       assert.equal(node.initializer.modifiers?.length ?? 0, 0);
       callbacks.push(node.name.getText(file));
@@ -97,5 +97,5 @@ test("native search attaches synchronously and shares callbacks for the lifetime
     ts.forEachChild(node, visit);
   }
   visit(file);
-  assert.deepEqual(callbacks, ["onLine", "onStderr"]);
+  assert.deepEqual(callbacks, ["onPipeError", "onLine", "onStderr"]);
 });
