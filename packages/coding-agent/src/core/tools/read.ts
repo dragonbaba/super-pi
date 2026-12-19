@@ -1,3 +1,4 @@
+import { borrowResultInputs } from "./tool-render-lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
 import { formatReadPathNotice } from "@super-pi/agent-core/path-spellings";
@@ -398,13 +399,13 @@ export function createReadToolDefinition(
 			);
 			return text;
 		},
-		renderResult(result, options, theme, context) {
+		renderResult: borrowResultInputs(function (result, options, theme, context) {
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
 			text.setText(
 				formatReadResult(context.args, result, options, theme, context.showImages, context.cwd, context.isError),
 			);
 			return text;
-		},
+		}),
 	};
 	return definition;
 }

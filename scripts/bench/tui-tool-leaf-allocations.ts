@@ -5,6 +5,7 @@ import { Agent } from "../../packages/agent/src/agent.ts";
 import { EventDeliveryDispatcher, type EventDeliveryScheduler } from "../../packages/agent/src/event-delivery.ts";
 import { AgentSession } from "../../packages/coding-agent/src/core/agent-session.ts";
 import type { ToolDefinition } from "../../packages/coding-agent/src/core/extensions/types.ts";
+import { borrowResultInputs } from "../../packages/coding-agent/src/core/tools/tool-render-lifecycle.ts";
 import {
 	ToolExecutionComponent,
 	type ToolExecutionAllocationMetrics,
@@ -199,7 +200,7 @@ function percentile(sorted: readonly number[], ratio: number): number {
 }
 
 function customDefinition(): ToolDefinition<any, any> {
-	return {
+	const definition = {
 		name: "bench-custom",
 		label: "Bench custom",
 		description: "benchmark",
@@ -208,6 +209,8 @@ function customDefinition(): ToolDefinition<any, any> {
 		renderCall(args): Component { return new Text(`call:${args.value ?? ""}`, 0, 0); },
 		renderResult(result): Component { return new Text(result.content[0]?.text ?? "", 0, 0); },
 	} as ToolDefinition<any, any>;
+	if (borrowCustom) borrowResultInputs(definition.renderResult!);
+	return definition;
 }
 
 type ToolFixtureKind = "generic" | "built-in" | "custom" | "image";
@@ -386,11 +389,13 @@ async function profileFixture(kind: ToolFixtureKind, paced: boolean): Promise<Re
 if (typeof globalThis.gc !== "function") throw new Error("tui-tool-leaf-allocations requires --expose-gc");
 initTheme("dark");
 const paced = process.argv.includes("--paced");
+const borrowCustom = process.argv.includes("--borrow-custom");
 const results = [];
 for (const kind of ["generic", "built-in", "custom", "image"] as const) results.push(await profileFixture(kind, paced));
 process.stdout.write(`${JSON.stringify({
 	schemaVersion: 1,
 	benchmark: paced ? "tui-paced-tool-leaf" : "tui-tool-leaf-allocations",
+	borrowCustom,
 	commit: currentCommit(),
 	node: process.version,
 	platform: process.platform,

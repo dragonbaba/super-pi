@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ToolDefinition } from "@super-pi/coding-agent";
-import { withFileMutationQueue } from "@super-pi/coding-agent";
+import { borrowResultInputs, withFileMutationQueue } from "@super-pi/coding-agent";
 import { Text } from "@super-pi/tui";
 import { Type } from "typebox";
 import { consumePermissionPathApproval, mutationRequestHash } from "../resource-lifecycle-guard/permission-contract.ts";
@@ -9,12 +9,12 @@ import { executeNativePlan, nativeFailure, validateNativeInput, type NativeInput
 export const MUTATION_PROGRESS_ENTRY = "file-mutation-progress-v2";
 
 /** Final bounded text is constructed at completion, never reserialized on render. */
-export const renderFileMutationResult: NonNullable<ToolDefinition<any, any>["renderResult"]> = function renderFileMutationResult(result, options, _theme, context) {
+export const renderFileMutationResult: NonNullable<ToolDefinition<any, any>["renderResult"]> = borrowResultInputs(function renderFileMutationResult(result, options, _theme, context) {
   const component = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
   const primary = result.content[0];
   component.setText(options.isPartial ? "File operation running" : primary?.type === "text" ? primary.text : "");
   return component;
-};
+});
 
 /** Same queue as edit/write, with a total ordering and no duplicate lock acquisition. */
 export async function withMutationPaths<T>(paths: readonly string[], run: () => Promise<T>): Promise<T> {

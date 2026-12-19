@@ -3,6 +3,7 @@ import { mkdir, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   getAgentDir,
+  borrowResultInputs,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@super-pi/coding-agent";
@@ -458,7 +459,7 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
     renderCall(args, theme) {
       return new Text(theme.fg("toolTitle", theme.bold(stepLabel(args.code))), 0, 0);
     },
-    renderResult(result, { isPartial }, theme, context) {
+    renderResult: borrowResultInputs(function (result, { isPartial }, theme, context) {
       if (isPartial) return new Text(theme.fg("warning", "Running browser procedure…"), 0, 0);
       const details = result.details as BrowserExecDetails | undefined;
       if (context.isError || !details?.ok) {
@@ -468,7 +469,7 @@ export default function browserUseExtension(pi: ExtensionAPI): void {
       let summary = details.screenshotPath ? "Completed · screenshot attached" : "Completed";
       if (details.stdoutTruncated || details.stderrTruncated) summary += " · output truncated";
       return new Text(theme.fg("success", summary), 0, 0);
-    },
+    }),
   });
 
   pi.on("agent_end", async (_event, ctx) => {

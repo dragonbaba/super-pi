@@ -33,6 +33,7 @@ import { ANSI_SGR_PATTERN, NODE_PARSE_LOCATION_PATTERN } from "./bash-regex.ts";
 import { getTextOutput, invalidArgText, str } from "./render-utils.ts";
 import {
 	RELEASE_TOOL_RENDER_DERIVED_STATE,
+	borrowResultInputs,
 	TOOL_RENDER_LIFECYCLE_GENERATION,
 	type ToolRenderLifecycleState,
 } from "./tool-render-lifecycle.ts";
@@ -1233,7 +1234,7 @@ export function createShellToolDefinition(
 			text.setText(formatShellCall(args, config.prompt));
 			return text;
 		},
-		renderResult(result, options, _theme, context) {
+		renderResult: borrowResultInputs(function (result, options, _theme, context) {
 			const state = context.state;
 			state[RELEASE_TOOL_RENDER_DERIVED_STATE] = releaseBashRenderDerivedState;
 			if (context.executionStarted && state.startedAt === undefined) {
@@ -1259,7 +1260,7 @@ export function createShellToolDefinition(
 			);
 			component.invalidate();
 			return component;
-		},
+		}),
 	};
 }
 

@@ -488,6 +488,13 @@ export interface ToolRenderResultOptions {
 	isPartial: boolean;
 }
 
+export type ToolResultRenderer<TDetails, TState, TArgs> = (
+	result: AgentToolResult<TDetails>,
+	options: ToolRenderResultOptions,
+	theme: Theme,
+	context: ToolRenderContext<TState, TArgs>,
+) => Component;
+
 /** Context passed to tool renderers. */
 export interface ToolRenderContext<TState = any, TArgs = any> {
 	/** Current tool call arguments. Shared across call/result renders for the same tool call. */
@@ -606,12 +613,7 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	renderCallStability?: "args-only";
 
 	/** Custom rendering for tool result display */
-	renderResult?: (
-		result: AgentToolResult<TDetails>,
-		options: ToolRenderResultOptions,
-		theme: Theme,
-		context: ToolRenderContext<TState, Static<TParams>>,
-	) => Component;
+	renderResult?: ToolResultRenderer<TDetails, TState, Static<TParams>>;
 }
 
 type AnyToolDefinition = ToolDefinition<any, any, any>;

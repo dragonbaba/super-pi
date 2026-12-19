@@ -28,6 +28,7 @@ import { standardReasoning, StringEnum } from "@super-pi/ai";
 import { getSupportedThinkingLevels } from "@super-pi/ai/compat";
 import {
 	VERSION,
+	borrowResultInputs,
 	type ExtensionAPI,
 	type ExtensionCommandContext,
 	type ExtensionContext,
@@ -1987,7 +1988,7 @@ export default function (pi: ExtensionAPI) {
 			return component;
 		},
 
-		renderResult(result, _options, theme, context) {
+		renderResult: borrowResultInputs(function (result, _options, theme, context) {
 			const component = context.lastComponent instanceof SubagentStatusText
 				? context.lastComponent
 				: new SubagentStatusText("", 0, 0);
@@ -2018,6 +2019,6 @@ export default function (pi: ExtensionAPI) {
 			);
 			component.setStatus(details, counts, theme, context.isPartial, context.refreshResult ?? context.invalidate, state, live);
 			return component;
-		},
+		}),
 	}));
 }
