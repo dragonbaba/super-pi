@@ -230,6 +230,248 @@ test("SDK shutdown joins the bound Responses owner and reports disposal failure"
   }
 });
 
+const enabledPolicies = ["deepseek-self-preserve-v1", "kimi-self-preserve-32k-v1", "claude-deepseek-fallback-v1"] as const;
+
+test("provider-aware host uses the target snapshot, visible history and same-route cache only", async () => {
+  for (const [provider, blockImages] of [["deepseek", false], ["deepseek", true], ["superapi-claude", true], ["kimi-coding", true]] as const) {
+    const prefix = provider === "deepseek", cross = provider === "superapi-claude";
+    const calls: any[] = [], hooks: string[] = [], auth: string[] = [];
+    let toolRuns = 0;
+    const f = await fixture(false, undefined, "gpt-5.1", {
+      compactionExtension: createProviderAwareCompactionExtension({ policies: enabledPolicies, crossProviderBoundaryFn: () => ({ allowed: true }) }),
+      tool: async () => { toolRuns++; },
+      previewHooks: pi => {
+        pi.on("context", (event: any, ctx: any) => {
+          hooks.push("context:" + ctx.model.provider);
+          event.messages.unshift({ role: "user", content: [{ type: "text", text: "PROJECTED_HISTORY" },
+            { type: "image", mimeType: "image/png", data: "RAW_BLOCKED_IMAGE" },
+            { type: "audio", mimeType: "audio/wav", data: "RAW_HOOK_AUDIO" }], timestamp: 0 });
+          if (cross) event.messages[2].content.push({ type: "thinking", thinking: "PRIVATE_THOUGHT" });
+          event.messages.push({ role: "assistant", api: "openai-completions", provider, model: ctx.model.id, timestamp: 2,
+            usage: responsesUsage, stopReason: "toolUse", content: [{ type: "toolCall", id: "tc", name: "note", arguments: {} }] },
+            { role: "toolResult", toolCallId: "tc", toolName: "note", isError: false, timestamp: 3,
+              content: [{ type: "text", text: "TOOL_HEAD " + "x".repeat(15000) + "OVER_BUDGET_MIDDLE" + "x".repeat(15000) }] });
+          return { messages: event.messages };
+        });
+        pi.on("before_provider_headers", (event: any) => {
+          hooks.push("headers:" + event.purpose);
+          event.headers["X-Projected"] = "yes";
+        });
+        pi.on("before_provider_request", (event: any, ctx: any) => { hooks.push("request:" + ctx.model.provider + ":" + event.purpose); });
+      },
+    });
+    const deepseek = { ...f.model, provider: "deepseek", id: "deepseek-flash", api: "openai-completions" };
+    const target = provider === "kimi-coding" ? { ...deepseek, provider, id: "k3-256k" } : deepseek;
+    f.runtime.getModel = () => target;
+    f.runtime.getAuth = async (model: any) => {
+      auth.push(model.provider);
+      return { auth: { apiKey: model.provider === provider && cross ? "SOURCE_KEY" : "TARGET_KEY",
+        headers: { "X-Delete": null }, baseUrl: "https://fixture.invalid/" + model.provider },
+        env: { SP_CACHE_RETENTION: "long", FIXTURE: model.provider }, source: "api_key" };
+    };
+    try {
+      await f.session.setModel(cross ? { ...f.model, provider } : target);
+      f.settings.setBlockImages(blockImages);
+      f.session.configureToolResultBudget({ enabled: true, budgetTokens: 512 });
+      const budget = f.session.getToolResultBudgetStatus();
+      f.session.agent.state.systemPrompt = "SOURCE_PROMPT";
+      f.session.agent.streamFunction = async (model: any, context: any, options: any) => {
+        await options.onPayload({ messages: context.messages }, model, options);
+        calls.push({ model, context, options });
+        const output = createAssistantMessageEventStream();
+        const message: any = { role: "assistant", api: model.api, provider: model.provider, model: model.id, stopReason: "stop",
+          content: [{ type: "text", text: "Valid policy summary" }], usage: responsesUsage, timestamp: 1 };
+        output.push({ type: "done", reason: "stop", message });
+        return output;
+      };
+      const checkpoint = await f.session.compact("PRESERVE_THIS");
+      assert.deepEqual(auth, cross ? [provider, target.provider] : [provider]);
+      assert.equal(calls.length, 1);
+      const { model, context, options } = calls[0];
+      assert.equal(model.baseUrl, "https://fixture.invalid/" + target.provider);
+      assert.equal(options.env.FIXTURE, target.provider);
+      assert.equal(options.apiKey, "TARGET_KEY");
+      assert.equal(options.headers["X-Projected"], "yes");
+      assert.equal(options.toolChoice, "none");
+      assert.equal(options.cacheRetention, prefix ? "long" : "none");
+      assert.equal(options.sessionId, f.session.sessionId);
+      assert.equal(toolRuns, 0);
+      assert.deepEqual(hooks, ["context:" + target.provider, "headers:supplemental-summary", "request:" + target.provider + ":supplemental-summary"]);
+      const body = JSON.stringify(context);
+      assert.match(body, /PRESERVE_THIS/);
+      assert.match(body, /PROJECTED_HISTORY/);
+      assert.match(body, /TOOL_HEAD/);
+      assert.doesNotMatch(body, /RAW_BLOCKED_IMAGE|RAW_HOOK_AUDIO|PRIVATE_THOUGHT|SOURCE_KEY|previous_response_id|OVER_BUDGET_MIDDLE/);
+      assert.deepEqual(f.session.getToolResultBudgetStatus(), budget);
+      if (prefix) {
+        assert.equal(context.systemPrompt, "SOURCE_PROMPT");
+        assert.ok(context.tools.some((tool: any) => tool.name === "note"));
+        assert.match(JSON.stringify(context.messages.at(-1)), /PRESERVE_THIS/);
+      } else {
+        assert.doesNotMatch(body, /SOURCE_PROMPT|direct wire fixture/);
+        assert.equal(context.tools, undefined);
+      }
+      const details = (checkpoint.details as any).providerAwareCompaction;
+      assert.equal(details.requestShape, prefix ? "original-prefix-v1" : "standalone-summary-v2");
+      if (provider === "kimi-coding") assert.equal(details.reserveTokens, 32768);
+      assert.equal(f.requests.length, 0);
+    } finally { await f.release(); }
+  }
+});
+
+test("provider-aware fallback applies deletion markers to the target HTTP request without inheriting the source prompt", async () => {
+  const f = await fixture(false, undefined, "gpt-5.1", {
+    compactionExtension: createProviderAwareCompactionExtension({ policies: enabledPolicies, crossProviderBoundaryFn: () => ({ allowed: true }) }),
+    tool: async () => { throw new Error("summary must never execute tools"); },
+  });
+  f.runtime.getModel = () => ({ ...f.model, provider: "deepseek", id: "deepseek-flash", api: "openai-completions",
+    headers: { "X-Remove": "TARGET_DEFAULT" } });
+  f.runtime.getAuth = async (model: any) => {
+    const target = model.provider === "deepseek";
+    const headers: Record<string, string | null> = target ? { "X-Remove": null, "X-Keep": "target" } : { "X-Source": "source-only" };
+    return { auth: { apiKey: target ? "synthetic-target" : "synthetic-source",
+      baseUrl: target ? "https://summary.invalid/v1" : undefined, headers }, source: "api_key" };
+  };
+  try {
+    await f.session.setModel({ ...f.model, provider: "superapi-claude" });
+    f.session.agent.state.systemPrompt = "SOURCE_PRIVATE_PROMPT";
+    await f.session.compact();
+    assert.equal(f.requests.length, 1);
+    const { payload, headers, authorization, url } = f.requests[0];
+    assert.equal(url, "https://summary.invalid/v1/chat/completions");
+    assert.equal(authorization, "Bearer synthetic-target");
+    assert.equal(headers.get("X-Remove"), null);
+    assert.equal(headers.get("X-Source"), null);
+    assert.equal(headers.get("X-Keep"), "target");
+    assert.doesNotMatch(JSON.stringify(payload), /SOURCE_PRIVATE_PROMPT|direct wire fixture|previous_response_id/);
+    assert.equal(payload.tools, undefined);
+  } finally { await f.release(); }
+});
+
+test("provider-aware DeepSeek repeats a materialized tail cut across reload and then cuts into new history", async () => {
+  const cuts: any[] = [];
+  const f = await fixture(false, undefined, "gpt-5.1", {
+    compactionExtension: pi => {
+      pi.on("session_before_compact", (event: any) => { cuts.push(event.preparation.retainedTailCut); });
+      createProviderAwareCompactionExtension({ policies: enabledPolicies })(pi);
+    },
+  });
+  const target = { ...f.model, provider: "deepseek", id: "deepseek-flash", api: "openai-completions" };
+  const user = (content: string) => ({ role: "user" as const, content, timestamp: 6 });
+  const latest = () => JSON.stringify(f.requests.at(-1)!.payload.messages);
+  try {
+    await f.session.setModel(target);
+    const original = f.manager.appendMessage(user("DISCARDED_RAW"));
+    const seed = f.manager.appendCompaction("SEED_SUMMARY", original, 10000, undefined, false, undefined,
+      [user("TAIL_A " + "a".repeat(300)), user("TAIL_B " + "b".repeat(300)), user("TAIL_C " + "c".repeat(300))]);
+    f.manager.appendMessage(user("NEW_D"));
+    await f.session.compact();
+    assert.deepEqual(cuts[0], { checkpointId: seed, offset: 1 });
+    assert.match(latest(), /SEED_SUMMARY/);
+    assert.match(latest(), /TAIL_A/);
+    assert.doesNotMatch(latest(), /DISCARDED_RAW|TAIL_B|TAIL_C|NEW_D/);
+    const last = f.manager.buildContextEntries()[0]!;
+    await f.sessionRuntime.switchSession(f.manager.getSessionFile()!);
+    await f.session.setModel(target);
+    await f.session.compact();
+    assert.deepEqual(cuts[1], { checkpointId: last.id, offset: 0 });
+    assert.match(latest(), /offline policy summary/);
+    assert.doesNotMatch(latest(), /SEED_SUMMARY|DISCARDED_RAW|TAIL_A|TAIL_B|TAIL_C|NEW_D/);
+    f.manager.appendMessage(user("FRESH_E " + "e".repeat(900)));
+    f.manager.appendMessage(user("FRESH_F " + "f".repeat(900)));
+    await f.session.compact();
+    assert.equal(cuts[2], undefined);
+    assert.match(latest(), /TAIL_B.*TAIL_C.*NEW_D.*FRESH_E/);
+    assert.doesNotMatch(latest(), /DISCARDED_RAW|TAIL_A|FRESH_F/);
+    await f.session.prompt("NEXT_NORMAL");
+    assert.match(latest(), /offline policy summary.*FRESH_F.*NEXT_NORMAL/);
+    assert.doesNotMatch(latest(), /DISCARDED_RAW|TAIL_A|FRESH_E/);
+    assert.equal(f.requests.length, 4);
+  } finally { await f.release(); }
+});
+
+test("provider-aware hooks receive compaction cancellation during asynchronous work", async () => {
+  const hooks = ["context", "before_provider_headers", "before_provider_request"];
+  const stopped: string[] = [];
+  let pending = "";
+  const f = await fixture(false, undefined, "gpt-5.1", {
+    compactionExtension: createProviderAwareCompactionExtension({ policies: enabledPolicies }),
+    previewHooks: pi => {
+      for (const hook of hooks) pi.on(hook, async (event: any, ctx: any) => {
+        if (pending !== hook || event.purpose !== "supplemental-summary") return;
+        const signal = ctx.signal;
+        let release!: () => void;
+        const work = new Promise<void>(resolve => { release = resolve; });
+        const onAbort = () => { stopped.push(hook); release(); };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          await nextTurn();
+          f.session.abortCompaction();
+          // Release on failure as well. No hook timeout is needed for this test.
+          if (!signal?.aborted) release();
+          await work;
+        } finally { signal?.removeEventListener("abort", onAbort); }
+      });
+    },
+  });
+  try {
+    await f.session.setModel({ ...f.model, provider: "deepseek", id: "deepseek-flash", api: "openai-completions" });
+    for (pending of hooks) await assert.rejects(f.session.compact(), /cancel|abort/i);
+    assert.deepEqual(stopped, hooks);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.manager.getEntries().some(entry => entry.type === "compaction"), false);
+    pending = "";
+    await f.session.compact();
+    assert.equal(f.requests.length, 1);
+  } finally { await f.release(); }
+});
+
+test("provider-aware summary rejects incomplete results and stale or refused hooks before committing", async () => {
+  let mode = "", calls = 0;
+  const f = await fixture(false, undefined, "gpt-5.1", {
+    compactionExtension: createProviderAwareCompactionExtension({ policies: enabledPolicies }),
+    previewHooks: pi => {
+      pi.on("context", () => { if (mode === "context") throw new Error("refused context"); });
+      pi.on("before_provider_headers", () => { if (mode === "headers") throw new Error("refused headers"); });
+      pi.on("before_provider_request", (event: any) => {
+        if (mode === "request") throw new Error("refused payload");
+        if (mode === "branch") f.manager.appendMessage({ role: "user", content: "new branch", timestamp: 5 });
+        if (mode === "continuation") return { ...event.payload, previous_response_id: "stale" };
+      });
+    },
+  });
+  try {
+    await f.session.setModel({ ...f.model, provider: "deepseek", id: "deepseek-flash", api: "openai-completions" });
+    const ordinary = f.session.agent.streamFunction;
+    f.session.agent.streamFunction = (model: any) => {
+      calls++;
+      const output = createAssistantMessageEventStream();
+      const stopReason: any = ["mixed", "empty", "late"].includes(mode) ? "stop" : mode;
+      const message: any = { role: "assistant", api: model.api, provider: model.provider, model: model.id, stopReason,
+        content: [{ type: "text", text: mode === "empty" ? "   " : "partial" }], usage: responsesUsage, timestamp: 1 };
+      if (mode === "mixed") message.content.push({ type: "toolCall", id: "tc", name: "note", arguments: {} });
+      if (mode === "late") f.session.abortCompaction();
+      if (stopReason === "aborted" || stopReason === "error") output.push({ type: "error", reason: stopReason, error: message });
+      else output.push({ type: "done", reason: stopReason, message });
+      return output;
+    };
+    for (mode of ["aborted", "error", "length", "toolUse", "mixed", "empty", "late"]) {
+      const before = calls;
+      await assert.rejects(f.session.compact(), /cancel|abort/i, mode);
+      assert.equal(calls, before + 1);
+    }
+    f.session.agent.streamFunction = ordinary;
+    for (mode of ["context", "headers", "request", "continuation", "branch"]) {
+      await assert.rejects(f.session.compact(), /cancel|abort/i, mode);
+      assert.equal(f.requests.length, 0, mode);
+    }
+    assert.equal(f.manager.getEntries().some(entry => entry.type === "compaction"), false);
+    mode = "valid";
+    await f.session.compact();
+    assert.equal(f.requests.length, 1);
+  } finally { await f.release(); }
+});
+
 test("Responses runtime dispatch preserves prepared Provider source and revocation", { timeout: 5000 }, async () => {
   let api: any, ownedCalls = 0, customCalls = 0, authCalls = 0;
   let switchInHook = false, switched = false;
@@ -1590,7 +1832,6 @@ test("provider-aware self summaries preserve captured auth and keep fallback bou
     compactFn: async (preparation: any, model: any, apiKey: any, headers: any, _focus: any, _signal: any, _thinking: any, _stream: any, env: any) => {
       summaries++; received = { model, apiKey, headers, env, shape: "standalone" }; return result(preparation);
     },
-    originalPrefixCompactFn: async (input: any) => { summaries++; received = { ...input, shape: "original" }; return result(input.preparation); },
   };
   const install = (pi: any) => {
     api = pi;
@@ -1607,7 +1848,7 @@ test("provider-aware self summaries preserve captured auth and keep fallback bou
     await f.session.setModel(model);
     await f.session.compact();
     assert.equal(lookups, 1, "native compaction resolves once; self extension must not resolve again");
-    assert.equal(summaries, 1); assert.equal(received.shape, "original");
+    assert.equal(summaries, 1); assert.equal(received.shape, "standalone");
     assert.equal(received.model, event.auth.model); assert.match(received.model.baseUrl, /\/selected$/);
     assert.equal(received.apiKey, undefined, "header-only authentication remains supported");
     assert.equal(received.headers, event.auth.headers); assert.equal(received.env, event.auth.env);
@@ -1624,6 +1865,7 @@ test("provider-aware self summaries preserve captured auth and keep fallback bou
     assert.deepEqual(await handler({ ...event, auth: { model: event.auth.model } }, ctx), { cancel: true });
     const cancelled = new AbortController(); cancelled.abort();
     assert.deepEqual(await handler({ ...event, signal: cancelled.signal }, ctx), { cancel: true });
+    assert.deepEqual(await handler({ ...event, auth: undefined, signal: cancelled.signal }, ctx), { cancel: true });
     assert.equal(lookups, 1); assert.equal(summaries, 3);
     assert.ok((await handler({ ...event, auth: undefined }, ctx)).compaction);
     assert.equal(lookups, 2, "old callers without a snapshot still resolve their auth");
@@ -1643,6 +1885,8 @@ test("provider-aware self summaries preserve captured auth and keep fallback bou
     assert.deepEqual(await handler(event, ctx), { cancel: true });
     assert.equal(lookups, 3); assert.equal(summaries, 4);
     allowed = true;
+    assert.deepEqual(await handler({ ...event, signal: cancelled.signal }, ctx), { cancel: true });
+    assert.equal(lookups, 3); assert.equal(summaries, 4);
     assert.ok((await handler(event, ctx)).compaction);
     assert.equal(lookups, 4); assert.equal(summaries, 5);
     assert.equal(received.apiKey, "other-synthetic"); assert.equal(received.model, other);

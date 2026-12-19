@@ -2022,9 +2022,9 @@ export class ExtensionRunner {
 		return undefined;
 	}
 
-	async emitContext(messages: AgentMessage[], dryRun = false): Promise<AgentMessage[]> {
+	async emitContext(messages: AgentMessage[], dryRun = false, scope?: SupplementalSummaryHookScope): Promise<AgentMessage[]> {
 		if (!this.hasHandlers("context")) return messages;
-		const ctx = this.createContext();
+		const ctx = this.createContext(scope?.model, scope?.signal);
 		let currentMessages = structuredClone(messages);
 
 		for (const ext of this.extensions) {
@@ -2034,12 +2034,16 @@ export class ExtensionRunner {
 			for (const handler of handlers) {
 				try {
 					const event: ContextEvent = { type: "context", messages: currentMessages, dryRun };
+					if (scope) event.purpose = scope.purpose;
+					scope?.assertCurrent();
 					const handlerResult = await this.invokeHook(handler, event, ctx, ext.path, "context");
+					scope?.assertCurrent();
 
 					if (handlerResult && (handlerResult as ContextEventResult).messages) {
 						currentMessages = (handlerResult as ContextEventResult).messages!;
 					}
 				} catch (err) {
+					if (scope) throw err;
 					if (err instanceof ExtensionHookTimeoutError) throw err;
 					const message = err instanceof Error ? err.message : String(err);
 					const stack = err instanceof Error ? err.stack : undefined;
@@ -2057,7 +2061,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderRequest(payload: unknown, dryRun = false, requestAuth?: ProviderRequestAuthSnapshot, scope?: SupplementalSummaryHookScope): Promise<unknown> {
-		const ctx = this.createContext(scope?.model);
+		const ctx = this.createContext(scope?.model, scope?.signal);
 		let currentPayload = payload;
 
 		for (const ext of this.extensions) {
@@ -2104,7 +2108,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderHeaders(headers: ProviderHeaders, scope?: SupplementalSummaryHookScope): Promise<ProviderHeaders> {
-		const ctx = this.createContext(scope?.model);
+		const ctx = this.createContext(scope?.model, scope?.signal);
 
 		for (const ext of this.extensions) {
 			const handlers = ext.handlers.get("before_provider_headers");

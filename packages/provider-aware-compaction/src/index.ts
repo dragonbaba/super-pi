@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   VERSION,
-  compact,
-  convertToLlm,
+  type compact,
   sessionEntryToContextMessages,
   type CompactionResult,
   type CompactionStrategy,
@@ -11,11 +10,9 @@ import {
   type SessionBeforeCompactResult,
   type ExtensionAPI,
   type SessionBeforeCompactEvent,
-  type ToolInfo,
 } from "@super-pi/coding-agent";
 import type { AgentMessage } from "@super-pi/agent-core";
-import { contentText, standardReasoning, type Api, type Model, type ProviderHeaders } from "@super-pi/ai";
-import { completeSimple, type Context, type Tool } from "@super-pi/ai/compat";
+import type { Api, Model, ProviderHeaders } from "@super-pi/ai";
 import { CompactionPolicyConfigurationError, loadPolicyMask, parsePolicyMask, type CompactionPresetId } from "./policy-config.ts";
 
 const SUPPORTED_SP_VERSION = /^(?:0\.84|1\.\d+)\./;
@@ -65,22 +62,6 @@ type CompactFunction = typeof compact;
 type BeforeCompactContext = Parameters<Parameters<ExtensionAPI["on"]>[1]>[1];
 type ActiveModel = Pick<Model<Api>, "provider" | "id">;
 
-export type OriginalPrefixInput = {
-  preparation: SessionBeforeCompactEvent["preparation"];
-  model: Model<Api>;
-  apiKey?: string;
-  headers?: ProviderHeaders;
-  env?: Record<string, string>;
-  systemPrompt: string;
-  tools: Tool[];
-  messages: Context["messages"];
-  customInstructions?: string;
-  signal: AbortSignal;
-  thinkingLevel: ReturnType<ExtensionAPI["getThinkingLevel"]>;
-  sessionId: string;
-};
-export type OriginalPrefixCompactFunction = (input: OriginalPrefixInput) => Promise<CompactionResult>;
-
 export type CompactionPolicy = {
   id: "claude-deepseek-fallback-v1" | "deepseek-self-preserve-v1" | "kimi-self-preserve-32k-v1" | "custom-fallback-v1";
   summaryModel: "self" | string;
@@ -93,7 +74,6 @@ export type ProviderAwareCompactionOptions = {
   /** Explicit preset selection; empty disables all presets. Captured when the factory is created. */
   policies?: readonly CompactionPresetId[];
   compactFn?: CompactFunction;
-  originalPrefixCompactFn?: OriginalPrefixCompactFunction;
   /** Legacy/custom single-provider override. When set, replaces built-in policy selection. */
   targetProvider?: string;
   fallbackModel?: string;
@@ -118,19 +98,10 @@ export function buildOriginalPrefixInstruction(customInstructions?: string): str
   return `${ORIGINAL_PREFIX_INSTRUCTION}\n\nAdditional focus: ${focus}`;
 }
 
-export function buildActiveToolSchemas(activeNames: string[], allTools: ToolInfo[]): Tool[] {
-  const byName = new Map(allTools.map((tool) => [tool.name, tool]));
-  return activeNames.map((name) => {
-    const tool = byName.get(name);
-    if (!tool) throw new Error(`active tool schema is unavailable: ${name}`);
-    return { name: tool.name, description: tool.description, parameters: tool.parameters };
-  });
-}
-
 export function buildOriginalPrefixMessages(
   event: SessionBeforeCompactEvent,
   contextEntries: ReturnType<BeforeCompactContext["sessionManager"]["buildContextEntries"]>,
-): Context["messages"] {
+): AgentMessage[] {
   const { firstKeptEntryId, retainedTailCut } = event.preparation;
   const messages: AgentMessage[] = [];
   if (retainedTailCut) {
@@ -149,80 +120,8 @@ export function buildOriginalPrefixMessages(
       for (const message of sessionEntryToContextMessages(contextEntries[index])) messages.push(message);
     }
   }
-  const converted = convertToLlm(messages);
-  if (converted.length === 0) throw new Error("original compaction prefix has no model-visible messages");
-  return converted;
-}
-
-function computeFileLists(fileOps: SessionBeforeCompactEvent["preparation"]["fileOps"]): { readFiles: string[]; modifiedFiles: string[] } {
-  const modified = new Set([...fileOps.edited, ...fileOps.written]);
-  return {
-    readFiles: [...fileOps.read].filter((file) => !modified.has(file)).sort(),
-    modifiedFiles: [...modified].sort(),
-  };
-}
-
-function formatFileOperations(readFiles: string[], modifiedFiles: string[]): string {
-  const sections: string[] = [];
-  if (readFiles.length > 0) sections.push(`<read-files>\n${readFiles.join("\n")}\n</read-files>`);
-  if (modifiedFiles.length > 0) sections.push(`<modified-files>\n${modifiedFiles.join("\n")}\n</modified-files>`);
-  return sections.length === 0 ? "" : `\n\n${sections.join("\n\n")}`;
-}
-
-export async function compactWithOriginalPrefix(input: OriginalPrefixInput): Promise<CompactionResult> {
-  const maxTokens = Math.min(
-    Math.floor(0.8 * input.preparation.settings.reserveTokens),
-    input.model.maxTokens > 0 ? input.model.maxTokens : Number.POSITIVE_INFINITY,
-  );
-  const messages: Context["messages"] = [
-    ...input.messages,
-    {
-      role: "user",
-      content: [{ type: "text", text: buildOriginalPrefixInstruction(input.customInstructions) }],
-      timestamp: Date.now(),
-    },
-  ];
-  const response = await completeSimple(
-    input.model,
-    { systemPrompt: input.systemPrompt, tools: input.tools, messages },
-    {
-      maxTokens,
-      apiKey: input.apiKey,
-      headers: input.headers,
-      env: input.env,
-      signal: input.signal,
-      sessionId: input.sessionId,
-      ...(input.model.reasoning && input.thinkingLevel !== "off" ? { reasoning: standardReasoning(input.thinkingLevel) } : {}),
-    },
-  );
-  if (response.stopReason === "error") {
-    throw new Error(`Summarization failed: ${response.errorMessage || "Unknown error"}`);
-  }
-  const summaryText = contentText(response.content);
-  const { readFiles, modifiedFiles } = computeFileLists(input.preparation.fileOps);
-  const runtimePreparation = input.preparation as SessionBeforeCompactEvent["preparation"] & {
-    retainedTail?: AgentMessage[];
-  };
-  return {
-    summary: summaryText + formatFileOperations(readFiles, modifiedFiles),
-    firstKeptEntryId: input.preparation.firstKeptEntryId,
-    tokensBefore: input.preparation.tokensBefore,
-    usage: response.usage,
-    retainedTail: runtimePreparation.retainedTail,
-    details: { readFiles, modifiedFiles },
-  } as CompactionResult;
-}
-
-export function stringHeaders(headers: Record<string, string | null> | undefined): Record<string, string> | undefined {
-  if (!headers) return undefined;
-  if (Object.values(headers).some((value) => value === null)) {
-    throw new Error("legacy compaction cannot preserve provider header deletion markers");
-  }
-  return headers as Record<string, string>;
-}
-
-function hasHeaderDeletionMarker(headers: ProviderHeaders | undefined): boolean {
-  return Object.values(headers ?? {}).some((value) => value === null);
+  if (messages.length === 0) throw new Error("original compaction prefix has no messages");
+  return messages;
 }
 
 export function projectCrossProviderBoundary(cwd: string, trusted: boolean): CrossProviderBoundary {
@@ -307,8 +206,7 @@ function recordFallback(
 }
 
 export function createProviderAwareCompactionExtension(options: ProviderAwareCompactionOptions = {}) {
-  const compactFn = options.compactFn ?? compact;
-  const originalPrefixCompactFn = options.originalPrefixCompactFn ?? compactWithOriginalPrefix;
+  const compactFn = options.compactFn;
   const configuredTargetProvider = options.targetProvider ?? process.env.SP_PORTABLE_COMPACTION_TARGET_PROVIDER;
   const configuredFallbackModel = options.fallbackModel ?? process.env.SP_PORTABLE_COMPACTION_FALLBACK_MODEL ?? DEFAULT_FALLBACK_MODEL;
   const boundaryFn = options.crossProviderBoundaryFn ?? projectCrossProviderBoundary;
@@ -338,6 +236,7 @@ export function createProviderAwareCompactionExtension(options: ProviderAwareCom
       return (event, ctx) => executeCompaction(event, ctx, activeModel, policy);
     };
     const executeCompaction = async (event: SessionBeforeCompactEvent, ctx: ExtensionContext, activeModel: Model<Api>, policy: CompactionPolicy): Promise<SessionBeforeCompactResult | undefined> => {
+      if (event.signal.aborted) return { cancel: true };
       if (policy.id === "claude-deepseek-fallback-v1" || policy.id === "custom-fallback-v1") {
         const boundary = boundaryFn(ctx.cwd, ctx.isProjectTrusted());
         if (!boundary.allowed) {
@@ -392,6 +291,8 @@ export function createProviderAwareCompactionExtension(options: ProviderAwareCom
             if (!event.signal.aborted) notifyFailure(ctx, `Compaction cancelled: ${resolved.error}`);
             return { cancel: true };
           }
+          if (!resolved.apiKey && !resolved.headers) throw new Error("Summary authentication unavailable");
+          if (resolved.baseUrl) summaryModel = { ...summaryModel, baseUrl: resolved.baseUrl };
           auth = resolved;
         }
         if (event.signal.aborted) {
@@ -406,33 +307,23 @@ export function createProviderAwareCompactionExtension(options: ProviderAwareCom
             }
           : event.preparation;
         stage = "summarization";
-        const useOriginalPrefix = policy.id === "deepseek-self-preserve-v1" || hasHeaderDeletionMarker(auth.headers);
-        const result = useOriginalPrefix
-          ? await originalPrefixCompactFn({
-              preparation,
-              model: summaryModel,
-              apiKey: auth.apiKey,
-              headers: auth.headers,
-              env: auth.env,
-              systemPrompt: ctx.getSystemPrompt(),
-              tools: buildActiveToolSchemas(pi.getActiveTools(), pi.getAllTools()),
-              messages: buildOriginalPrefixMessages(event, ctx.sessionManager.buildContextEntries()),
-              customInstructions: event.customInstructions,
-              signal: event.signal,
-              thinkingLevel: pi.getThinkingLevel(),
-              sessionId: ctx.sessionManager.getSessionId(),
-            })
-          : await compactFn(
-              preparation,
-              summaryModel,
-              auth.apiKey,
-              stringHeaders(auth.headers),
-              buildCompactionFocus(event.customInstructions),
-              event.signal,
-              pi.getThinkingLevel(),
-              undefined,
-              auth.env,
-            );
+        const useOriginalPrefix = policy.id === "deepseek-self-preserve-v1";
+        const instruction = useOriginalPrefix ? buildOriginalPrefixInstruction(event.customInstructions) : buildCompactionFocus(event.customInstructions);
+        let result: CompactionResult;
+        if (compactFn && !useOriginalPrefix) {
+          // Explicit integration override. Production requests always use the scoped host.
+          result = await compactFn(preparation, summaryModel, auth.apiKey, auth.headers, instruction, event.signal,
+            pi.getThinkingLevel(), undefined, auth.env);
+        } else {
+          if (!event.summarize) throw new Error("Provider-aware compaction requires a host with scoped summary dispatch");
+          result = await event.summarize({
+            auth: { model: summaryModel, apiKey: auth.apiKey, headers: auth.headers, env: auth.env },
+            reserveTokens: preparation.settings.reserveTokens,
+            instruction,
+            originalPrefix: useOriginalPrefix ? buildOriginalPrefixMessages(event, ctx.sessionManager.buildContextEntries()) : undefined,
+          });
+        }
+        event.signal.throwIfAborted();
         if (!result.summary.trim()) {
           recordFallback(pi, activeModel, policy.id, "empty_summary");
           notifyFailure(ctx, "Compaction cancelled: summary model returned an empty summary.");

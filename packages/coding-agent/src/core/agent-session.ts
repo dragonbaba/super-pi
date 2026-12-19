@@ -59,8 +59,8 @@ import {
 	type StreamFn,
 	type ThinkingLevel,
 } from "@super-pi/agent-core";
-import { acceptsAudio, type AudioContent, contentText, reserveAudioBytes, stabilizeToolArguments } from "@super-pi/ai";
-import { isRequestBudgetBlock } from "@super-pi/ai/api/simple-options";
+import { acceptsAudio, type AudioContent, compactAudioMessage, standardReasoning, contentText, reserveAudioBytes, stabilizeToolArguments } from "@super-pi/ai";
+import { isRequestBudgetBlock, resolveCacheRetention } from "@super-pi/ai/api/simple-options";
 import type {
 	AssistantMessage,
 	AuthResult,
@@ -99,6 +99,10 @@ import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { readShellExecution, shellProcessResultFromError } from "./tools/shell-execution.ts";
 import {
 	type CompactionResult,
+	completeSummarization,
+	getSummarizationFailure,
+	computeFileLists,
+	formatFileOperations,
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
@@ -130,6 +134,7 @@ import {
 	type ProviderRequestAuthSnapshot,
 	type ReplacedSessionContext,
 	type RegisteredTool,
+	type SessionBeforeCompactEvent,
 	type SessionBeforeCompactResult,
 	type SessionBeforeTreeResult,
 	type SessionCompactFailedEvent,
@@ -432,6 +437,8 @@ export interface AgentSessionConfig {
 	/** Internal SDK summary boundary; custom Agent stream replacements remain authoritative. */
 	createSummarizationStream?: (auth: ProviderRequestAuthSnapshot, assertCurrent: () => void) => StreamFn;
 	getSupplementalSummaryCustomStream?: () => StreamFn | undefined;
+	projectSummaryInput?: (messages: AgentMessage[], model: Model<any>, images: RequestImageBudget,
+		prompt?: string, tools?: AgentTool<any>[]) => Message[];
 	/** Capture the native Codex binding before summary authentication; absent for custom streams. */
 	getSummarizationCodexDispatch?: (model: Model<any>) => OpenAICodexDispatch | undefined;
 	/** Provider-owned request serializer used for extension request previews. */
@@ -1033,6 +1040,7 @@ export class AgentSession {
 	private _providerRequestPayloadBuilder: AgentSessionConfig["providerRequestPayloadBuilder"];
 	private _providerRequestCompactor: AgentSessionConfig["providerRequestCompactor"];
 	private _createSummarizationStream: AgentSessionConfig["createSummarizationStream"];
+	private _projectSummaryInput: AgentSessionConfig["projectSummaryInput"];
 	private _getSupplementalSummaryCustomStream: AgentSessionConfig["getSupplementalSummaryCustomStream"];
 	private _getSummarizationCodexDispatch: AgentSessionConfig["getSummarizationCodexDispatch"];
 	private _prefixManifestRecorder?: PrefixManifestRecorder;
@@ -1245,6 +1253,7 @@ export class AgentSession {
 		this._providerRequestPayloadBuilder = config.providerRequestPayloadBuilder;
 		this._providerRequestCompactor = config.providerRequestCompactor;
 		this._createSummarizationStream = config.createSummarizationStream;
+		this._projectSummaryInput = config.projectSummaryInput;
 		this._getSupplementalSummaryCustomStream = config.getSupplementalSummaryCustomStream;
 		this._getSummarizationCodexDispatch = config.getSummarizationCodexDispatch;
 		this._prefixManifestRecorder = config.prefixManifestRecorder;
@@ -2451,7 +2460,7 @@ export class AgentSession {
 
 	/** SDK final-request conversion uses the current owner after an explicit change. */
 	projectToolResultMessagesForModel(messages: Message[], imagePolicy?: (message: Message) => Message,
-		systemPrompt?: string, tools?: readonly AgentTool<any>[], contextWindow?: number, maxOutputTokens?: number, requestPlanning = false, toolCalling = true, minimumOutputTokens?: number): Message[] {
+		systemPrompt?: string, tools?: readonly AgentTool<any>[], contextWindow?: number, maxOutputTokens?: number, requestPlanning = false, toolCalling = true, minimumOutputTokens?: number, policySummary = false): Message[] {
 		const owner = this._toolResultPresentation;
 		if (!owner) {
 			if (this._toolBudgetPayloadPreviewDepth === 0) this._codemode.recordProjection(messages);
@@ -2460,7 +2469,7 @@ export class AgentSession {
 		if (this._toolBudgetPayloadPreviewDepth !== 0) {
 			// A compaction preview constructs canonical history, not a new regular answer.
 			// Keep its configured result projection; the native compactor owns admission.
-			if (this.isCompacting) return owner.projectMessagesForModel(messages, imagePolicy);
+			if (this.isCompacting && !policySummary) return owner.projectMessagesForModel(messages, imagePolicy);
 			return owner.projectMessagesForModel(messages, imagePolicy, systemPrompt, tools, contextWindow, maxOutputTokens, requestPlanning, undefined, undefined, toolCalling, minimumOutputTokens);
 		}
 		this.discardPendingToolResultBudgetSources();
@@ -2827,7 +2836,104 @@ export class AgentSession {
 		return this._resourceLoader.getExtensions().runtime.nativePermissions?.allowAutoRetry(this._extensionRunner.createContext(), key) ?? false;
 	}
 
-	async withSupplementalSummary<T>(signal: AbortSignal, callback: (stream: StreamFn) => Promise<T>): Promise<T> {
+	/** Bind the summary capability to this attempt. Do not expose an unscoped
+	 * dispatch function or keep a preview, auth object or branch alive after it. */
+	private async _emitBeforeCompact(event: SessionBeforeCompactEvent): Promise<SessionBeforeCompactResult | undefined> {
+		const leaf = this.sessionManager.getLeafId();
+		const model = this.model!;
+		const assertSource = this._createSummarizationGuard(model, event.signal);
+		let active = true;
+		event.summarize = async request => {
+			const { auth, originalPrefix, instruction, reserveTokens } = request;
+			const target = auth.model;
+			const generation = this._modelRuntime.getCredentialGeneration(target.provider);
+			const imageRevision = this.settingsManager.getImagePolicyRevision();
+			const assertCurrent = () => {
+				if (!active || this.sessionManager.getLeafId() !== leaf || this.settingsManager.getImagePolicyRevision() !== imageRevision ||
+					this._modelRuntime.getCredentialGeneration(target.provider) !== generation)
+					throw new Error("Compaction summary belongs to a previous branch or provider configuration");
+				assertSource();
+			};
+			assertCurrent();
+			if (originalPrefix && (!event.auth || target !== event.auth.model || auth.apiKey !== event.auth.apiKey ||
+				auth.headers !== event.auth.headers || auth.env !== event.auth.env))
+				throw new Error("Original prefix requires the active request authentication");
+			const cacheRetention = originalPrefix ? resolveCacheRetention(undefined, auth.env) : "none";
+			const preparation = { ...event.preparation, settings: { ...event.preparation.settings, reserveTokens } };
+			const retry = this.settingsManager.getRetrySettings();
+			const callbacks = this._summarizationRetryCallbacks({ source: "compaction", reason: event.reason });
+			return this.withSupplementalSummary(event.signal, async (stream, signal) => {
+				if (!originalPrefix) {
+					preparation.messagesToSummarize = await this._projectPolicyInput(preparation.messagesToSummarize, target, signal, assertCurrent);
+					if (preparation.turnPrefixMessages.length)
+						preparation.turnPrefixMessages = await this._projectPolicyInput(preparation.turnPrefixMessages, target, signal, assertCurrent);
+					return compact(preparation, target, auth.apiKey, auth.headers, instruction, signal, this.thinkingLevel,
+						stream, auth.env, retry, callbacks, this.sessionId);
+				}
+				const systemPrompt = this.systemPrompt;
+				const tools = this.agent.state.modelTools ?? this.agent.state.tools;
+				const messages = await this._projectPolicyInput(originalPrefix, target, signal, assertCurrent, systemPrompt, tools);
+				if (!messages.length) throw new Error("No visible messages in original compaction prefix");
+				messages.push({ role: "user", content: [{ type: "text", text: instruction }], timestamp: Date.now() });
+				const response = await completeSummarization(target, { systemPrompt, tools, messages }, {
+					apiKey: auth.apiKey, headers: auth.headers, env: auth.env, sessionId: this.sessionId,
+					signal, cacheRetention,
+					maxTokens: Math.min(Math.floor(0.8 * reserveTokens), target.maxTokens > 0 ? target.maxTokens : Infinity),
+					reasoning: target.reasoning && this.thinkingLevel !== "off" ? standardReasoning(this.thinkingLevel) : undefined,
+				}, stream, retry, callbacks);
+				assertCurrent();
+				const failure = getSummarizationFailure(response, "Original prefix summarization");
+				if (failure) throw new Error(failure);
+				const files = computeFileLists(preparation.fileOps);
+				return { summary: contentText(response.content) + formatFileOperations(files.readFiles, files.modifiedFiles),
+					firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore,
+					usage: response.usage, retainedTail: preparation.retainedTail, details: files };
+			}, { cacheRetention, assertCurrent });
+		};
+		try { return await this._extensionRunner.emit(event) as SessionBeforeCompactResult | undefined; }
+		finally { active = false; event.summarize = undefined; }
+	}
+
+	private async _projectPolicyInput(source: AgentMessage[], target: Model<any>, signal: AbortSignal,
+		assertCurrent: () => void, prompt?: string, tools?: AgentTool<any>[]): Promise<Message[]> {
+		if (!this._projectSummaryInput) throw new Error("Summary projection is unavailable");
+		const view: AgentMessage[] = [];
+		for (const message of source) {
+			const input = message.role === "user" ? (message as AttachmentMessage).imageSubmission?.inputProjection : undefined;
+			if (input && message.role === "user") {
+				const content: InputContent[] = [{ type: "text", text: input.text }];
+				if (input.images) for (const image of input.images) content.push(image);
+				else if (Array.isArray(message.content)) for (const part of message.content) if (part.type === "image") content.push(part);
+				view.push({ role: "user", content, timestamp: message.timestamp });
+			} else view.push(compactAudioMessage(message));
+		}
+		const messages = await this._extensionRunner.emitContext(view, true, {
+			purpose: "supplemental-summary", model: target, signal, assertCurrent,
+		});
+		assertCurrent();
+		const images = new RequestImageBudget();
+		try {
+			if (tools && supportsRequestImageBudgetApi(target.api) && target.input.includes("image") && !this.settingsManager.getBlockImages())
+				await images.prepare(messages as Message[], this.settingsManager.getRequestImageSettings(), this.settingsManager.getImageAutoResize(), signal);
+			assertCurrent();
+			this._toolBudgetPayloadPreviewDepth++;
+			let projected: Message[];
+			try { projected = this._projectSummaryInput(messages, target, images, prompt, tools); }
+			finally { this._toolBudgetPayloadPreviewDepth--; }
+			// Apply media and private reasoning rules even to content introduced by hooks.
+			for (let i = 0; i < projected.length; i++) {
+				const message = projected[i];
+				if (!tools && message.role === "assistant")
+					projected[i] = { ...message, content: message.content.filter(part => part.type !== "thinking") };
+				else if (message.role === "user" || message.role === "toolResult")
+					projected[i] = compactAudioMessage(message);
+			}
+			return projected;
+		} finally { images.clear(); }
+	}
+
+	async withSupplementalSummary<T>(signal: AbortSignal, callback: (stream: StreamFn, signal: AbortSignal) => Promise<T>,
+		policy?: { cacheRetention: "short" | "long" | "none"; assertCurrent(): void }): Promise<T> {
 		const model = this.model;
 		if (!model) throw new Error("Supplemental summary requires an active model");
 		const runtime = this._resourceLoader.getExtensions().runtime;
@@ -2838,8 +2944,9 @@ export class AgentSession {
 		const customStream = this._getSupplementalSummaryCustomStream?.();
 		try {
 			const scope = new SupplementalSummaryScope({ runtime: this._modelRuntime, settings: this.settingsManager,
-				runner, codex, codexGeneration, sessionId, customStream,
+				runner, codex, codexGeneration, sessionId, customStream, cacheRetention: policy?.cacheRetention,
 				assertCurrent: () => {
+					policy?.assertCurrent();
 					this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
 					if (this._getSupplementalSummaryCustomStream?.() !== customStream) {
 						throw new Error("Supplemental summary belongs to a previous dispatch generation");
@@ -4365,7 +4472,7 @@ export class AgentSession {
 			let extensionCompaction: CompactionResult | undefined;
 
 			if (this._extensionRunner.hasHandlers("session_before_compact")) {
-				const result = (await this._extensionRunner.emit({
+				const result = (await this._emitBeforeCompact({
 					type: "session_before_compact",
 					preparation,
 					branchEntries: pathEntries,
@@ -4726,7 +4833,7 @@ export class AgentSession {
 			let extensionCompaction: CompactionResult | undefined;
 
 			if (this._extensionRunner.hasHandlers("session_before_compact")) {
-				const extensionResult = (await this._extensionRunner.emit({
+				const extensionResult = (await this._emitBeforeCompact({
 					type: "session_before_compact",
 					preparation,
 					branchEntries: compactionPathEntries,

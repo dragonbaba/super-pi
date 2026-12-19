@@ -40,7 +40,7 @@
 - [会话内思考强度](evidence/pi-170-thinking-effort.md)记录支持路由的请求前缀和离线性能对照。
 - [流式分隔符扫描](evidence/pi-170-fragmented-input.md)记录 Codex SSE、RPC JSONL 和终端粘贴的扫描量、分配及回收结果。
 - [分支摘要配置](branch-summaries.md)：输出额度、历史输入预留、推理预算和空结果处理。
-- [Responses 压缩修复计划](responses-compaction-repair-plan.md)与[订阅对照和跨模型复现](evidence/codex-compaction-chain-2026-12-19.md)记录压缩后续接、用量和摘要策略验证。
+- [Responses 压缩修复计划](responses-compaction-repair-plan.md)与[订阅对照和跨模型复现](evidence/codex-compaction-chain-2026-12-19.md)记录压缩后续接、用量和摘要策略验证。[按供应商选择摘要](../packages/provider-aware-compaction/README.md)说明同路由缓存和跨供应商授权。
 - [自动压缩百分比](auto-compaction.md)默认 85%，按供应商和模型保存。文档说明缓存计量、状态栏阈值和[压缩后仍达阈值时的处理](auto-compaction.md#压缩后仍然达到阈值)。
 
 源码交付的最短路径是：在仓库根目录运行 `npm.cmd ci` 安装依赖、`npm.cmd run build:offline` 构建本地运行时，再通过 `npm.cmd run superpi` 启动。更新源码后的重建和 `--offline --version` / `--offline --help` 检查见[中文首页](../README.zh-CN.md#更新已有源码后重新构建)。`.task-tmp` 是开发临时目录，与 `packages/*/dist/` 构建产物分开。包内 README 如果保留面向独立 npm 包或上游 Pi 的安装片段，应视为包级参考；源码 checkout 的正式入口以根 README 和 `scripts/superpi.mjs` 为准。

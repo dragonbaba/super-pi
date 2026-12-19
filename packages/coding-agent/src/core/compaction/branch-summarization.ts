@@ -24,7 +24,6 @@ import {
 	extractFileOpsFromMessage,
 	type FileOperations,
 	formatFileOperations,
-	hasToolCall,
 	SUMMARIZATION_SYSTEM_PROMPT,
 	serializeConversation,
 } from "./utils.ts";
@@ -366,12 +365,8 @@ export async function generateBranchSummary(
 	if (failure) {
 		return { error: failure };
 	}
-	if (hasToolCall(response.content)) {
-		return { error: "Branch summarization attempted to call a tool" };
-	}
 
 	let summary = contentText(response.content);
-	if (!summary.trim()) return { error: "Branch summarization returned no summary text" };
 
 	// Prepend preamble to provide context about the branch summary
 	summary = BRANCH_SUMMARY_PREAMBLE + summary;

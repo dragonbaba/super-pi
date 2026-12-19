@@ -54,14 +54,10 @@ function trackedAwareFactory(options: NonNullable<Parameters<typeof createProvid
 }
 const awareExtension = trackedAwareFactory({
   policies: policyFile ? undefined : ["kimi-self-preserve-32k-v1"],
-  originalPrefixCompactFn: async input => {
+  compactFn: async (preparation, target, _apiKey, headers, _focus, _signal, _thinking, _stream, env) => {
     hooks++;
-    if (input.model === expected.model && input.headers === expected.headers && input.env === expected.env) identities++;
+    if (target === expected.model && headers === expected.headers && env === expected.env) identities++;
     if (failSummary) throw new Error("synthetic summary failure");
-    return { summary: "synthetic", firstKeptEntryId: input.preparation.firstKeptEntryId, tokensBefore: input.preparation.tokensBefore };
-  },
-  compactFn: async preparation => {
-    hooks++;
     return { summary: "synthetic", firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore };
   },
 });
