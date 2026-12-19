@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import zlib from "node:zlib";
+import { createHook } from "node:async_hooks";
 import { EventEmitter, getEventListeners } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { InMemoryCredentialStore } from "../../packages/ai/src/auth/credential-store.ts";
@@ -453,6 +454,46 @@ test("direct Responses WebSocket uses the configured endpoint and effective rout
       }
     }
   } finally { globalThis.fetch = originalFetch; await owner.dispose(); }
+});
+
+test("paced direct WS deltas do not add per-event Promise waits", async t => {
+  let promises = 0;
+  const hook = createHook({init(_id, type) { if (type === "PROMISE") promises++; }});
+  const count = 64;
+  class Socket extends EventEmitter {
+    readyState = 1;
+    close() { this.readyState = 3; }
+    terminate() { this.close(); }
+    send() {
+      const frames = textEvents().map(event => JSON.stringify(event));
+      let i = 0;
+      const tick = () => {
+        if (i === 0) { this.emit("message", frames[0]); hook.enable(); }
+        if (i++ < count) {
+          this.emit("message", frames[1]);
+          setImmediate(tick);
+        } else {
+          hook.disable();
+          this.emit("message", frames[2]);
+          this.emit("message", frames[3]);
+        }
+      };
+      setImmediate(tick);
+    }
+  }
+  const owner = createOpenAIResponsesOwner({ socketFactory: async () => new Socket() });
+  t.after(async () => { hook.disable(); await owner.dispose(); });
+  const model: any = { id: "gpt-5.1", api: "openai-responses", provider: "openai", baseUrl: "https://api.openai.com/v1",
+    input: ["text"], reasoning: false, contextWindow: 64000, maxTokens: 512, cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+  const stream = owner.streamSimple(model, {messages:[{role:"user",content:"test",timestamp:1}]},
+    {sessionId:"paced", apiKey:"offline", transport:"websocket"});
+  const result = await stream.result();
+  assert.equal(result.stopReason, "stop", result.errorMessage);
+  let actual = 0;
+  for await (const event of stream) if (event.type === "text_delta") actual++;
+  assert.equal(actual, count);
+  t.diagnostic(`${actual} paced frames, ${promises} Promise initializations`);
+  assert.ok(promises < count, "a waiting parser must not allocate Promises per frame");
 });
 
 test("direct WebSocket continuation binds final tier to a successful response only", async () => {

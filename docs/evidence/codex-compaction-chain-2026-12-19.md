@@ -46,15 +46,18 @@
 
 在 Windows 上，9 条原生 Codex 路由分别连续两次压缩，均在同一连接发送替换历史并恢复普通增量。覆盖无压缩响应 ID、改指令和工具、WS/SSE 下普通和自定义工具、JSON 深拷贝、头钩子计数及拒绝恢复。Azure 开关各 47 个模型 × 2 轮，共 188 次模拟派发，完整输入与旧 ID 同发为零。此处使用离线传输，前文真实订阅验证的是协议选择。
 
-类型检查、12 个包离线构建及下列三组 207 + 91 + 255 项本地测试通过。请求体分配探针每轮 6 组各 32 个请求。基线和候选的 WS 全帧均为 524,690 字节，增量均为 343 字节。两次均释放 36/36 个跟踪对象，剩余监听器及跨响应保留帧为零。每增量新增闭包、Promise、数组及完整请求副本均为零。采样分配主要来自序列化和前缀哈希。基线每请求 3.27–3.30 MB，候选 3.27–3.30 MB，最高堆占用 56.86 → 56.92 MB。未开计量的 WS 请求对中位耗时 4.30 → 4.42 ms，首次未压缩 SSE 的 p95 从 5.56 到 5.84 ms。该探针记录挂钟时间，未分离 CPU 时间。无性能提升结论。
+类型检查、12 个包离线构建及下列三组 208 + 145 + 255 项本地测试通过。请求体分配探针每轮 6 组各 32 个请求。基线和候选的 WS 全帧均为 524,690 字节，增量均为 343 字节。两次均释放 36/36 个跟踪对象，剩余监听器及跨响应保留帧为零。每增量新增闭包、Promise、数组及完整请求副本均为零。采样分配主要来自序列化和前缀哈希。基线每请求 3.27–3.30 MB，候选 3.27–3.30 MB，最高堆占用 56.86 → 56.88 MB。未开计量的 WS 请求对中位耗时 4.30 → 4.34 ms，首次未压缩 SSE 的 p95 从 5.56 到 5.74 ms。该探针记录挂钟时间，未分离 CPU 时间。无性能提升结论。
+
+直连 WS 使用同步入口向共享解析器交付分片。64 个分时帧全部送达，测量区间 Promise 初始化由中间异步队列方案的 388 次降至 0。旧格式和 retainedTail 检查点均验证宿主投影、JSON 深拷贝和钩子篡改。音频探针完成 65 次普通请求和 2 次压缩，CPU 453 ms，峰值堆 106.4 MB，结束时 57.1 MB。跟踪的 68 个对象全部释放，剩余监听器为零。
 
 ```powershell
 npm run check
 npm run build:offline
 node --expose-gc --test --test-concurrency=2 tests/codex-request-body.test.ts tests/codex-transport-owner.test.ts tests/astra-continuation.test.ts tests/astra-evidence.test.ts tests/audio-history.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts tests/provider-contract/openai-remote-compaction-fallback.contract.test.ts tests/provider-contract/mid-conversation-effort.contract.test.ts
-node --expose-gc --test --test-concurrency=2 tests/prefix-request-source-invariants.test.ts tests/tool-result-contextual-budget-source-invariants.test.ts tests/auto-compaction-hot-paths.test.ts tests/compaction-usage-epoch-hot-paths.test.ts tests/source-invariants.test.ts tests/compaction-request-epoch.test.ts tests/compaction-request-boundary.test.ts tests/tool-result-budgeted-model-view.test.ts tests/tool-result-contextual-budget.test.ts tests/provider-contract/model-capability-matrix.contract.test.ts tests/provider-contract/model-capability-authority.contract.test.ts tests/bundled-extensions.test.ts
+node --expose-gc --test --test-concurrency=2 tests/prefix-request-source-invariants.test.ts tests/tool-result-contextual-budget-source-invariants.test.ts tests/auto-compaction-hot-paths.test.ts tests/compaction-usage-epoch-hot-paths.test.ts tests/source-invariants.test.ts tests/compaction-request-epoch.test.ts tests/compaction-request-boundary.test.ts tests/tool-result-budgeted-model-view.test.ts tests/tool-result-contextual-budget.test.ts tests/provider-contract/model-capability-matrix.contract.test.ts tests/provider-contract/model-capability-authority.contract.test.ts tests/bundled-extensions.test.ts tests/image-review-boundaries.test.ts
 node --expose-gc --test --test-concurrency=2 tests/allocation-cleanup-hot-paths.test.ts tests/codemode-hot-paths.test.ts tests/provider-tool-args-hot-paths.test.ts tests/codex-header-overrides.test.ts tests/prefix-request-attribution.test.ts tests/request-image-budget-hot-paths.test.ts tests/request-image-budget-session.test.ts tests/provider-contract/capability-downgrade.contract.test.ts tests/provider-contract/codex-sse-framing.contract.test.ts tests/provider-contract/openai-custom-tool-generation.contract.test.ts tests/provider-contract/openai-service-tier-pricing.contract.test.ts tests/provider-contract/responses-reasoning-replay.contract.test.ts tests/provider-contract/responses-terminal-tool-calls.contract.test.ts tests/provider-contract/streamed-tool-argument-ownership.contract.test.ts
 node --expose-gc scripts/bench/codex-request-body.ts
+node --expose-gc scripts/bench/astra-audio-lifecycle.ts
 ```powershell
 node --test --test-name-pattern='native Astra retains CodeMode pairs|Astra probe preserves the third user|Codex post-compaction preflight|Codex post-compaction boundary rejection' tests/codex-request-body.test.ts tests/astra-continuation.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts
 ```

@@ -374,8 +374,9 @@ async function streamAssistantResponse(
 ): Promise<AssistantMessage> {
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
+	const projection = config.prepareModelRequest ? { source: messages, projected: messages } : undefined;
 	if (config.transformContext) {
-		messages = await config.transformContext(messages, signal);
+		messages = await config.transformContext(messages, signal, projection);
 	}
 
 	// Convert to LLM-compatible messages (AgentMessage[] → Message[])
@@ -384,7 +385,7 @@ async function streamAssistantResponse(
 	signal?.throwIfAborted();
 	const resolvedApiKey = (config.prepareModelRequest && config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
 	const options = { ...config, apiKey: resolvedApiKey, codexTurnScope, codexTurnStartedAt: codexTurnScope.startedAt, signal };
-	const prepared = await config.prepareModelRequest?.(messages, config.model, options, streamFunction);
+	const prepared = await config.prepareModelRequest?.(messages, config.model, options, streamFunction, projection);
 	signal?.throwIfAborted();
 	const llmMessages = await config.convertToLlm(prepared?.messages ?? messages, context.systemPrompt, modelTools,
 		config.model, config.maxTokens, prepared?.history);

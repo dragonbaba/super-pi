@@ -8,7 +8,6 @@
 import { createHash } from "node:crypto";
 import { addAbortListener, setMaxListeners } from "node:events";
 import {
-  EventStream,
   assertResponsesAudio,
   audioErrorMessage,
   hasAudioHistory,
@@ -198,10 +197,8 @@ function eventString(event: OpenAIWebSocketEvent, key: string): string | undefin
 
 type InputProof = { items: number; hash: string };
 type ResponsesProtocol = Awaited<ReturnType<typeof loadOpenAIResponsesProtocol>>;
-type WireEvent = Parameters<ResponsesProtocol["processResponsesStream"]>[0] extends AsyncIterable<infer E> ? E : never;
-
-function keepReading(): boolean { return false; }
-function noResult(): void {}
+type ResponsesEventSource = Extract<Parameters<ResponsesProtocol["processResponsesStream"]>[0], Function>;
+type WireEvent = Parameters<Parameters<ResponsesEventSource>[0]["processEvent"]>[0];
 
 // Hash only the canonical input sequence. No response bodies or tool outputs
 // are kept alive by continuation metadata.
@@ -683,14 +680,9 @@ export function createOpenAIWebSocketStreamOwner(
 
         const assistantMsg = buildAssistantMessageWithZeroUsage({ model: modelInfo, content: [], stopReason: "stop" });
         eventStream.push({ type: "start", partial: assistantMsg });
-        const events = new EventStream<WireEvent, void>(keepReading, noResult);
         let terminal: ResponseObject | undefined;
-        const consume = processResponsesStream(events, assistantMsg, eventStream, model, {
-          grammarToolInputProperties: grammar,
-          applyServiceTierPricing: usage => applyServiceTierPricing(usage, modelInfo, terminal?.service_tier ?? requestServiceTier),
-        });
         let completedItems = 0;
-        await new Promise<void>((resolve, reject) => {
+        const receive: ResponsesEventSource = parser => new Promise<void>((resolve, reject) => {
           const abortHandler = () => {
             cleanup();
             reject(new Error("aborted"));
@@ -713,35 +705,42 @@ export function createOpenAIWebSocketStreamOwner(
             unsubscribe();
           };
 
-          consume.catch(error => { cleanup(); reject(error); });
           const unsubscribe = session.manager.onMessage((event: OpenAIWebSocketEvent) => {
-            if (event.type === "response.failed" || event.type === "error") {
+            try {
+              if (event.type === "response.failed" || event.type === "error") {
+                cleanup();
+                const failure = responseFromEvent(event)?.error;
+                reject(new Error(audioErrorMessage(failure?.message ?? eventString(event, "message") ?? "WebSocket response failed", failure?.code)));
+                return;
+              }
+              if (!isTerminalResponseEvent(event)) {
+                if (event.type === "response.output_item.done") completedItems++;
+                parser.processEvent(event as WireEvent);
+                return;
+              }
               cleanup();
-              const failure = responseFromEvent(event)?.error;
-              reject(new Error(audioErrorMessage(failure?.message ?? eventString(event, "message") ?? "WebSocket response failed", failure?.code)));
-              return;
+              terminal = responseFromEvent(event);
+              if (!terminal || !terminal.id) {
+                reject(new Error(terminal?.error?.message ?? "OpenAI WebSocket response has no successful continuation boundary."));
+                return;
+              }
+              // Some WS implementations send only the terminal output array.
+              if (!completedItems) {
+                for (let index = 0; index < terminal.output.length; index++)
+                  parser.processEvent({ type: "response.output_item.done", output_index: index, item: terminal.output[index] } as WireEvent);
+              }
+              parser.processEvent(event as WireEvent);
+              resolve();
+            } catch (error) {
+              cleanup();
+              reject(error);
             }
-            if (!isTerminalResponseEvent(event)) {
-              if (event.type === "response.output_item.done") completedItems++;
-              events.push(event as WireEvent);
-              return;
-            }
-            cleanup();
-            terminal = responseFromEvent(event);
-            if (!terminal || !terminal.id) {
-              reject(new Error(terminal?.error?.message ?? "OpenAI WebSocket response has no successful continuation boundary."));
-              return;
-            }
-            // Some WS implementations send only the terminal output array.
-            if (!completedItems) {
-              for (let index = 0; index < terminal.output.length; index++)
-                events.push({ type: "response.output_item.done", output_index: index, item: terminal.output[index] } as WireEvent);
-            }
-            events.push(event as WireEvent);
-            resolve();
           });
-        }).finally(() => events.end());
-        await consume;
+        });
+        await processResponsesStream(receive, assistantMsg, eventStream, model, {
+          grammarToolInputProperties: grammar,
+          applyServiceTierPricing: usage => applyServiceTierPricing(usage, modelInfo, terminal?.service_tier ?? requestServiceTier),
+        });
         signal.throwIfAborted();
         if (!terminal || assistantMsg.stopReason === "error" || (terminal.status !== "completed" && terminal.status !== "incomplete")) {
           assistantMsg.stopReason = "error";

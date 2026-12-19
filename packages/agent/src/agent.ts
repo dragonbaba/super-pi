@@ -149,7 +149,7 @@ export interface AgentOptions {
 	initialState?: Partial<Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">>;
 	convertToLlm?: AgentLlmConverter;
 	prepareModelRequest?: AgentLoopConfig["prepareModelRequest"];
-	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	transformContext?: AgentLoopConfig["transformContext"];
 	streamFn: StreamFn;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	onPayload?: SimpleStreamOptions["onPayload"];
@@ -314,7 +314,7 @@ export class Agent {
 
 	public convertToLlm: AgentLlmConverter;
 	public prepareModelRequest?: AgentLoopConfig["prepareModelRequest"];
-	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	public transformContext?: AgentLoopConfig["transformContext"];
 	public streamFunction: StreamFn;
 	public getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	public onPayload?: SimpleStreamOptions["onPayload"];

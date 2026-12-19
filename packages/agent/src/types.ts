@@ -205,9 +205,15 @@ export interface AgentChangedToolUpdate {
 /** Session-owned stop state; cancellation and explicit resume belong to that lifecycle owner. */
 export interface AgentRunControl { readonly requiresUserInput: boolean; }
 
+/** Per-request view before extension context hooks. Never persisted or sent to providers. */
+export interface RequestProjection {
+	readonly source: AgentMessage[];
+	projected: AgentMessage[];
+}
+
 export interface AgentLoopConfig extends SimpleStreamOptions {
 	/** Request setup only. The returned handle belongs to this dispatch, never to Agent state. */
-	prepareModelRequest?: (messages: AgentMessage[], model: Model<Api>, options: SimpleStreamOptions, stream: StreamFn) =>
+	prepareModelRequest?: (messages: AgentMessage[], model: Model<Api>, options: SimpleStreamOptions, stream: StreamFn, projection?: RequestProjection) =>
 		Promise<{ messages: AgentMessage[]; history?: Context["responsesHistory"]; stream: StreamFn }>;
 	runControl?: AgentRunControl;
 	model: Model<any>;
@@ -265,7 +271,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 * }
 	 * ```
 	 */
-	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
+	transformContext?: (messages: AgentMessage[], signal?: AbortSignal, projection?: RequestProjection) => Promise<AgentMessage[]>;
 
 	/**
 	 * Resolves an API key dynamically for each LLM call.

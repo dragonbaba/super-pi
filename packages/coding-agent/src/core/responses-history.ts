@@ -20,13 +20,20 @@ function sameJournalValue(left: unknown, right: unknown): boolean {
 }
 
 /** Only the current committed checkpoint may replace its own materialized prefix. */
-export function selectResponsesSuffix(manager: SessionManager, messages: AgentMessage[], history: ResponsesHistory): AgentMessage[] {
+export function selectResponsesSuffix(manager: SessionManager, messages: AgentMessage[], history: ResponsesHistory,
+	projection?: { source: AgentMessage[]; projected: AgentMessage[] }): AgentMessage[] {
 	const branch = manager.getBranch();
 	const checkpoint = getLatestCompactionEntry(branch);
 	if (!checkpoint || checkpoint.id !== history.checkpointId) throw new Error("Stale Responses compaction checkpoint");
 	let end = 0;
 	function verify(message: AgentMessage): void {
-		if (!sameJournalValue(message, messages[end++])) throw new Error("Responses compaction context prefix was changed by a hook");
+		// Submitted images may have been replaced by a committed input projection
+		// or auxiliary vision. Prove both the source and the view handed to hooks.
+		const changed = projection && projection.projected !== projection.source;
+		if ((changed && !sameJournalValue(message, projection.source[end])) ||
+			!sameJournalValue(changed ? projection.projected[end] : message, messages[end]))
+			throw new Error("Responses compaction context prefix was changed by a hook");
+		end++;
 	}
 	for (const message of sessionEntryToContextMessages(checkpoint)) verify(message);
 	if (!checkpoint.retainedTail) {

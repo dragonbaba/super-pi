@@ -28,7 +28,7 @@ const paths: Record<string, readonly string[]> = {
 	"packages/coding-agent/src/extensions/llama/ui.ts": ["filterResults", "getModelId", "render"],
 	"packages/coding-agent/src/modes/interactive/interactive-mode.ts": ["renderSessionEntries", "renderInitialMessages"],
 	"packages/coding-agent/src/modes/interactive/components/keybinding-hints.ts": ["formatKeyText", "formatKeys", "formatKeyPart"],
-	"packages/ai/src/api/openai-responses-shared.ts": ["normalizeIdPart", "buildForeignResponsesItemId", "processResponsesStream", "createSlot", "getSlot", "getOrCreateSlot", "pushToolCallDelta", "finalizeResponse", "backfillReasoningSignatures", "joinReasoningText", "convertToolResultOutput", "convertResponsesTools"],
+	"packages/ai/src/api/openai-responses-shared.ts": ["normalizeIdPart", "buildForeignResponsesItemId", "processResponsesStream", "processEvent", "createSlot", "getSlot", "getOrCreateSlot", "pushToolCallDelta", "finalizeResponse", "backfillReasoningSignatures", "joinReasoningText", "convertToolResultOutput", "convertResponsesTools"],
 	"packages/ai/src/api/transform-messages.ts": ["transformMessages", "transformMessage", "transformContentBlock", "insertSyntheticToolResults", "replaceImagesWithPlaceholder"],
 	"packages/tui/src/fuzzy.ts": ["fuzzyMatch", "fuzzyFilter", "scoreQuery", "scoreWithSwap", "swappedQueryFor"],
 	"packages/tui/src/latex.ts": ["renderLatex", "joinLayouts", "renderLayout", "parseEnvironment", "renderMatrix", "renderEnvironmentRows"],

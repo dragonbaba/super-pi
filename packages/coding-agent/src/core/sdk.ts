@@ -543,7 +543,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			thinkingLevel,
 			tools: [],
 		},
-		prepareModelRequest: async (messages, model, options, stream) => {
+		prepareModelRequest: async (messages, model, options, stream, projection) => {
 			const runner = extensionRunnerRef.current;
 			const runtime = resourceLoader.getExtensions().runtime;
 			const dispatch = runtime.openAIResponsesDispatch;
@@ -576,7 +576,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 					history = runtime.openAIResponsesOwner?.selectHistory?.(sessionId, {
 						model: resolved.model, apiKey: resolved.options.apiKey, headers: resolved.options.headers,
 					});
-					if (history) selected = selectResponsesSuffix(sessionManager, messages, history);
+					if (history) selected = selectResponsesSuffix(sessionManager, messages, history, projection);
 				}
 				stream = (target, context, opts) => {
 					assertCurrent();
@@ -611,10 +611,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			});
 		},
 		sessionId: sessionManager.getSessionId(),
-		transformContext: async (messages, signal) => {
+		transformContext: async (messages, signal, projection) => {
 			session.assertAutomaticCompactionReady();
 			const runner = extensionRunnerRef.current;
 			const prepared = await session.prepareSubmittedImages(messages, signal);
+			if (projection) projection.projected = prepared;
 			const result = runner ? await runner.emitContext(prepared) : prepared;
 			reuseUnchangedToolImages(result as Message[], prepared as Message[]);
 			session.assertImageRequestAllowed();
