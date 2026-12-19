@@ -9,8 +9,7 @@ import type { AudioContent, Context, Model, UserMessage } from "../../packages/a
 import { CodemodeController } from "../../packages/coding-agent/src/core/codemode.ts";
 import type { SessionEntry } from "../../packages/coding-agent/src/core/session-manager.ts";
 import { extractCanonicalCompactionRequest, getContextMessages } from "../../packages/openai-server-compaction/src/index.ts";
-import { applyRemoteHistoryPayloadPatch } from "../../packages/openai-server-compaction/src/openai.ts";
-import { buildRemoteCompactionV2History, postCompactionResponseItems } from "../../packages/openai-server-compaction/src/remote-compaction.ts";
+import { buildRemoteCompactionV2History } from "../../packages/openai-server-compaction/src/remote-compaction.ts";
 import { FakeCodexWebSocket } from "../../tests/helpers/codex-websocket-fixture.ts";
 import { fixtureWav } from "../../tests/helpers/media-wav.ts";
 import { codexToken } from "../../tests/helpers/responses-sse-fixture.ts";
@@ -55,9 +54,10 @@ function reply(body: Record<string, any>) {
 			{ type: "response.completed", response: { id: "checkpoint", status: "completed", output: [artifact] } }];
 	}
 	const rebuild = regular === 0 || regular === 15 || regular === 32;
-	if (rebuild) full++;
-	assert.equal(body.previous_response_id, rebuild ? undefined : regular === 64 ? "checkpoint" : "resp_" + regular);
-	if (!rebuild) assert.equal(items.length, 1);
+	if (rebuild || regular === 64) full++;
+	assert.equal(body.previous_response_id, rebuild || regular === 64 ? undefined : "resp_" + regular);
+	if (regular === 64) assert.deepEqual(items.at(-2), artifact);
+	else if (!rebuild) assert.equal(items.length, 1);
 	let count = 0, pairs = 0;
 	for (const item of items) {
 		if (item.call_id) {
@@ -134,10 +134,9 @@ async function run() {
 			assert.deepEqual(result.compactionItem, artifact);
 			const checkpoint = buildRemoteCompactionV2History(preview.input, artifact);
 			const next: UserMessage = { role: "user", content: [clip()], timestamp: 33 };
-			const resumed = await owner.stream(model, { ...history, messages: [next] }, { ...options,
-				onPayload: input => applyRemoteHistoryPayloadPatch({ payload: input as Record<string, unknown>,
-					explicitHistory: [...checkpoint, ...postCompactionResponseItems(next, false)] }),
-			}).result();
+			const resumed = await owner.stream(model, { ...history, messages: [next],
+				responsesHistory: { checkpointId: "fixture", scope: "fixture", items: checkpoint, version: 2, reservedTokens: 1 },
+			}, options).result();
 			assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
 		}
 	} finally {
@@ -171,7 +170,7 @@ try {
 	for (const socket of sockets) for (const set of socket.listeners.values()) listeners += set.size;
 	assert.equal(listeners, 0);
 	assert.deepEqual(meter, wire);
-	assert.deepEqual([regular, compactions, full, delivered, sockets.length], [65, 2, 3, 112, 3]);
+	assert.deepEqual([regular, compactions, full, delivered, sockets.length], [65, 2, 4, 112, 3]);
 	for (let i = 0; i < 5; i++) { await tick(); global.gc(); }
 	const retained = refs.filter(ref => ref.deref()).length;
 	assert.equal(retained, 0);

@@ -5,59 +5,47 @@
  * handling HTTP fallback, incremental continuation, and remote-compaction-aware
  * input replay.
  */
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { addAbortListener, setMaxListeners } from "node:events";
 import {
-  calculateCost,
   assertResponsesAudio,
   audioErrorMessage,
   hasAudioHistory,
   projectAudioHistory,
-  responsesAudioPart,
-  type AudioContent,
   createAssistantMessageEventStream,
   type AssistantMessage,
   type AssistantMessageEvent,
   type AssistantMessageEventStream,
   type Context,
-  type Message,
   type Model,
   type SimpleStreamOptions,
   type StopReason,
-  type TextContent,
-  type ToolCall,
   type Usage,
   type StreamFunction,
 } from "@super-pi/ai";
-import { streamSimpleOpenAIResponses } from "@super-pi/ai/compat";
+import { loadOpenAIResponsesProtocol, streamSimpleOpenAIResponses } from "@super-pi/ai/compat";
 import { loadConfig } from "./config.ts";
 import { unknownText } from "./text.ts";
 import { requestScope } from "./request-scope.ts";
 import {
   isDirectOpenAIResponsesModel,
   modelKey,
-  applyRemoteHistoryPayloadPatch,
   thinkingLevelToResponsesReasoning,
 } from "./openai.ts";
 import {
-  type ContentPart,
-  type FunctionToolDefinition,
-  type InputItem,
+  type ResponsesToolDefinition,
   isResponseObject,
   OpenAIWebSocketManager,
-  type OpenAIResponsesAssistantPhase,
   type OpenAIWebSocketEvent,
   type OpenAIWebSocketManagerOptions,
   type ResponseObject,
 } from "./openai-ws-connection.ts";
 import {
-  buildAssistantMessage,
   buildAssistantMessageWithZeroUsage,
   buildStreamErrorAssistantMessage,
 } from "./stream-message-shared.ts";
 import {
   buildCodexWebSocketHeaders,
-  normalizeResponseItemsForPrompt,
 } from "./remote-compaction.ts";
 import { CompactionState } from "./state.ts";
 
@@ -82,16 +70,6 @@ type AssistantMessageEventStreamLike = {
   [Symbol.asyncIterator](): AsyncIterator<AssistantMessageEvent>;
 };
 
-type AnyMessage = Message & {
-  role: string;
-  content: unknown;
-  toolCallId?: unknown;
-  toolUseId?: unknown;
-  phase?: unknown;
-};
-
-type AssistantMessageWithPhase = AssistantMessage & { phase?: OpenAIResponsesAssistantPhase };
-type ReplayModelInfo = ResponsesModel | { input?: ReadonlyArray<string> };
 type WsTransport = "sse" | "websocket" | "auto";
 type ResponsesModel = Model<"openai-responses">;
 type ModelDescriptor = { api: string; provider: string; id: string };
@@ -117,18 +95,6 @@ function applyServiceTierPricing(
   usage.cost.cacheRead *= multiplier;
   usage.cost.cacheWrite *= multiplier;
   usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
-}
-
-function extractCacheWriteTokens(response: ResponseObject): number {
-  const details = response.usage?.input_tokens_details as
-    | { cache_creation_tokens?: unknown; cache_write_tokens?: unknown }
-    | undefined;
-  if (typeof details?.cache_creation_tokens === "number" && Number.isFinite(details.cache_creation_tokens)) {
-    return details.cache_creation_tokens;
-  }
-  return typeof details?.cache_write_tokens === "number" && Number.isFinite(details.cache_write_tokens)
-    ? details.cache_write_tokens
-    : 0;
 }
 
 function resolveResponsesReasoning(
@@ -219,16 +185,6 @@ function getModelDescriptor(model: { api: string; provider: string; id: string }
   return { api: model.api, provider: model.provider, id: model.id };
 }
 
-function toNonEmptyString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function normalizeAssistantPhase(value: unknown): OpenAIResponsesAssistantPhase | undefined {
-  return value === "commentary" || value === "final_answer" ? value : undefined;
-}
-
 function responseFromEvent(event: OpenAIWebSocketEvent): ResponseObject | undefined {
   const response = (event as { response?: unknown }).response;
   return isResponseObject(response) ? response : undefined;
@@ -239,338 +195,33 @@ function eventString(event: OpenAIWebSocketEvent, key: string): string | undefin
   return typeof value === "string" ? value : undefined;
 }
 
-function encodeAssistantTextSignature(params: {
-  id: string;
-  phase?: OpenAIResponsesAssistantPhase;
-}): string {
-  return JSON.stringify({
-    v: 1,
-    id: params.id,
-    ...(params.phase ? { phase: params.phase } : {}),
-  });
+type InputProof = { items: number; hash: string };
+type ResponsesProtocol = Awaited<ReturnType<typeof loadOpenAIResponsesProtocol>>;
+type ResponsesEventSource = Extract<Parameters<ResponsesProtocol["processResponsesStream"]>[0], Function>;
+type WireEvent = Parameters<Parameters<ResponsesEventSource>[0]["processEvent"]>[0];
+
+// Hash only the canonical input sequence. No response bodies or tool outputs
+// are kept alive by continuation metadata.
+function inputProof(input: unknown[], count: number, reply?: unknown[]): InputProof {
+  const hash = createHash("sha256");
+  for (let i = 0; i < count; i++) hash.update(JSON.stringify(input[i])).update("\n");
+  if (reply) for (const item of reply) hash.update(JSON.stringify(item)).update("\n");
+  return { items: count + (reply?.length ?? 0), hash: hash.digest("hex") };
 }
 
-function parseAssistantTextSignature(
-  value: unknown,
-): { id: string; phase?: OpenAIResponsesAssistantPhase } | null {
-  if (typeof value !== "string" || value.trim().length === 0) return null;
-  if (!value.startsWith("{")) return { id: value };
-  try {
-    const parsed = JSON.parse(value) as { v?: unknown; id?: unknown; phase?: unknown };
-    if (parsed.v !== 1 || typeof parsed.id !== "string") return null;
-    return {
-      id: parsed.id,
-      ...(normalizeAssistantPhase(parsed.phase) ? { phase: normalizeAssistantPhase(parsed.phase) } : {}),
-    };
-  } catch {
-    return null;
-  }
+function completedPrefix({ buildOpenAIResponsesRequestBody }: ResponsesProtocol, model: ResponsesModel, context: Context, input: unknown[], reply: AssistantMessage): InputProof | undefined {
+  if (context.responsesHistory || hasAudioHistory(context)) return undefined;
+  const response = buildOpenAIResponsesRequestBody(model, { tools: context.tools, messages: [reply] }, undefined);
+  if (!Array.isArray(response.input) || !response.input.length) return undefined;
+  return inputProof(input, input.length, response.input);
 }
 
-function supportsImageInput(modelOverride?: ReplayModelInfo): boolean {
-  return !Array.isArray(modelOverride?.input) || modelOverride.input.includes("image");
-}
-
-function contentToText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((part): part is { type?: string; text?: string } => Boolean(part) && typeof part === "object")
-    .filter(
-      (part) =>
-        (part.type === "text" || part.type === "input_text" || part.type === "output_text") &&
-        typeof part.text === "string",
-    )
-    .map((part) => part.text as string)
-    .join("");
-}
-
-function contentToOpenAIParts(content: unknown, modelOverride?: ReplayModelInfo): ContentPart[] {
-  if (typeof content === "string") {
-    return content ? [{ type: "input_text", text: content }] : [];
-  }
-  if (!Array.isArray(content)) return [];
-
-  const includeImages = supportsImageInput(modelOverride);
-  const parts: ContentPart[] = [];
-  for (const part of content as Array<{
-    type?: string;
-    text?: string;
-    data?: string;
-    mimeType?: string;
-    source?: unknown;
-  }>) {
-    if (
-      (part.type === "text" || part.type === "input_text" || part.type === "output_text") &&
-      typeof part.text === "string"
-    ) {
-      parts.push({ type: "input_text", text: part.text });
-      continue;
-    }
-    if (part.type === "audio") {
-      parts.push(responsesAudioPart(part as AudioContent));
-      continue;
-    }
-    if (!includeImages) continue;
-    if (part.type === "image" && typeof part.data === "string") {
-      parts.push({
-        type: "input_image",
-        source: {
-          type: "base64",
-          media_type: part.mimeType ?? "image/jpeg",
-          data: part.data,
-        },
-      });
-      continue;
-    }
-    if (
-      part.type === "input_image" &&
-      part.source &&
-      typeof part.source === "object" &&
-      typeof (part.source as { type?: unknown }).type === "string"
-    ) {
-      parts.push({
-        type: "input_image",
-        source: part.source as
-          | { type: "url"; url: string }
-          | { type: "base64"; media_type: string; data: string },
-      });
-    }
-  }
-  return parts;
-}
-
-function parseReasoningItem(value: unknown): Extract<InputItem, { type: "reasoning" }> | null {
-  if (!value || typeof value !== "object") return null;
-  const record = value as {
-    type?: unknown;
-    content?: unknown;
-    encrypted_content?: unknown;
-    summary?: unknown;
-  };
-  if (record.type !== "reasoning") return null;
-  return {
-    type: "reasoning",
-    ...(typeof record.content === "string" ? { content: record.content } : {}),
-    ...(typeof record.encrypted_content === "string" ? { encrypted_content: record.encrypted_content } : {}),
-    ...(typeof record.summary === "string" ? { summary: record.summary } : {}),
-  };
-}
-
-function parseThinkingSignature(value: unknown): Extract<InputItem, { type: "reasoning" }> | null {
-  if (typeof value !== "string" || value.trim().length === 0) return null;
-  try {
-    return parseReasoningItem(JSON.parse(value));
-  } catch {
-    return null;
-  }
-}
-
-export function convertTools(tools: Context["tools"]): FunctionToolDefinition[] {
-  if (!tools || tools.length === 0) return [];
-  const converted: FunctionToolDefinition[] = [];
-  for (const tool of tools) {
-    converted.push({
-      type: "function",
-      name: tool.name,
-      description: typeof tool.description === "string" ? tool.description : undefined,
-      // onPayload is allowed to mutate the request. Give it a complete
-      // request-local schema graph instead of aliases into persistent tools.
-      parameters: structuredClone((tool.parameters ?? {}) as Record<string, unknown>),
-    });
-  }
-  return converted;
-}
-
-function convertMessagesToInputItems(messages: Message[], modelOverride?: ReplayModelInfo): InputItem[] {
-  const items: InputItem[] = [];
-
-  for (const msg of messages) {
-    const m = msg as AnyMessage;
-
-    if (m.role === "user") {
-      const parts = contentToOpenAIParts(m.content, modelOverride);
-      if (parts.length === 0) continue;
-      items.push({
-        type: "message",
-        role: "user",
-        content:
-          parts.length === 1 && parts[0]?.type === "input_text"
-            ? (parts[0] as { type: "input_text"; text: string }).text
-            : parts,
-      });
-      continue;
-    }
-
-    if (m.role === "assistant") {
-      let assistantPhase = normalizeAssistantPhase(m.phase);
-      if (Array.isArray(m.content)) {
-        const textParts: string[] = [];
-        const pushAssistantText = () => {
-          if (textParts.length === 0) return;
-          items.push({
-            type: "message",
-            role: "assistant",
-            content: textParts.join(""),
-            ...(assistantPhase ? { phase: assistantPhase } : {}),
-          });
-          textParts.length = 0;
-        };
-
-        for (const block of m.content as Array<{
-          type?: string;
-          text?: string;
-          textSignature?: unknown;
-          id?: unknown;
-          name?: unknown;
-          arguments?: unknown;
-          thinkingSignature?: unknown;
-        }>) {
-          if (block.type === "text" && typeof block.text === "string") {
-            const parsedSignature = parseAssistantTextSignature(block.textSignature);
-            if (!assistantPhase) assistantPhase = parsedSignature?.phase;
-            textParts.push(block.text);
-            continue;
-          }
-          if (block.type === "thinking") {
-            pushAssistantText();
-            const reasoningItem = parseThinkingSignature(block.thinkingSignature);
-            if (reasoningItem) items.push(reasoningItem);
-            continue;
-          }
-          if (block.type !== "toolCall") continue;
-
-          pushAssistantText();
-          const callIdRaw = toNonEmptyString(block.id);
-          const toolName = toNonEmptyString(block.name);
-          if (!callIdRaw || !toolName) continue;
-          const [callId, itemId] = callIdRaw.split("|", 2);
-          items.push({
-            type: "function_call",
-            ...(itemId ? { id: itemId } : {}),
-            call_id: callId,
-            name: toolName,
-            arguments:
-              typeof block.arguments === "string"
-                ? block.arguments
-                : JSON.stringify(block.arguments ?? {}),
-          });
-        }
-
-        pushAssistantText();
-        continue;
-      }
-
-      const text = contentToText(m.content);
-      if (!text) continue;
-      items.push({
-        type: "message",
-        role: "assistant",
-        content: text,
-        ...(assistantPhase ? { phase: assistantPhase } : {}),
-      });
-      continue;
-    }
-
-    if (m.role !== "toolResult") continue;
-
-    const toolCallId = toNonEmptyString(m.toolCallId) ?? toNonEmptyString(m.toolUseId);
-    if (!toolCallId) continue;
-    const [callId] = toolCallId.split("|", 2);
-    const parts = Array.isArray(m.content) ? contentToOpenAIParts(m.content, modelOverride) : [];
-    const textOutput = contentToText(m.content);
-    const imageParts = parts.filter((part) => part.type === "input_image");
-    items.push({
-      type: "function_call_output",
-      call_id: callId,
-      output: textOutput || (imageParts.length > 0 ? "(see attached image)" : ""),
-    });
-    if (imageParts.length > 0) {
-      items.push({
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: "Attached image(s) from tool result:" }, ...imageParts],
-      });
-    }
-  }
-
-  return items;
-}
-
-export function buildAssistantMessageFromResponse(
-  response: ResponseObject,
-  model: Model<any>,
-  serviceTier?: "auto" | "default" | "flex" | "priority" | "fast",
-): AssistantMessage {
-  const modelInfo = getModelDescriptor(model);
-  const content: (TextContent | ToolCall)[] = [];
-  let assistantPhase: OpenAIResponsesAssistantPhase | undefined;
-
-  for (const item of response.output ?? []) {
-    if (item.type === "message") {
-      const itemPhase = normalizeAssistantPhase(item.phase);
-      if (itemPhase) assistantPhase = itemPhase;
-      for (const part of item.content ?? []) {
-        if (part.type === "output_text" && part.text) {
-          content.push({
-            type: "text",
-            text: part.text,
-            textSignature: encodeAssistantTextSignature({
-              id: item.id,
-              ...(itemPhase ? { phase: itemPhase } : {}),
-            }),
-          });
-        }
-      }
-    } else if (item.type === "function_call") {
-      const toolName = toNonEmptyString(item.name);
-      if (!toolName) continue;
-      content.push({
-        type: "toolCall",
-        id: toNonEmptyString(item.call_id) ?? `call_${randomUUID()}`,
-        name: toolName,
-        arguments: (() => {
-          try {
-            return JSON.parse(item.arguments) as Record<string, unknown>;
-          } catch {
-            return {};
-          }
-        })(),
-      });
-    }
-  }
-
-  const hasToolCalls = content.some((c) => c.type === "toolCall");
-  const stopReason: StopReason = response.status === "incomplete"
-    ? response.incomplete_details?.reason === "max_output_tokens"
-      ? "length"
-      : "error"
-    : hasToolCalls
-      ? "toolUse"
-      : "stop";
-  const cachedTokens = response.usage?.input_tokens_details?.cached_tokens ?? 0;
-  const cacheWriteTokens = extractCacheWriteTokens(response);
-  const usage: Usage = {
-    input: Math.max(0, (response.usage?.input_tokens ?? 0) - cachedTokens - cacheWriteTokens),
-    output: response.usage?.output_tokens ?? 0,
-    cacheRead: cachedTokens,
-    cacheWrite: cacheWriteTokens,
-    totalTokens: response.usage?.total_tokens ?? 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-  calculateCost(model, usage);
-  applyServiceTierPricing(usage, modelInfo, response.service_tier ?? serviceTier);
-  const message = buildAssistantMessage({
-    model: modelInfo,
-    content,
-    stopReason,
-    usage,
-    responseId: response.id,
-  });
-
-  return assistantPhase
-    ? ({ ...message, phase: assistantPhase } as AssistantMessageWithPhase)
-    : message;
+function continuePayload(payload: Record<string, unknown>, previousId: string | undefined, prefix?: InputProof): Record<string, unknown> {
+  if (payload.previous_response_id !== undefined) throw new Error("Unowned Responses previous_response_id");
+  const input = payload.input;
+  if (!previousId || !prefix || !Array.isArray(input) || input.length <= prefix.items ||
+    inputProof(input, prefix.items).hash !== prefix.hash) return payload;
+  return { ...payload, previous_response_id: previousId, input: input.slice(prefix.items) };
 }
 
 function resolveWsTransport(options: SimpleStreamOptions | undefined): WsTransport {
@@ -588,7 +239,7 @@ function resolveWsWarmup(options: SimpleStreamOptions | undefined): boolean {
 function buildWsRequestKey(params: {
   model: Model<any>;
   context: Context;
-  tools: FunctionToolDefinition[];
+  tools: ResponsesToolDefinition[];
   reasoning: ReturnType<typeof resolveResponsesReasoning>;
   options: WsOptions | undefined;
 }): string {
@@ -615,43 +266,12 @@ function assertWsContinuationTier(session: WsSession, previousResponseId: unknow
   }
 }
 
-export function selectInputItemsForContinuation(params: {
-  context: Context;
-  model: ReplayModelInfo;
-  session: Pick<WsSession, "lastContextLength">;
-  currentModelKey: string;
-  remoteCompactionState: ReturnType<CompactionState["getRemoteCompactionState"]>;
-  previousResponseId?: string | null;
-}): Array<InputItem | Record<string, unknown>> {
-  const { context, model, session, currentModelKey, remoteCompactionState, previousResponseId } = params;
-  const audio = hasAudioHistory(context);
-  const projected = audio ? projectAudioHistory(context, "api" in model ? model : undefined) : context;
-
-  if (remoteCompactionState && remoteCompactionState.modelKey === currentModelKey) {
-    // This transport selects effort in response.create; a stored HTTP effort marker must not override it.
-    return applyRemoteHistoryPayloadPatch({
-      payload: audio ? { input: buildFullInput(projected, model) } : {},
-      explicitHistory: normalizeResponseItemsForPrompt(remoteCompactionState.explicitHistory, model),
-    }).input as Array<InputItem | Record<string, unknown>>;
-  }
-
-  if (!audio && previousResponseId && session.lastContextLength > 0) {
-    const newMessages = context.messages.slice(session.lastContextLength);
-    if (newMessages.length > 0) {
-      return convertMessagesToInputItems(newMessages, model);
-    }
-  }
-
-  return buildFullInput(projected, model);
-}
-
 function buildResponseCreatePayload(params: {
   model: Model<any>;
   context: Context;
-  inputItems: Array<InputItem | Record<string, unknown>>;
-  tools: FunctionToolDefinition[];
+  inputItems: unknown[];
+  tools: ResponsesToolDefinition[];
   reasoning: ReturnType<typeof resolveResponsesReasoning>;
-  previousResponseId?: string | null;
   options: WsOptions | undefined;
 }): Record<string, unknown> {
   const reasoning = params.reasoning;
@@ -662,7 +282,6 @@ function buildResponseCreatePayload(params: {
     input: params.inputItems,
     instructions: params.context.systemPrompt ?? undefined,
     tools: params.tools.length > 0 ? params.tools : undefined,
-    ...(params.previousResponseId ? { previous_response_id: params.previousResponseId } : {}),
     ...(params.options?.temperature !== undefined ? { temperature: params.options.temperature } : {}),
     ...(params.options?.maxTokens !== undefined ? { max_output_tokens: params.options.maxTokens } : {}),
     ...(params.options?.topP !== undefined ? { top_p: params.options.topP } : {}),
@@ -684,7 +303,7 @@ export function isTerminalResponseEvent(event: OpenAIWebSocketEvent): boolean {
 export async function runWarmUp(params: {
   manager: OpenAIWebSocketManager;
   modelId: string;
-  tools: FunctionToolDefinition[];
+  tools: ResponsesToolDefinition[];
   instructions?: string;
   signal?: AbortSignal;
 }): Promise<void> {
@@ -738,17 +357,9 @@ export async function runWarmUp(params: {
   });
 }
 
-function buildFullInput(context: Context, model: ReplayModelInfo): InputItem[] {
-  return convertMessagesToInputItems(context.messages, model);
-}
-
-function fullAudioRequest(payload: Record<string, unknown>): Record<string, unknown> {
-  const { previous_response_id: _previous, ...full } = payload;
-  return full;
-}
-
 export async function prepareHttpFallbackPayload(params: {
   payload: unknown;
+  captureInput?: (input: unknown[]) => void;
   payloadModel: Model<any>;
   model: Model<any>;
   context: Context;
@@ -757,36 +368,16 @@ export async function prepareHttpFallbackPayload(params: {
   remoteCompactionState: ReturnType<CompactionState["getRemoteCompactionState"]>;
   continuationState: ReturnType<CompactionState["getContinuationState"]>;
 }): Promise<unknown> {
-  // Pi's original onPayload runs before transport-specific rewriting. In this
-  // extension that hook is before_provider_request, and it is what adds
-  // previous_response_id. Computing the delta first would therefore produce
-  // the forbidden combination of full input plus a newly-added previous id.
   const patched = (await params.originalOnPayload?.(params.payload, params.payloadModel, params.requestAuth)) ?? params.payload;
   if (!patched || typeof patched !== "object") return patched;
-
-  let payloadObj = hasAudioHistory(params.context)
-    ? fullAudioRequest(patched as Record<string, unknown>) : { ...(patched as Record<string, unknown>) };
-  const currentModelKey = modelKey(params.model);
-  if (params.remoteCompactionState?.modelKey === currentModelKey) {
-    payloadObj = applyRemoteHistoryPayloadPatch({
-      payload: payloadObj,
-      explicitHistory: normalizeResponseItemsForPrompt(params.remoteCompactionState.explicitHistory, params.model),
-    });
-  } else if (
-    typeof payloadObj.previous_response_id === "string" &&
-    params.continuationState?.modelKey === currentModelKey &&
-    typeof params.continuationState.contextLength === "number" &&
-    params.continuationState.contextLength > 0
-  ) {
-    const newMessages = params.context.messages.slice(params.continuationState.contextLength);
-    // An empty delta is still preferable to accidentally replaying full input
-    // together with previous_response_id.
-    const delta = convertMessagesToInputItems(newMessages, params.model) as unknown[];
-    const tail = Array.isArray(payloadObj.input) ? payloadObj.input.at(-1) : undefined;
-    if (tail?.type === "configuration_update") delta.push(tail);
-    payloadObj.input = delta;
-  }
-  return payloadObj;
+  const { previous_response_id, ...body } = patched as Record<string, unknown>;
+  if (hasAudioHistory(params.context)) return body;
+  if (previous_response_id !== undefined) throw new Error("Unowned Responses previous_response_id");
+  if (params.context.responsesHistory || params.remoteCompactionState) return body;
+  if (Array.isArray(body.input)) params.captureInput?.(body.input);
+  const previous = params.continuationState;
+  if (!previous || previous.modelKey !== modelKey(params.model)) return body;
+  return continuePayload(body, previous.responseId, previous.prefix);
 }
 
 async function fallbackToHttp(
@@ -811,6 +402,7 @@ async function fallbackToHttp(
       requestScope: scope,
     });
   }
+  let fullInput: unknown[] | undefined;
   const mergedOptions = {
     ...(signal ? { ...options, signal } : options),
     onPayload: async (payload: unknown, payloadModel: Model<any>) =>
@@ -820,13 +412,21 @@ async function fallbackToHttp(
         model,
         context,
         originalOnPayload,
+        captureInput: input => { fullInput = input; },
         requestAuth: options,
         remoteCompactionState,
-        continuationState,
+        continuationState: sessionId && state.getSessionConfig(sessionId)?.usePreviousResponseId ? continuationState : undefined,
       }),
   } satisfies SimpleStreamOptions | undefined;
   const httpStream = streamSimpleOpenAIResponses(model, context, mergedOptions);
   for await (const event of httpStream) {
+    if (event.type === "done" && event.message.responseId && sessionId && fullInput && scope) {
+      state.setContinuationState(sessionId, {
+        responseId: event.message.responseId, modelKey: modelKey(model), updatedAt: Date.now(),
+        requestScope: scope, contextLength: context.messages.length + 1,
+        prefix: completedPrefix(await loadOpenAIResponsesProtocol(), model, context, fullInput, event.message),
+      });
+    }
     eventStream.push(event);
   }
 }
@@ -994,7 +594,15 @@ export function createOpenAIWebSocketStreamOwner(
         }
 
         const typedOptions = options as WsOptions | undefined;
-        const functionTools = convertTools(context.tools);
+        const target = asResponsesModel(model);
+        const protocol = await loadOpenAIResponsesProtocol();
+        const { createGrammarToolInputProperties, buildOpenAIResponsesRequestBody, processResponsesStream } = protocol;
+        signal.throwIfAborted();
+        const grammar = createGrammarToolInputProperties(context.tools, target.compat?.supportsOpenAIGrammarTools ?? false);
+        // WS carries its instructions separately. Use the same native tool placement
+        // and history projection as HTTP, including custom tools and tool search.
+        const built = buildOpenAIResponsesRequestBody(target, { ...context, systemPrompt: undefined }, undefined, undefined, grammar);
+        const functionTools = built.tools ?? [];
         const requestReasoning = resolveResponsesReasoning(model, typedOptions);
         if (resolveWsWarmup(options) && !session.warmUpAttempted) {
           session.warmUpAttempted = true;
@@ -1036,42 +644,27 @@ export function createOpenAIWebSocketStreamOwner(
           options: typedOptions,
         });
         const incrementalAllowed = session.lastRequestKey === undefined || session.lastRequestKey === requestKey;
-        // This transport only remembers a message count. It cannot prove which
-        // audio bytes or projections are covered by a previous response id.
+        // Audio projection and private checkpoint replay deliberately stay self-contained.
         const audioHistory = hasAudioHistory(context);
         const prevResponseId =
-          audioHistory || (remoteCompactionState && remoteCompactionState.modelKey === currentModelKey)
+          audioHistory || context.responsesHistory || (remoteCompactionState && remoteCompactionState.modelKey === currentModelKey)
             ? undefined
             : incrementalAllowed
               ? session.lastSuccessfulResponseId
               : undefined;
-        const baselineContextLength =
-          continuationState?.modelKey === currentModelKey && typeof continuationState.contextLength === "number"
-            ? continuationState.contextLength
-            : session.lastContextLength;
-        const inputItems = selectInputItemsForContinuation({
-          context,
-          model,
-          session: { lastContextLength: baselineContextLength },
-          currentModelKey,
-          remoteCompactionState,
-          previousResponseId: prevResponseId,
-        });
-
+        const inputItems = Array.isArray(built.input) ? built.input : [];
         const payload = buildResponseCreatePayload({
           model,
           context,
           inputItems,
           tools: functionTools,
           reasoning: requestReasoning,
-          previousResponseId: prevResponseId,
           options: typedOptions,
         });
 
-        let nextPayload = (await options?.onPayload?.(payload, model, options)) ?? payload;
-        if (audioHistory && nextPayload && typeof nextPayload === "object" && "previous_response_id" in nextPayload) {
-          nextPayload = fullAudioRequest(nextPayload as Record<string, unknown>);
-        }
+        const full = ((await options?.onPayload?.(payload, model, options)) ?? payload) as Record<string, unknown>;
+        if (!Array.isArray(full.input)) throw new Error("Invalid WebSocket response input");
+        const nextPayload = continuePayload(full, prevResponseId, continuationState?.prefix);
         assertResponsesAudio(model, audioHistory ? projectAudioHistory(context, model) : context, nextPayload);
         const requestServiceTier = (nextPayload as { service_tier?: WsOptions["serviceTier"] }).service_tier;
         signal?.throwIfAborted();
@@ -1085,18 +678,11 @@ export function createOpenAIWebSocketStreamOwner(
           return await fallbackToHttpResponses(state, model, context, options, eventStream, signal);
         }
 
-        eventStream.push({
-          type: "start",
-          partial: buildAssistantMessageWithZeroUsage({
-            model: modelInfo,
-            content: [],
-            stopReason: "stop",
-          }),
-        });
-
-        const capturedContextLength = context.messages.length;
-        let textStarted = false;
-        await new Promise<void>((resolve, reject) => {
+        const assistantMsg = buildAssistantMessageWithZeroUsage({ model: modelInfo, content: [], stopReason: "stop" });
+        eventStream.push({ type: "start", partial: assistantMsg });
+        let terminal: ResponseObject | undefined;
+        let completedItems = 0;
+        const receive: ResponsesEventSource = parser => new Promise<void>((resolve, reject) => {
           const abortHandler = () => {
             cleanup();
             reject(new Error("aborted"));
@@ -1120,92 +706,58 @@ export function createOpenAIWebSocketStreamOwner(
           };
 
           const unsubscribe = session.manager.onMessage((event: OpenAIWebSocketEvent) => {
-            if (isTerminalResponseEvent(event)) {
-              const response = responseFromEvent(event);
-              if (!response) {
+            try {
+              if (event.type === "response.failed" || event.type === "error") {
                 cleanup();
-                reject(new Error("OpenAI WebSocket completed event had no valid response."));
+                const failure = responseFromEvent(event)?.error;
+                reject(new Error(audioErrorMessage(failure?.message ?? eventString(event, "message") ?? "WebSocket response failed", failure?.code)));
+                return;
+              }
+              if (!isTerminalResponseEvent(event)) {
+                if (event.type === "response.output_item.done") completedItems++;
+                parser.processEvent(event as WireEvent);
                 return;
               }
               cleanup();
-              const assistantMsg = buildAssistantMessageFromResponse(
-                response,
-                model,
-                requestServiceTier,
-              );
-              if (assistantMsg.stopReason === "error" || !response.id ||
-                (response.status !== "completed" && response.status !== "incomplete")) {
-                // Safety/content-filter and unknown incomplete reasons are hard
-                // stops, not token truncation. Do not advance continuation or
-                // emit `length`, which would make threshold logic auto-continue.
-                assistantMsg.stopReason = "error";
-                assistantMsg.errorMessage = response.error?.message ?? response.incomplete_details?.reason ??
-                  "OpenAI WebSocket response has no successful continuation boundary.";
-                eventStream.push({ type: "error", reason: "error", error: assistantMsg });
-                resolve();
+              terminal = responseFromEvent(event);
+              if (!terminal || !terminal.id) {
+                reject(new Error(terminal?.error?.message ?? "OpenAI WebSocket response has no successful continuation boundary."));
                 return;
               }
-
-              // message_end fires before Pi persists this assistant. Include it
-              // in the continuation baseline so the next turn sends only the
-              // messages added after the just-finished response.
-              const completedContextLength = capturedContextLength + 1;
-              session.lastRequestKey = requestKey;
-              session.lastSuccessfulResponseId = response.id;
-              session.lastSuccessfulServiceTier = requestServiceTier;
-              session.lastContextLength = completedContextLength;
-              state.setContinuationState(sessionId, {
-                responseId: response.id,
-                modelKey: currentModelKey,
-                updatedAt: Date.now(),
-                requestScope: scope,
-                contextLength: completedContextLength,
-              });
-              const reason: Extract<StopReason, "stop" | "length" | "toolUse"> =
-                assistantMsg.stopReason === "length"
-                  ? "length"
-                  : assistantMsg.stopReason === "toolUse"
-                    ? "toolUse"
-                    : "stop";
-              eventStream.push({ type: "done", reason, message: assistantMsg });
+              // Some WS implementations send only the terminal output array.
+              if (!completedItems) {
+                for (let index = 0; index < terminal.output.length; index++)
+                  parser.processEvent({ type: "response.output_item.done", output_index: index, item: terminal.output[index] } as WireEvent);
+              }
+              parser.processEvent(event as WireEvent);
               resolve();
-            } else if (event.type === "response.failed") {
+            } catch (error) {
               cleanup();
-              const failure = responseFromEvent(event)?.error;
-              reject(new Error(audioErrorMessage(`OpenAI WebSocket response failed: ${failure?.message ?? "Response failed"}`, failure?.code)));
-            } else if (event.type === "error") {
-              cleanup();
-              reject(
-                new Error(
-                  `OpenAI WebSocket error: ${eventString(event, "message") ?? "Unknown error"} ` +
-                    `(code=${eventString(event, "code") ?? "unknown"})`,
-                ),
-              );
-            } else if (event.type === "response.output_text.delta") {
-              const delta = eventString(event, "delta");
-              if (delta === undefined) return;
-              const partialMsg: AssistantMessage = buildAssistantMessageWithZeroUsage({
-                model: modelInfo,
-                content: [{ type: "text", text: delta }],
-                stopReason: "stop",
-              });
-              if (!textStarted) {
-                textStarted = true;
-                eventStream.push({
-                  type: "text_start",
-                  contentIndex: 0,
-                  partial: partialMsg,
-                });
-              }
-              eventStream.push({
-                type: "text_delta",
-                contentIndex: 0,
-                delta,
-                partial: partialMsg,
-              });
+              reject(error);
             }
           });
         });
+        await processResponsesStream(receive, assistantMsg, eventStream, model, {
+          grammarToolInputProperties: grammar,
+          applyServiceTierPricing: usage => applyServiceTierPricing(usage, modelInfo, terminal?.service_tier ?? requestServiceTier),
+        });
+        signal.throwIfAborted();
+        if (!terminal || assistantMsg.stopReason === "error" || (terminal.status !== "completed" && terminal.status !== "incomplete")) {
+          assistantMsg.stopReason = "error";
+          assistantMsg.errorMessage = terminal?.error?.message ?? assistantMsg.errorMessage ?? "WebSocket response failed";
+          eventStream.push({ type: "error", reason: "error", error: assistantMsg });
+          return;
+        }
+        const completedContextLength = context.messages.length + 1;
+        session.lastRequestKey = requestKey;
+        session.lastSuccessfulResponseId = terminal.id;
+        session.lastSuccessfulServiceTier = requestServiceTier;
+        session.lastContextLength = completedContextLength;
+        state.setContinuationState(sessionId, {
+          responseId: terminal.id, modelKey: currentModelKey, updatedAt: Date.now(), requestScope: scope,
+          contextLength: completedContextLength, prefix: completedPrefix(protocol, target, context, full.input, assistantMsg),
+        });
+        eventStream.push({ type: "done", reason: assistantMsg.stopReason as "stop" | "length" | "toolUse", message: assistantMsg });
       };
 
       const requestSessionId = options?.sessionId;

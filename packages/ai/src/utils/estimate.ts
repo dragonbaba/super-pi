@@ -195,7 +195,12 @@ function isMessageArray(value: Context | readonly Message[]): value is readonly 
 
 export function estimateContextTokens(context: Context | readonly Message[], toolCalling = true): ContextUsageEstimate {
 	if (isMessageArray(context)) return estimateMessages(context, toolCalling);
-	return estimateContextTokensFromParts(context.systemPrompt, context.messages, context.tools, toolCalling);
+	const estimate = estimateContextTokensFromParts(context.systemPrompt, context.messages, context.tools, toolCalling);
+	if (context.responsesHistory && estimate.lastUsageIndex === null) {
+		estimate.tokens += context.responsesHistory.reservedTokens;
+		estimate.trailingTokens += context.responsesHistory.reservedTokens;
+	}
+	return estimate;
 }
 
 export function estimateContextTokensFromParts(

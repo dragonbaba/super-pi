@@ -144,6 +144,10 @@ export interface OpenAIResponsesStreamOptions {
 }
 
 export interface ConvertResponsesMessagesOptions {
+	/** Index in the next replay when recording a single assistant reply. */
+	messageOffset?: number;
+	/** Current dispatch when recording its freshly completed response in isolation. */
+	responseScope?: string;
 	effort?: ResponsesEffortHistory;
 	replayCodexModes?: boolean;
 	includeSystemPrompt?: boolean;
@@ -257,7 +261,12 @@ export function convertResponsesMessages<TApi extends Api>(
 		});
 	}
 
-	let msgIndex = 0;
+	// The builder owns the active instructions and all projected suffix items.
+	// Never let a payload hook mutate the durable checkpoint through this view.
+	if (context.responsesHistory) {
+		for (const item of context.responsesHistory.items) messages.push(structuredClone(item) as ResponseInputItem);
+	}
+	let msgIndex = options?.messageOffset ?? 0;
 	for (const msg of transformedMessages) {
 		if (msg.role === "user") {
 			if (typeof msg.content === "string") {
@@ -276,6 +285,7 @@ export function convertResponsesMessages<TApi extends Api>(
 		} else if (msg.role === "assistant") {
 			const output: ResponseInput = [];
 			const assistantMsg = msg as AssistantMessage;
+			const portable = assistantMsg.responsesScope !== (context.responsesHistory?.scope ?? options?.responseScope);
 			const isSameProviderAndApi = assistantMsg.provider === model.provider && assistantMsg.api === model.api;
 			const isSameModel = isSameProviderAndApi && assistantMsg.model === model.id;
 			const isDifferentModel = isSameProviderAndApi && assistantMsg.model !== model.id;
@@ -283,13 +293,13 @@ export function convertResponsesMessages<TApi extends Api>(
 
 			for (const block of msg.content) {
 				if (block.type === "thinking") {
-					if (block.thinkingSignature) {
+					if (!portable && block.thinkingSignature) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
 						output.push(reasoningItem);
 					}
 				} else if (block.type === "text") {
 					const textBlock = block as TextContent;
-					const parsedSignature = parseTextSignature(textBlock.textSignature);
+					const parsedSignature = portable ? undefined : parseTextSignature(textBlock.textSignature);
 					const fallbackMessageId =
 						textBlockIndex === 0 ? `msg_pi_${msgIndex}` : `msg_pi_${msgIndex}_${textBlockIndex}`;
 					textBlockIndex++;
@@ -320,7 +330,7 @@ export function convertResponsesMessages<TApi extends Api>(
 					// Grammar capability changes can switch the replayed item type. Foreign IDs
 					// normalize to fc_*, which must not be replayed as custom_tool_call IDs.
 					const itemIdPrefix = customInputProperty === undefined ? "fc_" : "ctc_";
-					if (isDifferentModel || !itemId?.startsWith(itemIdPrefix)) {
+					if (portable || isDifferentModel || !itemId?.startsWith(itemIdPrefix)) {
 						itemId = undefined;
 					}
 					const canReplayNamespace = isSameModel || options?.deferredTools?.has(toolCall.name) === true;
@@ -741,179 +751,200 @@ function recordReasoningRemovals(output: AssistantMessage, transformations: unkn
 	}
 }
 
+// One parser per response. Callback-based transports feed it synchronously,
+// without an async iterator or a second queue between frames and the parser.
+class ResponsesEventProcessor<TApi extends Api> {
+	readonly output: AssistantMessage;
+	readonly stream: AssistantMessageEventStream;
+	readonly model: Model<TApi>;
+	readonly options?: OpenAIResponsesStreamOptions;
+	readonly outputSlots = new Map<number, ResponsesOutputSlot>();
+	readonly reasoningBlocksById = new Map<string, ThinkingContent>();
+	sawTerminalResponseEvent = false;
+
+	constructor(output: AssistantMessage, stream: AssistantMessageEventStream, model: Model<TApi>, options?: OpenAIResponsesStreamOptions) {
+		this.output = output;
+		this.stream = stream;
+		this.model = model;
+		this.options = options;
+	}
+
+	processEvent(event: ResponseStreamEvent): void {
+		const { output, stream, model, options, outputSlots, reasoningBlocksById } = this;
+		if (event.type === "response.created") {
+			output.responseId = event.response.id;
+		} else if (event.type === "response.output_item.added") {
+			createSlot(event.output_index, event.item, output, stream, outputSlots, options);
+		} else if (event.type === "response.reasoning_summary_text.delta") {
+			const slot = getSlot(event.output_index, "thinking", outputSlots);
+			if (!slot) return;
+			slot.block.thinking += event.delta;
+			stream.push({
+				type: "thinking_delta",
+				contentIndex: slot.contentIndex,
+				delta: event.delta,
+				partial: output,
+			});
+		} else if (event.type === "response.reasoning_summary_part.done") {
+			const slot = getSlot(event.output_index, "thinking", outputSlots);
+			if (!slot) return;
+			slot.block.thinking += "\n\n";
+			stream.push({
+				type: "thinking_delta",
+				contentIndex: slot.contentIndex,
+				delta: "\n\n",
+				partial: output,
+			});
+		} else if (event.type === "response.reasoning_text.delta") {
+			const slot = getSlot(event.output_index, "thinking", outputSlots);
+			if (!slot) return;
+			slot.block.thinking += event.delta;
+			stream.push({
+				type: "thinking_delta",
+				contentIndex: slot.contentIndex,
+				delta: event.delta,
+				partial: output,
+			});
+		} else if (event.type === "response.output_text.delta") {
+			const slot = getSlot(event.output_index, "text", outputSlots);
+			if (!slot) return;
+			slot.block.text += event.delta;
+			stream.push({
+				type: "text_delta",
+				contentIndex: slot.contentIndex,
+				delta: event.delta,
+				partial: output,
+			});
+		} else if (event.type === "response.refusal.delta") {
+			const slot = getSlot(event.output_index, "text", outputSlots);
+			if (!slot) return;
+			slot.block.text += event.delta;
+			stream.push({
+				type: "text_delta",
+				contentIndex: slot.contentIndex,
+				delta: event.delta,
+				partial: output,
+			});
+		} else if (event.type === "response.function_call_arguments.delta") {
+			const slot = getSlot(event.output_index, "toolCall", outputSlots);
+			if (!slot?.parser) return;
+			slot.block.arguments = slot.parser.append(event.delta);
+			slot.block.toolArgsGeneration = (slot.block.toolArgsGeneration ?? 0) + 1;
+			pushToolCallDelta(slot, event.delta, output, stream);
+		} else if (event.type === "response.function_call_arguments.done") {
+			const slot = getSlot(event.output_index, "toolCall", outputSlots);
+			if (!slot?.parser) return;
+			const delta = slot.parser.getAppendDelta(event.arguments);
+			if (delta === undefined) {
+				slot.parser.dispose();
+				slot.parser = new IncrementalToolArguments();
+				slot.block.arguments = slot.parser.append(event.arguments);
+				slot.block.toolArgsGeneration = (slot.block.toolArgsGeneration ?? 0) + 1;
+			} else if (delta.length > 0) {
+				slot.block.arguments = slot.parser.append(delta);
+				slot.block.toolArgsGeneration = (slot.block.toolArgsGeneration ?? 0) + 1;
+				pushToolCallDelta(slot, delta, output, stream);
+			}
+		} else if (event.type === "response.custom_tool_call_input.delta") {
+			const slot = getSlot(event.output_index, "toolCall", outputSlots);
+			if (!slot || !slot.block.customInput) return;
+			pushToolCallDelta(slot, appendCustomToolCallInput(slot.block, getCustomToolCallInput(slot.block) + event.delta, false), output, stream);
+		} else if (event.type === "response.custom_tool_call_input.done") {
+			const slot = getSlot(event.output_index, "toolCall", outputSlots);
+			if (!slot || !slot.block.customInput) return;
+			pushToolCallDelta(slot, appendCustomToolCallInput(slot.block, event.input, true), output, stream);
+		} else if (event.type === "response.output_item.done") {
+			const item = event.item;
+			applyMessagePhaseStopReason(item, output);
+			const slot = getOrCreateSlot(event.output_index, item, output, stream, outputSlots, options);
+
+			if (item.type === "reasoning" && slot?.type === "thinking") {
+				const summaryText = joinReasoningText(item.summary);
+				const contentText = summaryText ? "" : joinReasoningText(item.content);
+				slot.block.thinking = summaryText || contentText || slot.block.thinking;
+				slot.block.thinkingSignature = JSON.stringify(item);
+				reasoningBlocksById.set(item.id, slot.block);
+				stream.push({
+					type: "thinking_end",
+					contentIndex: slot.contentIndex,
+					content: slot.block.thinking,
+					partial: output,
+				});
+				outputSlots.delete(event.output_index);
+			} else if (item.type === "message" && slot?.type === "text") {
+				let text = "";
+				for (const part of item.content ?? []) text += (part.type === "output_text" ? part.text : part.refusal) ?? "";
+				slot.block.text = text;
+				slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? undefined);
+				stream.push({
+					type: "text_end",
+					contentIndex: slot.contentIndex,
+					content: slot.block.text,
+					partial: output,
+				});
+				outputSlots.delete(event.output_index);
+			} else if (
+				item.type === "function_call" &&
+				slot?.type === "toolCall" &&
+				slot.parser !== undefined
+			) {
+				slot.block.arguments = slot.parser.finalize(item.arguments || undefined);
+				if ("namespace" in item && typeof item.namespace === "string") slot.block.namespace = item.namespace;
+				slot.parser = undefined;
+				slot.block.toolArgsGeneration = undefined;
+				stream.push({
+					type: "toolcall_end",
+					contentIndex: slot.contentIndex,
+					toolCall: slot.block,
+					partial: output,
+				});
+				outputSlots.delete(event.output_index);
+			} else if (item.type === "custom_tool_call" && slot?.type === "toolCall" && slot.block.customInput) {
+				pushToolCallDelta(slot, appendCustomToolCallInput(slot.block, item.input ?? getCustomToolCallInput(slot.block), true), output, stream);
+				if ("namespace" in item && typeof item.namespace === "string") slot.block.namespace = item.namespace;
+				slot.block.customInput = undefined;
+				slot.block.toolArgsGeneration = undefined;
+				stream.push({
+					type: "toolcall_end",
+					contentIndex: slot.contentIndex,
+					toolCall: slot.block,
+					partial: output,
+				});
+				outputSlots.delete(event.output_index);
+			}
+		} else if (event.type === "response.completed" || event.type === "response.incomplete") {
+			this.sawTerminalResponseEvent = true;
+			finalizeResponse(event.response, output, model, reasoningBlocksById, options);
+		} else if (event.type === "error") {
+			throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
+		} else if (event.type === "response.failed") {
+			this.sawTerminalResponseEvent = true;
+			output.rawStopReason = event.response?.status;
+			const error = event.response?.error;
+			const details = event.response?.incomplete_details;
+			const msg = error
+				? `${error.code || "unknown"}: ${error.message || "no message"}`
+				: details?.reason
+					? `incomplete: ${details.reason}`
+					: "Unknown error (no error details in response)";
+			throw new Error(msg);
+		}
+	}
+}
+
 export async function processResponsesStream<TApi extends Api>(
-	openaiStream: AsyncIterable<ResponseStreamEvent>,
+	openaiStream: AsyncIterable<ResponseStreamEvent> | ((parser: Pick<ResponsesEventProcessor<TApi>, "processEvent">) => Promise<void>),
 	output: AssistantMessage,
 	stream: AssistantMessageEventStream,
 	model: Model<TApi>,
 	options?: OpenAIResponsesStreamOptions,
 ): Promise<void> {
-	let sawTerminalResponseEvent = false;
-	const outputSlots = new Map<number, ResponsesOutputSlot>();
-	const reasoningBlocksById = new Map<string, ThinkingContent>();
-
+	const processor = new ResponsesEventProcessor(output, stream, model, options);
+	const { outputSlots, reasoningBlocksById } = processor;
 	try {
-		for await (const event of openaiStream) {
-			if (event.type === "response.created") {
-				output.responseId = event.response.id;
-			} else if (event.type === "response.output_item.added") {
-				createSlot(event.output_index, event.item, output, stream, outputSlots, options);
-			} else if (event.type === "response.reasoning_summary_text.delta") {
-				const slot = getSlot(event.output_index, "thinking", outputSlots);
-				if (!slot) continue;
-				slot.block.thinking += event.delta;
-				stream.push({
-					type: "thinking_delta",
-					contentIndex: slot.contentIndex,
-					delta: event.delta,
-					partial: output,
-				});
-			} else if (event.type === "response.reasoning_summary_part.done") {
-				const slot = getSlot(event.output_index, "thinking", outputSlots);
-				if (!slot) continue;
-				slot.block.thinking += "\n\n";
-				stream.push({
-					type: "thinking_delta",
-					contentIndex: slot.contentIndex,
-					delta: "\n\n",
-					partial: output,
-				});
-			} else if (event.type === "response.reasoning_text.delta") {
-				const slot = getSlot(event.output_index, "thinking", outputSlots);
-				if (!slot) continue;
-				slot.block.thinking += event.delta;
-				stream.push({
-					type: "thinking_delta",
-					contentIndex: slot.contentIndex,
-					delta: event.delta,
-					partial: output,
-				});
-			} else if (event.type === "response.output_text.delta") {
-				const slot = getSlot(event.output_index, "text", outputSlots);
-				if (!slot) continue;
-				slot.block.text += event.delta;
-				stream.push({
-					type: "text_delta",
-					contentIndex: slot.contentIndex,
-					delta: event.delta,
-					partial: output,
-				});
-			} else if (event.type === "response.refusal.delta") {
-				const slot = getSlot(event.output_index, "text", outputSlots);
-				if (!slot) continue;
-				slot.block.text += event.delta;
-				stream.push({
-					type: "text_delta",
-					contentIndex: slot.contentIndex,
-					delta: event.delta,
-					partial: output,
-				});
-			} else if (event.type === "response.function_call_arguments.delta") {
-				const slot = getSlot(event.output_index, "toolCall", outputSlots);
-				if (!slot?.parser) continue;
-				slot.block.arguments = slot.parser.append(event.delta);
-				slot.block.toolArgsGeneration = (slot.block.toolArgsGeneration ?? 0) + 1;
-				pushToolCallDelta(slot, event.delta, output, stream);
-			} else if (event.type === "response.function_call_arguments.done") {
-				const slot = getSlot(event.output_index, "toolCall", outputSlots);
-				if (!slot?.parser) continue;
-				const delta = slot.parser.getAppendDelta(event.arguments);
-				if (delta === undefined) {
-					slot.parser.dispose();
-					slot.parser = new IncrementalToolArguments();
-					slot.block.arguments = slot.parser.append(event.arguments);
-					slot.block.toolArgsGeneration = (slot.block.toolArgsGeneration ?? 0) + 1;
-				} else if (delta.length > 0) {
-					slot.block.arguments = slot.parser.append(delta);
-					slot.block.toolArgsGeneration = (slot.block.toolArgsGeneration ?? 0) + 1;
-					pushToolCallDelta(slot, delta, output, stream);
-				}
-			} else if (event.type === "response.custom_tool_call_input.delta") {
-				const slot = getSlot(event.output_index, "toolCall", outputSlots);
-				if (!slot || !slot.block.customInput) continue;
-				pushToolCallDelta(slot, appendCustomToolCallInput(slot.block, getCustomToolCallInput(slot.block) + event.delta, false), output, stream);
-			} else if (event.type === "response.custom_tool_call_input.done") {
-				const slot = getSlot(event.output_index, "toolCall", outputSlots);
-				if (!slot || !slot.block.customInput) continue;
-				pushToolCallDelta(slot, appendCustomToolCallInput(slot.block, event.input, true), output, stream);
-			} else if (event.type === "response.output_item.done") {
-				const item = event.item;
-				applyMessagePhaseStopReason(item, output);
-				const slot = getOrCreateSlot(event.output_index, item, output, stream, outputSlots, options);
-
-				if (item.type === "reasoning" && slot?.type === "thinking") {
-					const summaryText = joinReasoningText(item.summary);
-					const contentText = summaryText ? "" : joinReasoningText(item.content);
-					slot.block.thinking = summaryText || contentText || slot.block.thinking;
-					slot.block.thinkingSignature = JSON.stringify(item);
-					reasoningBlocksById.set(item.id, slot.block);
-					stream.push({
-						type: "thinking_end",
-						contentIndex: slot.contentIndex,
-						content: slot.block.thinking,
-						partial: output,
-					});
-					outputSlots.delete(event.output_index);
-				} else if (item.type === "message" && slot?.type === "text") {
-					let text = "";
-					for (const part of item.content ?? []) text += (part.type === "output_text" ? part.text : part.refusal) ?? "";
-					slot.block.text = text;
-					slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? undefined);
-					stream.push({
-						type: "text_end",
-						contentIndex: slot.contentIndex,
-						content: slot.block.text,
-						partial: output,
-					});
-					outputSlots.delete(event.output_index);
-				} else if (
-					item.type === "function_call" &&
-					slot?.type === "toolCall" &&
-					slot.parser !== undefined
-				) {
-					slot.block.arguments = slot.parser.finalize(item.arguments || undefined);
-					if ("namespace" in item && typeof item.namespace === "string") slot.block.namespace = item.namespace;
-					slot.parser = undefined;
-					slot.block.toolArgsGeneration = undefined;
-					stream.push({
-						type: "toolcall_end",
-						contentIndex: slot.contentIndex,
-						toolCall: slot.block,
-						partial: output,
-					});
-					outputSlots.delete(event.output_index);
-				} else if (item.type === "custom_tool_call" && slot?.type === "toolCall" && slot.block.customInput) {
-					pushToolCallDelta(slot, appendCustomToolCallInput(slot.block, item.input ?? getCustomToolCallInput(slot.block), true), output, stream);
-					if ("namespace" in item && typeof item.namespace === "string") slot.block.namespace = item.namespace;
-					slot.block.customInput = undefined;
-					slot.block.toolArgsGeneration = undefined;
-					stream.push({
-						type: "toolcall_end",
-						contentIndex: slot.contentIndex,
-						toolCall: slot.block,
-						partial: output,
-					});
-					outputSlots.delete(event.output_index);
-				}
-			} else if (event.type === "response.completed" || event.type === "response.incomplete") {
-				sawTerminalResponseEvent = true;
-				finalizeResponse(event.response, output, model, reasoningBlocksById, options);
-			} else if (event.type === "error") {
-				throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
-			} else if (event.type === "response.failed") {
-				sawTerminalResponseEvent = true;
-				output.rawStopReason = event.response?.status;
-				const error = event.response?.error;
-				const details = event.response?.incomplete_details;
-				const msg = error
-					? `${error.code || "unknown"}: ${error.message || "no message"}`
-					: details?.reason
-						? `incomplete: ${details.reason}`
-						: "Unknown error (no error details in response)";
-				throw new Error(msg);
-			}
-		}
-		if (!sawTerminalResponseEvent) {
+		if (typeof openaiStream === "function") await openaiStream(processor);
+		else for await (const event of openaiStream) processor.processEvent(event);
+		if (!processor.sawTerminalResponseEvent) {
 			throw new Error("OpenAI Responses stream ended before a terminal response event");
 		}
 		// The agent executes every tool call in the final message. A call whose output_item.done

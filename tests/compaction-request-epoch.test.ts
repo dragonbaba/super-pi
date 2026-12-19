@@ -4,6 +4,27 @@ import { estimateContextTokens, withHistoricalContextUsage } from "../packages/a
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { convertToLlm, convertToLlmWithUsageEpoch } from "../packages/coding-agent/src/core/messages.ts";
 import { compactionEpochFixture, epochAssistant } from "./helpers/compaction-epoch-fixture.ts";
+import { selectResponsesSuffix } from "../packages/coding-agent/src/core/responses-history.ts";
+
+for (const legacy of [false, true]) test(`checkpoint accepts only the host projection of retained image input, legacy=${legacy}`, async t => {
+	const f = await compactionEpochFixture();
+	t.after(() => f.release());
+	const manager = f.sessionManager;
+	const image = { type: "image", mimeType: "image/png", data: "archived" };
+	const original: any = { role: "user", timestamp: 1, content: [{ type: "text", text: "raw" }, image],
+		imageSubmission: { id: "saved", inputProjection: { text: "expanded", images: [] } } };
+	const kept = manager.appendMessage(original);
+	const checkpointId = manager.appendCompaction("next", kept, 512568, {}, true, undefined, legacy ? undefined : [original]);
+	manager.appendMessage({ role: "user", content: "new", timestamp: 2 });
+	const source = manager.buildSessionContext().messages;
+	const projected = await f.session.prepareSubmittedImages(source);
+	const messages = JSON.parse(JSON.stringify(projected));
+	const history = { checkpointId, scope: "test", version: 2 as const, items: [], reservedTokens: 1 };
+	assert.equal(messages[1].content[0].text, "expanded");
+	assert.deepEqual(selectResponsesSuffix(manager, messages, history, { source, projected }), [messages.at(-1)]);
+	messages[1].content[0].text = "hook mutation";
+	assert.throws(() => selectResponsesSuffix(manager, messages, history, { source, projected }), /changed by a hook/);
+});
 
 for (const legacy of [false, true]) {
 	test(`request estimation ignores retained future-clock usage, legacy=${legacy}`, () => {

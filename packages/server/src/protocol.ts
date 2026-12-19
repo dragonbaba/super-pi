@@ -99,6 +99,7 @@ type _AiAssistantMessageFieldsAccountedFor = Assert<
 		| "model"
 		| "responseModel"
 		| "responseId"
+		| "responsesScope" // Local replay identity never leaves the server.
 		| "providerThinkingLevel"
 		| "codexPersistentDeadline" // Local replay metadata.
 		| "codexPersistentClockOnly"

@@ -374,33 +374,30 @@ async function streamAssistantResponse(
 ): Promise<AssistantMessage> {
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
+	const projection = config.prepareModelRequest ? { source: messages, projected: messages } : undefined;
 	if (config.transformContext) {
-		messages = await config.transformContext(messages, signal);
+		messages = await config.transformContext(messages, signal, projection);
 	}
 
 	// Convert to LLM-compatible messages (AgentMessage[] → Message[])
 	// A carried cache is stale after `{ ...context, tools }` replacement or in-place tool mutation.
 	const modelTools = isModelToolSelection(context.tools, context.modelTools) ? context.modelTools : selectModelTools(context.tools);
-	const llmMessages = await config.convertToLlm(messages, context.systemPrompt, modelTools, config.model, config.maxTokens);
-
-	// Build LLM context
+	signal?.throwIfAborted();
+	const resolvedApiKey = (config.prepareModelRequest && config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+	const options = { ...config, apiKey: resolvedApiKey, codexTurnScope, codexTurnStartedAt: codexTurnScope.startedAt, signal };
+	const prepared = await config.prepareModelRequest?.(messages, config.model, options, streamFunction, projection);
+	signal?.throwIfAborted();
+	const llmMessages = await config.convertToLlm(prepared?.messages ?? messages, context.systemPrompt, modelTools,
+		config.model, config.maxTokens, prepared?.history);
 	const llmContext: Context = {
 		systemPrompt: context.systemPrompt,
 		messages: llmMessages,
 		tools: modelTools,
+		...(prepared?.history && { responsesHistory: prepared.history }),
 	};
-
-	// Resolve API key (important for expiring tokens)
-	const resolvedApiKey =
-		(config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
-
-	const response = await streamFunction(config.model, llmContext, {
-		...config,
-		apiKey: resolvedApiKey,
-		codexTurnScope,
-		codexTurnStartedAt: codexTurnScope.startedAt,
-		signal,
-	});
+	signal?.throwIfAborted();
+	if (!config.prepareModelRequest && config.getApiKey) options.apiKey = await config.getApiKey(config.model.provider) || config.apiKey;
+	const response = await (prepared?.stream ?? streamFunction)(config.model, llmContext, options);
 
 	let partialMessage: AssistantMessage | null = null;
 	let addedPartial = false;
@@ -437,6 +434,7 @@ async function streamAssistantResponse(
 			case "done":
 			case "error": {
 				const finalMessage = await response.result();
+				if (prepared?.history) finalMessage.responsesScope = prepared.history.scope;
 				if (addedPartial) {
 					context.messages[context.messages.length - 1] = finalMessage;
 				} else {
@@ -452,6 +450,7 @@ async function streamAssistantResponse(
 	}
 
 	const finalMessage = await response.result();
+	if (prepared?.history) finalMessage.responsesScope = prepared.history.scope;
 	if (addedPartial) {
 		context.messages[context.messages.length - 1] = finalMessage;
 	} else {

@@ -29,18 +29,13 @@ In practice, that means keeping two representations of context alive at once:
 
 ### Normal supported turn
 
-1. Pi prepares a provider request.
-2. `src/index.ts` handles `before_provider_request`.
-3. For direct `openai/*`, `src/openai.ts` patches the payload with:
-   - `store: true`
-   - `context_management`
-   - maybe `previous_response_id`
-4. For direct `openai/*`, the SDK captures the runtime's explicit dispatch. ModelRuntime captures Provider source before awaiting authentication, then uses `src/custom-stream.ts` after preparing the request unless a user-defined Provider/stream takes precedence.
-5. `src/openai-ws-stream.ts` either:
-   - sends the request over the OpenAI Responses WebSocket transport, or
-   - falls back to Pi's default HTTP Responses streaming path.
-6. For `openai-codex/*`, the SDK dispatches through the runtime's native Codex owner; the extension sets remote-compaction intent and injects compatible reconstructed opaque history when needed. It does not install a second Codex transport.
-7. When a compatible assistant message completes, `src/index.ts` records the new `responseId` while preserving the exact transport-context baseline (including the just-finalized assistant). This remains correct across compaction/custom branch entries.
+1. The host checks automatic-compaction readiness and submitted media, runs context hooks, then resolves the actual route and headers once for the request.
+2. The runtime owner selects a committed checkpoint only for the same session, model and request scope. The host checks the materialized prefix, including JSON-cloned messages, before selecting its suffix.
+3. The host budgets the selected messages and projects media before the native Responses builder assigns deferred tools, emits the checkpoint and converts the suffix. A preview hands the same frozen headers to its compaction dispatch.
+4. Payload hooks see full logical input. The generic extension patch can set store and context management. Azure always sends complete input without a previous ID.
+5. Direct OpenAI WS and HTTP generate a previous ID and its suffix together only for a proven successful prefix. Private checkpoint replay and audio use full input.
+6. The native Codex owner selects the final transport and validates the committed replacement after hooks. Socket reuse and previous-ID reuse are independent.
+7. Successful ordinary replies establish the next continuation. Failed and cancelled replies do not advance it.
 8. Both `response.completed` and `response.incomplete` are terminal WS events. Only `max_output_tokens` maps to `length`; content-filter and other incomplete reasons are safety/error stops and cannot trigger automatic continuation.
 
 ### Compaction turn
@@ -48,22 +43,16 @@ In practice, that means keeping two representations of context alive at once:
 1. Pi decides to compact or receives an explicit compact command.
 2. The host first handles legacy compaction overrides, then selects at most one matching native strategy. `src/index.ts` contributes its strategy through `registerCompactionStrategy`; older hosts retain the legacy hook path. Conflicting native strategies stop before candidate execution.
 3. It requests Responses compaction v2 and, when configured, a **portable structured continuation checkpoint** whose required first field is the current user goal. GPT models finish the required summary first; other supported models may run both in parallel. Modern hosts own optional summary requests through `withSupplementalSummary`, including selected authentication, Fast/payload hooks, ordinary-state isolation and cancellation cleanup.
-4. `src/remote-compaction.ts` converts Pi messages to OpenAI Responses `input` items, appends a `compaction_trigger`, and streams the compaction response from the normal Responses endpoint. Only an explicit pre-output 400/404 unsupported-protocol response can retry through unary `/responses/compact`; ambiguous or post-output failures do not retry.
+4. `src/remote-compaction.ts` takes the canonical host preview, appends a `compaction_trigger`, and streams the compaction response from the normal Responses endpoint. Only an explicit pre-output 400/404 unsupported-protocol response can retry through unary `/responses/compact`; ambiguous or post-output failures do not retry.
 5. If remote compaction succeeds, the returned opaque replacement history is stored in:
    - `CompactionEntry.details.remoteCompaction`
 6. Pi still keeps a text summary so the session remains understandable and portable. Empty portable output is treated as failure: the extension tries Pi's built-in compactor, then (for automatic compaction without arbitrary custom instructions) writes a bounded deterministic checkpoint containing the latest user request, recent assistant state, and previous checkpoint. It never substitutes a metadata-only compaction notice for task state.
 
 ### Post-compaction continuation
 
-For later direct OpenAI Responses turns, the extension prefers:
+Codex immediately retires the old socket continuation on successful compaction, even if saving the checkpoint later fails. A committed replacement requires exactly one matching v2 item on both WS and SSE. The first ordinary request sends the replacement and new messages on the same healthy socket without a previous ID. It accepts current tools, instructions and reasoning settings. A later delta can name only a successful ordinary response. Reconnection or missing IDs require full input. A pre-output WS size rejection can fall back once when the actual HTTP upload is smaller.
 
-- the persisted/reconstructed remote replacement history, when model-compatible
-- otherwise safe live continuation using `previous_response_id`
-- otherwise ordinary full-input replay / Pi fallback behavior
-
-This is not an unconditional replay guarantee. Direct WS payload hooks run after candidate previous-ID/input selection; explicit deletion of the ID preserves the hook's independent input. Native Codex hooks run before cached delta selection. An ordinary Codex cache mismatch may use full input, but a missing or ambiguous post-compaction boundary rejects before dispatch and preserves the existing evidence. A valid later request may reuse that evidence; an explicit provider refresh starts a new transport from compatible opaque or portable local history. Neither path repeats hooks or synthesizes an unproven prefix to force recovery. See the README's continuity limits and the offline contract test `Codex post-compaction boundary rejection preserves evidence and allows explicit recovery`.
-
-### Explicit provider refresh
+Missing or ambiguous boundaries fail before sending. A rejected preview cannot arm a replacement. Direct Responses requests use native message and event conversion and check the final prefix after hooks. Changing the prefix disables incremental delivery. A caller-supplied previous ID is rejected.
 
 `/provider-refresh` waits for the current agent to settle before touching transport state. It then clears the current session's live continuation/transport baseline and closes that session's WebSocket manager. It intentionally preserves Pi's session tree, persisted and reconstructed remote-compaction replay, observed request shape, and per-session configuration. Other sessions are keyed separately and remain untouched.
 
@@ -118,7 +107,7 @@ If you want to understand the extension as a whole, start here.
 The Codex-style compaction layer.
 
 Responsibilities:
-- convert Pi messages to OpenAI Responses-style input items
+- consume host-built Responses input for the selected route
 - call `POST /v1/responses` with a trailing `compaction_trigger`
 - preserve the final canonical preview's `service_tier`, after the same payload hooks as ordinary requests; do not recompute it from Fast intent, cached observations, or response pricing
 - retry once through unary `/v1/responses/compact` only for explicit pre-output unsupported-v2 errors
@@ -126,7 +115,7 @@ Responsibilities:
 - retain recent user messages using Pi's intentionally smaller 20K-token replay budget (Codex 0.149 uses a 64K retained budget)
 - build portable text summaries
 - rebuild replayable remote state from persisted compaction entries
-- incrementally merge post-compaction turns plus trailing custom/user continuation without duplicating replacement history
+- retain only committed replacement items and their budget estimate
 
 This file is the core of the actual compaction-boundary behavior.
 
@@ -197,8 +186,7 @@ The extension intentionally avoids reusing provider-native continuity blindly.
 Important safety rules:
 
 - remote replacement history is only reused for compatible OpenAI/OpenAI Codex Responses models
-- in-memory remote history is only extended while the active model still matches the compaction model
-- reconstructed remote history only replays post-compaction turns whose assistant completions match the compaction model, avoiding cross-model pollution after resume/tree reload
+- post-checkpoint turns come from the current host view, with private item signatures scoped to their originating route
 - live `previous_response_id` and observed request-shape state are cleared on key session/model lifecycle boundaries
 - project-local config is read only through trusted `ctx.cwd`, never `process.cwd()`
 - threshold continuation accepts only reliable `length`, is claimed once per compaction, and cannot recursively chain from its own hidden prompt

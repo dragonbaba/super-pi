@@ -654,7 +654,7 @@ export interface CodexRequestTrace {
 	history: "unavailable" | "settings-changed" | "compaction" | "prefix-retained" | "changed";
 	firstChangedItem?: number;
 	changedSetting?: string;
-	fullReason?: "continuation-disabled" | "no-previous-response" | "new-connection";
+	fullReason?: "compaction-replacement" | "continuation-disabled" | "no-previous-response" | "new-connection";
 }
 
 /** Ordered Chat Completions reasoning metadata echoed by the originating model. */
@@ -677,6 +677,7 @@ export interface AssistantMessage {
 	provider: ProviderId;
 	model: string;
 	responseModel?: string; // Concrete `chunk.model` when different from the requested `model` (e.g. OpenRouter `auto` -> `anthropic/...`)
+	responsesScope?: string; // Non-secret route digest for replay of post-checkpoint provider items
 	responseId?: string; // Provider-specific response/message identifier when the upstream API exposes one
 	/** Wire reasoning effort used for this reply on models with conversation-local effort updates. */
 	providerThinkingLevel?: string;
@@ -785,7 +786,17 @@ export interface Tool<TParameters extends TSchema = TSchema> {
 	constrainedSampling?: false | ConstrainedSamplingConfig;
 }
 
+/** Selected by the host from a committed checkpoint after resolving the effective route. */
+export interface ResponsesHistory {
+	readonly checkpointId: string;
+	readonly scope: string;
+	readonly version: 1 | 2;
+	readonly items: readonly unknown[];
+	readonly reservedTokens: number;
+}
+
 export interface Context {
+	responsesHistory?: ResponsesHistory;
 	systemPrompt?: string;
 	messages: Message[];
 	tools?: Tool[];

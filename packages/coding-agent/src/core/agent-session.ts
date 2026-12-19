@@ -166,6 +166,8 @@ import type {
 	PrefixResponseObservation,
 } from "./prefix-manifest.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
+import { selectResponsesSuffix } from "./responses-history.ts";
+import { mergeProviderAttributionHeaders } from "./provider-attribution.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionManager } from "./session-manager.ts";
 import { collectSkillUsage } from "./skill-usage.ts";
 import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, sessionEntryToContextMessages, treeNavigationLeafId, type SessionHeader } from "./session-manager.ts";
@@ -433,6 +435,7 @@ export interface AgentSessionConfig {
 	getSummarizationCodexDispatch?: (model: Model<any>) => OpenAICodexDispatch | undefined;
 	/** Provider-owned request serializer used for extension request previews. */
 	providerRequestPayloadBuilder?: (input: {
+		history?: import("@super-pi/ai").ResponsesHistory;
 		model: Model<any>;
 		systemPrompt: string;
 		messages: AgentMessage[];
@@ -442,6 +445,7 @@ export interface AgentSessionConfig {
 	}) => Record<string, unknown> | undefined;
 	/** Provider-owned native compactor. */
 	providerRequestCompactor?: (input: {
+		headersPrepared: boolean;
 		codexDispatch: OpenAICodexDispatch;
 		codexGeneration: number;
 		builtinCodex: boolean;
@@ -1019,6 +1023,7 @@ export class AgentSession {
 	private _extensionErrorUnsubscriber?: () => void;
 
 	private _modelRuntime: ModelRuntime;
+	private readonly _preparedPreviews = new WeakMap<object, ProviderRequestAuthSnapshot>();
 	private _providerRequestPayloadBuilder: AgentSessionConfig["providerRequestPayloadBuilder"];
 	private _providerRequestCompactor: AgentSessionConfig["providerRequestCompactor"];
 	private _createSummarizationStream: AgentSessionConfig["createSummarizationStream"];
@@ -2855,26 +2860,46 @@ export class AgentSession {
 			? await runner.emitContext(input.messages, true)
 			: input.messages;
 		this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
+		let prepared = auth;
+		let history: import("@super-pi/ai").ResponsesHistory | undefined;
+		if (auth && (model.api === "openai-codex-responses" || model.api === "openai-responses")) {
+			const headers = mergeProviderAttributionHeaders(auth.model, this.settingsManager, sessionId, auth.headers) ?? {};
+			const finalHeaders = runner.hasHandlers("before_provider_headers") ? await runner.emitBeforeProviderHeaders(headers) : headers;
+			this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
+			prepared = !!auth.headers && Object.isFrozen(auth) && Object.isFrozen(auth.headers) &&
+				Object.keys(finalHeaders).length === Object.keys(auth.headers).length &&
+				Object.keys(finalHeaders).every(key => auth.headers![key] === finalHeaders[key])
+				? auth : Object.freeze({ ...auth, headers: Object.freeze({ ...finalHeaders }) });
+			const runtime = this._resourceLoader.getExtensions().runtime;
+			if (runtime.openAIResponsesDispatch && (model.api === "openai-codex-responses"
+				? this._modelRuntime.usesBuiltinOpenAICodex?.(model) : this._modelRuntime.usesBuiltinOpenAIResponses?.(model))) {
+				history = runtime.openAIResponsesOwner?.selectHistory?.(sessionId, prepared);
+			}
+			input.onPrepared?.(prepared);
+		}
+		const selected = history ? selectResponsesSuffix(this.sessionManager, messages, history) : messages;
 		let payload: Record<string, unknown> | undefined;
 		// Only this synchronous builder is a preview conversion. Keep the flag out
 		// of awaited context/payload hooks so another request cannot inherit it.
 		this._toolBudgetPayloadPreviewDepth++;
 		try {
 			payload = builder({
-				model: auth?.model ?? model,
+				model: prepared?.model ?? model,
 				systemPrompt: input.systemPrompt,
-				messages,
+				messages: selected,
+				history,
 				tools: this.agent.state.modelTools ?? this.agent.state.tools,
 				thinkingLevel: this.thinkingLevel,
 				sessionId,
 			});
 		} finally { this._toolBudgetPayloadPreviewDepth--; }
-		if (!payload || !runner.hasHandlers("before_provider_request")) return payload;
-		const finalPayload = await runner.emitBeforeProviderRequest(payload, true, auth);
+		if (!payload) return undefined;
+		const finalPayload = runner.hasHandlers("before_provider_request")
+			? await runner.emitBeforeProviderRequest(payload, true, prepared) : payload;
 		this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
-		return finalPayload !== null && typeof finalPayload === "object" && !Array.isArray(finalPayload)
-			? (finalPayload as Record<string, unknown>)
-			: undefined;
+		if (!finalPayload || typeof finalPayload !== "object" || Array.isArray(finalPayload)) return undefined;
+		if (prepared && input.onPrepared) this._preparedPreviews.set(finalPayload, prepared);
+		return finalPayload as Record<string, unknown>;
 	}
 
 	private _assertProviderPreviewCurrent(model: Model<any>, runner: ExtensionRunner, sessionId: string, generation: number): void {
@@ -2900,7 +2925,11 @@ export class AgentSession {
 		const codexGeneration = codexDispatch.owner.generation;
 		const builtinCodex = this._modelRuntime.usesBuiltinOpenAICodex?.(model) === true;
 		this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
-		const auth = input.auth ?? (await this._getRequiredRequestAuth(model));
+		const preview = this._preparedPreviews.get(input.regularPayload);
+		this._preparedPreviews.delete(input.regularPayload);
+		if (preview && (preview !== input.auth || preview.model.provider !== model.provider || preview.model.id !== model.id || preview.model.api !== model.api))
+			throw new Error("Provider-native compaction preview belongs to another request");
+		const auth = preview ?? input.auth ?? (await this._getRequiredRequestAuth(model));
 		this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
 		if (builtinCodex && codexGeneration !== codexDispatch.owner.generation) throw new Error("Codex compaction belongs to a previous transport generation");
 		if (auth.model.provider !== model.provider || auth.model.id !== model.id) {
@@ -2908,6 +2937,7 @@ export class AgentSession {
 		}
 		if (!auth.apiKey) throw new Error(`Provider-native compaction requires an API key for ${model.provider}.`);
 		return compactor({
+			headersPrepared: !!preview,
 			codexDispatch, codexGeneration, builtinCodex,
 			model: auth.model,
 			apiKey: auth.apiKey,
@@ -6392,7 +6422,7 @@ export class AgentSession {
 	 * No checkpoint returns undefined; unavailable/foreign usage returns null.
 	 * No array, payload or callback is materialized or cached.
 	 */
-	getRequestUsageEpoch(messages: AgentMessage[]): AssistantMessage | null | undefined {
+	getRequestUsageEpoch(messages: AgentMessage[], selectedSuffix = false): AssistantMessage | null | undefined {
 		const model = this.model;
 		let checkpoint = false, current: AssistantMessage | undefined;
 		let entry = this.sessionManager.getLeafEntry();
@@ -6409,8 +6439,9 @@ export class AgentSession {
 		if (!current) return null;
 		const currentIndex = messages.indexOf(current);
 		const canonical = this.agent.state.messages;
-		if (currentIndex < 0 || canonical.indexOf(current) !== currentIndex) return null;
-		for (let index = 0; index < currentIndex; index++) if (messages[index] !== canonical[index]) return null;
+		const offset = selectedSuffix ? canonical.indexOf(current) - currentIndex : 0;
+		if (currentIndex < 0 || offset < 0 || canonical.indexOf(current) !== currentIndex + offset) return null;
+		for (let index = 0; index < currentIndex; index++) if (messages[index] !== canonical[index + offset]) return null;
 		return current;
 	}
 

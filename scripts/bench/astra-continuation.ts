@@ -4,8 +4,6 @@ import { buildOpenAICodexRequestBody, createOpenAICodexTransportOwner } from "..
 import { codexStepMode, isPersistentClockOnly, persistentDeadline } from "../../packages/ai/src/codex-modes.ts";
 import type { Context, Model, ProviderHeaders, UserMessage } from "../../packages/ai/src/types.ts";
 import { ModelRuntime } from "../../packages/coding-agent/src/core/model-runtime.ts";
-import { applyRemoteHistoryPayloadPatch } from "../../packages/openai-server-compaction/src/openai.ts";
-import { postCompactionResponseItems } from "../../packages/openai-server-compaction/src/remote-compaction.ts";
 
 const provider = "openai-codex", id = "gpt-6.3-astra";
 const glossary = Array.from({ length: 320 }, (_, i) => `Item ${i}: lavender valley associates with blue river ${i}.`).join("\n");
@@ -13,7 +11,7 @@ const glossary = Array.from({ length: 320 }, (_, i) => `Item ${i}: lavender vall
 const note = "Return only the latest user code.";
 
 function verifyFrame(data: unknown, user: UserMessage, compact: boolean, sent: number) {
-	const delta = sent > 0;
+	const delta = sent === 1 || compact;
 	if (typeof data !== "string") throw Error("Expected a text frame");
 	const body = JSON.parse(data);
 	if (body.model !== id || !!body.previous_response_id !== delta || !Array.isArray(body.input)) throw Error("Unexpected route");
@@ -25,11 +23,11 @@ function verifyFrame(data: unknown, user: UserMessage, compact: boolean, sent: n
 	const resumed = sent === 3;
 	const current = items.at(resumed ? -3 : -2);
 	const mode = items.at(resumed ? -2 : -1);
-	if (body.reasoning?.effort !== "disabled" || items.length !== (delta && !resumed ? 2 : 3) ||
+	if (body.reasoning?.effort !== "disabled" || items.length !== (resumed ? 5 : delta ? 2 : 3) ||
 		(!delta && items[0]?.role !== "developer") || current?.role !== "user" ||
 		current.content?.length !== 1 || current.content[0].text !== user.content || codexStepMode(mode) !== "persistent" ||
 		isPersistentClockOnly(mode) !== (sent === 1) ||
-		(resumed && (items.at(-1)?.role !== "developer" || items.at(-1)?.content !== note))) {
+		(resumed && (items[1]?.type !== "compaction" || items.at(-1)?.role !== "developer" || items.at(-1)?.content !== note))) {
 		throw Error("Unexpected user or mode on the wire");
 	}
 }
@@ -61,14 +59,13 @@ export async function probeContinuation(model: Model<"openai-codex-responses">, 
 			context.messages.push(user);
 			const step = { ...options, signal: AbortSignal.timeout(60000) };
 			const replacement = artifact;
-			const reply = await owner.stream(model, context, {
+			const reply = await owner.stream(model, replacement ? { ...context, messages: [user],
+				responsesHistory: { checkpointId: "probe", scope: "probe", items: [replacement], version: 2, reservedTokens: 1 } } : context, {
 				...step,
 				onPayload: replacement ? payload => {
 					const body = payload as { input: unknown[] };
 					body.input.push({ role: "developer", content: note });
-					return applyRemoteHistoryPayloadPatch({
-						payload: body, explicitHistory: [replacement, ...postCompactionResponseItems(user, false)],
-					});
+					return body;
 				} : undefined,
 			}).result();
 			const text = reply.content.filter(item => item.type === "text").map(item => item.text).join("").trim();
@@ -77,7 +74,7 @@ export async function probeContinuation(model: Model<"openai-codex-responses">, 
 				throw Error("Wrong deadline or replay metadata");
 			}
 			context.messages.push(reply);
-			results.push({ turn, delta: turn > 1, user: 1, persistent: 1, echoed: true,
+			results.push({ turn, delta: turn === 2, user: 1, persistent: 1, echoed: true,
 				cacheRead: reply.usage.cacheReadReported ? reply.usage.cacheRead : null, input: reply.usage.input, output: reply.usage.output });
 			if (turn === 2) {
 				compact = true;
@@ -88,7 +85,7 @@ export async function probeContinuation(model: Model<"openai-codex-responses">, 
 				compact = false;
 			}
 		}
-		return { model: id, compaction: "websocket-delta", results };
+		return { model: id, compaction: "websocket-delta", replacement: true as const, results };
 	} finally {
 		socket.send = send;
 		await owner.dispose();

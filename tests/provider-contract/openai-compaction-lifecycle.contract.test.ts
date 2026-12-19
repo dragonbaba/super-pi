@@ -5,10 +5,12 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import zlib from "node:zlib";
+import { createHook } from "node:async_hooks";
 import { EventEmitter, getEventListeners } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { InMemoryCredentialStore } from "../../packages/ai/src/auth/credential-store.ts";
 import { openaiCodexOAuth } from "../../packages/ai/src/auth/oauth/openai-codex.ts";
+import { stream as streamAzure } from "../../packages/ai/src/api/azure-openai-responses.ts";
 import { stream as streamResponses } from "../../packages/ai/src/api/openai-responses.ts";
 import { resolveProviderAuth } from "../../packages/ai/src/auth/resolve.ts";
 import type { ProviderAuth } from "../../packages/ai/src/auth/types.ts";
@@ -41,6 +43,50 @@ const token = (account = "one", generation = 1) => `header.${Buffer.from(JSON.st
 const artifact = { type: "compaction", encrypted_content: "OPAQUE_LIFECYCLE_SENTINEL" };
 const response = (events: unknown[]) => new Response(sseFrames(events), { headers: { "content-type": "text/event-stream" } });
 
+test("Azure keeps complete input independent of the previous ID with server compaction on or off", async t => {
+  const runtime = await ModelRuntime.create({credentials: new InMemoryCredentialStore(), modelsPath: null});
+  const models = runtime.getModels().filter(m => m.api === "azure-openai-responses");
+  assert.ok(models.length > 0);
+  const prior = process.env.SP_OPENAI_SERVER_COMPACTION_AZURE;
+  t.after(() => {
+    if (prior === undefined) delete process.env.SP_OPENAI_SERVER_COMPACTION_AZURE;
+    else process.env.SP_OPENAI_SERVER_COMPACTION_AZURE = prior;
+  });
+  for (const enabled of [false, true]) {
+    process.env.SP_OPENAI_SERVER_COMPACTION_AZURE = String(enabled);
+    for (const model of models) {
+      const hooks: Record<string, Function> = {};
+      const noop = () => {};
+      extension({ on: (key: string, fn: Function) => { hooks[key] = fn; }, registerCommand: noop,
+        setCodexRemoteCompactionEnabled: noop, setOpenAIResponsesStream: noop, resetCodexTransport: noop,
+        registerCompactionStrategy: noop } as any);
+      const ctx = { model, cwd: tmpdir(), isProjectTrusted: () => false, hasUI: false,
+        sessionManager: { getSessionId: () => "azure", getBranch: () => [] },
+        modelRegistry: { getApiKeyAndHeaders: async () => ({ok:true, apiKey:"fixture"}) } };
+      const messages: any[] = [], bodies: any[] = [];
+      try {
+        await hooks.session_start({}, ctx);
+        for (const prompt of ["first", "second"]) {
+          messages.push({role:"user", content:prompt, timestamp:1});
+          const reply = await streamAzure(model as any, { messages }, {
+            sessionId: "azure", apiKey: "fixture", azureBaseUrl: "https://offline.openai.azure.com", env: {}, maxRetries: 0,
+            fetch: async (_, init) => { bodies.push(JSON.parse(init!.body as string)); return response(textEvents()); },
+            onPayload: payload => hooks.before_provider_request({payload, dryRun:false}, ctx),
+          }).result();
+          assert.equal(reply.stopReason, "stop", reply.errorMessage);
+          messages.push(reply);
+          await hooks.message_end({message:reply}, ctx);
+        }
+        assert.equal(bodies.length, 2);
+        assert.equal(bodies[1].input.filter((i: any) => i.role === "user").length, 2);
+        assert.equal(bodies[1].previous_response_id, undefined);
+        assert.equal(!!bodies[1].context_management, enabled);
+      } finally { await hooks.session_shutdown({}, ctx); }
+    }
+  }
+  t.diagnostic("Azure deployments " + models.length);
+});
+
 test("Responses owners isolate identical session IDs and join revoked connect, hooks, warmup and transports", { timeout: 5000 }, async () => {
   const deferred = () => { let release!: () => void; const promise = new Promise<void>(r => { release = r; }); return { promise, release }; };
   const connect = deferred(), connecting = deferred();
@@ -72,7 +118,6 @@ test("Responses owners isolate identical session IDs and join revoked connect, h
       owner.state.setSessionConfig(sessionId, config);
       owner.state.setRemoteCompactionState(sessionId, { modelKey: "marker", explicitHistory: [] } as any);
       owner.state.setResponsesRequestShapeState(sessionId, { updatedAt: 1, serviceTier: "priority" });
-      assert.equal(owner.state.markMessageProcessed(sessionId, marker), true);
       assert.equal(owner.state.claimCompactionContinuation(sessionId, "same-entry"), true);
     }
     const active = left.streamSimple(model, context, options), queued = left.streamSimple(model, context, options);
@@ -127,11 +172,9 @@ test("Responses owners isolate identical session IDs and join revoked connect, h
     assert.equal(left.state.getResponsesRequestShapeState(sessionId), undefined);
     assert.equal(left.state.getSessionConfig(sessionId), undefined);
     assert.equal(left.state.entryCount, 0);
-    assert.throws(() => left.state.markMessageProcessed(sessionId, marker), /disposed/);
     assert.throws(() => left.state.claimCompactionContinuation(sessionId, "same-entry"), /disposed/);
     assert.throws(() => left.state.setContinuationState(sessionId, { responseId: "late", modelKey: "late", updatedAt: 1 }), /disposed/);
     assert.equal(left.state.entryCount, 0);
-    assert.equal(right.state.markMessageProcessed(sessionId, marker), false);
     assert.equal(right.state.claimCompactionContinuation(sessionId, "same-entry"), false);
     assert.ok(right.state.getRemoteCompactionState(sessionId));
     hold = false;
@@ -411,6 +454,46 @@ test("direct Responses WebSocket uses the configured endpoint and effective rout
       }
     }
   } finally { globalThis.fetch = originalFetch; await owner.dispose(); }
+});
+
+test("paced direct WS deltas do not add per-event Promise waits", async t => {
+  let promises = 0;
+  const hook = createHook({init(_id, type) { if (type === "PROMISE") promises++; }});
+  const count = 64;
+  class Socket extends EventEmitter {
+    readyState = 1;
+    close() { this.readyState = 3; }
+    terminate() { this.close(); }
+    send() {
+      const frames = textEvents().map(event => JSON.stringify(event));
+      let i = 0;
+      const tick = () => {
+        if (i === 0) { this.emit("message", frames[0]); hook.enable(); }
+        if (i++ < count) {
+          this.emit("message", frames[1]);
+          setImmediate(tick);
+        } else {
+          hook.disable();
+          this.emit("message", frames[2]);
+          this.emit("message", frames[3]);
+        }
+      };
+      setImmediate(tick);
+    }
+  }
+  const owner = createOpenAIResponsesOwner({ socketFactory: async () => new Socket() });
+  t.after(async () => { hook.disable(); await owner.dispose(); });
+  const model: any = { id: "gpt-5.1", api: "openai-responses", provider: "openai", baseUrl: "https://api.openai.com/v1",
+    input: ["text"], reasoning: false, contextWindow: 64000, maxTokens: 512, cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } };
+  const stream = owner.streamSimple(model, {messages:[{role:"user",content:"test",timestamp:1}]},
+    {sessionId:"paced", apiKey:"offline", transport:"websocket"});
+  const result = await stream.result();
+  assert.equal(result.stopReason, "stop", result.errorMessage);
+  let actual = 0;
+  for await (const event of stream) if (event.type === "text_delta") actual++;
+  assert.equal(actual, count);
+  t.diagnostic(`${actual} paced frames, ${promises} Promise initializations`);
+  assert.ok(promises < count, "a waiting parser must not allocate Promises per frame");
 });
 
 test("direct WebSocket continuation binds final tier to a successful response only", async () => {
@@ -1928,6 +2011,8 @@ for (const codex of [false, true]) for (const transition of ["refresh", "resume"
       else if (transition === "identity") { f.changeKey(codex ? token("two") : "sk-offline-two"); opaqueExpected = false; }
       const count = f.requests.length;
       await f.session.prompt("TRANSITION_NEXT_PROMPT");
+      if (transition === "endpoint" || transition === "identity")
+        assert.ok(!JSON.stringify(f.requests.at(-1)!.payload.input).includes(`PRIVATE_REASONING_${count}`));
       assert.equal(f.requests.length, count + 1, "no probe or duplicate request");
       const request = f.requests.at(-1)!;
       assert.equal(request.payload.previous_response_id, undefined, "live continuation must not cross lifecycle boundaries");
@@ -2104,8 +2189,10 @@ test("Codex post-compaction boundary rejection preserves evidence and allows exp
       { type: "response.completed", response: { id: "compact-boundary", status: "completed", output: [artifact], usage: { input_tokens: 10, output_tokens: 2 } } }]
     : textEvents();
   globalThis.WebSocket = FakeCodexWebSocket as any;
-  let invalid = "", hooks = 0;
+  let invalid = "", hooks = 0, headers = 0;
   const f = await fixture(true, undefined, "gpt-5.1", { previewHooks: pi => {
+    pi.on("context", (event: any) => ({ messages: JSON.parse(JSON.stringify(event.messages)) }));
+    pi.on("before_provider_headers", () => { headers++; });
     pi.on("before_provider_request", (event: any) => {
       hooks++;
       if (invalid === "missing") event.payload.input = event.payload.input.filter((item: any) => item.type !== "compaction");
@@ -2116,7 +2203,9 @@ test("Codex post-compaction boundary rejection preserves evidence and allows exp
   try {
     f.session.agent.transport = "websocket-cached";
     await f.session.prompt("BEFORE_CACHED_COMPACTION");
+    assert.equal(headers, 1);
     await f.session.compact();
+    assert.equal(headers, 2, "preview and compaction dispatch use one prepared header snapshot");
     assert.equal(FakeCodexWebSocket.sentBodies.length, 2);
     assert.equal(FakeCodexWebSocket.sentBodies[1].previous_response_id, "resp_1");
     const before = { ...owner.diagnostics };
@@ -2134,8 +2223,8 @@ test("Codex post-compaction boundary rejection preserves evidence and allows exp
     await f.session.prompt("VALID_BOUNDARY_AGAIN");
     assert.equal(FakeCodexWebSocket.sentBodies.length, 3);
     const recovered = FakeCodexWebSocket.sentBodies.at(-1)!;
-    assert.equal(recovered.previous_response_id, "compact-boundary");
-    assert.equal(recovered.input.some((item: any) => item.type === "compaction"), false);
+    assert.equal(recovered.previous_response_id, undefined);
+    assert.equal(recovered.input.filter((item: any) => item.type === "compaction").length, 1);
     assert.match(JSON.stringify(recovered.input), /VALID_BOUNDARY_AGAIN/);
     await f.session.prompt("/provider-refresh");
     await f.session.prompt("FRESH_TRANSPORT_WITH_OPAQUE_HISTORY");

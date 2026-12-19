@@ -17,6 +17,7 @@ import { getAgentDir, getConfigDir } from "../config.ts";
 import { supportsRequestImageBudgetApi } from "./request-image-budget.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { reuseUnchangedToolImages } from "../utils/processed-image.ts";
+import { selectResponsesSuffix } from "./responses-history.ts";
 import { AgentSession } from "./agent-session.ts";
 import { normalizeUnconsumedCompaction } from "./compaction/normalize-checkpoint.ts";
 import { formatNoModelsAvailableMessage } from "./auth-guidance.ts";
@@ -393,13 +394,18 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		tools?: AgentTool<any>[],
 		conversionModel?: Model<any>,
 		requestedMaxTokens?: number,
+		history?: Context["responsesHistory"],
 	): Message[] => {
 		session.assertAutomaticCompactionReady();
 		const requestPlanning = usesAdaptiveRequestBudget(conversionModel?.api);
 		const toolCalling = requestPlanning && conversionModel ? getModelCapabilities(conversionModel).toolCalling : true;
 		const output = requestPlanning && conversionModel ? resolveRequestOutputTokens(conversionModel, requestedMaxTokens ?? conversionModel.maxTokens) : conversionModel?.maxTokens;
 		const outputFloor = requestPlanning && conversionModel ? resolveRequestOutputFloor(conversionModel, output!, requestThinkingTokens(conversionModel, standardReasoning(agent.state.thinkingLevel), agent.thinkingBudgets)) : undefined;
-		const converted = convertToLlmWithUsageEpoch(messages, session.getRequestUsageEpoch(messages));
+		const usageEpoch = session.getRequestUsageEpoch(messages, !!history);
+		const converted = convertToLlmWithUsageEpoch(messages, usageEpoch);
+		let budgetWindow = conversionModel?.contextWindow;
+		if (history && budgetWindow && !usageEpoch)
+			budgetWindow = Math.max(1, budgetWindow - history.reservedTokens);
 		// Check setting dynamically so mid-session changes take effect
 		const blockImages = settingsManager.getBlockImages();
 		const imageBudget = !blockImages && conversionModel && supportsRequestImageBudgetApi(conversionModel.api) && conversionModel.input.includes("image");
@@ -409,7 +415,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			blockImages ? replaceBlockedImages : imageBudget ? session.requestImages.apply : undefined,
 			systemPrompt,
 			tools,
-			conversionModel?.contextWindow,
+			budgetWindow,
 			output,
 			requestPlanning,
 			toolCalling,
@@ -430,7 +436,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	const prefixManifestRecorder = options.prefixManifestRecorder ?? new PrefixManifestRecorder();
 	const prefixManifestOwner = {};
 
-	const streamRequest = async (model: Model<any>, context: Context, options?: SimpleStreamOptions, request?: ProviderRequestContext) => {
+	const streamRequest = async (model: Model<any>, context: Context, options?: SimpleStreamOptions, request?: ProviderRequestContext,
+		resolved?: Awaited<ReturnType<ModelRuntime["prepareRequest"]>>, capturedIntent?: boolean) => {
 		options?.signal?.throwIfAborted();
 		session.assertImageRequestAllowed(model);
 		const providerRetrySettings = settingsManager.getProviderRetrySettings();
@@ -442,7 +449,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		const websocketConnectTimeoutMs =
 			options?.websocketConnectTimeoutMs ?? settingsManager.getWebSocketConnectTimeoutMs();
 		const headerRunner = extensionRunnerRef.current;
-		const codexRemoteCompaction = headerRunner?.getCodexRemoteCompactionEnabled() ?? false;
+		const codexRemoteCompaction = capturedIntent ?? headerRunner?.getCodexRemoteCompactionEnabled() ?? false;
 		const openAIResponsesDispatch = headerRunner?.getOpenAIResponsesDispatch();
 		const codexDispatch = resourceLoader.getExtensions().runtime.codexDispatch;
 		const codexGeneration = codexDispatch.owner.generation;
@@ -519,7 +526,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 					request?.assertCurrent();
 					return transformed;
 				},
-			}, request, openAIResponsesDispatch, codexDispatch, codexGeneration);
+			}, request, openAIResponsesDispatch, codexDispatch, codexGeneration, undefined, resolved);
 			try { if (prefixRequest) stream.observeResult(prefixRequest); }
 			catch { prefixRequest?.onResult(undefined); }
 			return stream;
@@ -535,6 +542,50 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			model,
 			thinkingLevel,
 			tools: [],
+		},
+		prepareModelRequest: async (messages, model, options, stream, projection) => {
+			const runner = extensionRunnerRef.current;
+			const runtime = resourceLoader.getExtensions().runtime;
+			const dispatch = runtime.openAIResponsesDispatch;
+			const sessionId = sessionManager.getSessionId();
+			const generation = runtime.codexDispatch.owner.generation;
+			let selected = messages;
+			let history: Context["responsesHistory"];
+			if (stream === streamRequest && dispatch && runner &&
+				(model.api === "openai-codex-responses" || model.api === "openai-responses" || model.api === "azure-openai-responses")) {
+				const assertCurrent = () => {
+					options.signal?.throwIfAborted();
+					dispatch.assertCurrent();
+					session.assertImageRequestAllowed(model);
+					if (sessionManager.getSessionId() !== sessionId || runtime.codexDispatch.owner.generation !== generation || session.model !== model)
+						throw new Error("Request preparation belongs to a stale model or session");
+				};
+				assertCurrent();
+				const intent = runner.getCodexRemoteCompactionEnabled();
+				const resolved = await modelRuntime.prepareRequest(model, {
+					apiKey: options.apiKey, env: options.env, headers: options.headers, signal: options.signal,
+					transformHeaders: async headers => {
+						assertCurrent();
+						const merged = mergeProviderAttributionHeaders(model, settingsManager, sessionId, headers) ?? {};
+						return runner.hasHandlers("before_provider_headers") ? await runner.emitBeforeProviderHeaders(merged) : merged;
+					},
+				});
+				assertCurrent();
+				if (resolved.options.headers) resolved.options.headers = Object.freeze({ ...resolved.options.headers });
+				if (resolved.builtinOpenAIResponses || resolved.builtinOpenAICodex) {
+					history = runtime.openAIResponsesOwner?.selectHistory?.(sessionId, {
+						model: resolved.model, apiKey: resolved.options.apiKey, headers: resolved.options.headers,
+					});
+					if (history) selected = selectResponsesSuffix(sessionManager, messages, history, projection);
+				}
+				stream = (target, context, opts) => {
+					assertCurrent();
+					return streamRequest(target, context, opts, undefined, resolved, intent);
+				};
+			}
+			await session.prepareRequestImages(selected as Message[], model);
+			session.assertImageRequestAllowed(model);
+			return { messages: selected, history, stream };
 		},
 		convertToLlm: convertToLlmWithBlockImages,
 		streamFn: streamRequest,
@@ -560,12 +611,13 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			});
 		},
 		sessionId: sessionManager.getSessionId(),
-		transformContext: async (messages, signal) => {
+		transformContext: async (messages, signal, projection) => {
+			session.assertAutomaticCompactionReady();
 			const runner = extensionRunnerRef.current;
 			const prepared = await session.prepareSubmittedImages(messages, signal);
+			if (projection) projection.projected = prepared;
 			const result = runner ? await runner.emitContext(prepared) : prepared;
 			reuseUnchangedToolImages(result as Message[], prepared as Message[]);
-			await session.prepareRequestImages(result as Message[], session.model);
 			session.assertImageRequestAllowed();
 			return result;
 		},
@@ -614,28 +666,28 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		getSupplementalSummaryCustomStream: () => agent.streamFunction === streamRequest ? undefined : agent.streamFunction,
 		getSummarizationCodexDispatch: model => agent.streamFunction === streamRequest && modelRuntime.usesBuiltinOpenAICodex?.(model) === true
 			? resourceLoader.getExtensions().runtime.codexDispatch : undefined,
-		providerRequestPayloadBuilder: ({ model, systemPrompt, messages, tools, thinkingLevel, sessionId }) => {
+		providerRequestPayloadBuilder: ({ model, systemPrompt, messages, tools, thinkingLevel, sessionId, history }) => {
 			if (model.api === "openai-responses") {
 				return buildOpenAIResponsesRequestBody(model,
-					{ systemPrompt, messages: convertToLlmWithBlockImages(messages, systemPrompt, tools, model), tools },
+					{ systemPrompt, messages: convertToLlmWithBlockImages(messages, systemPrompt, tools, model, undefined, history), tools, responsesHistory: history },
 					{ sessionId, reasoningEffort: standardReasoning(thinkingLevel) },
 				) as unknown as Record<string, unknown>;
 			}
 			if (model.api !== "openai-codex-responses") return undefined;
 			return buildOpenAICodexRequestBody(
 				model,
-				{ systemPrompt, messages: convertToLlmWithBlockImages(messages, systemPrompt, tools, model), tools },
+				{ systemPrompt, messages: convertToLlmWithBlockImages(messages, systemPrompt, tools, model, undefined, history), tools, responsesHistory: history },
 				{ reasoningEffort: standardReasoning(thinkingLevel), codexMode: codexAgentMode(thinkingLevel) },
 				sessionId,
 			);
 		},
 		providerRequestCompactor: async ({
-			model, apiKey, headers, env, sessionId, regularPayload, signal, shapeDiagnostics, codexDispatch, codexGeneration, builtinCodex,
+			model, apiKey, headers, env, sessionId, regularPayload, signal, shapeDiagnostics, codexDispatch, codexGeneration, builtinCodex, headersPrepared,
 		}) => {
 			if (model.api !== "openai-codex-responses" || !builtinCodex) return undefined;
-			let requestHeaders = mergeProviderAttributionHeaders(model, settingsManager, sessionId, headers);
+			let requestHeaders = headersPrepared ? headers : mergeProviderAttributionHeaders(model, settingsManager, sessionId, headers);
 			const runner = extensionRunnerRef.current;
-			if (runner?.hasHandlers("before_provider_headers")) {
+			if (!headersPrepared && runner?.hasHandlers("before_provider_headers")) {
 				requestHeaders = await runner.emitBeforeProviderHeaders(requestHeaders ?? {});
 			}
 			const configuredTimeoutMs = settingsManager.getHttpIdleTimeoutMs();

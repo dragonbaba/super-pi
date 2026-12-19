@@ -789,7 +789,7 @@ export class ModelRuntime implements Models {
 		return check ? { configured: true, source: "environment", label: check.source } : { configured: false };
 	}
 
-	private usesBuiltinOpenAIResponses(model: Model<Api>): boolean {
+	usesBuiltinOpenAIResponses(model: Model<Api>): boolean {
 		const extension = this.extensionProviders.get(model.provider);
 		return model.provider === "openai" && model.api === "openai-responses" &&
 			this.builtins.has(model.provider) && !this.nativeExtensionProviders.has(model.provider) &&
@@ -803,7 +803,7 @@ export class ModelRuntime implements Models {
 			!(extension?.api === model.api && extension.streamSimple);
 	}
 
-	private async prepareRequest<TOptions extends ProviderRequestOptions & ModelsRequestTransforms>(
+	async prepareRequest<TOptions extends ProviderRequestOptions & ModelsRequestTransforms>(
 		model: Model<Api>,
 		options: TOptions | undefined,
 		request?: ProviderRequestContext,
@@ -883,9 +883,12 @@ export class ModelRuntime implements Models {
 
 	streamSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions, request?: ProviderRequestContext, dispatch?: OpenAIResponsesDispatch,
 		codex?: OpenAICodexDispatch, codexGeneration = codex?.owner.generation,
-		customStream?: (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>): AssistantMessageEventStream {
+		customStream?: (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>,
+		resolved?: Awaited<ReturnType<ModelRuntime["prepareRequest"]>>): AssistantMessageEventStream {
 		return lazyStream(model, async () => {
-			const prepared = await this.prepareRequest(model, options, request);
+			const prepared = resolved
+				? { ...resolved, options: { ...options, ...resolved.options, transformHeaders: undefined } }
+				: await this.prepareRequest(model, options, request);
 			request?.assertCurrent();
 			if (request) options?.signal?.throwIfAborted();
 			if (customStream) return customStream(prepared.model, context, prepared.options as SimpleStreamOptions);

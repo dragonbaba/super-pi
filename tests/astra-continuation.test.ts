@@ -25,7 +25,7 @@ test("Astra probe preserves the third user across native compaction and rejects 
 			return [{ type: "response.output_item.done", item, output_index: 0 },
 				{ type: "response.completed", response: { id, status: "completed", output: [item] } }];
 		}
-		const text = stale && body.previous_response_id === "resp_3" ? "READY" :
+		const text = stale && body.input.some((item: any) => item.type === "compaction") ? "READY" :
 			body.input.find((item: any) => item.role === "user").content[0].text.split(" ").at(-1);
 		const events: any[] = structuredClone(textEvents());
 		events[1].delta = text;
@@ -43,11 +43,12 @@ test("Astra probe preserves the third user across native compaction and rejects 
 	missingUser.results[2].persistent = 2;
 	assert.throws(() => encodeAstraEvidence(missingUser), /continuation step/);
 	const last = FakeCodexWebSocket.sentBodies[3]!;
-	assert.equal(last.previous_response_id, "resp_3");
+	assert.equal(last.previous_response_id, undefined);
+	assert.equal(last.input[1].type, "compaction");
 	assert.match(FakeCodexWebSocket.sentBodies[1]!.input.at(-1).content[0].text, /^<current_time_reminder>/);
-	assert.deepEqual(last.input.map((item: any) => item.role), ["user", "developer", "developer"]);
-	assert.match(last.input[1].content[0].text, /^<persistent_mode>/);
-	assert.equal(last.input[2].content, "Return only the latest user code.");
+	assert.deepEqual(last.input.map((item: any) => item.role), ["developer", undefined, "user", "developer", "developer"]);
+	assert.match(last.input[3].content[0].text, /^<persistent_mode>/);
+	assert.equal(last.input[4].content, "Return only the latest user code.");
 	assert.equal(FakeCodexWebSocket.prototype.send, send);
 	FakeCodexWebSocket.sentBodies.length = 0;
 	stale = true;
