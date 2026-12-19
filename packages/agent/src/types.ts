@@ -206,6 +206,9 @@ export interface AgentChangedToolUpdate {
 export interface AgentRunControl { readonly requiresUserInput: boolean; }
 
 export interface AgentLoopConfig extends SimpleStreamOptions {
+	/** Request setup only. The returned handle belongs to this dispatch, never to Agent state. */
+	prepareModelRequest?: (messages: AgentMessage[], model: Model<Api>, options: SimpleStreamOptions, stream: StreamFn) =>
+		Promise<{ messages: AgentMessage[]; history?: Context["responsesHistory"]; stream: StreamFn }>;
 	runControl?: AgentRunControl;
 	model: Model<any>;
 	/** Current authorized tools, re-read before a queued nested call executes. */
@@ -365,6 +368,7 @@ export type AgentLlmConverter = (
 	model?: Model<Api>,
 	/** Effective caller output ceiling, before context clamping. */
 	maxTokens?: number,
+	history?: Context["responsesHistory"],
 ) => Message[] | Promise<Message[]>;
 
 /**

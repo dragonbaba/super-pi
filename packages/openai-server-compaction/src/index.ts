@@ -7,7 +7,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   VERSION,
-  convertToLlm,
   sessionEntryToContextMessages,
   type ExtensionAPI,
   type ExtensionContext,
@@ -28,7 +27,6 @@ import {
 import { createOpenAIResponsesOwner } from "./custom-stream.ts";
 import {
   applyPayloadPatch,
-  applyRemoteHistoryPayloadPatch,
   extractAssistantResponseId,
   extractResponsesReasoningConfig,
   extractResponsesServiceTier,
@@ -51,10 +49,8 @@ import {
   callRemoteCompactionEndpoint,
   extractRemoteCompactionUsage,
   generateBestEffortLocalSummary,
-  postCompactionResponseItems,
-  messagesToResponseItems,
-  normalizeResponseItemsForPrompt,
   PORTABLE_SUMMARY_MAX_TOKENS,
+  normalizeResponseItemsForPrompt,
   reconstructRemoteCompactionStateFromBranch,
   type RemoteCompactionServiceTier,
   type RemoteCompactionResult,
@@ -74,6 +70,7 @@ type ProviderRequestPayloadAPI = ExtensionAPI & {
   buildProviderRequestPayload?: (input: {
     systemPrompt: string;
     messages: AgentMessage[];
+    onPrepared?: (auth: CompactionAuthSnapshot) => void;
     auth?: CompactionAuthSnapshot;
   }) => Promise<Record<string, unknown> | undefined>;
   compactProviderRequestPayload?: (input: {
@@ -105,6 +102,7 @@ export type GptCompactionFailureClass =
   | "continuation_unavailable"
   | "connection_expired"
   | "provider_protocol_invalid"
+  | "local_preflight_rejected"
   | "provider_native_failed"
   | "portable_summary_failed";
 
@@ -146,6 +144,8 @@ export function classifyGptCompactionFailure(stage: string, error: unknown): Gpt
     message.includes("expected one compaction item") ||
     message.includes("returned no valid compaction item")
   ) return "provider_protocol_invalid";
+  if (error instanceof Error && (error.name === "CodexBodyObserverError" || error.name === "InvalidContinuationPayloadError" ||
+    error.name === "PostCompactionContinuationError" || error.name === "CodexCompactionPreflightError")) return "local_preflight_rejected";
   return "provider_native_failed";
 }
 
@@ -327,16 +327,6 @@ function appendCompactionUsageLedger(
     producerVersion: PRODUCER_VERSION,
   });
   return operationId;
-}
-
-export function buildNativeCompactionInput(
-  remoteState: ReturnType<CompactionState["getRemoteCompactionState"]>,
-  contextMessages: AgentMessage[],
-  model: TargetModel,
-): ReturnType<typeof normalizeResponseItemsForPrompt> {
-  const source = remoteState?.explicitHistory
-    ?? messagesToResponseItems(convertToLlm(contextMessages));
-  return normalizeResponseItemsForPrompt(source, model);
 }
 
 export type CanonicalCompactionRequest = {
@@ -576,26 +566,6 @@ function getMatchingRemoteState(runtimeState: CompactionState,
   return remoteState && scope !== undefined && remoteState.requestScope === scope && remoteState.modelKey === modelKey(model) ? remoteState : undefined;
 }
 
-function extendRemoteHistoryIfCompatible(runtimeState: CompactionState, params: {
-  sessionId: string;
-  model: TargetModel | undefined;
-  message: AgentMessage;
-}): void {
-  const scope = params.message.role === "assistant" || params.message.role === "toolResult"
-    ? runtimeState.getTransportContextState(params.sessionId)?.requestScope : runtimeState.getRemoteCompactionState(params.sessionId)?.requestScope;
-  const remoteState = runtimeState.getRemoteCompactionState(params.sessionId);
-  if (!remoteState || !params.model) return;
-  const compatible = remoteState.modelKey === modelKey(params.model) && remoteState.requestScope === scope &&
-    (params.message.role !== "assistant" || messageMatchesModel(params.message, params.model));
-  const items = postCompactionResponseItems(params.message, !compatible, compatible ? remoteState.modelKey : undefined);
-  if (items.length === 0 || !runtimeState.markMessageProcessed(params.sessionId, params.message as object)) return;
-
-  runtimeState.setRemoteCompactionState(params.sessionId, {
-    ...remoteState,
-    explicitHistory: [...remoteState.explicitHistory, ...items],
-  });
-}
-
 function maybeNotifyRequestFeatures(params: {
   notifiedModels: Set<string>;
   hasUI: boolean;
@@ -625,6 +595,17 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
   }
   const owner = createOpenAIResponsesOwner();
   const runtimeState = owner.state;
+  Object.assign(owner, {
+    selectHistory(sessionId: string, auth: CompactionAuthSnapshot) {
+      if (!runtimeState.getRemoteCompactionState(sessionId)) return undefined;
+      const scope = requestScope(auth.model, auth.apiKey, auth.headers);
+      const state = getMatchingRemoteState(runtimeState, sessionId, auth.model, scope);
+      if (!state || !scope) return undefined;
+      return { checkpointId: state.compactionEntryId, scope, version: state.version,
+        items: state.version === 1 ? normalizeResponseItemsForPrompt(state.replacementHistory, auth.model) : state.replacementHistory,
+        reservedTokens: state.reservedTokens };
+    },
+  });
   const stream: typeof owner.streamSimple = (model, context, options) => {
     // ModelRuntime validates the installation and execution boundary before this call.
     owner.resume();
@@ -780,10 +761,11 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
     const systemPrompt = ctx.getSystemPrompt();
     const thinkingLevel = pi.getThinkingLevel();
     let canonicalRequest: CanonicalCompactionRequest | undefined;
+    let preparedAuth = auth;
     try {
       const buildProviderRequestPayload = (pi as ProviderRequestPayloadAPI).buildProviderRequestPayload;
       const payload = typeof buildProviderRequestPayload === "function"
-        ? await buildProviderRequestPayload.call(pi, { systemPrompt, messages: contextMessages, auth })
+        ? await buildProviderRequestPayload.call(pi, { systemPrompt, messages: contextMessages, auth, onPrepared: snapshot => { preparedAuth = snapshot; } })
         : undefined;
       canonicalRequest = payload ? extractCanonicalCompactionRequest(payload, model, sessionId) : undefined;
     } catch (error) {
@@ -857,16 +839,16 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
     }
 
     const remoteResultPromise = callConfiguredRemoteCompaction(pi, {
-      model: auth.model,
-      apiKey: auth.apiKey,
-      headers: auth.headers,
+      model: preparedAuth.model,
+      apiKey: preparedAuth.apiKey!,
+      headers: preparedAuth.headers,
       sessionId,
       regularPayload: canonicalRequest.payload,
       input: canonicalRequest.input,
       serviceTier: canonicalRequest.serviceTier,
       shapeDiagnostics: cfg.shapeDiagnostics,
       signal: event.signal,
-      auth,
+      auth: preparedAuth,
     });
     let remoteResult: Awaited<ReturnType<typeof callConfiguredRemoteCompaction>> | undefined;
     let remoteError: unknown;
@@ -955,7 +937,7 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
       remoteResult.usage,
       remoteResult.protocol,
     );
-    remoteDetails.requestScope = remoteResult.requestScope ?? requestScope(auth.model, auth.apiKey, auth.headers);
+    remoteDetails.requestScope = remoteResult.requestScope ?? requestScope(preparedAuth.model, preparedAuth.apiKey, preparedAuth.headers);
     const localSummary = bindLocalCheckpointToPreparation(
       localResult
         ? localResult
@@ -1005,12 +987,6 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
     const sessionId = getSessionId(ctx);
     const model = ctx.model;
 
-    extendRemoteHistoryIfCompatible(runtimeState, {
-      sessionId,
-      model,
-      message: event.message,
-    });
-
     const cfg = loadContextConfig(ctx);
     if (!cfg.enabled || !supportsPreviousResponseId(model, cfg)) return;
     if (!messageMatchesModel(event.message, model)) return;
@@ -1032,6 +1008,7 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
 
     runtimeState.setContinuationState(sessionId, {
       responseId,
+      ...(currentContinuation?.responseId === responseId && currentContinuation.modelKey === currentModelKey ? { prefix: currentContinuation.prefix } : {}),
       modelKey: currentModelKey,
       updatedAt: Date.now(),
       requestScope: transportContext?.requestScope ?? currentContinuation?.requestScope,
@@ -1056,7 +1033,6 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
     if (auth.ok && auth.baseUrl) model = { ...model, baseUrl: auth.baseUrl };
     const scope = auth.ok ? requestScope(model, auth.apiKey, auth.headers) : undefined;
     const continuation = runtimeState.getContinuationState(sessionId);
-    const compatibleContinuation = scope !== undefined && continuation?.requestScope === scope;
     if (!dryRun) {
       const transport = runtimeState.getTransportContextState(sessionId);
       const previousScope = continuation?.requestScope ?? transport?.requestScope;
@@ -1077,10 +1053,6 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
 
     if (isOpenAICodexResponsesModel(model)) {
       if (!remoteState) return undefined;
-      const payload = applyRemoteHistoryPayloadPatch({
-        payload: event.payload,
-        explicitHistory: normalizeResponseItemsForPrompt(remoteState.explicitHistory, model) as unknown[],
-      });
       if (!dryRun) {
         maybeNotifyRequestFeatures({
           notifiedModels,
@@ -1091,31 +1063,18 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
           features: ["remote_compaction_history"],
         });
       }
-      return payload;
+      return undefined;
     }
 
     if (!supportsPreviousResponseId(model, cfg)) return undefined;
 
-    const previousResponseId =
-      remoteState === undefined &&
-      compatibleContinuation &&
-      continuation &&
-      continuation.modelKey === modelKey(model) &&
-      typeof continuation.contextLength === "number"
-        ? continuation.responseId
-        : undefined;
-
-    const payload = applyPayloadPatch({
-      payload: event.payload,
-      model,
-      cfg,
-      previousResponseId,
-    });
+    // Only a transport which has proved and sliced the prefix can attach an ID.
+    const payload = applyPayloadPatch({ payload: event.payload, model, cfg });
 
     const features = ["store=true", "context_management"];
     if (remoteState !== undefined) {
       features.push("remote_compaction_history");
-    } else if (previousResponseId) {
+    } else if (payload.previous_response_id) {
       features.push("previous_response_id");
     }
 

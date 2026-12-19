@@ -1,0 +1,44 @@
+import type { AgentMessage } from "@super-pi/agent-core";
+import type { ResponsesHistory } from "@super-pi/ai";
+import { getLatestCompactionEntry, sessionEntryToContextMessages, type SessionManager } from "./session-manager.ts";
+
+// Context hooks can round-trip the journal through JSON. Ignore only metadata
+// JSON would omit. In particular, never use text matching to locate a cut.
+function sameJournalValue(left: unknown, right: unknown): boolean {
+	if (left === right) return true;
+	if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+	if (Array.isArray(left)) {
+		if (!Array.isArray(right) || left.length !== right.length) return false;
+		for (let i = 0; i < left.length; i++) if (!sameJournalValue(left[i], right[i])) return false;
+		return true;
+	}
+	if (Array.isArray(right)) return false;
+	const a = left as Record<string, unknown>, b = right as Record<string, unknown>;
+	for (const key of Object.keys(a)) if (!sameJournalValue(a[key], b[key])) return false;
+	for (const key of Object.keys(b)) if (!Object.hasOwn(a, key) && b[key] !== undefined) return false;
+	return true;
+}
+
+/** Only the current committed checkpoint may replace its own materialized prefix. */
+export function selectResponsesSuffix(manager: SessionManager, messages: AgentMessage[], history: ResponsesHistory): AgentMessage[] {
+	const branch = manager.getBranch();
+	const checkpoint = getLatestCompactionEntry(branch);
+	if (!checkpoint || checkpoint.id !== history.checkpointId) throw new Error("Stale Responses compaction checkpoint");
+	let end = 0;
+	function verify(message: AgentMessage): void {
+		if (!sameJournalValue(message, messages[end++])) throw new Error("Responses compaction context prefix was changed by a hook");
+	}
+	for (const message of sessionEntryToContextMessages(checkpoint)) verify(message);
+	if (!checkpoint.retainedTail) {
+		let kept = false;
+		for (const entry of branch) {
+			if (entry === checkpoint) break;
+			if (entry.id === checkpoint.firstKeptEntryId) kept = true;
+			if (kept) for (const message of sessionEntryToContextMessages(entry)) verify(message);
+		}
+	}
+	for (let i = end; i < messages.length; i++) {
+		if (messages[i].role === "compactionSummary") throw new Error("Responses compaction context boundary was duplicated");
+	}
+	return messages.slice(end);
+}

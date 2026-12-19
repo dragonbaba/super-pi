@@ -1948,6 +1948,7 @@ export interface ToolCatalogSnapshot {
 export type GetToolCatalogHandler = () => ToolCatalogSnapshot;
 
 export interface ProviderRequestPayloadInput {
+	onPrepared?: (auth: ProviderRequestAuthSnapshot) => void;
 	systemPrompt: string;
 	messages: AgentMessage[];
 	/** Ephemeral effective authentication already resolved by the caller; never re-resolve it for a preview. */
@@ -2024,6 +2025,7 @@ export interface OpenAICodexDispatch {
 
 /** One runtime's transport and state lifecycle; separate from the Provider registry. */
 export interface OpenAIResponsesOwner {
+	selectHistory?(sessionId: string, auth: ProviderRequestAuthSnapshot): Context["responsesHistory"];
 	revoke(): void;
 	drain(): Promise<void>;
 	dispose(): Promise<void>;

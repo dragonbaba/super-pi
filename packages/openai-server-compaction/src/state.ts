@@ -19,6 +19,7 @@ export type ContinuationState = {
   modelKey: string;
   updatedAt: number;
   contextLength?: number;
+  prefix?: { items: number; hash: string };
 };
 
 export type ResponsesRequestShapeState = {
@@ -42,7 +43,6 @@ export class CompactionState {
   private readonly remoteCompactionBySessionId = new Map<string, RemoteCompactionSessionState>();
   private readonly requestShapeBySessionId = new Map<string, ResponsesRequestShapeState>();
   private readonly configBySessionId = new Map<string, Required<ExtensionConfig>>();
-  private readonly processedMessagesBySessionId = new Map<string, WeakSet<object>>();
   private readonly claimedCompactionBySessionId = new Map<string, string>();
 
   private assertMutable(): void {
@@ -51,7 +51,7 @@ export class CompactionState {
 
   get entryCount(): number {
     return this.continuationBySessionId.size + this.transportContextBySessionId.size + this.remoteCompactionBySessionId.size +
-      this.requestShapeBySessionId.size + this.configBySessionId.size + this.processedMessagesBySessionId.size + this.claimedCompactionBySessionId.size;
+      this.requestShapeBySessionId.size + this.configBySessionId.size + this.claimedCompactionBySessionId.size;
   }
 
   dispose(): void { this.disposed = true; this.clearAllContinuationState(); }
@@ -84,18 +84,6 @@ export class CompactionState {
     this.transportContextBySessionId.delete(sessionId);
   }
 
-  markMessageProcessed(sessionId: string, message: object): boolean {
-    this.assertMutable();
-    let processed = this.processedMessagesBySessionId.get(sessionId);
-    if (!processed) {
-      processed = new WeakSet<object>();
-      this.processedMessagesBySessionId.set(sessionId, processed);
-    }
-    if (processed.has(message)) return false;
-    processed.add(message);
-    return true;
-  }
-
   claimCompactionContinuation(sessionId: string, compactionEntryId: string): boolean {
     this.assertMutable();
     if (this.claimedCompactionBySessionId.get(sessionId) === compactionEntryId) return false;
@@ -105,7 +93,6 @@ export class CompactionState {
 
   clearSessionDedupState(sessionId: string | undefined): void {
     if (!sessionId) return;
-    this.processedMessagesBySessionId.delete(sessionId);
     this.claimedCompactionBySessionId.delete(sessionId);
   }
 
@@ -169,7 +156,6 @@ export class CompactionState {
     this.remoteCompactionBySessionId.clear();
     this.requestShapeBySessionId.clear();
     this.configBySessionId.clear();
-    this.processedMessagesBySessionId.clear();
     this.claimedCompactionBySessionId.clear();
   }
 

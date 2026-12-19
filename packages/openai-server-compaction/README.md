@@ -52,8 +52,8 @@ https://x.com/alexisgallagher/status/2042396986327060736?s=20 .)
 | Provider/model family | Remote compaction           | `previous_response_id` continuity | Custom WS stream                 | Live-tested |
 |-----------------------|-----------------------------|-----------------------------------|----------------------------------|-------------|
 | `openai/*`            | Yes                         | Yes                               | Yes                              | Yes         |
-| `openai-codex/*`      | Yes                         | No (built-in transport retained)  | No (built-in transport retained) | Yes         |
-| Azure                 | Partial (opt-in via config) | Partial                           | No                               | No          |
+| `openai-codex/*`      | Yes                         | Yes (native ordinary responses)   | No (built-in transport retained) | Yes         |
+| Azure                 | Partial (opt-in via config) | No, complete input                | No                               | No          |
 
 ## Install
 
@@ -107,7 +107,7 @@ For direct `openai/*` models between compactions, the extension also:
 - Uses `previous_response_id` for live continuation when safe
 - Provides a WebSocket-backed transport path with HTTP fallback
 
-For `openai-codex/*` models, the extension preserves the built-in Codex transport and only injects reconstructed remote compaction history after compaction boundaries.
+For `openai-codex/*` models, the host selects compatible persisted replacement items before budgeting new messages and building the native request. The first ordinary request after compaction sends the full replacement without the compaction response ID. A successful ordinary reply can start a new delta chain.
 
 ## How compaction works
 
@@ -129,11 +129,11 @@ The extension clears live continuation state on: session start/reload/resume, sw
 
 `/provider-refresh` waits until the current agent is fully idle, then closes only the current session's WebSocket and clears only its live `previous_response_id` / transport baseline. It does not change Pi's local JSONL history, persisted or reconstructed remote-compaction replay, observed request-shape settings, or project configuration. The next provider request starts a fresh transport flow from the appropriate local history.
 
-Remote compaction history is only replayed for compatible models. Cross-model turns are filtered from reconstructed replay history to prevent contamination after resume or tree navigation.
+Remote compaction history is only replayed for compatible models. New messages use the current model’s tool, media and output budgets. Replies from another request scope retain portable content without private reasoning signatures.
 
 Continuity recovery has explicit limits:
 
-- Direct Responses WebSocket requests assemble their candidate previous ID and input before payload hooks. A hook that removes that ID keeps its resulting input; the host does not splice an older prefix back in or replay the hook. Unknown cold/HTTP evidence is cleared before hooks. A final tier or foreign-ID mismatch is rejected before sending, and a subsequent cold request can establish a new boundary.
+- Direct Responses hooks see the complete logical request. WS and HTTP attach a previous ID only when they can also remove the matching, proven input prefix. Foreign IDs fail before dispatch. Private replacement history and audio use full input.
 - Native Codex hooks see the full logical request before cached WebSocket delta selection. An ordinary cache mismatch can send that full input. After compaction, a missing or ambiguous opaque boundary rejects the request without sending or falling back to SSE, while preserving the cache evidence. Restoring a valid boundary can reuse it; `/provider-refresh` starts a fresh transport using compatible persisted opaque history or the portable local representation.
 - These rules do not promise transparent recovery for arbitrary hook changes. They do not cache additional full histories, retry hooks to infer intent, or treat an error response as a successful continuity boundary.
 
@@ -164,7 +164,7 @@ Project config is resolved from the active session's trusted `ctx.cwd`, not the 
 
 Compaction reads `service_tier` from the canonical preview after all ordinary payload hooks, including the optional Fast hook. It never rereads Fast configuration or a process-global override, and never substitutes an observed response tier. Codex validates this final requested tier against the last successful request commitment; changing it before compaction rejects the mismatch before dispatch. A successful ordinary request establishes the new tier's boundary.
 
-Direct Responses WebSocket continuation also binds the final requested tier to the successful response ID. The existing options-based shape check remains a conservative first filter. After payload hooks, any remaining `previous_response_id` must match that successful ID and its exact requested tier (including an explicitly omitted tier); response pricing tiers never establish continuation identity. Unknown cold/HTTP continuation is discarded before hooks so the existing full-input path can run once. A hook that changes tier while retaining an old ID is rejected before sending; it is not silently replayed, and client history is not spliced into its input. If the hook explicitly removes the ID, its resulting input is preserved. Failed or canceled requests never advance this successful boundary.
+Direct Responses WebSocket continuation binds the final requested tier to the successful response ID. Pricing tiers never establish continuation identity. Cold or HTTP-only evidence cannot authorize a WS delta. A changed tier with an otherwise proven delta fails before sending. Failed or canceled requests never advance the successful boundary.
 
 ```json
 {

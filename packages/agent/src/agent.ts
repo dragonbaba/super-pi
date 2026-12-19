@@ -148,6 +148,7 @@ function createMutableAgentState(
 export interface AgentOptions {
 	initialState?: Partial<Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">>;
 	convertToLlm?: AgentLlmConverter;
+	prepareModelRequest?: AgentLoopConfig["prepareModelRequest"];
 	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
 	streamFn: StreamFn;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -312,6 +313,7 @@ export class Agent {
 	private readonly getCurrentTools = (): readonly AgentTool<any>[] => this._state.tools;
 
 	public convertToLlm: AgentLlmConverter;
+	public prepareModelRequest?: AgentLoopConfig["prepareModelRequest"];
 	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
 	public streamFunction: StreamFn;
 	public getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -356,6 +358,7 @@ export class Agent {
 		this._state = createMutableAgentState(runtimeOptions.initialState);
 		this.convertToLlm = runtimeOptions.convertToLlm ?? defaultConvertToLlm;
 		this.transformContext = runtimeOptions.transformContext;
+		this.prepareModelRequest = runtimeOptions.prepareModelRequest;
 		this.streamFunction = runtimeOptions.streamFn ?? getDefaultStreamFn();
 		this.getApiKey = runtimeOptions.getApiKey;
 		this.onPayload = runtimeOptions.onPayload;
@@ -642,6 +645,7 @@ export class Agent {
 						}
 					: undefined,
 			convertToLlm: this.convertToLlm,
+			prepareModelRequest: this.prepareModelRequest,
 			transformContext: this.transformContext,
 			getApiKey: this.getApiKey,
 			getSteeringMessages: async () => {

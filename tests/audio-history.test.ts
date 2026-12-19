@@ -8,8 +8,8 @@ import { BoundedJson } from "@super-pi/codemode/bounded-json";
 import { getModel } from "@super-pi/ai/compat";
 import { buildOpenAICodexRequestBody, createOpenAICodexTransportOwner } from "../packages/ai/src/api/openai-codex-responses.ts";
 import { buildOpenAIResponsesRequestBody, stream as streamAPI } from "../packages/ai/src/api/openai-responses.ts";
-import { applyRemoteHistoryPayloadPatch, modelKey } from "../packages/openai-server-compaction/src/openai.ts";
-import { prepareHttpFallbackPayload, selectInputItemsForContinuation } from "../packages/openai-server-compaction/src/openai-ws-stream.ts";
+import { modelKey } from "../packages/openai-server-compaction/src/openai.ts";
+import { prepareHttpFallbackPayload } from "../packages/openai-server-compaction/src/openai-ws-stream.ts";
 import { extractCanonicalCompactionRequest, getContextMessages } from "../packages/openai-server-compaction/src/index.ts";
 import type { SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
 import { codexToken, responsesOutput, sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
@@ -20,7 +20,7 @@ import {
 	type AudioContent, type Context, type ToolResultMessage, type UserMessage,
 } from "../packages/ai/src/index.ts";
 import { convertResponsesMessages } from "../packages/ai/src/api/openai-responses-shared.ts";
-import { buildRemoteCompactionV2History, messageToResponseItems, messageToPortableResponseItems, postCompactionResponseItems } from "../packages/openai-server-compaction/src/remote-compaction.ts";
+import { buildRemoteCompactionV2History } from "../packages/openai-server-compaction/src/remote-compaction.ts";
 import { toProtocolModelMetadata, toProtocolUserMessage, toProtocolToolResultMessage } from "../packages/server/src/protocol.ts";
 import { estimateTokens, prepareCompaction } from "../packages/coding-agent/src/core/compaction/compaction.ts";
 import { serializeConversation } from "../packages/coding-agent/src/core/compaction/utils.ts";
@@ -95,18 +95,17 @@ test("only the two Astra endpoints accept user audio and only sign-in accepts bo
 
 test("post-checkpoint audio uses fresh user content and the original call protocol without rewriting the artifact", () => {
 	const artifact = { type: "compaction", encrypted_content: "checkpoint" };
-	const tail = context.messages.flatMap(message => messageToResponseItems(message));
-	const journal = [messageToResponseItems(user)[0], artifact, ...tail];
+	const journal = [{ role: "user", content: [{type: "input_text", text: audioNotice(clip, "compacted")}] }, artifact];
 	const saved = JSON.stringify(journal);
 	for (const grammar of [true, false]) {
-		const body = buildOpenAICodexRequestBody(subscription, context, {}, "audio",
+		const patched = buildOpenAICodexRequestBody(subscription, { ...context,
+			responsesHistory: { checkpointId: "audio", scope: "test", items: journal, version: 2, reservedTokens: 1 } }, {}, "audio",
 			grammar ? new Map([[call.name, "code"]]) : undefined);
-		const patched = applyRemoteHistoryPayloadPatch({ payload: { ...body, previous_response_id: "stale" }, explicitHistory: journal });
 		assert.equal(patched.previous_response_id, undefined);
 		assertResponsesAudio(subscription, context, patched);
-		const input = patched.input as Record<string, unknown>[];
+		const input = patched.input as unknown as Record<string, unknown>[];
 		checkNotice(input[0]);
-		assert.equal(input[1], artifact);
+		assert.deepEqual(input[1], artifact);
 		assert.deepEqual(input[2], { role: "user", content: [expected] });
 		assert.equal(input[3].type, grammar ? "custom_tool_call" : "function_call");
 		assert.equal(input[4].type, grammar ? "custom_tool_call_output" : "function_call_output");
@@ -114,7 +113,7 @@ test("post-checkpoint audio uses fresh user content and the original call protoc
 		assert.equal(input[4].call_id, call.id);
 		assert.deepEqual(input[4].output, [expected]);
 		assert.match(JSON.stringify(input.at(-1)), /continue/);
-		const stale = applyRemoteHistoryPayloadPatch({ payload: { ...body }, explicitHistory: [...tail, artifact] });
+		const stale = { ...patched, input: journal };
 		assert.throws(() => assertResponsesAudio(subscription, context, stale), /removed required audio/);
 	}
 	assert.equal(JSON.stringify(journal), saved);
@@ -138,9 +137,8 @@ test("local retained tails and remote previews release audio without changing th
 test("API WebSocket and HTTP fallback discard a count-only previous id and project tool audio as text", async () => {
 	const projected = contextForModelCapabilities(api, context);
 	const key = modelKey(api);
-	const items = selectInputItemsForContinuation({ context, model: api, session: { lastContextLength: 3 },
-		currentModelKey: key, remoteCompactionState: undefined, previousResponseId: "old" });
-	assert.deepEqual(items[0], { type: "message", role: "user", content: [expected] });
+	const items = buildOpenAIResponsesRequestBody(api, context, {}).input as unknown[];
+	assert.deepEqual(items[0], { role: "user", content: [expected] });
 	checkNotice(items[2]);
 	assertResponsesAudio(api, projected, { model: api.id, input: items });
 	const payload = buildOpenAIResponsesRequestBody(api, context, {});
@@ -149,8 +147,7 @@ test("API WebSocket and HTTP fallback discard a count-only previous id and proje
 		remoteCompactionState: undefined, continuationState: { responseId: "old", contextLength: 3, modelKey: key, updatedAt: 0 } });
 	assert.deepEqual(fallback, payload);
 	assertResponsesAudio(api, projected, fallback);
-	const alternate = selectInputItemsForContinuation({ context, model: { ...api, baseUrl: "https://example.invalid" },
-		session: { lastContextLength: 3 }, currentModelKey: key, remoteCompactionState: undefined });
+	const alternate = buildOpenAIResponsesRequestBody({ ...api, baseUrl: "https://example.invalid" }, context, {}).input as unknown[];
 	checkNotice(alternate[0]);
 	checkNotice(alternate[2]);
 });
@@ -275,10 +272,8 @@ test("SSE compaction accepts only exact audio omissions with the same user, tool
 		assert.deepEqual(compact.compactionItem, artifact);
 		const checkpoint = buildRemoteCompactionV2History(preview.input, artifact);
 		assert.doesNotMatch(JSON.stringify(checkpoint), /input_audio|UklGR/);
-		const resumed = await owner.stream(subscription, { ...history, messages: [user] }, { ...settings,
-			onPayload: input => applyRemoteHistoryPayloadPatch({ payload: input as Record<string, unknown>,
-				explicitHistory: [...checkpoint, ...postCompactionResponseItems(user, false)] }),
-		}).result();
+		const resumed = await owner.stream(subscription, { ...history, messages: [user],
+			responsesHistory: { checkpointId: "audio", scope: "test", items: checkpoint, version: 2, reservedTokens: 1 } }, settings).result();
 		assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
 		assert.equal(bodies.length, 3);
 		assert.equal(bodies[2].split("input_audio").length, 2);
@@ -364,8 +359,7 @@ test("audio projection after restart leaves the canonical user, call pairing and
 
 test("audio survives as a reference in local and remote summaries and text/image RPC clients", () => {
 	for (const message of [user, result]) {
-		checkNotice(messageToResponseItems(message));
-		checkNotice(messageToPortableResponseItems(message));
+		checkNotice(getContextMessages([{ type: "message", message } as SessionEntry], subscription));
 		checkNotice(serializeConversation([message]));
 		assert.equal(estimateTokens(message), 10);
 		assert.equal(estimateMessageTokens(message), 10);

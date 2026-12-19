@@ -87,10 +87,11 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 				model.compat?.supportsOpenAIGrammarTools ?? false,
 			);
 			let params = buildParams(model, context, options, deploymentName, grammarToolInputProperties);
-			const nextParams = await options?.onPayload?.(params, model);
+			const nextParams = await options?.onPayload?.(params, model, options);
 			if (nextParams !== undefined) {
 				params = nextParams as ResponseCreateParamsStreaming;
 			}
+			if (params.previous_response_id !== undefined) throw new Error("Azure Responses requires full input without previous_response_id");
 			observeAzureOpenAIResponsesEffectiveDispatch(options, model, params);
 			const requestOptions = {
 				...(options?.signal ? { signal: options.signal } : {}),

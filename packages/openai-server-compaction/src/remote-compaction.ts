@@ -17,11 +17,6 @@ import {
 } from "@super-pi/coding-agent";
 import {
   calculateCost,
-  audioNotice,
-  COMPACTED_AUDIO_REASON,
-  type AudioContent,
-  persistentStep,
-  ultraStep,
   setOwnProperty,
   type Context,
   type Message,
@@ -53,14 +48,6 @@ type AssistantPhase = "commentary" | "final_answer";
 type ToolResultOutputItem =
   | { type: "input_text"; text: string }
   | { type: "input_image"; image_url: string };
-
-type ContentPartLike = {
-  type?: string;
-  text?: string;
-  data?: string;
-  mimeType?: string;
-  source?: unknown;
-};
 
 export type ResponseContentItem =
   | { type: "input_text"; text: string }
@@ -156,7 +143,8 @@ export type RemoteCompactionSessionState = {
   compactionEntryId: string;
   modelKey: string;
   replacementHistory: ResponseItem[];
-  explicitHistory: ResponseItem[];
+  version: 1 | 2;
+  reservedTokens: number;
 };
 
 export type RemoteCompactionResult = {
@@ -342,103 +330,6 @@ export function buildRemoteCompactionHeaders(params: {
   throw new Error("Remote compaction headers are not supported for this model.");
 }
 
-function isAssistantPhase(value: unknown): value is AssistantPhase {
-  return value === "commentary" || value === "final_answer";
-}
-
-type ParsedTextSignature = {
-  id: string;
-  phase?: AssistantPhase;
-};
-
-function parseTextSignature(value: unknown): ParsedTextSignature | undefined {
-  if (typeof value !== "string" || !value.trim()) return undefined;
-  if (value.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(value) as { v?: unknown; id?: unknown; phase?: unknown };
-      if (parsed.v === 1 && typeof parsed.id === "string") {
-        return {
-          id: parsed.id,
-          ...(isAssistantPhase(parsed.phase) ? { phase: parsed.phase } : {}),
-        };
-      }
-    } catch {
-      // Match Pi's authoritative Responses serializer: malformed/legacy
-      // signatures fall through and are treated as a plain provider item id.
-    }
-  }
-  return { id: value };
-}
-
-function contentToResponseContentItems(content: unknown): ResponseContentItem[] {
-  if (typeof content === "string") {
-    return content ? [{ type: "input_text", text: content }] : [];
-  }
-  if (!Array.isArray(content)) return [];
-
-  const items: ResponseContentItem[] = [];
-  for (const part of content as ContentPartLike[]) {
-    if (
-      (part.type === "text" || part.type === "input_text" || part.type === "output_text") &&
-      typeof part.text === "string"
-    ) {
-      items.push({ type: "input_text", text: part.text });
-      continue;
-    }
-    if (part.type === "audio") {
-      items.push({ type: "input_text", text: audioNotice(part as Partial<AudioContent>, COMPACTED_AUDIO_REASON) });
-      continue;
-    }
-    if (part.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string") {
-      items.push({ type: "input_image", image_url: `data:${part.mimeType};base64,${part.data}` });
-      continue;
-    }
-    if (
-      part.type === "input_image" &&
-      part.source &&
-      typeof part.source === "object" &&
-      (part.source as { type?: unknown }).type === "url" &&
-      typeof (part.source as { url?: unknown }).url === "string"
-    ) {
-      items.push({ type: "input_image", image_url: (part.source as { url: string }).url });
-    }
-  }
-  return items;
-}
-
-function toolResultContentToOutput(content: unknown): string | ToolResultOutputItem[] {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-
-  const output: ToolResultOutputItem[] = [];
-  for (const item of content) {
-    if (!item || typeof item !== "object") continue;
-    const part = item as ContentPartLike;
-    if (part.type === "text" && typeof part.text === "string") {
-      output.push({ type: "input_text", text: part.text });
-    } else if (part.type === "audio") {
-      output.push({ type: "input_text", text: audioNotice(part as Partial<AudioContent>, COMPACTED_AUDIO_REASON) });
-    } else if (part.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string") {
-      output.push({ type: "input_image", image_url: `data:${part.mimeType};base64,${part.data}` });
-    }
-  }
-  return output;
-}
-
-function parseThinkingSignature(value: unknown): ResponseItem | undefined {
-  if (typeof value !== "string" || !value.trim()) return undefined;
-  try {
-    const parsed = JSON.parse(value);
-    if (!isRecord(parsed) || parsed.type !== "reasoning") return undefined;
-    // thinkingSignature is the authoritative provider response item serialized
-    // by Pi. Preserve every field (notably id and empty content) so a later
-    // manual compaction preview reproduces the successful dispatch exactly.
-    return JSON.parse(JSON.stringify(parsed)) as ResponseItem;
-  } catch {
-    return undefined;
-  }
-}
-
 function isResponseItem(value: unknown): value is ResponseItem {
   return isRecord(value) && typeof value.type === "string";
 }
@@ -533,108 +424,6 @@ export function buildEmergencyContinuitySummary(params: {
   if (latestAssistant) summary += `\n### Latest assistant state\n${latestAssistant}`;
   if (previous) summary += `\n### Previous checkpoint\n${previous}`;
   return `${summary}\n\n<read-files>\n</read-files>\n\n<modified-files>\n</modified-files>`;
-}
-
-export function messageToResponseItems(message: AgentMessage | Message, portable = false): ResponseItem[] {
-  const items: ResponseItem[] = [];
-
-  if (message.role === "custom") {
-    const content = contentToResponseContentItems(message.content);
-    if (content.length > 0) {
-      items.push({ type: "message", role: "user", content });
-    }
-    return items;
-  }
-
-  if (message.role === "user") {
-    const content = contentToResponseContentItems(message.content);
-    if (content.length > 0) {
-      items.push({ type: "message", role: "user", content });
-    }
-    return items;
-  }
-
-  if (message.role === "assistant") {
-    let textBlockIndex = 0;
-
-    for (const block of message.content) {
-      if (block.type === "text") {
-        const signature = portable ? undefined : parseTextSignature(block.textSignature);
-        const fallbackId = textBlockIndex === 0 ? "msg_pi_0" : `msg_pi_0_${textBlockIndex}`;
-        textBlockIndex += 1;
-        const id = signature?.id ?? fallbackId;
-        const item: ResponseItem = {
-          type: "message",
-          role: "assistant",
-          content: [{ type: "output_text", text: block.text, annotations: [] }],
-          status: "completed",
-          ...(signature?.phase ? { phase: signature.phase } : {}),
-        };
-        if (!portable) (item as unknown as Record<string, unknown>).id = id.length > 64 ? `msg_${id.slice(-60)}` : id;
-        items.push(item);
-        continue;
-      }
-      if (block.type === "thinking") {
-        if (portable) continue;
-        const reasoning = parseThinkingSignature(block.thinkingSignature);
-        if (reasoning) items.push(reasoning);
-        continue;
-      }
-      if (block.type !== "toolCall") continue;
-
-      const [callId, itemIdRaw] = typeof block.id === "string" ? block.id.split("|") : [unknownText(block.id)];
-      const itemId = itemIdRaw?.startsWith("fc_") ? itemIdRaw : undefined;
-      items.push({
-        type: "function_call",
-        ...(!portable && itemId ? { id: itemId } : {}),
-        name: block.name,
-        call_id: callId,
-        arguments: JSON.stringify(block.arguments ?? {}),
-      });
-    }
-
-    return items;
-  }
-
-  if (message.role === "toolResult") {
-    items.push({
-      type: "function_call_output",
-      call_id: message.toolCallId.split("|", 1)[0],
-      output: toolResultContentToOutput(message.content),
-    });
-  }
-
-  return items;
-}
-
-export function messagesToResponseItems(messages: readonly (AgentMessage | Message)[]): ResponseItem[] {
-  const items: ResponseItem[] = [];
-  for (const message of messages) {
-    const messageItems = messageToResponseItems(message);
-    for (const item of messageItems) items.push(item);
-  }
-  return items;
-}
-
-/** Local replies remain authoritative across routing changes; provider-private replay items do not. */
-export function messageToPortableResponseItems(message: AgentMessage | Message): ResponseItem[] {
-  return messageToResponseItems(message, true);
-}
-
-/** The portable journal projection drops provider-private items. Effort is a public setting of this model. */
-export function postCompactionResponseItems(message: AgentMessage, portable: boolean, targetKey?: string): ResponseItem[] {
-  const items = messageToResponseItems(message, portable);
-  if (items.length && message.role === "assistant" && (message.api === "openai-codex-responses" || message.api === "openai-responses") &&
-    typeof message.providerThinkingLevel === "string" && message.stopReason !== "error" && message.stopReason !== "aborted" &&
-    targetKey === modelKey({ provider: message.provider, api: message.api, id: message.model })) {
-    if (message.codexPersistentDeadline !== undefined) {
-      items.unshift(persistentStep(message.timestamp, message.codexPersistentDeadline, message.codexPersistentClockOnly));
-    } else if (message.codexUltraDelegation) {
-      items.unshift(ultraStep());
-    }
-    items.unshift({ type: "configuration_update", reasoning: { effort: message.providerThinkingLevel } });
-  }
-  return items;
 }
 
 function cloneResponseItem(item: ResponseItem): ResponseItem {
@@ -1674,64 +1463,29 @@ type ReplayBranchEntry = {
   timestamp?: string;
 };
 
-function branchEntryMessage(entry: ReplayBranchEntry): AgentMessage | undefined {
-  if (entry.type === "message") return entry.message;
-  if (entry.type !== "custom_message" || typeof entry.customType !== "string") return undefined;
-  return {
-    role: "custom",
-    customType: entry.customType,
-    content: entry.content ?? [],
-    display: entry.display ?? false,
-    details: entry.details,
-    timestamp: entry.timestamp ? new Date(entry.timestamp).getTime() : Date.now(),
-  } as AgentMessage;
-}
-
 export function reconstructRemoteCompactionStateFromBranch(params: {
   branchEntries: ReplayBranchEntry[];
 }): RemoteCompactionSessionState | undefined {
-  let latestCompactionIndex = -1;
-  let latestCompactionEntryId = "";
-  let latestDetails: RemoteCompactionDetails | undefined;
-
-  params.branchEntries.forEach((entry, index) => {
-    if (entry.type !== "compaction") return;
-    latestCompactionIndex = index;
-    latestCompactionEntryId = entry.id;
-    latestDetails = extractRemoteCompactionDetails(entry.details);
-  });
-
-  if (!latestDetails || latestCompactionIndex < 0) return undefined;
-
-  const trailingMessages: ResponseItem[] = [];
-  let pendingTurnItems: ResponseItem[] = [];
-
-  for (let index = latestCompactionIndex + 1; index < params.branchEntries.length; index++) {
-    const message = branchEntryMessage(params.branchEntries[index]);
-    if (!message) continue;
-
-    const items = postCompactionResponseItems(message, true, latestDetails.modelKey);
-    if (items.length === 0) continue;
-
-    if (message.role === "assistant") {
-      trailingMessages.push(...pendingTurnItems, ...items);
-      pendingTurnItems = [];
-      continue;
+  for (let index = params.branchEntries.length - 1; index >= 0; index--) {
+    const entry = params.branchEntries[index]!;
+    if (entry.type !== "compaction") continue;
+    const details = extractRemoteCompactionDetails(entry.details);
+    if (!details) return undefined;
+    // Account once at checkpoint selection. Encrypted content has no exact
+    // token count until an ordinary response supplies one.
+    let reservedTokens = 0;
+    for (const item of details.replacementHistory) {
+      reservedTokens += item.type === "message" ? retainedMessageTokens(item, RETAINED_MESSAGE_TOKEN_BUDGET)
+        : item.type === "compaction" ? Math.ceil((typeof item.encrypted_content === "string" ? item.encrypted_content.length : 0) / 4) : 1;
     }
-
-    pendingTurnItems.push(...items);
+    return {
+      compactionEntryId: entry.id,
+      modelKey: details.modelKey,
+      requestScope: details.requestScope,
+      version: details.version,
+      reservedTokens,
+      replacementHistory: details.replacementHistory,
+    };
   }
-
-  // User/custom continuation can be persisted after compaction before its
-  // assistant exists (including queued messages during compaction). Preserve
-  // that incremental suffix instead of waiting for a matching assistant.
-  trailingMessages.push(...pendingTurnItems);
-
-  return {
-    compactionEntryId: latestCompactionEntryId,
-    modelKey: latestDetails.modelKey,
-    requestScope: latestDetails.requestScope,
-    replacementHistory: latestDetails.replacementHistory,
-    explicitHistory: [...latestDetails.replacementHistory, ...trailingMessages],
-  };
+  return undefined;
 }

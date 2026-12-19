@@ -36,6 +36,8 @@ import { OPENAI_RESPONSES_SAMPLING_RESERVED_KEYS } from "./openai-sampling-reser
 import { convertResponsesMessages, convertResponsesTools, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
 import { buildBaseOptions, clampMaxTokensToContext, resolveSamplingParams } from "./simple-options.ts";
 
+export { createGrammarToolInputProperties, processResponsesStream };
+
 const OPENAI_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
 // OpenAI Responses rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
 const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16;

@@ -62,12 +62,12 @@ test("contextual coordinator has no full-result copy, serialization, per-result 
 test("agent loop and SDK pass the request envelope without allocating a context wrapper", () => {
 	const loop = readFileSync(LOOP_PATH, "utf8");
 	const sdk = readFileSync(SDK_PATH, "utf8");
-	assert.match(loop, /config\.convertToLlm\(messages, context\.systemPrompt, modelTools, config\.model, config\.maxTokens\)/);
+	assert.match(loop, /config\.convertToLlm\(prepared\?\.messages \?\? messages, context\.systemPrompt, modelTools,\s+config\.model, config\.maxTokens, prepared\?\.history\)/);
 	const ast = ts.createSourceFile(SDK_PATH, sdk, ts.ScriptTarget.Latest, true);
 	let projections = 0;
 	function inspect(node: ts.Node): void {
 		if (ts.isCallExpression(node) && node.expression.getText(ast) === "session.projectToolResultMessagesForModel") {
-			assert.deepEqual(node.arguments.map(argument => argument.getText(ast)), ["converted", "blockImages ? replaceBlockedImages : imageBudget ? session.requestImages.apply : undefined", "systemPrompt", "tools", "conversionModel?.contextWindow",
+			assert.deepEqual(node.arguments.map(argument => argument.getText(ast)), ["converted", "blockImages ? replaceBlockedImages : imageBudget ? session.requestImages.apply : undefined", "systemPrompt", "tools", "budgetWindow",
 				"output", "requestPlanning", "toolCalling", "outputFloor"]);
 			projections++;
 		}
@@ -77,7 +77,8 @@ test("agent loop and SDK pass the request envelope without allocating a context 
 	assert.match(sdk, /resolveRequestOutputTokens\(conversionModel, requestedMaxTokens \?\? conversionModel.maxTokens\)/);
 	assert.match(sdk, /const toolCalling = requestPlanning && conversionModel \? getModelCapabilities\(conversionModel\).toolCalling : true/);
 	assert.match(sdk, /resolveRequestOutputFloor\(conversionModel, output!, requestThinkingTokens\(conversionModel, standardReasoning\(agent\.state\.thinkingLevel\), agent\.thinkingBudgets\)\)/);
-	assert.match(sdk, /convertToLlmWithBlockImages\(messages, systemPrompt, tools, model\)/);
+	assert.match(sdk, /convertToLlmWithBlockImages\(messages, systemPrompt, tools, model, undefined, history\)/);
+	assert.match(sdk, /budgetWindow = Math\.max\(1, budgetWindow - history\.reservedTokens\)/);
 	assert.equal(sdk.includes("ToolResultBudgetContext"), false);
 	assert.equal(sdk.includes("LlmConversionContext"), false);
 });

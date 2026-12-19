@@ -6,8 +6,8 @@ import { stream as responses } from "../../packages/ai/src/api/openai-responses.
 import { stream as anthropic } from "../../packages/ai/src/api/anthropic-messages.ts";
 import type { Context, Model, StreamFunction } from "../../packages/ai/src/types.ts";
 import { codexModel, codexToken, sseFrames, textEvents } from "../helpers/responses-sse-fixture.ts";
-import { applyRemoteHistoryPayloadPatch } from "../../packages/openai-server-compaction/src/openai.ts";
-import { postCompactionResponseItems, reconstructRemoteCompactionStateFromBranch } from "../../packages/openai-server-compaction/src/remote-compaction.ts";
+import { buildOpenAICodexRequestBody } from "../../packages/ai/src/api/openai-codex-responses.ts";
+import { reconstructRemoteCompactionStateFromBranch } from "../../packages/openai-server-compaction/src/remote-compaction.ts";
 
 for (const [provider, baseUrl, run] of [
 	["openai-codex", "https://chatgpt.com/backend-api", codex],
@@ -44,17 +44,17 @@ test("Codex replacement history restores the selected effort across the followin
 	const artifact = { type: "compaction", encrypted_content: "fixture" };
 	const details = { provider: "openai-responses-compaction", version: 2, modelKey, replacementHistory: [artifact] };
 	const entries: any[] = [{ type: "compaction", id: "summary", details }];
-	const update = { type: "configuration_update", reasoning: { effort: "low" } };
-	const original = { reasoning: { effort: "high" }, input: [{ role: "user", content: "continue" }, update] };
-	const live: unknown[] = [artifact];
+	const model = { ...codexModel, provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api", id: "gpt-6.2-sol", reasoning: true };
 	for (const level of ["high", "low", "low"]) {
 		entries.push({ type: "message", message: { role: "assistant", provider: "openai-codex", api: "openai-codex-responses",
 			model: "gpt-6.2-sol", providerThinkingLevel: level, stopReason: "stop", content: [{ type: "text", text: "OK" }] } });
 		const state = reconstructRemoteCompactionStateFromBranch({ branchEntries: entries })!;
-		live.push(...postCompactionResponseItems(entries.at(-1).message, false, modelKey));
-		for (const explicitHistory of [live, state.explicitHistory]) {
-			const patched = applyRemoteHistoryPayloadPatch({ payload: original, explicitHistory });
-			const items = patched.input as any[];
+		assert.deepEqual(state.replacementHistory, [artifact], "the owner retains no projected messages");
+		for (const source of [entries, JSON.parse(JSON.stringify(entries))]) {
+			const body = buildOpenAICodexRequestBody(model, { messages: source.slice(1).map((e: any) => e.message),
+				responsesHistory: { checkpointId: state.compactionEntryId, scope: "fixture", version: 2,
+					items: state.replacementHistory, reservedTokens: state.reservedTokens } }, { reasoningEffort: "low" }, "test");
+			const items = body.input as any[];
 			assert.deepEqual(items[0], artifact);
 			assert.equal(items.filter(i => i.type === "configuration_update").length, 1);
 			assert.equal(items[2]?.reasoning?.effort, "low");

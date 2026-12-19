@@ -380,6 +380,26 @@ function canDelegate(body: RequestBody): boolean {
 
 // Main Stream Function
 // ============================================================================
+function validateReplacement(body: RequestBody, history: NonNullable<Context["responsesHistory"]>, model: string, sessionId?: string): void {
+    if (body.previous_response_id !== undefined || body.model !== model || body.prompt_cache_key !== sessionId ||
+        !Array.isArray(body.input) || !isJsonCompatiblePlainData(body))
+        throw new PostCompactionContinuationError();
+    if (history.version !== 2) return;
+    let expected: unknown;
+    for (const item of history.items) {
+        if ((item as { type?: string })?.type !== "compaction") continue;
+        if (expected || !(item as { encrypted_content?: string }).encrypted_content) throw new PostCompactionContinuationError();
+        expected = item;
+    }
+    let found = false;
+    for (const item of body.input) {
+        if (item.type !== "compaction") continue;
+        if (!expected || found || !jsonValuesEqual(item, expected)) throw new PostCompactionContinuationError();
+        found = true;
+    }
+    if (!found) throw new PostCompactionContinuationError();
+}
+
 function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-responses">, context: Context, callerOptions?: OpenAICodexResponsesOptions): AssistantMessageEventStream {
     const admitted = owner.admit(callerOptions);
     const options = admitted.options;
@@ -417,10 +437,24 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
 					? undefined
 					: options?.sessionId;
             const codexSessionId = clampOpenAIPromptCacheKey(cacheSessionId);
+            const history = context.responsesHistory;
+            if (history) output.responsesScope = history.scope;
+            const checkpoint = history && requiredSha256Json([history.checkpointId, history.scope, model.id, model.baseUrl, accountId]);
+            if (cacheSessionId) {
+                if (checkpoint) {
+                    if (owner.replacements.size >= MAX_SUCCESSFUL_DISPATCH_COMMITMENTS)
+                        owner.replacements.delete(owner.replacements.keys().next().value!);
+                    owner.replacements.set(cacheSessionId, checkpoint);
+                } else owner.replacements.delete(cacheSessionId);
+            }
             let body = buildOpenAICodexRequestBody(model, context, options, codexSessionId, grammarToolInputProperties, output);
             const nextBody = await options?.onPayload?.(body, model, options);
             if (nextBody !== undefined) {
                 body = nextBody as OpenAICodexRequestBody;
+            }
+            if (history) {
+                owner.assertReplacement(cacheSessionId, checkpoint);
+                validateReplacement(body, history, model.id, codexSessionId);
             }
             const hasAudio = assertResponsesAudio(model, capabilityContext, body);
             if (options?.onPayload && output.providerThinkingLevel !== undefined) {
@@ -492,11 +526,12 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                                 startEmitted = true;
                                 stream.push({ type: "start", partial: output });
                             }
-                        }, httpTimeoutMs, websocketConnectTimeoutMs, cacheSessionId, accountId, grammarToolInputProperties, requestServiceTier, options, routing);
+                        }, httpTimeoutMs, websocketConnectTimeoutMs, cacheSessionId, accountId, grammarToolInputProperties, requestServiceTier, options, routing, checkpoint, capabilityContext.messages.length);
                         if (options?.signal?.aborted) {
                             throw new Error("Request was aborted");
                         }
                         assertSuccessfulOutput(output);
+                        if (cacheSessionId && checkpoint && owner.replacements.get(cacheSessionId) === checkpoint) owner.replacements.delete(cacheSessionId);
                         stream.push({
                             type: "done",
                             reason: output.stopReason,
@@ -533,7 +568,6 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                             throw error;
                         }
                         if (error instanceof WebSocketCloseError && error.requestBytes !== undefined) {
-                            if (error.afterCompaction) throw error;
                             failedWebSocketBytes = error.requestBytes;
                         } else recordWebSocketSseFallback(owner, cacheSessionId);
                         break;
@@ -575,6 +609,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                     try {
                         observeCodexRequestBody(options, wireBytes, serializedJsonBytes);
                         options.signal?.throwIfAborted(); owner.assertCurrent();
+                        owner.assertReplacement(cacheSessionId, checkpoint);
                         // Keep configured parity headers separate from server-issued routing on this HTTP attempt.
                         let dispatchHeaders = sseHeaders;
                         if (routing?.token && !sseHeaders.has(TURN_STATE_HEADER)) {
@@ -653,11 +688,16 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             }
             assertSuccessfulOutput(output);
             if (dispatch) {
-                const responseItems = cacheSessionId ? convertAssistantResponseItems(model, output, grammarToolInputProperties) : undefined;
+                const responseItems = cacheSessionId ? convertAssistantResponseItems(model, output, grammarToolInputProperties, capabilityContext.messages.length) : undefined;
                 recordSuccessfulDispatch(owner, cacheSessionId, dispatch, responseItems, model, options, output.responseId);
             }
             options.signal?.throwIfAborted();
             output.codexRequestTrace = requestTrace(body, "sse");
+            if (checkpoint) {
+                output.codexRequestTrace.history = "compaction";
+                output.codexRequestTrace.fullReason = "compaction-replacement";
+                if (cacheSessionId && owner.replacements.get(cacheSessionId) === checkpoint) owner.replacements.delete(cacheSessionId);
+            }
             stream.push({ type: "done", reason: output.stopReason, message: output });
             stream.end();
         }
@@ -894,14 +934,18 @@ const WEBSOCKET_REQUEST_BYTES = new WeakMap<object, number>();
 function webSocketRequestBytes(error: unknown): number | undefined {
     return error && typeof error === "object" ? WEBSOCKET_REQUEST_BYTES.get(error) : undefined;
 }
-function recordWebSocketBodyFailure(error: unknown, bytes: number | undefined, afterCompaction: boolean): void {
+function recordWebSocketBodyFailure(error: unknown, bytes: number | undefined): void {
     if (!error || typeof error !== "object" || bytes === undefined) return;
     WEBSOCKET_REQUEST_BYTES.set(error, bytes);
     if (error instanceof WebSocketCloseError && error.code === WEBSOCKET_MESSAGE_TOO_BIG_CLOSE_CODE) {
-        error.requestBytes = bytes; error.afterCompaction = afterCompaction;
+        error.requestBytes = bytes;
         error.message += " [REQUEST_BODY_TOO_LARGE]";
     }
 }
+class CodexCompactionPreflightError extends Error {
+    override name = "CodexCompactionPreflightError";
+}
+
 class PostCompactionContinuationError extends CodexProtocolError {
     constructor() {
         super("Codex request stopped: the post-compaction continuation boundary was missing or ambiguous.");
@@ -1106,7 +1150,7 @@ interface CachedWebSocketContinuationState {
     lastRequestBody: RequestBody;
     lastResponseId: string;
     lastResponseItems: ResponseInput;
-    compactionBoundary?: boolean;
+    checkpoint?: string;
 }
 
 interface CachedWebSocketConnection {
@@ -1179,6 +1223,13 @@ class CodexTransportOwner implements OpenAICodexTransportOwner {
     readonly websocketSessionCache = new Map<string, Map<string, CachedWebSocketConnection>>();
     readonly websocketDebugStats = new Map<string, OpenAICodexWebSocketDebugStats>();
     readonly websocketSseFallbackSessions = new Set<string>();
+    // Only committed, route-selected views may arm a replacement. No payloads
+    // survive a failed preflight. A retry can reconstruct it from the journal.
+    assertReplacement(sessionId: string | undefined, checkpoint: string | undefined): void {
+        if (sessionId && checkpoint && this.replacements.get(sessionId) !== checkpoint)
+            throw new PostCompactionContinuationError();
+    }
+    readonly replacements = new Map<string, string>();
     readonly successfulDispatchCommitments = new Map<string, SuccessfulDispatchCommitment>();
     readonly consumedDispatchCommitments = new Set<string>();
     readonly sockets = new Set<WebSocketLike>();
@@ -1333,6 +1384,7 @@ function closeOpenAICodexWebSocketSessionsOwned(owner: CodexTransportOwner, sess
         for (const entry of owner.websocketSessionCache.get(sessionId)?.values() ?? [])
             closeEntry(entry);
         owner.websocketSessionCache.delete(sessionId);
+        owner.replacements.delete(sessionId);
         owner.successfulDispatchCommitments.delete(sessionId);
         owner.consumedDispatchCommitments.delete(sessionId);
         return;
@@ -1342,6 +1394,7 @@ function closeOpenAICodexWebSocketSessionsOwned(owner: CodexTransportOwner, sess
             closeEntry(entry);
     }
     owner.websocketSessionCache.clear();
+    owner.replacements.clear();
     owner.successfulDispatchCommitments.clear();
     owner.consumedDispatchCommitments.clear();
 }
@@ -1405,7 +1458,6 @@ async function getWebSocketConstructor(env?: ProviderEnv): Promise<WebSocketCons
 }
 class WebSocketCloseError extends Error {
     requestBytes: number | undefined;
-    afterCompaction = false;
     readonly code?: number;
     readonly reason?: string;
     readonly wasClean?: boolean;
@@ -1948,9 +2000,6 @@ function jsonValuesEqual(a: unknown, b: unknown): boolean {
     }
     return true;
 }
-function responseInputsEqual(a: ResponseInput | undefined, b: ResponseInput | undefined): boolean {
-    return jsonValuesEqual(a ?? [], b ?? []);
-}
 function leadingDeveloperItem(body: RequestBody) {
     const first = body.input?.[0];
     return first && "role" in first && first.role === "developer" ? first : undefined;
@@ -2114,9 +2163,12 @@ function convertAssistantResponseItems(
     model: Model<"openai-codex-responses">,
     output: AssistantMessage,
     grammarToolInputProperties: ReadonlyMap<string, string>,
+    messageOffset: number,
 ): ResponseInput {
     const converted = convertResponsesMessages(model, { messages: [output] }, CODEX_TOOL_CALL_PROVIDERS, {
         includeSystemPrompt: false,
+        messageOffset,
+        responseScope: output.responsesScope,
         grammarToolInputProperties,
     });
     const responseItems: ResponseInput = [];
@@ -2128,29 +2180,13 @@ function convertAssistantResponseItems(
     return responseItems;
 }
 function getCachedWebSocketInputDelta(body: RequestBody, continuation: CachedWebSocketContinuationState, trace: CodexRequestTrace): ResponseInput | undefined {
-    const changedSetting = continuation.compactionBoundary
-        ? (requestBodiesMatchExceptInput(body, continuation.lastRequestBody) ? undefined : "compaction-settings")
-        : changedContinuationSetting(body, continuation.lastRequestBody);
+    const changedSetting = changedContinuationSetting(body, continuation.lastRequestBody);
     if (changedSetting) {
         trace.changedSetting = changedSetting;
         trace.history = "settings-changed";
         return undefined;
     }
     const currentInput = body.input ?? [];
-    if (continuation.compactionBoundary) {
-        trace.history = "compaction";
-        const responseItems = continuation.lastResponseItems;
-        let matchedBoundary;
-        const lastStart = currentInput.length - responseItems.length;
-        for (let start = 0; start <= lastStart; start += 1) {
-            if (!responseInputsEqual(currentInput.slice(start, start + responseItems.length), responseItems))
-                continue;
-            if (matchedBoundary !== undefined)
-                return undefined;
-            matchedBoundary = start + responseItems.length;
-        }
-        return matchedBoundary === undefined ? undefined : currentInput.slice(matchedBoundary);
-    }
     const previous = continuation.lastRequestBody.input ?? [];
     const response = continuation.lastResponseItems;
     const length = previous.length + response.length;
@@ -2255,9 +2291,6 @@ function buildCachedWebSocketRequestBody(entry: CachedWebSocketConnection, body:
     }
     const delta = getCachedWebSocketInputDelta(body, continuation, trace);
     if (!delta || !continuation.lastResponseId) {
-        if (continuation.compactionBoundary) {
-            throw new PostCompactionContinuationError();
-        }
         entry.continuation = undefined;
         return body;
     }
@@ -2293,6 +2326,8 @@ async function processWebSocketStream(owner: CodexTransportOwner,
     requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
     options: OpenAICodexResponsesOptions | undefined,
     routing?: CodexTurnRouting,
+    checkpoint?: string,
+    messageOffset = 0,
 ): Promise<void> {
     const { socket, entry, reused, release } = await acquireWebSocket(owner, url, headers, cacheSessionId, accountId, options?.signal, websocketConnectTimeoutMs, options?.env, routing);
     let keepConnection = true;
@@ -2310,7 +2345,11 @@ async function processWebSocketStream(owner: CodexTransportOwner,
         options?.signal?.throwIfAborted();
         owner.assertCurrent();
         const trace = requestTrace(fullBody, "websocket-full");
-        if (!useCachedContext) trace.fullReason = "continuation-disabled";
+        if (entry?.continuation && entry.continuation.checkpoint !== checkpoint) entry.continuation = undefined;
+        if (checkpoint && !entry?.continuation) {
+            trace.history = "compaction";
+            trace.fullReason = "compaction-replacement";
+        } else if (!useCachedContext) trace.fullReason = "continuation-disabled";
         else if (!entry?.continuation) trace.fullReason = reused ? "no-previous-response" : "new-connection";
         const requestBody = useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, fullBody, trace) : fullBody;
         const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(owner, cacheSessionId) : undefined;
@@ -2345,6 +2384,7 @@ async function processWebSocketStream(owner: CodexTransportOwner,
         try {
             observeCodexRequestBody(options, requestBytes, requestBytes);
             options?.signal?.throwIfAborted(); owner.assertCurrent();
+            owner.assertReplacement(cacheSessionId, checkpoint);
             dispatched = true;
             socket.send(frame);
         } finally { frame = undefined; }
@@ -2358,7 +2398,7 @@ async function processWebSocketStream(owner: CodexTransportOwner,
             keepConnection = false;
         }
         else {
-            const responseItems = convertAssistantResponseItems(model, output, grammarToolInputProperties);
+            const responseItems = convertAssistantResponseItems(model, output, grammarToolInputProperties, messageOffset);
             trace.transport = requestBody.previous_response_id ? "websocket-delta" : "websocket-full";
             if (owner.isActive && (cacheSessionId || options?.onEffectiveDispatch)) {
                 const dispatch = createDispatchRequestCommitment(fullBody, requestBody, headers, trace.transport, cacheSessionId, wireBody);
@@ -2366,8 +2406,10 @@ async function processWebSocketStream(owner: CodexTransportOwner,
             }
             options?.signal?.throwIfAborted();
             output.codexRequestTrace = trace;
+            if (entry) entry.continuation = undefined;
             if (useCachedContext && entry && output.responseId) {
                 entry.continuation = {
+                    checkpoint,
                     lastRequestBody: fullBody,
                     lastResponseId: output.responseId,
                     lastResponseItems: responseItems,
@@ -2376,7 +2418,7 @@ async function processWebSocketStream(owner: CodexTransportOwner,
         }
     }
     catch (error) {
-        recordWebSocketBodyFailure(error, requestBytes, entry?.continuation?.compactionBoundary === true);
+        recordWebSocketBodyFailure(error, requestBytes);
         const preserveCachedContinuation = !dispatched && owner.isActive && entry !== undefined && isWebSocketReusable(socket) &&
             (error instanceof PostCompactionContinuationError || error instanceof InvalidContinuationPayloadError || error instanceof CodexBodyObserverError || options?.signal?.aborted === true);
         if (entry && !preserveCachedContinuation) {
@@ -2391,7 +2433,7 @@ async function processWebSocketStream(owner: CodexTransportOwner,
 }
 function asOpenAICodexRequestBody(payload: Record<string, unknown>): RequestBody {
     if (typeof payload.model !== "string" || !Array.isArray(payload.input)) {
-        throw new Error("Codex compaction requires a canonical Responses payload with model and input.");
+        throw new CodexCompactionPreflightError("Codex compaction requires a canonical Responses payload with model and input.");
     }
     return payload as RequestBody;
 }
@@ -2584,16 +2626,11 @@ function acquireExistingCompactionWebSocket(owner: CodexTransportOwner, sessionI
         },
     };
 }
-interface RemoteCompactionEventResult extends OpenAICodexCompactionResult {
-    responseId?: string;
-}
-
-async function collectRemoteCompactionEvents(events: AsyncIterable<CodexEvent>): Promise<RemoteCompactionEventResult> {
+async function collectRemoteCompactionEvents(events: AsyncIterable<CodexEvent>): Promise<OpenAICodexCompactionResult> {
     let completed = false;
     let compactionItem: Record<string, unknown> | undefined;
     let compactionItems = 0;
     let usage: unknown;
-    let responseId: string | undefined;
     for await (const event of events) {
         const type = typeof event.type === "string" ? event.type : "";
         if (type === "error") {
@@ -2629,8 +2666,6 @@ async function collectRemoteCompactionEvents(events: AsyncIterable<CodexEvent>):
             completed = true;
             const response = event.response && typeof event.response === "object" ? event.response : undefined;
             usage = response?.usage;
-            if (typeof response?.id === "string")
-                responseId = response.id;
         }
     }
     if (!completed)
@@ -2638,7 +2673,9 @@ async function collectRemoteCompactionEvents(events: AsyncIterable<CodexEvent>):
     if (compactionItems !== 1 || !compactionItem) {
         throw new Error(`Codex compaction stopped: expected one compaction item, received ${compactionItems}.`);
     }
-    return { compactionItem, usage, ...(responseId ? { responseId } : {}) };
+    if (typeof compactionItem.encrypted_content !== "string" || !compactionItem.encrypted_content)
+        throw new Error("Codex compaction stopped: missing encrypted content.");
+    return { compactionItem, usage };
 }
 async function cancelUnconsumedResponse(owner: CodexTransportOwner, response: Response): Promise<void> {
     if (!response.body) return;
@@ -2683,7 +2720,7 @@ async function performCodexSseCompaction(owner: CodexTransportOwner,
             const info = await parseErrorResponse(response);
             throw new CodexApiError(info.friendlyMessage || info.message, { status: response.status, code: info.code });
         }
-        const { responseId: _responseId, ...result } = await collectRemoteCompactionEvents(parseSSE(response, combinedSignal.signal));
+        const result = await collectRemoteCompactionEvents(parseSSE(response, combinedSignal.signal));
         return result;
     }
     finally {
@@ -2714,7 +2751,7 @@ async function performCodexWebSocketCompaction(owner: CodexTransportOwner, param
         }
         const delta = getCompactionWebSocketInputDelta(params.body, continuation, params.commitment);
         if (!delta) {
-            throw new Error("Codex compaction stopped: WebSocket continuation response boundary was not unique.");
+            throw new CodexCompactionPreflightError("Codex compaction stopped: WebSocket continuation response boundary was not unique.");
         }
         params.diagnostics.inputPrefix = true;
         const requestBody = {
@@ -2736,20 +2773,14 @@ async function performCodexWebSocketCompaction(owner: CodexTransportOwner, param
         } finally { frame = undefined; }
         const result = await collectRemoteCompactionEvents(parseWebSocket(owner, acquired.entry.socket, params.options.signal, normalizeTimeoutMs(params.options.timeoutMs)));
         params.options.signal?.throwIfAborted();
-        if (result.responseId) {
-            acquired.entry.continuation = {
-                lastRequestBody: params.body,
-                lastResponseId: result.responseId,
-                lastResponseItems: [result.compactionItem as unknown as ResponseInput[number]],
-                compactionBoundary: true,
-            };
-            keepConnection = true;
-        }
-        const { responseId: _responseId, ...publicResult } = result;
-        return publicResult;
+        // A compaction response still names the old server-side input. Retire it
+        // immediately, even when the subsequent journal commit fails or is cancelled.
+        acquired.entry.continuation = undefined;
+        keepConnection = true;
+        return result;
     }
     catch (error) {
-        recordWebSocketBodyFailure(error, requestBytes, acquired.entry.continuation?.compactionBoundary === true);
+        recordWebSocketBodyFailure(error, requestBytes);
         if (!dispatched && owner.isActive && isWebSocketReusable(acquired.entry.socket) &&
             (error instanceof InvalidContinuationPayloadError || error instanceof CodexBodyObserverError || params.options.signal?.aborted))
             keepConnection = true;
@@ -2758,10 +2789,6 @@ async function performCodexWebSocketCompaction(owner: CodexTransportOwner, param
     finally {
         if (!keepConnection)
             acquired.entry.continuation = undefined;
-        // A successful compaction response becomes the next connection-scoped
-        // continuation boundary. The following ordinary request sends only items
-        // after the exact provider artifact; missing/ambiguous artifacts fail the
-        // delta match instead of guessing a cache boundary.
         acquired.release(keepConnection);
     }
 }
@@ -2774,14 +2801,14 @@ async function compactOpenAICodexRequestOwned(owner: CodexTransportOwner,
     owner.assertCurrent();
     const sessionId = clampOpenAIPromptCacheKey(options.sessionId);
     if (!sessionId)
-        throw new Error("Codex compaction stopped: a stable session id is required.");
+        throw new CodexCompactionPreflightError("Codex compaction stopped: a stable session id is required.");
     const commitment = owner.successfulDispatchCommitments.get(sessionId);
     let providerDispatched = false;
     try {
         const accountId = extractAccountId(options.apiKey);
         const body = buildCompactionRequestBody(regularPayload);
         if (!commitment && body.previous_response_id !== undefined) {
-            throw new Error("Codex full-history compaction cannot use previous_response_id without a live request commitment.");
+            throw new CodexCompactionPreflightError("Codex full-history compaction cannot use previous_response_id without a live request commitment.");
         }
         const markProviderDispatched = () => {
             if (!commitment) {

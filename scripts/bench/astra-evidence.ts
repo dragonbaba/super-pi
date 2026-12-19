@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { probeContinuation } from "./astra-continuation.ts";
 import type { probeUltra } from "./astra-ultra.ts";
 
-type Continuation = Awaited<ReturnType<typeof probeContinuation>>;
+type Continuation = Omit<Awaited<ReturnType<typeof probeContinuation>>, "replacement"> & { replacement?: true };
 type Ultra = Awaited<ReturnType<typeof probeUltra>>;
 type Probe = Continuation | Ultra;
 
@@ -33,12 +33,12 @@ function astraEvidence(probe: Probe) {
 		const results = [];
 		for (let i = 0; i < 3; i++) {
 			const row = probe.results[i];
-			if (row.turn !== i + 1 || row.delta !== (i > 0) || row.user !== 1 || row.persistent !== 1 || row.echoed !== true) {
+			if (row.turn !== i + 1 || row.delta !== (i === 1 || i === 2 && !probe.replacement) || row.user !== 1 || row.persistent !== 1 || row.echoed !== true) {
 				throw Error("Invalid continuation step");
 			}
-			results.push({ turn: i + 1, delta: i > 0, user: 1, persistent: 1, echoed: true, ...usage(row) });
+			results.push({ turn: i + 1, delta: row.delta, user: 1, persistent: 1, echoed: true, ...usage(row) });
 		}
-		return { model, compaction: "websocket-delta", results };
+		return { model, compaction: "websocket-delta", ...(probe.replacement ? { replacement: true } : {}), results };
 	}
 	if (probe.calls !== 1 || probe.echoed !== true) throw Error("Expected one completed scout call");
 	return { model, calls: 1, echoed: true, request: ultraStep(probe.request, true),

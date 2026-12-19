@@ -8,8 +8,6 @@ import { isRequestBodyTooLarge } from "../packages/ai/src/utils/request-body-siz
 import { codexModel, codexToken, sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
 import type { TestContext } from "node:test";
 import { persistentDeadline, ultraStep } from "../packages/ai/src/codex-modes.ts";
-import { postCompactionResponseItems } from "../packages/openai-server-compaction/src/remote-compaction.ts";
-import { modelKey, applyRemoteHistoryPayloadPatch } from "../packages/openai-server-compaction/src/openai.ts";
 import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-store.ts";
 import type { Context, Model } from "../packages/ai/src/types.ts";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
@@ -17,8 +15,9 @@ import { alphaHeadless, alphaModelRuntime, ALPHA_MODEL } from "./helpers/alpha-s
 import { CodemodeController } from "../packages/coding-agent/src/core/codemode.ts";
 
 const artifact={type:"compaction",encrypted_content:"wire-artifact"};
+const replacement = { checkpointId: "saved", scope: "fixture", items: [artifact], version: 2 as const, reservedTokens: 1 };
 const compactEvents=[{type:"response.output_item.done",output_index:0,item:artifact},{type:"response.completed",response:{id:"compacted",status:"completed",output:[artifact]}}];
-function sockets(t:TestContext, reply?: (sequence: number) => unknown[]){
+function sockets(t:TestContext, reply?: (sequence: number) => unknown[], compactionReply: unknown[] = compactEvents){
   const original=globalThis.WebSocket,frames:string[]=[],bodies:any[]=[],instances:Socket[]=[];
   let mode:"success"|"size"|"network"|"missing-id"|"after-output-size"="success";
   let responseHeaders: Record<string,string> | undefined;
@@ -38,7 +37,7 @@ function sockets(t:TestContext, reply?: (sequence: number) => unknown[]){
         }
         if(mode==="network"){this.emit("error",new Error("synthetic network error"));return;}
         if(mode==="missing-id"){mode="success";this.emit("message",{data:JSON.stringify({type:"error",code:"previous_response_not_found",message:"previous response not found"})});return;}
-        const events=body.input?.some((item:any)=>item.type==="compaction_trigger")?compactEvents:reply?.(frames.length) ?? textEvents();
+        const events=body.input?.some((item:any)=>item.type==="compaction_trigger")?compactionReply:reply?.(frames.length) ?? textEvents();
         if(responseHeaders)this.emit("message",{data:JSON.stringify({type:"response.metadata",headers:responseHeaders})});
         for(const event of events)this.emit("message",{data:JSON.stringify(event)});
       });
@@ -53,6 +52,137 @@ function sockets(t:TestContext, reply?: (sequence: number) => unknown[]){
 const model={...codexModel,contextWindow:1000000};
 const context={messages:[{role:"user" as const,content:"synthetic 中文😀 "+"x".repeat(32768),timestamp:0}]};
 function success():Response{return new Response(sseFrames(textEvents()),{headers:{"content-type":"text/event-stream"}});}
+
+test("every built-in Codex route replaces on the same WS without a compaction ID, resumes from the new reply and compacts again", async t => {
+  const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const noId = [compactEvents[0], { type: "response.completed", response: { status: "completed", output: [artifact] } }];
+  const f = sockets(t, n => {
+    const events = structuredClone(textEvents()) as any[];
+    events[0].item.id = events[2].item.id = "msg_" + n;
+    events.at(-1).response.id = "normal_" + n;
+    return events;
+  }, noId);
+  const models = runtime.getModels().filter(m => m.api === "openai-codex-responses") as Model<"openai-codex-responses">[];
+  assert.ok(models.some(m => !m.id.includes("astra")));
+  for (const target of models) {
+    const owner = createOpenAICodexTransportOwner();
+    try {
+      const before = f.instances.length;
+      const options = { apiKey: codexToken(), sessionId: "fixture-" + target.id, transport: "websocket-cached" as const,
+        codexRemoteCompaction: true, maxRetries: 0, fetch: async () => { throw Error("unexpected HTTP"); } };
+      const current: Context = { messages: [{role:"user",content:"start",timestamp:1}] };
+      const first = await owner.stream(target, current, options).result();
+      assert.equal(first.stopReason, "stop", first.errorMessage);
+      current.messages.push(first);
+      for (let generation = 1; generation <= 2; generation++) {
+        const preview = buildOpenAICodexRequestBody(target, current, options, options.sessionId);
+        const compact = await owner.compact(target, preview, options);
+        assert.deepEqual(compact.compactionItem, artifact);
+        assert.match(f.bodies.at(-1).previous_response_id, /^normal_/);
+        current.responsesHistory = { ...replacement, checkpointId: "generation-" + generation };
+        current.messages = [{role:"user",content:"next",timestamp:2}];
+        current.systemPrompt = "Updated instructions " + generation;
+        current.tools = [{ name: "tool" + generation, description: "synthetic", parameters: Type.Object({}) }];
+        const reply = await owner.stream(target, current, options).result();
+        assert.equal(reply.stopReason, "stop", reply.errorMessage);
+        assert.equal(reply.codexRequestTrace?.fullReason, "compaction-replacement");
+        const body = f.bodies.at(-1);
+        assert.equal(body.previous_response_id, undefined);
+        assert.equal(body.input.filter((item: any) => item.type === "compaction").length, 1);
+        assert.equal(f.instances.length, before + 1, "no reconnect for changed settings");
+        current.messages.push(reply, {role:"user",content:"follow",timestamp:3});
+        const follow = await owner.stream(target, current, options).result();
+        assert.equal(follow.stopReason, "stop", follow.errorMessage);
+        assert.equal(f.bodies.at(-1).previous_response_id, reply.responseId);
+        assert.equal(f.bodies.at(-1).input.length, 1);
+        current.messages.push(follow);
+      }
+    } finally { await owner.dispose(); }
+  }
+  t.diagnostic("Codex WS routes " + models.length);
+});
+
+for (const transport of ["websocket-cached", "sse"] as const) for (const grammar of [true, false]) {
+  test(`post-compaction ${transport} preserves ${grammar ? "custom" : "function"} call boundaries and result format`, async t => {
+    const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+    const model = runtime.getModels().find(m => m.api === "openai-codex-responses" && (m as Model<"openai-codex-responses">).compat?.supportsOpenAIGrammarTools) as Model<"openai-codex-responses">;
+    assert.ok(model);
+    const owner = createOpenAICodexTransportOwner();
+    const code = new CodemodeController(() => {});
+    t.after(() => code.close());
+    t.after(() => owner.dispose());
+    const item = grammar
+      ? { type: "custom_tool_call", name: "codemode", id: "ctc_1", call_id: "call_1", input: "text(42)" }
+      : { type: "function_call", name: "plain", id: "fc_1", call_id: "call_1", arguments: "{}", status: "completed" };
+    const events = [
+      { type: "response.output_item.added", output_index: 0, item: grammar ? {...item, input: ""} : {...item, arguments: ""} },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: { id: "ordinary", status: "completed", output: [item] } },
+    ];
+    const f = sockets(t, n => n === 1 ? events : textEvents());
+    const bodies: any[] = transport === "sse" ? [] : f.bodies;
+    const options = { transport, apiKey: codexToken(), sessionId: "pairs", codexRemoteCompaction: true, maxRetries: 0,
+      fetch: async (_: unknown, init?: RequestInit) => {
+        const raw = init!.body!;
+        const body = JSON.parse(typeof raw === "string" ? raw : zstdDecompressSync(raw as Uint8Array).toString());
+        bodies.push(body);
+        return new Response(sseFrames(body.input.some((i: any) => i.type === "compaction_trigger") ? compactEvents :
+          bodies.length === 1 ? events : textEvents()), {headers: {"content-type":"text/event-stream"}});
+      } };
+    const context: Context = { messages: [{role:"user",content:"next",timestamp:1}], responsesHistory: replacement,
+      tools: [grammar ? code.definition : { name: "plain", description: "fixture", parameters: Type.Object({}) }] };
+    const reply = await owner.stream(model, context, options).result();
+    assert.equal(reply.stopReason, "toolUse", reply.errorMessage);
+    const call = reply.content[0];
+    assert.ok(call.type === "toolCall");
+    context.messages.push(JSON.parse(JSON.stringify(reply)), {role:"toolResult", toolCallId:call.id, toolName:call.name,
+      content:[{type:"text",text:"42"}], isError:false, timestamp:2});
+    const preview = buildOpenAICodexRequestBody(model, context, options, options.sessionId);
+    const replay = preview.input!.at(-2) as any;
+    assert.equal(replay.type, item.type);
+    assert.equal(replay.id, item.id);
+    if (grammar) assert.equal(replay.input, item.input);
+    else assert.equal(replay.status, "completed");
+    const follow = await owner.stream(model, context, options).result();
+    assert.equal(follow.stopReason, "stop", follow.errorMessage);
+    const second = bodies[1];
+    assert.equal(second.previous_response_id, transport === "sse" ? undefined : "ordinary");
+    assert.equal(second.input.at(-1).type, item.type + "_output");
+    assert.equal(second.input.at(-1).output, "42");
+    context.messages.push(follow);
+    const result = await owner.compact(model, buildOpenAICodexRequestBody(model, context, options, options.sessionId), options);
+    assert.deepEqual(result.compactionItem, artifact);
+    assert.equal(bodies.length, 3);
+  });
+}
+
+test("a failed save leaves no orphan boundary, committed SSE replay verifies the artifact after hooks", async t => {
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const opts = { apiKey: codexToken(), sessionId: "save-gap", transport: "websocket-cached" as const,
+    codexRemoteCompaction: true, maxRetries: 0 };
+  const first = await owner.stream(model, context, opts).result();
+  const plain: Context = { messages: [...context.messages, first] };
+  await owner.compact(model, buildOpenAICodexRequestBody(model, plain, opts, opts.sessionId), opts);
+  const next = await owner.stream(model, plain, opts).result();
+  assert.equal(next.stopReason, "stop", next.errorMessage);
+  assert.equal(f.bodies.at(-1).previous_response_id, undefined);
+  let sent = 0;
+  const committed = { ...plain, responsesHistory: replacement };
+  const sse = { ...opts, transport: "sse" as const, fetch: async () => { sent++; return success(); } };
+  for (const mutation of ["missing", "duplicate", "tamper", "oldId"]) {
+    const result = await owner.stream(model, committed, { ...sse, onPayload: (body: any) => {
+      if (mutation === "missing") body.input.shift();
+      if (mutation === "duplicate") body.input.push({ ...artifact, encrypted_content: "other" });
+      if (mutation === "tamper") body.input[0].encrypted_content = "modified";
+      if (mutation === "oldId") body.previous_response_id = "compacted";
+    } }).result();
+    assert.match(result.errorMessage!, /post-compaction continuation/);
+  }
+  assert.equal(sent, 0);
+  assert.equal((await owner.stream(model, committed, sse).result()).stopReason, "stop");
+  assert.equal(sent, 1);
+});
 
 test("native Astra retains CodeMode pairs and cache identity over 32 turns, reconnect and compaction", async t => {
   const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
@@ -124,13 +254,12 @@ test("native Astra retains CodeMode pairs and cache identity over 32 turns, reco
   const payload = buildOpenAICodexRequestBody(model, history, options, options.sessionId);
   assert.deepEqual((await owner.compact(model, payload, options)).compactionItem, artifact);
   assert.equal(f.bodies.at(-1).previous_response_id, "resp_64");
-  const next = { role: "user", content: "After compaction" };
-  const continued = await owner.stream(model, history, { ...options,
-    onPayload: body => applyRemoteHistoryPayloadPatch({ payload: body as Record<string, unknown>, explicitHistory: [artifact, next] }),
-  }).result();
+  const next = { role: "user" as const, content: "After compaction", timestamp: 1 };
+  const resumed: Context = { ...history, messages: [next], responsesHistory: replacement };
+  const continued = await owner.stream(model, resumed, options).result();
   assert.equal(continued.stopReason, "stop", continued.errorMessage);
-  assert.equal(f.bodies.at(-1).previous_response_id, "compacted");
-  assert.deepEqual(f.bodies.at(-1).input, [next]);
+  assert.equal(f.bodies.at(-1).previous_response_id, undefined);
+  assert.deepEqual(f.bodies.at(-1).input, [{ role: "developer", content: systemPrompt }, artifact, { role: "user", content: [{type:"input_text",text:next.content}] }]);
   assert.equal(f.frames.length, 66);
   for (const body of f.bodies.slice(64)) {
     assert.equal(body.prompt_cache_key, options.sessionId);
@@ -173,14 +302,12 @@ test("Ultra uses xhigh and delegates only with an available direct subagent tool
   assert.equal(ordinary.codexUltraDelegation, undefined);
   assert.equal(f.bodies[1].previous_response_id, "resp_1");
   assert.deepEqual(f.bodies[1].input.map((item: any) => item.role), ["user"]);
-  const items = postCompactionResponseItems(reply, true, modelKey(model));
-  assert.deepEqual(items[1], guidance);
-  const persistent = buildOpenAICodexRequestBody(model, context, { ...options, codexMode: "persistent" }, options.sessionId);
-  const replaced = applyRemoteHistoryPayloadPatch({ payload: { ...persistent }, explicitHistory: [artifact, ...items] });
+  const replaced = buildOpenAICodexRequestBody(model, { ...context, responsesHistory: replacement },
+    { ...options, codexMode: "persistent" }, options.sessionId);
+  assert.ok(replaced.input!.some(item => JSON.stringify(item) === JSON.stringify(guidance)));
   assert.deepEqual((replaced.input as any[]).at(-2), { type: "configuration_update", reasoning: { effort: "disabled" } });
-  assert.deepEqual((replaced.input as any[]).at(-1), persistent.input!.at(-1));
-  const ultra = buildOpenAICodexRequestBody(model, context, options, options.sessionId);
-  const patched = applyRemoteHistoryPayloadPatch({ payload: { ...ultra }, explicitHistory: [artifact] });
+  assert.match((replaced.input!.at(-1) as any).content[0].text, /^<persistent_mode>/);
+  const patched = buildOpenAICodexRequestBody(model, { ...context, messages: [], responsesHistory: replacement }, options, options.sessionId);
   assert.deepEqual(patched.input, [initial.input[0], artifact, guidance]);
 });
 
@@ -231,15 +358,13 @@ test("Persistent survives trailing developer notes, clock restoration and delibe
   const notes = [{ role: "developer", content: "first" }, { role: "developer", content: "second" }];
   for (const step of ["full", "clock", "patch", "remove", "recover"]) {
     const user = { role: "user" as const, content: step, timestamp: Date.now() };
+    if (step === "patch") { context.messages = []; context.responsesHistory = replacement; }
     context.messages.push(user);
     const reply = await owner.streamSimple(model, context, { apiKey: codexToken(), sessionId: "persistent-hook",
       transport: "websocket-cached", codexMode: "persistent", codexTurnStartedAt: started, maxRetries: 0,
       onPayload: (body: any) => {
         if (step === "remove") body.input.pop();
         body.input.push(...notes);
-        if (step === "patch") return applyRemoteHistoryPayloadPatch({
-          payload: body, explicitHistory: [artifact, ...postCompactionResponseItems(user, false)],
-        });
       } }).result();
     assert.equal(reply.stopReason, "stop", reply.errorMessage);
     const input = f.bodies.at(-1).input;
@@ -253,23 +378,21 @@ test("Persistent survives trailing developer notes, clock restoration and delibe
       assert.equal(reply.codexPersistentDeadline, started + 86_400_000, step);
       assert.equal(!!reply.codexPersistentClockOnly, step === "clock", step);
       assert.match(current.content[0].text, step === "clock" ? /^<current_time_reminder>/ : /^<persistent_mode>/);
-      const replay = postCompactionResponseItems(reply, true, modelKey(model));
-      assert.deepEqual(replay[1], current);
       if (step === "patch") assert.deepEqual(input.slice(0, -3), [{ role: "developer", content: "stable" },
-        artifact, ...postCompactionResponseItems(user, false)]);
+        artifact, { role: "user", content: [{type:"input_text",text:user.content}] }]);
     }
     context.messages.push(reply);
   }
 });
 
-test("remote history keeps Ultra and trailing developer notes without copying a prior step", () => {
-  const mode = ultraStep(), note = { role: "developer", content: "extension" };
-  const user = { role: "user", content: "next" };
-  const explicitHistory = [artifact, user];
-  const patched = (input: unknown[]) => applyRemoteHistoryPayloadPatch({ payload: { input }, explicitHistory }).input;
-  assert.deepEqual(patched([user, mode, note]), [artifact, user, mode, note]);
-  assert.deepEqual(patched([mode, user, note]), explicitHistory);
-  assert.deepEqual(patched([mode, { type: "function_call_output" }, note]), explicitHistory);
+test("replacement history keeps current Ultra guidance exactly once", async () => {
+  const rt = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null });
+  const model = rt.getModel("openai-codex", "gpt-6.3-astra") as Model<"openai-codex-responses">;
+  const body = buildOpenAICodexRequestBody(model, { responsesHistory: replacement, messages: [{role:"user", content:"next",timestamp:1}],
+    tools: [{name:"subagent",description:"delegate",parameters:Type.Object({})}] }, {codexMode:"ultra"}, "ultra");
+  assert.deepEqual(body.input!.at(-1), ultraStep());
+  assert.deepEqual(body.input![0], artifact);
+  assert.equal(body.input!.length, 3);
 });
 
 test("Persistent survives a full agent turn and a journal round trip without changing the global default", async t => {
@@ -341,14 +464,14 @@ test("Persistent preserves the deadline and clock across deltas, reconnect, comp
   assert.deepEqual(f.bodies[2].input.slice(0, 3), f.bodies[0].input);
   const payload = buildOpenAICodexRequestBody(astra, context, options, options.sessionId);
   const last = context.messages.at(-1)!;
-  const replayed = postCompactionResponseItems(last, true, modelKey(astra));
-  const patched = applyRemoteHistoryPayloadPatch({ payload: { ...payload }, explicitHistory: [artifact, ...replayed] });
+  const patched = buildOpenAICodexRequestBody(astra, { ...context, messages: [last], responsesHistory: replacement }, options, options.sessionId);
   const restored = patched.input as any[];
   assert.match(restored[2].content[0].text, /^<persistent_mode>/, "an artifact by itself does not supply a policy");
   assert.ok(restored[2].content[0].text.endsWith(f.bodies[2].input.at(-1).content[0].text));
-  assert.match((replayed[1] as any).content[0].text, /^<current_time_reminder>/, "journal retained the clock only");
+  assert.equal(last.role === "assistant" && last.codexPersistentClockOnly, true, "journal retained the clock only");
   assert.deepEqual(restored.slice(0, 2), [payload.input![0], artifact]);
-  assert.deepEqual(restored.slice(3), [replayed.at(-1), payload.input!.at(-1)]);
+  assert.equal(restored[3].role, "assistant");
+  assert.deepEqual(restored.at(-1), payload.input!.at(-1));
   assert.match(restored.at(-1).content[0].text, /^<current_time_reminder>/);
   const standard = buildOpenAICodexRequestBody(astra, context, { reasoningEffort: "medium" }, options.sessionId);
   assert.deepEqual(standard.input!.at(-1), { type: "configuration_update", reasoning: { effort: "medium" } });
@@ -428,15 +551,15 @@ for (const id of leadingDeveloperModels) test(id + " preserves stable developer 
   const compactBody = buildOpenAICodexRequestBody(route, { ...base, messages: [...base.messages, regular] }, compactOptions, compactOptions.sessionId);
   const compacted = await owner.compact(route, compactBody, compactOptions);
   assert.deepEqual(compacted.compactionItem, artifact);
-  const patched = (body: unknown) => applyRemoteHistoryPayloadPatch({ payload: body as Record<string, unknown>,
-    explicitHistory: [artifact, { role: "user", content: "Continue" }] });
-  const compatible = buildOpenAICodexRequestBody({ ...route, compat: { supportsDeveloperRole: false } }, base, options, undefined);
+  const resumedContext: Context = { ...base, messages: [{role:"user",content:"Continue",timestamp:1}], responsesHistory: replacement };
+  const compatible = buildOpenAICodexRequestBody({ ...route, compat: { supportsDeveloperRole: false } }, resumedContext, options, undefined);
   assert.equal(compatible.instructions, base.systemPrompt);
-  assert.equal(patched(compatible).instructions, base.systemPrompt);
-  assert.deepEqual(patched(compatible).input, [artifact, { role: "user", content: "Continue" }]);
-  const changed = await owner.stream(route, { ...base, systemPrompt: "Changed instructions" }, { ...compactOptions, onPayload: patched }).result();
-  assert.equal(changed.stopReason, "error", "post-compaction delta cannot silently omit changed instructions");
-  const resumed = await owner.stream(route, base, { ...compactOptions, onPayload: patched }).result();
+  assert.deepEqual(compatible.input, [artifact, { role: "user", content: [{type:"input_text",text:"Continue"}] }]);
+  const changed = await owner.stream(route, { ...resumedContext, systemPrompt: "Changed instructions" }, compactOptions).result();
+  assert.equal(changed.stopReason, "stop", changed.errorMessage);
+  assert.equal(f.bodies.at(-1).previous_response_id, undefined);
+  assert.equal(f.bodies.at(-1).input[0].content, "Changed instructions");
+  const resumed = await owner.stream(route, resumedContext, compactOptions).result();
   assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
   const last = f.bodies.at(-1);
   if (last.previous_response_id) assert.deepEqual(last.input, [{ role: "user", content: "Continue" }]);
@@ -562,8 +685,8 @@ for(const transport of ["sse","auto"] as const)test(`Codex compaction meters fin
   assert.equal(observed.length,2);assert.equal(owner.diagnostics.consumed,1);
   if(transport==="auto"){
     const continued=await owner.stream(model,context,{...options,onPayload:body=>({...body as Record<string,unknown>,input:[artifact,{role:"user",content:[{type:"input_text",text:"after compaction"}]}]})}).result();
-    assert.equal(continued.stopReason,"stop",continued.errorMessage);assert.equal(f.bodies.at(-1).previous_response_id,"compacted");
-    assert.equal(f.bodies.at(-1).input.length,1);assert.equal(http,0);
+    assert.equal(continued.stopReason,"stop",continued.errorMessage);assert.equal(f.bodies.at(-1).previous_response_id,undefined);assert.deepEqual(f.bodies.at(-1).input[0],artifact);
+    assert.equal(f.bodies.at(-1).input.length,2);assert.equal(http,0);
   }
 });
 
@@ -594,18 +717,18 @@ test("Codex post-compaction preflight and 1009 retain the provider boundary",asy
   const first=await owner.stream(model,context,options).result();assert.equal(first.stopReason,"stop");
   const payload=buildOpenAICodexRequestBody(model,{messages:[...context.messages,first]},options,options.sessionId) as Record<string,unknown>;
   await owner.compact(model,payload,options);assert.equal(observations,2);
-  const invalid=await owner.stream(model,context,options).result();assert.match(invalid.errorMessage!,/post-compaction continuation boundary/);
+  const committed = { ...context, responsesHistory: { checkpointId: "saved", scope: "fixture", version: 2 as const, items: [artifact], reservedTokens: 1 } };
+  const invalid=await owner.stream(model,committed,{...options,onPayload:b=>({...b as object,input:[]})}).result();assert.match(invalid.errorMessage!,/post-compaction continuation boundary/);
   assert.equal(observations,2,"preflight rejected before creating/sending a frame");assert.equal(owner.diagnostics.cached,1);
   const onPayload=(body:unknown)=>({...body as Record<string,unknown>,input:[artifact,{role:"user",content:[{type:"input_text",text:"after compaction"}]}]});
   const controller=new AbortController();
-  const aborted=await owner.stream(model,context,{...options,onPayload,signal:controller.signal,onRequestBodyBytes:()=>{observations++;controller.abort();}}).result();
+  const aborted=await owner.stream(model,committed,{...options,onPayload,signal:controller.signal,onRequestBodyBytes:()=>{observations++;controller.abort();}}).result();
   assert.equal(aborted.stopReason,"aborted");assert.equal(f.frames.length,2);assert.equal(owner.diagnostics.cached,1);
   f.mode("size");
-  const rejected=await owner.stream(model,context,{...options,onPayload}).result();
-  assert.equal(rejected.stopReason,"error");assert.equal(isRequestBodyTooLarge(rejected),true);assert.equal(http,0);
-  assert.equal(observations,4);assert.equal(f.bodies.at(-1).previous_response_id,"compacted");
-  assert.equal(owner.getDebugStats(options.sessionId)?.sseFallbacks,0);
-  assert.equal(owner.getDebugStats(options.sessionId)?.websocketFallbackActive,false);
+  const rejected=await owner.stream(model,committed,{...options,onPayload}).result();
+  assert.equal(rejected.stopReason,"stop",rejected.errorMessage);assert.equal(http,1);
+  assert.equal(observations,5);assert.equal(f.bodies.at(-1).previous_response_id,undefined);assert.deepEqual(f.bodies.at(-1).input[0],artifact);
+  assert.equal(owner.getDebugStats(options.sessionId)?.sseFallbacks,1);
 });
 
 test("Codex pre-send compaction observer abort preserves a reusable live commitment",async t=>{
