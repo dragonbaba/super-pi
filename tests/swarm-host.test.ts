@@ -262,6 +262,61 @@ test("a live boundary retains no stopped team, registration or scheduler across 
 	assert.equal(f.session.getToolCatalog().selectionMode, "default");
 });
 
+test("direct disposal with a live team releases the control and its owners while the session remains reachable", async t => {
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const session = f.session;
+	async function activateAndDispose() {
+		const scheduler = new Scheduler();
+		await session.startSwarm(scheduler);
+		const refs = [new WeakRef(session.getToolDefinition("swarm")!), new WeakRef(scheduler),
+			new WeakRef((session as any)._swarm.host)];
+		session.dispose();
+		await session.waitForSessionLeaseRelease();
+		assert.deepEqual([scheduler.revoked, scheduler.drained], [1, 1]);
+		return refs;
+	}
+	const refs = await activateAndDispose();
+	if (globalThis.gc) {
+		for (let i = 0; i < 6; i++) { await nextTask(); globalThis.gc(); }
+		assert.equal(refs.filter(ref => ref.deref()).length, 0);
+	}
+	assert.equal(session.getToolDefinition("swarm"), undefined);
+	assert.ok(!(session as any)._toolRegistry.has("swarm"));
+	assert.ok(!session.getActiveToolNames().includes("swarm"));
+	assert.ok(!session.agent.state.modelTools?.some(tool => tool.name === "swarm"));
+});
+
+test("model selection and both cycle paths preserve the active team until an explicit stop", async t => {
+	const runtime = provider({ action: "models" });
+	const other = { ...ALPHA_MODEL, id: "second" };
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, other];
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	await f.mode.init();
+	const session = f.session;
+	const scheduler = new Scheduler();
+	await session.startSwarm(scheduler);
+	const leaf = session.sessionManager.getLeafId();
+	await assert.rejects(session.setModel(other, { persist: true }), /Stop Swarm/);
+	await assert.rejects(session.cycleModel(), /Stop Swarm/);
+	session.setScopedModels([{ model: ALPHA_MODEL }, { model: other }]);
+	await assert.rejects(session.cycleModel("backward"), /Stop Swarm/);
+	assert.equal(session.model, ALPHA_MODEL);
+	assert.equal(session.sessionManager.getLeafId(), leaf);
+	assert.equal(scheduler.revoked, 0);
+	await session.prompt("still works");
+	assert.ok(session.sessionManager.getBranch().some(e => e.type === "message" && e.swarmCallEntryId));
+	await session.stopSwarm();
+	await session.cycleModel();
+	assert.equal(session.model, other);
+	await session.setModel(ALPHA_MODEL);
+	assert.equal(session.model, ALPHA_MODEL);
+	assert.equal(scheduler.revoked, 1);
+	assert.equal(session.getToolDefinition("swarm"), undefined);
+});
+
 test("pool saves only explicit policy and binds exact approved endpoints without falling back", t => {
 	const root = mkdtempSync(join(tmpdir(), "swarm-pool-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));

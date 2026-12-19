@@ -2485,7 +2485,20 @@ export class AgentSession {
 			if (this._swarm !== current) return;
 			current.unregister();
 			this._swarm = undefined;
-			if (this._operationDisposed) return;
+			if (this._operationDisposed) {
+				// Do not rebuild prompts or reactivate delegation during teardown. Replace
+				// both the live tools and the Agent's cached provider projection.
+				const definition = current.host.definition;
+				if (this.getToolDefinition(definition.name) === definition) {
+					const wrapper = this._toolRegistry.get(definition.name);
+					this._toolDefinitions.delete(definition.name);
+					this._toolRegistry.delete(definition.name);
+					const remaining: AgentTool[] = [];
+					for (const tool of this.agent.state.tools) if (tool !== wrapper) remaining.push(tool);
+					this.agent.state.tools = remaining;
+				}
+				return;
+			}
 			const restore: string[] = [];
 			for (const name of current.selection) {
 				if (name === "swarm") continue;
@@ -3434,6 +3447,7 @@ export class AgentSession {
 
 	private _selectModel(model: Model<any>): void {
 		if (model === this.model) return;
+		if (this._swarm) throw new Error("Stop Swarm before changing the coordinator model.");
 		this.agent.state.model = model;
 		const previous = this._audioDraftModel;
 		this._audioDraftModel = undefined;
