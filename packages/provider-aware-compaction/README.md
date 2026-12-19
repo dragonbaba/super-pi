@@ -30,7 +30,7 @@ For DeepSeek Flash self-compaction, the host reuses the session ID, current syst
 
 Kimi and approved fallbacks receive standalone summary requests with `cacheRetention: "none"`. The request omits the active tool table, original system prompt, assistant thinking blocks and previous response ID. A null header value deletes the target header and never selects a different summary mode. Cross-provider authorization covers the visible conversation and any earlier summary needed to update the checkpoint.
 
-Both paths use the target authentication snapshot and the host's tool-result budget, image settings, request hooks, retry settings and configured stream. Context hooks see the target model and `dryRun: true`. Context, header and payload hooks receive `purpose: "supplemental-summary"`. Summary requests have isolated image state and leave ordinary usage, continuation and tool budget tracking intact.
+Both paths use the target authentication snapshot and the host's tool-result budget, image settings, request hooks, retry settings and configured stream. Context hooks see the target model and `dryRun: true`. Context, header and payload hooks receive `purpose: "supplemental-summary"` and the attempt’s cancellation signal through `ctx.signal`. Summary requests have isolated image state and leave ordinary usage, continuation and tool budget tracking intact.
 
 ## Project data boundary
 

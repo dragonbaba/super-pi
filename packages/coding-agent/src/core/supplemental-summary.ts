@@ -56,7 +56,7 @@ export class SupplementalSummaryScope {
     const assertRequestCurrent = () => { this.assertCurrent(); requestSignal.throwIfAborted(); };
     assertRequestCurrent();
     const auth = { model, apiKey: options?.apiKey, headers: options?.headers, env: options?.env };
-    const scope: SupplementalSummaryHookScope = { purpose: "supplemental-summary", model, assertCurrent: assertRequestCurrent };
+    const scope: SupplementalSummaryHookScope = { purpose: "supplemental-summary", model, signal: requestSignal, assertCurrent: assertRequestCurrent };
     const retry = state.settings.getProviderRetrySettings();
     const idle = state.settings.getHttpIdleTimeoutMs();
     const settled = this.pending = new Promise<void>(resolve => { this.resolvePending = resolve; });
@@ -103,10 +103,10 @@ export class SupplementalSummaryScope {
     return output;
   };
 
-  async run<T>(callback: (stream: StreamFn) => Promise<T>): Promise<T> {
+  async run<T>(callback: (stream: StreamFn, signal: AbortSignal) => Promise<T>): Promise<T> {
     try {
       this.assertCurrent();
-      const result = await callback(this.stream);
+      const result = await callback(this.stream, this.signal);
       this.assertCurrent();
       return result;
     } finally {

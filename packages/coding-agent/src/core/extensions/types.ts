@@ -1992,6 +1992,7 @@ export type WithSupplementalSummaryHandler = <T>(signal: AbortSignal, run: (stre
 export interface SupplementalSummaryHookScope {
 	readonly purpose: "supplemental-summary";
 	readonly model: Model<any>;
+	readonly signal: AbortSignal;
 	readonly assertCurrent: () => void;
 }
 

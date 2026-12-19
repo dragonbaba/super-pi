@@ -2862,22 +2862,22 @@ export class AgentSession {
 			const preparation = { ...event.preparation, settings: { ...event.preparation.settings, reserveTokens } };
 			const retry = this.settingsManager.getRetrySettings();
 			const callbacks = this._summarizationRetryCallbacks({ source: "compaction", reason: event.reason });
-			return this.withSupplementalSummary(event.signal, async stream => {
+			return this.withSupplementalSummary(event.signal, async (stream, signal) => {
 				if (!originalPrefix) {
-					preparation.messagesToSummarize = await this._projectPolicyInput(preparation.messagesToSummarize, target, event.signal, assertCurrent);
+					preparation.messagesToSummarize = await this._projectPolicyInput(preparation.messagesToSummarize, target, signal, assertCurrent);
 					if (preparation.turnPrefixMessages.length)
-						preparation.turnPrefixMessages = await this._projectPolicyInput(preparation.turnPrefixMessages, target, event.signal, assertCurrent);
-					return compact(preparation, target, auth.apiKey, auth.headers, instruction, event.signal, this.thinkingLevel,
+						preparation.turnPrefixMessages = await this._projectPolicyInput(preparation.turnPrefixMessages, target, signal, assertCurrent);
+					return compact(preparation, target, auth.apiKey, auth.headers, instruction, signal, this.thinkingLevel,
 						stream, auth.env, retry, callbacks, this.sessionId);
 				}
 				const systemPrompt = this.systemPrompt;
 				const tools = this.agent.state.modelTools ?? this.agent.state.tools;
-				const messages = await this._projectPolicyInput(originalPrefix, target, event.signal, assertCurrent, systemPrompt, tools);
+				const messages = await this._projectPolicyInput(originalPrefix, target, signal, assertCurrent, systemPrompt, tools);
 				if (!messages.length) throw new Error("No visible messages in original compaction prefix");
 				messages.push({ role: "user", content: [{ type: "text", text: instruction }], timestamp: Date.now() });
 				const response = await completeSummarization(target, { systemPrompt, tools, messages }, {
 					apiKey: auth.apiKey, headers: auth.headers, env: auth.env, sessionId: this.sessionId,
-					signal: event.signal, cacheRetention,
+					signal, cacheRetention,
 					maxTokens: Math.min(Math.floor(0.8 * reserveTokens), target.maxTokens > 0 ? target.maxTokens : Infinity),
 					reasoning: target.reasoning && this.thinkingLevel !== "off" ? standardReasoning(this.thinkingLevel) : undefined,
 				}, stream, retry, callbacks);
@@ -2908,7 +2908,7 @@ export class AgentSession {
 			} else view.push(compactAudioMessage(message));
 		}
 		const messages = await this._extensionRunner.emitContext(view, true, {
-			purpose: "supplemental-summary", model: target, assertCurrent,
+			purpose: "supplemental-summary", model: target, signal, assertCurrent,
 		});
 		assertCurrent();
 		const images = new RequestImageBudget();
@@ -2932,7 +2932,7 @@ export class AgentSession {
 		} finally { images.clear(); }
 	}
 
-	async withSupplementalSummary<T>(signal: AbortSignal, callback: (stream: StreamFn) => Promise<T>,
+	async withSupplementalSummary<T>(signal: AbortSignal, callback: (stream: StreamFn, signal: AbortSignal) => Promise<T>,
 		policy?: { cacheRetention: "short" | "long" | "none"; assertCurrent(): void }): Promise<T> {
 		const model = this.model;
 		if (!model) throw new Error("Supplemental summary requires an active model");

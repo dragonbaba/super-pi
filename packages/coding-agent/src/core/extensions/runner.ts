@@ -2024,7 +2024,7 @@ export class ExtensionRunner {
 
 	async emitContext(messages: AgentMessage[], dryRun = false, scope?: SupplementalSummaryHookScope): Promise<AgentMessage[]> {
 		if (!this.hasHandlers("context")) return messages;
-		const ctx = this.createContext(scope?.model);
+		const ctx = this.createContext(scope?.model, scope?.signal);
 		let currentMessages = structuredClone(messages);
 
 		for (const ext of this.extensions) {
@@ -2061,7 +2061,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderRequest(payload: unknown, dryRun = false, requestAuth?: ProviderRequestAuthSnapshot, scope?: SupplementalSummaryHookScope): Promise<unknown> {
-		const ctx = this.createContext(scope?.model);
+		const ctx = this.createContext(scope?.model, scope?.signal);
 		let currentPayload = payload;
 
 		for (const ext of this.extensions) {
@@ -2108,7 +2108,7 @@ export class ExtensionRunner {
 	}
 
 	async emitBeforeProviderHeaders(headers: ProviderHeaders, scope?: SupplementalSummaryHookScope): Promise<ProviderHeaders> {
-		const ctx = this.createContext(scope?.model);
+		const ctx = this.createContext(scope?.model, scope?.signal);
 
 		for (const ext of this.extensions) {
 			const handlers = ext.handlers.get("before_provider_headers");

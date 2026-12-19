@@ -390,6 +390,42 @@ test("provider-aware DeepSeek repeats a materialized tail cut across reload and 
   } finally { await f.release(); }
 });
 
+test("provider-aware hooks receive compaction cancellation during asynchronous work", async () => {
+  const hooks = ["context", "before_provider_headers", "before_provider_request"];
+  const stopped: string[] = [];
+  let pending = "";
+  const f = await fixture(false, undefined, "gpt-5.1", {
+    compactionExtension: createProviderAwareCompactionExtension({ policies: enabledPolicies }),
+    previewHooks: pi => {
+      for (const hook of hooks) pi.on(hook, async (event: any, ctx: any) => {
+        if (pending !== hook || event.purpose !== "supplemental-summary") return;
+        const signal = ctx.signal;
+        let release!: () => void;
+        const work = new Promise<void>(resolve => { release = resolve; });
+        const onAbort = () => { stopped.push(hook); release(); };
+        signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          await nextTurn();
+          f.session.abortCompaction();
+          // Release on failure as well. No hook timeout is needed for this test.
+          if (!signal?.aborted) release();
+          await work;
+        } finally { signal?.removeEventListener("abort", onAbort); }
+      });
+    },
+  });
+  try {
+    await f.session.setModel({ ...f.model, provider: "deepseek", id: "deepseek-flash", api: "openai-completions" });
+    for (pending of hooks) await assert.rejects(f.session.compact(), /cancel|abort/i);
+    assert.deepEqual(stopped, hooks);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.manager.getEntries().some(entry => entry.type === "compaction"), false);
+    pending = "";
+    await f.session.compact();
+    assert.equal(f.requests.length, 1);
+  } finally { await f.release(); }
+});
+
 test("provider-aware summary rejects incomplete results and stale or refused hooks before committing", async () => {
   let mode = "", calls = 0;
   const f = await fixture(false, undefined, "gpt-5.1", {
