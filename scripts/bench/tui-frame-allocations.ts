@@ -47,7 +47,7 @@ interface GcPerformanceEntry extends PerformanceEntry {
 	detail?: { kind?: number };
 }
 
-class NoopTerminal implements Terminal {
+export class NoopTerminal implements Terminal {
 	readonly kittyProtocolActive = false;
 	columns: number;
 	rows: number;
@@ -126,6 +126,7 @@ class ActiveLines implements Component {
 
 interface FixtureRuntime {
 	tui: TuiAltScreen;
+	scrollView: ScrollView;
 	instrumentation: TuiRenderInstrumentation;
 	active: ActiveLines;
 	advanceActive(): void;
@@ -183,15 +184,15 @@ function createTranscript(itemCount: number, instrumentation: TuiRenderInstrumen
 	};
 }
 
-function createFixture(
+export function createFixture(
 	fixture: Fixture,
 	itemCount: number,
 	width: number,
 	height: number,
 	altControl: AltControl,
+	terminal: Terminal = new NoopTerminal(width, height),
 ): FixtureRuntime {
 	const instrumentation = new TuiRenderInstrumentation();
-	const terminal = new NoopTerminal(width, height);
 	const { transcript, active, advanceActive } = createTranscript(itemCount, instrumentation, altControl);
 	const plainChildren: StaticLines[] = [];
 	const documentContainer = new ViewportContainer();
@@ -267,6 +268,7 @@ function createFixture(
 	let scrollDirection = -1;
 	return {
 		tui,
+		scrollView: transcriptScrollView,
 		instrumentation,
 		active,
 		advanceActive: altControl === "scroll-step" ? () => {
@@ -339,6 +341,7 @@ function allocationSites(head: SamplingNode): { sampledBytes: number; top: Alloc
 	return { sampledBytes, top: [...sites.values()].sort((left, right) => right.bytes - left.bytes).slice(0, 20) };
 }
 
+if (import.meta.main) {
 const fixtureIndex = process.argv.indexOf("--fixture");
 const fixtureArgument = (fixtureIndex === -1 ? "production-alt" : process.argv[fixtureIndex + 1]) as Fixture;
 if (fixtureArgument !== "production-alt") throw new Error("--fixture must be production-alt");
@@ -550,3 +553,4 @@ process.stdout.write(`${JSON.stringify({
 	},
 	topAllocationSites: sampled?.top ?? null,
 }, null, 2)}\n`);
+}
