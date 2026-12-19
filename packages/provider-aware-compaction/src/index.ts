@@ -131,13 +131,23 @@ export function buildOriginalPrefixMessages(
   event: SessionBeforeCompactEvent,
   contextEntries: ReturnType<BeforeCompactContext["sessionManager"]["buildContextEntries"]>,
 ): Context["messages"] {
-  const firstKeptIndex = contextEntries.findIndex((entry) => entry.id === event.preparation.firstKeptEntryId);
-  if (firstKeptIndex < 1) {
-    throw new Error("original compaction prefix boundary is unavailable");
-  }
+  const { firstKeptEntryId, retainedTailCut } = event.preparation;
   const messages: AgentMessage[] = [];
-  for (let index = 0; index < firstKeptIndex; index += 1) {
-    messages.push(...sessionEntryToContextMessages(contextEntries[index]));
+  if (retainedTailCut) {
+    const checkpoint = contextEntries[0];
+    const { offset, checkpointId } = retainedTailCut;
+    if (checkpoint?.type !== "compaction" || checkpoint.id !== checkpointId || firstKeptEntryId !== checkpointId ||
+        !checkpoint.retainedTail || !Number.isInteger(offset) || offset < 0 || offset >= checkpoint.retainedTail.length)
+      throw new Error("original compaction prefix boundary is unavailable");
+    const materialized = sessionEntryToContextMessages(checkpoint);
+    // The first element is the summary. The cut offset counts only retained messages.
+    for (let index = 0; index <= offset; index++) messages.push(materialized[index]!);
+  } else {
+    const firstKeptIndex = contextEntries.findIndex(entry => entry.id === firstKeptEntryId);
+    if (firstKeptIndex < 1) throw new Error("original compaction prefix boundary is unavailable");
+    for (let index = 0; index < firstKeptIndex; index++) {
+      for (const message of sessionEntryToContextMessages(contextEntries[index])) messages.push(message);
+    }
   }
   const converted = convertToLlm(messages);
   if (converted.length === 0) throw new Error("original compaction prefix has no model-visible messages");

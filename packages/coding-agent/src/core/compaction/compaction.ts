@@ -6,13 +6,14 @@
  */
 
 import { DEFAULT_AUTO_COMPACTION_PERCENTAGE, DEFAULT_COMPACTION_KEEP_RECENT_TOKENS, COMPACTION_CHARS_PER_TOKEN, getAutoCompactionThreshold, type AgentMessage, type StreamFn, type ThinkingLevel } from "@super-pi/agent-core";
-import { compactAudioMessage, contentText, estimateAudioTokens, standardReasoning, type ProviderHeaders, type RetryCallbacks, type RetryPolicy, retryAssistantCall, uuidv7 } from "@super-pi/ai";
+import { calculateContextTokens, compactAudioMessage, contentText, estimateAudioTokens, standardReasoning, type ProviderHeaders, type RetryCallbacks, type RetryPolicy, retryAssistantCall, uuidv7 } from "@super-pi/ai";
 import type { AssistantMessage, Context, Model, SimpleStreamOptions, Usage } from "@super-pi/ai/compat";
 import { completeSimple } from "@super-pi/ai/compat";
 import { convertToLlm } from "../messages.ts";
 import { condenseFailedCodemodeAttempts } from "./failed-attempts.ts";
 import {
 	buildSessionContext,
+	legacyRetainedEntry,
 	type CompactionEntry,
 	type SessionEntry,
 	sessionEntryToContextMessages,
@@ -161,9 +162,7 @@ const configuredMaxUserTailTokens = configuredMaxUserTailTokensRaw?.trim()
  * Calculate total context tokens from usage.
  * Uses the native totalTokens field when available, falls back to computing from components.
  */
-export function calculateContextTokens(usage: Usage): number {
-	return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-}
+export { calculateContextTokens };
 
 /**
  * Get usage from an assistant message if available.
@@ -176,7 +175,7 @@ function getAssistantUsage(msg: AgentMessage): Usage | undefined {
 			assistantMsg.stopReason !== "aborted" &&
 			assistantMsg.stopReason !== "error" &&
 			assistantMsg.usage &&
-			calculateContextTokens(assistantMsg.usage) > 0
+			calculateContextTokens(assistantMsg.usage, assistantMsg.api) > 0
 		) {
 			return assistantMsg.usage;
 		}
@@ -233,7 +232,7 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 		};
 	}
 
-	const usageTokens = calculateContextTokens(usageInfo.usage);
+	const usageTokens = calculateContextTokens(usageInfo.usage, (messages[usageInfo.index] as AssistantMessage).api);
 	let trailingTokens = 0;
 	for (let i = usageInfo.index + 1; i < messages.length; i++) {
 		trailingTokens += estimateTokens(messages[i]);
@@ -465,6 +464,7 @@ export function prepareToolResultPruneCheckpoint(
 		const summaryIndex = retainedTail.findIndex((message) => message.role === "compactionSummary");
 		if (summaryIndex >= 0) retainedTail.splice(summaryIndex, 1);
 	}
+	for (let i = 0; i < retainedTail.length; i++) retainedTail[i] = compactAudioMessage(retainedTail[i]);
 	const note = `[Context maintenance: compacted ${prunedResults} older successful tool result(s), omitting ${omittedChars} characters. No user or assistant message was summarized; rerun a tool if omitted exact output is needed.]`;
 	return {
 		summary: previousCompaction ? `${previousCompaction.summary}\n\n${note}` : note,
@@ -878,6 +878,8 @@ export async function generateSummaryWithUsage(
 // ============================================================================
 
 export interface CompactionPreparation {
+	/** A cut inside a prior materialized tail. Its real checkpoint is the durable anchor. */
+	retainedTailCut?: { checkpointId: string; offset: number };
 	/** UUID of first entry to keep */
 	firstKeptEntryId: string;
 	/** Messages that will be summarized and discarded */
@@ -914,32 +916,43 @@ export function prepareCompaction(
 	}
 
 	let previousSummary: string | undefined;
-	let boundaryStart = 0;
+	let compactable = pathEntries;
+	let tailLength = 0;
 	if (prevCompactionIndex >= 0) {
-		const prevCompaction = pathEntries[prevCompactionIndex] as CompactionEntry;
-		previousSummary = prevCompaction.summary;
-		const firstKeptEntryIndex = pathEntries.findIndex((entry) => entry.id === prevCompaction.firstKeptEntryId);
-		boundaryStart = firstKeptEntryIndex >= 0 ? firstKeptEntryIndex : prevCompactionIndex + 1;
+		const previous = pathEntries[prevCompactionIndex] as CompactionEntry;
+		previousSummary = previous.summary;
+		compactable = [];
+		if (previous.retainedTail) {
+			tailLength = previous.retainedTail.length;
+			for (const message of previous.retainedTail) {
+				// Only findCutPoint sees these views. Never persist a synthetic entry ID.
+				compactable.push({ type: "message", id: previous.id, parentId: previous.parentId,
+					timestamp: previous.timestamp, message });
+			}
+		} else {
+			const start = pathEntries.findIndex(entry => entry.id === previous.firstKeptEntryId);
+			if (start >= 0) for (let i = start; i < prevCompactionIndex; i++) {
+				const entry = pathEntries[i];
+				if (entry.type === "compaction") continue;
+				compactable.push(legacyRetainedEntry(entry));
+			}
+		}
+		for (let i = prevCompactionIndex + 1; i < pathEntries.length; i++) compactable.push(pathEntries[i]);
 	}
-	const boundaryEnd = pathEntries.length;
-
+	const boundaryEnd = compactable.length;
 	const tokensBefore = estimateContextTokens(buildSessionContext(pathEntries).messages).tokens;
-
-	const cutPoint = findCutPoint(pathEntries, boundaryStart, boundaryEnd, settings.keepRecentTokens);
-
-	// Get UUID of first kept entry
-	const firstKeptEntry = pathEntries[cutPoint.firstKeptEntryIndex];
-	if (!firstKeptEntry?.id) {
-		return undefined; // Session needs migration
-	}
-	const firstKeptEntryId = firstKeptEntry.id;
+	const cutPoint = findCutPoint(compactable, 0, boundaryEnd, settings.keepRecentTokens);
+	const firstKeptEntryId = compactable[cutPoint.firstKeptEntryIndex]?.id;
+	if (!firstKeptEntryId) return undefined;
+	const retainedTailCut = cutPoint.firstKeptEntryIndex < tailLength
+		? { checkpointId: firstKeptEntryId, offset: cutPoint.firstKeptEntryIndex } : undefined;
 
 	const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
 
 	// Messages to summarize (will be discarded after summary)
 	const messagesToSummarize: AgentMessage[] = [];
-	for (let i = boundaryStart; i < historyEnd; i++) {
-		const msg = getMessageFromEntryForCompaction(pathEntries[i]);
+	for (let i = 0; i < historyEnd; i++) {
+		const msg = getMessageFromEntryForCompaction(compactable[i]);
 		if (msg) messagesToSummarize.push(msg);
 	}
 
@@ -947,17 +960,19 @@ export function prepareCompaction(
 	const turnPrefixMessages: AgentMessage[] = [];
 	if (cutPoint.isSplitTurn) {
 		for (let i = cutPoint.turnStartIndex; i < cutPoint.firstKeptEntryIndex; i++) {
-			const msg = getMessageFromEntryForCompaction(pathEntries[i]);
+			const msg = getMessageFromEntryForCompaction(compactable[i]);
 			if (msg) turnPrefixMessages.push(msg);
 		}
 	}
 
-	if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) {
+	// The prior summary is a real prefix even when the entire visible tail
+	// fits. A provider-native strategy may still need to replace opaque history.
+	if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0 && !previousSummary) {
 		return undefined;
 	}
 	const retainedTail: AgentMessage[] = [];
 	for (let index = cutPoint.firstKeptEntryIndex; index < boundaryEnd; index++) {
-		const message = getMessageFromEntryForCompaction(pathEntries[index]);
+		const message = getMessageFromEntryForCompaction(compactable[index]);
 		if (message) retainedTail.push(compactAudioMessage(message));
 	}
 
@@ -973,6 +988,7 @@ export function prepareCompaction(
 
 	return {
 		firstKeptEntryId,
+		...(retainedTailCut && { retainedTailCut }),
 		messagesToSummarize: condenseFailedCodemodeAttempts(messagesToSummarize, settings.keepRecentTokens),
 		turnPrefixMessages: condenseFailedCodemodeAttempts(turnPrefixMessages, settings.keepRecentTokens),
 		retainedTail: condenseFailedCodemodeAttempts(retainedTail, settings.keepRecentTokens),
@@ -1041,7 +1057,7 @@ export async function compact(
 	let summaryUsage: Usage;
 
 	if (isSplitTurn && turnPrefixMessages.length > 0) {
-		let historyText = "No prior history.";
+		let historyText = previousSummary || "No prior history.";
 		let historyUsage: Usage | undefined;
 		if (messagesToSummarize.length > 0) {
 			const historyResult = await generateSummaryWithUsage(

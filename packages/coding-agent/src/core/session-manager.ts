@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@super-pi/agent-core";
-import { type ImageContent, type Message, type TextContent, type Usage, uuidv7, withHistoricalContextUsage } from "@super-pi/ai";
+import { type ImageContent, type Message, type TextContent, type Usage, uuidv7, compactAudioMessage, withHistoricalContextUsage } from "@super-pi/ai";
 import { randomUUID } from "crypto";
 import {
 	appendFileSync,
@@ -462,6 +462,15 @@ function materializeCompactionMessages(entry: CompactionEntry): AgentMessage[] {
 	return messages;
 }
 
+/** Legacy checkpoints reference journal records. Keep archived audio out of
+ * ordinary replay, compaction previews, repeated cuts and remainingToolAudioBytes. */
+export function legacyRetainedEntry(entry: SessionEntry): SessionEntry {
+	if (entry.type !== "message" && entry.type !== "custom_message") return entry;
+	const message = entry.type === "message" ? entry.message : sessionEntryToContextMessages(entry)[0];
+	const projected = compactAudioMessage(message);
+	return projected === message ? entry : { type: "message", id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp, message: projected };
+}
+
 /**
  * Build the active, compaction-aware session entry list.
  *
@@ -489,7 +498,7 @@ export function buildContextEntries(
 		for (let i = 0; i < compactionIdx; i++) {
 			const entry = path[i];
 			if (entry.id === compaction.firstKeptEntryId) foundFirstKept = true;
-			if (foundFirstKept) contextEntries.push(entry);
+			if (foundFirstKept) contextEntries.push(legacyRetainedEntry(entry));
 		}
 	}
 	for (let i = compactionIdx + 1; i < path.length; i++) contextEntries.push(path[i]);

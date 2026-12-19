@@ -52,7 +52,7 @@ type _AiToolCallFieldsAccountedFor = Assert<
 type _AiUsageFieldsAccountedFor = Assert<
 	ExactKeys<
 		AiUsage,
-		"input" | "output" | "cacheRead" | "cacheWrite" | "cacheReadReported" | "cacheWrite1h" | "reasoning" | "totalTokens" | "cost"
+		"input" | "output" | "cacheRead" | "cacheWrite" | "cacheReadReported" | "inputUnverified" | "cacheWrite1h" | "reasoning" | "totalTokens" | "cost"
 	>
 >;
 type _AiUsageCostFieldsAccountedFor = Assert<

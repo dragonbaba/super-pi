@@ -104,3 +104,19 @@ node --expose-gc --test --test-concurrency=2 --test-name-pattern='opaque replay|
 node --expose-gc --test --test-concurrency=2 tests/compaction-request-epoch.test.ts tests/auto-compaction-percentage.test.ts tests/provider-aware-policy-config.test.ts tests/overflow-provider-boundary.test.ts tests/compaction-tail-policy.test.ts tests/compaction-usage-epoch.test.ts tests/compaction-policy-epoch.test.ts
 node --expose-gc --test --test-name-pattern='provider-aware self summaries|native SDK compaction consumes one auth snapshot|manifest-loaded compaction packages preserve selection' tests/provider-contract/openai-compaction-lifecycle.contract.test.ts
 ```
+
+## PR 2 离线验收
+
+Bedrock Converse 的三个总量样本均得到 181,500 tokens，达到 200,000 窗口的 85% 阈值。旧记录没有改写。Google 34 和 Vertex 17 项的异常缓存样本中，未缓存输入均由 −10 变为 0。缓存读写交换后的静默溢出和零输出截断判断一致。模拟分支上，首次真实输入仍高且未下降时暂停重复压缩，首条输出计入新增内容，机械裁剪后可以升级。首条 25,000 后新增 215,000 的工具结果允许再次压缩。
+
+保留目标 32、128、256、512、1,024、4,096、14,000、20,000 的重复切分均能构建前缀，摘要、回合前缀和新尾部均无已删除中段。旧源码和音频省略不影响归档。两组本地测试 130 和 267 项通过。未连接真实 Bedrock、Google 或其他订阅。
+
+同机 4 次查询探针基线与候选都读取 329,509 tokens，历史序列化、标识编码、保留会话和设置对象均为零，峰值堆 48.95 → 48.91 MB。候选另跑 256 次，峰值 49.07 MB，释放后 47.93 MB，采样分配约 197 KB，主要来自内存采样、占用返回值和测试断言。CPU 计数低于当前时钟分辨率，无法比较速度。
+
+```powershell
+npm run check
+npm run build:offline
+node --test --expose-gc --test-concurrency=2 tests/compaction-policy-epoch.test.ts tests/compaction-request-boundary.test.ts tests/compaction-request-epoch.test.ts tests/compaction-tail-policy.test.ts tests/compaction-usage-epoch.test.ts tests/compaction-usage-epoch-hot-paths.test.ts tests/auto-compaction-hot-paths.test.ts tests/auto-compaction-percentage.test.ts tests/auto-compaction-save-recovery.test.ts tests/overflow-provider-boundary.test.ts tests/request-input-estimate.test.ts tests/audio-history.test.ts tests/provider-contract/bedrock-incremental-arguments.contract.test.ts tests/provider-contract/gemini-signed-history.contract.test.ts
+node --test --expose-gc --test-concurrency=2 tests/pi087-length-recovery.test.ts tests/provider-aware-policy-config.test.ts tests/moonshot-long-cache-usage.test.ts tests/model-cost-accounting.test.ts tests/compaction-instructions-lifecycle.test.ts tests/compaction-instructions-allocation.test.ts tests/compaction-custom-instructions.test.ts tests/tui-resume-compaction-history.test.ts tests/tui-context-usage.test.ts tests/source-invariants.test.ts tests/allocation-cleanup-hot-paths.test.ts tests/provider-tool-args-hot-paths.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts tests/provider-contract/openai-remote-compaction-fallback.contract.test.ts
+node --expose-gc scripts/bench/compaction-usage-epoch.ts
+```

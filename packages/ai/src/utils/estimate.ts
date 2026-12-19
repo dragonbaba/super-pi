@@ -36,7 +36,13 @@ const CHARS_PER_TOKEN = 3.5;
 // Text calibration must not change the existing 1200-token image placeholder.
 const ESTIMATED_IMAGE_CHARS = 1200 * CHARS_PER_TOKEN;
 
-export function calculateContextTokens(usage: Usage): number {
+export function calculateContextTokens(usage: Usage, api?: AssistantMessage["api"]): number {
+	// Some Converse totals exclude both cache buckets. Correct the read view of
+	// older checkpoints as well, without rewriting their original billing data.
+	if (api === "bedrock-converse-stream") {
+		const parts = (usage.input || 0) + (usage.output || 0) + (usage.cacheRead || 0) + (usage.cacheWrite || 0);
+		return Math.max(usage.totalTokens || 0, parts);
+	}
 	return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 }
 
@@ -118,7 +124,7 @@ function getLastAssistantUsageIndex(messages: readonly Message[], toolCalling = 
 				(!explicitEpoch || currentEpoch) &&
 				assistant.stopReason !== "aborted" &&
 				assistant.stopReason !== "error" &&
-				calculateContextTokens(assistant.usage) > 0
+				calculateContextTokens(assistant.usage, assistant.api) > 0
 			) {
 				usageIndex = i;
 			}
@@ -132,7 +138,8 @@ function getLastAssistantUsageIndex(messages: readonly Message[], toolCalling = 
 function estimateMessages(messages: readonly Message[], toolCalling = true): ContextUsageEstimate {
 	const usageIndex = getLastAssistantUsageIndex(messages, toolCalling);
 	if (usageIndex >= 0) {
-		const usageTokens = calculateContextTokens((messages[usageIndex] as AssistantMessage).usage);
+		const latest = messages[usageIndex] as AssistantMessage;
+		const usageTokens = calculateContextTokens(latest.usage, latest.api);
 		let trailingTokens = 0;
 		for (let i = usageIndex + 1; i < messages.length; i++) {
 			trailingTokens += estimateMessageTokens(messages[i], toolCalling);

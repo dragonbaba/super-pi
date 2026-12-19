@@ -11,7 +11,8 @@ import { buildOpenAIResponsesRequestBody, stream as streamAPI } from "../package
 import { modelKey } from "../packages/openai-server-compaction/src/openai.ts";
 import { prepareHttpFallbackPayload } from "../packages/openai-server-compaction/src/openai-ws-stream.ts";
 import { extractCanonicalCompactionRequest, getContextMessages } from "../packages/openai-server-compaction/src/index.ts";
-import type { SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
+import { remainingToolAudioBytes } from "../packages/coding-agent/src/core/request-audio-budget.ts";
+import { SessionManager, type SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
 import { codexToken, responsesOutput, sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
 import {
 	acceptsAudio, assertResponsesAudio, deriveModelCapabilities, reserveAudioBytes, MAX_INLINE_AUDIO_BYTES, MAX_DECODED_AUDIO_BYTES,
@@ -69,6 +70,19 @@ const assistant: AssistantMessage = { ...responsesOutput(codex.api), provider: c
 const expected = { type: "input_audio", audio_url: "data:audio/wav;base64," + clip.data };
 const follow: UserMessage = { role: "user", content: "continue", timestamp: 4 };
 const context: Context = { messages: [user, assistant, result, follow] };
+
+test("legacy replay omits retained audio while reserving new audio exactly once", () => {
+	const manager = SessionManager.inMemory();
+	const kept = manager.appendMessage(user);
+	manager.appendMessage(assistant);
+	manager.appendMessage(result);
+	manager.appendCompaction("prior", kept, 50000);
+	checkNotice(manager.buildSessionContext().messages);
+	assert.equal(remainingToolAudioBytes({sessionManager:manager} as any, subscription), MAX_DECODED_AUDIO_BYTES);
+	manager.appendMessage(user);
+	assert.equal(remainingToolAudioBytes({sessionManager:manager} as any, subscription), MAX_DECODED_AUDIO_BYTES - reserveAudioBytes(clip));
+	assert.match(JSON.stringify(manager.getEntries()), /UklGR/);
+});
 
 test("only the two Astra endpoints accept user audio and only sign-in accepts both tool protocols", () => {
 	for (const target of [api, subscription]) {
