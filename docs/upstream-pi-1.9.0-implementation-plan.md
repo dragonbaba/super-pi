@@ -15,7 +15,7 @@
 Ultra 登录暂缓，恢复实际登录验证需要本应用自己的获批客户端。后续依次交付 llama.cpp 选模、MCP 输出说明，再评估 CodeMode 按需文档。每项仍按下方门禁独立交付。
 
 - MCP 结构化输出说明贯穿在线目录、离线缓存、扩展 API 和按需工具文档，见[回归验证](evidence/pi190-mcp-output-schema.md)。CodeMode 固定说明已完成[真实模型配对验证](evidence/pi190-codemode-prompt.md)。按需候选在定时器任务上连续两次增加模型往返，保留现行说明。
-- 按真实暴露模式检验 MCP 参数兼容性。用禁用 CodeMode 的请求构造路径对照默认嵌套路径。确认缺口再独立修复。
+- [MCP 特殊参数名已核验](evidence/pi190-mcp-discovery-verification.md)，暂缓修复。OpenCode Go Haiku 直接声明顶层特殊键时返回 400，默认 CodeMode 调用成功并保留原始参数。若直接声明成为受支持的用户入口，或默认路径出现同类失败，再重开。
 - llama.cpp 模糊选择和 draft 归属见[回归验证](evidence/pi190-llama-drafts.md)。MCP 限定服务器搜索已修复[共享服务器名挤掉目标的缺陷](evidence/pi190-scoped-mcp-search.md)。CodeMode 工具属性支持[唯一拼写变体](evidence/pi190-codemode-spellings.md)。已覆盖的环境变量刷新和 stdio 家族回收只有新反例才进入修复。
 
 ## 每个 PR 的门禁
