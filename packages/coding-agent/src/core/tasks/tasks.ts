@@ -4,6 +4,7 @@ import type { ShellExecutionFacts } from "../tools/shell-execution.ts";
 import { decodeCheckpoint, encodeCheckpoint, type TaskCheckpoint } from "./checkpoints.ts";
 
 export type { TaskState } from "./task-history.ts";
+export type BackgroundOutcome = "completed" | "failed" | "cancelled";
 export interface ManagedSubagentTask extends TaskObservation {
 	background?: true;
 	controller?: AbortController;
@@ -64,7 +65,7 @@ export class SubagentTasks {
 	waiterCount = 0;
 	backgroundRunning = 0;
 	backgroundQueued = 0;
-	onBackgroundChange?: () => void;
+	onBackgroundChange?: (outcome?: BackgroundOutcome) => void;
 
 	constructor(capacity: number, label = "Subagent") { this.capacity = capacity; this.label = label; }
 	get size(): number { return this.records.size; }
@@ -172,14 +173,15 @@ export class SubagentTasks {
 
 	finish(task: ManagedSubagentTask, result: string, failed: boolean, shellExecution?: ShellExecutionFacts): void {
 		if (isTerminal(task)) return;
+		task.state = task.controller?.signal.aborted ? "cancelled" : failed ? "failed" : "completed";
+		task.completedAt = Date.now();
 		if (task.background && !this.closed) {
 			if (task.startedAt === undefined) this.backgroundQueued--;
 			else this.backgroundRunning--;
 			task.background = undefined;
-			this.onBackgroundChange?.();
+			// A nonzero exit is an unsuccessful command even when transport succeeded.
+			this.onBackgroundChange?.(task.state === "completed" && shellExecution?.exitCode ? "failed" : task.state);
 		}
-		task.state = task.controller?.signal.aborted ? "cancelled" : failed ? "failed" : "completed";
-		task.completedAt = Date.now();
 		// 50 KiB UTF-8 worst case (4 bytes/code point), without materializing the whole output.
 		const suffix = "\n[truncated; retained task result limit: 12000 characters]";
 		let end = TASK_RESULT_CHARS - suffix.length;

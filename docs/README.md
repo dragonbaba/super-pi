@@ -79,7 +79,7 @@
 - [恢复会话时的模型与本机搜索](evidence/resume-model-and-local-search-2026-11-18.md)记录首条消息前的模型恢复与 Windows 本机搜索自动发现验证。
 - [压缩后的用量校准与请求余量](evidence/compaction-usage-epoch-2026-11-17.md)：校验当前压缩代次的供应商用量，修复连续工具调用和新请求的阈值检查，避免历史参数反复序列化。
 - [CodeMode 存储容量恢复](evidence/codemode-store-recovery-2026-11-17.md)：查看键名和占用、独立清理、失败写入不提交以及成功工具不重放。
-- [后台任务](background-tasks.md)：普通命令与子代理的统一管理、并发上限、取消和会话生命周期。
+- [后台任务](background-tasks.md)介绍状态栏、按需查看结果、并发上限、取消和会话生命周期。[显示与性能验证](evidence/background-task-display.md)记录回放和内存检查。
 - [子代理权限继承与 `auth.json` 防护](evidence/subagent-permission-inheritance.md)记录托管子代理退役 `child-guard` `tool_call`、`read` 拒绝规则覆盖、父侧 `auth.json` 精确拦截与祖先搜索排除、脱敏只读探针与离线回归结果。
 - [宿主搜索实施计划（已完成）](native-search-implementation-plan.md)记录路径显示、非 Git 工程忽略规则和进程生命周期三个 PR 的交付范围。
 - [grep 路径与统计验证](evidence/grep-relative-path-display.md)覆盖同名文件、双点前缀目录、跨根路径与上下文。

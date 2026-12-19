@@ -179,6 +179,7 @@ export interface AgentOptions {
 
 class PendingMessageQueue {
 	private messages: AgentMessage[] = [];
+	private observations?: AgentMessage[];
 	public mode: QueueMode;
 
 	constructor(mode: QueueMode) {
@@ -189,27 +190,37 @@ class PendingMessageQueue {
 		this.messages.push(message);
 	}
 
+	/** Observations accompany the next turn without consuming a user queue slot. */
+	enqueueObservation(message: AgentMessage): void {
+		(this.observations ??= []).push(message);
+	}
+
 	hasItems(): boolean {
-		return this.messages.length > 0;
+		return this.messages.length > 0 || this.observations !== undefined;
 	}
 
 	drain(): AgentMessage[] {
+		const observations = this.observations;
+		this.observations = undefined;
+		if (!this.messages.length) return observations ?? [];
+		// Transfer ownership of the drained array. Keep user input last and
+		// preserve the configured number of user messages per turn.
 		if (this.mode === "all") {
-			const drained = this.messages.slice();
+			const drained = this.messages;
 			this.messages = [];
-			return drained;
+			if (!observations) return drained;
+			for (const message of drained) observations.push(message);
+			return observations;
 		}
-
-		const first = this.messages[0];
-		if (!first) {
-			return [];
-		}
-		this.messages = this.messages.slice(1);
-		return [first];
+		const first = this.messages.shift()!;
+		if (!observations) return [first];
+		observations.push(first);
+		return observations;
 	}
 
 	clear(): void {
 		this.messages = [];
+		this.observations = undefined;
 	}
 }
 
@@ -444,6 +455,11 @@ export class Agent {
 	/** Queue a message to be injected after the current assistant turn finishes. */
 	steer(message: AgentMessage): void {
 		this.steeringQueue.enqueue(message);
+	}
+
+	/** @internal Deliver host observations together after the current tool batch. */
+	queueObservation(message: AgentMessage): void {
+		this.steeringQueue.enqueueObservation(message);
 	}
 
 	/** Queue a message to run only after the agent would otherwise stop. */

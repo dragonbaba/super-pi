@@ -500,6 +500,7 @@ test("foreground handoff retains the same child and slot, detaches parent abort 
 	await h.commands.get("tasks").handler(`background ${id}`, h.ctx); assert.equal(h.notices.at(-1)?.level, "error");
 	await h.notified(); assert.equal(h.messages.length, 1); assert.equal(updates, 1);
 	assert.ok(h.messages[0].content.includes(id)); assert.match(await h.control("status", id), /completed.*fixture result/s);
+	assert.equal(h.messages[0].display, false, "foreground handoff reports are model-only");
 	assert.deepEqual(h.usageRecords.map(record => record.usage.totalTokens), [3], "handoff and completion notification record once");
 	assert.equal(readdirSync(h.ctx.cwd).filter(file => file.endsWith(".ready.json")).length, 1);
 	assert.throws(() => process.kill(pid, 0), /ESRCH/);
@@ -690,6 +691,7 @@ test("background returns IDs, cancellation isolates one child, and notification 
 	assert.match(await h.control("status", taskIds[1]), /completed.*\n\nfixture result/s);
 	assert.equal(h.messages.length, 1);
 	const report = h.messages[0];
+	assert.equal(report.display, false);
 	assert.match(report.content, /source=host; user_input=false/);
 	assert.match(report.content, /fixture result/);
 	assert.deepEqual(h.ctx.getActiveTools(), ["subagent", "subagent_tasks"]);

@@ -316,6 +316,31 @@ test("the production worker receives typed MCP data separately from mixed presen
 	assert.match(JSON.stringify(outcome.results.at(-1)?.content), /3,1,2/); assert.equal(calls, 1);
 });
 
+test("mixed shell and small reads expose independent script details on the first useful call", async t => {
+	const f = await fixture(t, { tools: ["read", "bash"] });
+	const { wires, results } = await f.run([`
+		if (!("read" in tools && "bash" in tools)) throw Error("missing fixture tools");
+		const b = await batch([{tool:"bash",args:{command:"printf mixed-ok"}},
+			{tool:"read",args:{path:"file.txt"}}, {tool:"read",args:{path:"file.txt"}}]);
+		for (const {result:r} of b.results) {
+			if (r.details.shellExecution) text([r.details.shellExecution.exitCode, (await readOutput(r.outputs[0].ref)).data]);
+			else text(r.content[0].text);
+		}
+		b.results[1].result.details.privateMarker = true;
+		text(b.results[2].result.details.privateMarker === undefined ? "isolated" : "shared");
+	`]);
+	assert.equal(wires.length, 2);
+	assert.match(wires[0]!.systemPrompt!, /Skip startup tool inventories/);
+	assert.match(wires[0]!.tools!.find(tool => tool.name === "codemode")!.description, /Do not spend a turn listing ALL_TOOLS/);
+	const result = results[0]!;
+	const text = result.content.filter(block => block.type === "text").map(block => block.text).join("\n");
+	assert.equal(result.isError, false, text);
+	assert.match(text, /\[0,"mixed-ok"\]/);
+	assert.equal(text.match(/hello/g)?.length, 2);
+	assert.match(text, /isolated/);
+	assert.deepEqual((result.details as any).codemode.calls.map((item: any) => item.toolName), ["bash", "read", "read"]);
+});
+
 test("an independent missing read cannot cancel a real successful command in batch", async t => {
 	const f = await fixture(t, { tools: ["read", "bash"] });
 	writeFileSync(join(f.cwd, "independent.cjs"), 'require("node:fs").appendFileSync("batch-calls.txt","1");setTimeout(()=>console.log("independent command complete"),60);');
@@ -1028,7 +1053,8 @@ test("zero-extension session owns shell tasks through Codemode, controls, handof
 	const tree = new CodemodeTreeComponent();
 	try {
 		tree.updateParent("", outcome.results[0], false, false, false);
-		assert.ok(stripVTControlCharacters(tree.render(160).join("\n")).includes("后台已接纳 · " + first.id));
+		assert.equal(tree.onlyBackgroundAdmissions, true);
+		assert.doesNotMatch(stripVTControlCharacters(tree.render(160).join("\n")), /后台已接纳|Background command accepted/);
 	} finally { releaseComponentRenderCaches(tree); }
 	const completed = await call("tasks", { action: "wait", id: first.id, timeoutMs: 5000 });
 	assert.equal(completed.isError, false);

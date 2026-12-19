@@ -13,6 +13,7 @@ import {
 import type { StreamedToolArgumentOwnership } from "@super-pi/ai";
 import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../core/extensions/types.ts";
 import type { ToolResultPresentation } from "../../../core/tool-result-presentation.ts";
+import { acceptedShellTaskId } from "../../../core/codemode-display.ts";
 import { renderEditHeader } from "../../../core/tools/edit.ts";
 import { createAllToolDefinitions, type ToolName } from "../../../core/tools/index.ts";
 import { getTextOutput as getRenderedTextOutput } from "../../../core/tools/render-utils.ts";
@@ -866,7 +867,11 @@ export class ToolExecutionComponent extends Container {
 	private imageTreeProtocol: ReturnType<typeof getCapabilities>["images"] = null;
 	private imageConversionGeneration = 0;
 	private imageTreeConversionGeneration = -1;
-	private hideComponent = false;
+	private hiddenReason?: "task" | "empty";
+	get isModelOnlyTask(): boolean { return this.hiddenReason === "task"; }
+	private readonly taskView?: "control" | "subagent" | "shell";
+	/** The host mounts a task control only if its invocation fails. */
+	get isTaskControl(): boolean { return this.taskView === "control"; }
 	private readonly allocationMetrics: ToolExecutionAllocationMetrics | undefined;
 	private readonly onVisualInvalidate: ((component: ToolExecutionComponent) => void) | undefined;
 	private readonly renderContextInvalidate = (): void => {
@@ -891,6 +896,11 @@ export class ToolExecutionComponent extends Container {
 		super();
 		this.toolName = toolName;
 		this.toolCallId = toolCallId;
+		if (!options.rendererOverride) {
+			if (toolName === "tasks" || toolName === "subagent_tasks") this.taskView = "control";
+			else if (toolName === "subagent") this.taskView = "subagent";
+			else if (toolName === "bash" || toolName === "powershell") this.taskView = "shell";
+		}
 		this.args = args;
 		this.argsGeneration = undefined;
 		this.argsSemanticJson = undefined;
@@ -1464,7 +1474,7 @@ export class ToolExecutionComponent extends Container {
 	/** Self-rendered rows are component-owned and may be shared across frames. */
 	override render(width: number): string[] {
 		if (this.undispatchedLabel) return this.undispatchedLabel.render(width);
-		if (this.hideComponent) {
+		if (this.hiddenReason) {
 			return [];
 		}
 
@@ -1496,6 +1506,7 @@ export class ToolExecutionComponent extends Container {
 
 	private updateDisplay(): void {
 		this.selfRows = undefined;
+		this.hiddenReason = undefined;
 		if (this.allocationMetrics) this.allocationMetrics.updateDisplayCalls++;
 		if (this.result === UNDISPATCHED_TOOL_CALL) {
 			this.undispatchedLabel ??= new Text("", this.outputPad, 0);
@@ -1504,17 +1515,23 @@ export class ToolExecutionComponent extends Container {
 			return;
 		}
 		this.undispatchedLabel = undefined;
+		// Automatic control results belong to the model. Explicit /tasks commands
+		// use the command UI and never pass through this component.
+		if (this.isTaskControl && !this.resultIsError) {
+			this.hiddenReason = "task";
+			return;
+		}
 		const bgFn = this.isPartial ? toolPendingBackground : this.shellCancelled ? undefined : this.resultIsError ? toolErrorBackground : toolSuccessBackground;
 		if (this.codemodeTree) {
 			this.contentBox.setBgFn(!this.isPartial && this.resultIsError ? undefined : bgFn);
 			this.codemodeTree.updateParent(typeof this.args === "string" ? this.args : this.args?.code, this.result, this.isPartial, this.resultIsError, this.expanded);
+			if (this.codemodeTree.onlyBackgroundAdmissions) this.hiddenReason = "task";
 			this.codemodeDiscovery!.setText(this.expanded && this.toolResultDiscovery ? formatToolResultDiscovery(this.toolResultDiscovery, true) : "");
 			this.refreshImageTree();
 			return;
 		}
 
 		let hasContent = false;
-		this.hideComponent = false;
 		if (this.hasRendererDefinition()) {
 			const renderContainer = this.getRenderShell() === "self" ? this.selfRenderContainer! : this.contentBox;
 			if (renderContainer instanceof Box) {
@@ -1592,8 +1609,14 @@ export class ToolExecutionComponent extends Container {
 		}
 		this.refreshImageTree();
 
-		if (this.hasRendererDefinition() && !hasContent && this.imageComponents.length === 0) {
-			this.hideComponent = true;
+		// Run the terminal renderer even on a foreground-to-background handoff:
+		// it releases the foreground timer and progress references.
+		if (this.taskView && !this.resultIsError && (this.result?.details?.backgroundCount > 0 ||
+			(!this.result && this.args?.background === true) ||
+			(this.taskView === "shell" && !this.isPartial && acceptedShellTaskId(this.result?.details)))) {
+			this.hiddenReason = "task";
+		} else if (this.hasRendererDefinition() && !hasContent && this.imageComponents.length === 0) {
+			this.hiddenReason = "empty";
 		}
 	}
 

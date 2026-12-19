@@ -148,6 +148,14 @@ class CodemodeTreeRow extends Container {
 		this.failureProjections++;
 	}
 	refresh(): void {
+		if (this.status === "background") {
+			this.children.length = 0;
+			return;
+		}
+		if (!this.children.length) {
+			this.addChild(this.title);
+			this.bodyDirty = true;
+		}
 		if (!this.label || this.labelInput !== this.input || this.labelStatus !== this.status || this.labelDuration !== this.durationMs
 			|| this.labelFailed !== this.failed || this.labelLast !== this.last || this.labelOrdinal !== this.ordinal || this.labelExpanded !== this.expanded) {
 			const icon = this.failed ? "✗" : this.status === "running" ? "○" : "•";
@@ -199,6 +207,10 @@ export class CodemodeTreeComponent extends Container {
 	private failed = false;
 	private interrupted = false;
 	private hasFailedChild = false;
+	private admissionsOnly = false;
+	get onlyBackgroundAdmissions(): boolean {
+		return this.admissionsOnly && !this.partial && !this.failed && !this.interrupted && !this.scriptOutput;
+	}
 	private script = "";
 	private scriptOutput = "";
 	private scriptPreview = "";
@@ -253,8 +265,7 @@ export class CodemodeTreeComponent extends Container {
 		}
 		row.status = partial ? "running" : execution ? shellStatus(execution.executionStatus, execution.exitCode) : failed ? "failed" : "completed";
 		if (!partial && !execution && !failed && (row.name === "bash" || row.name === "powershell")) {
-			const id = acceptedShellTaskId(result.details);
-			if (id) row.status = "后台已接纳 · " + id;
+			if (acceptedShellTaskId(result.details)) row.status = "background";
 		}
 		if (!partial) row.projectFailure();
 		row.refresh();
@@ -318,7 +329,7 @@ export class CodemodeTreeComponent extends Container {
 				row.outputTruncated = fact.outputTruncated === true;
 				if (fact.executionStatus !== "not_executed") this.mayHaveSideEffects = true;
 				row.status = typeof fact.executionStatus === "string" ? shellStatus(fact.executionStatus.slice(0, 80), fact.exitCode) : row.failed ? "failed" : "completed";
-				if (!row.failed && !fact.executionStatus && isShellTaskId(fact.backgroundTaskId)) row.status = "后台已接纳 · " + fact.backgroundTaskId;
+				if (!row.failed && !fact.executionStatus && (row.name === "bash" || row.name === "powershell") && isShellTaskId(fact.backgroundTaskId)) row.status = "background";
 				row.reported = "";
 				if (Array.isArray(fact.outputDigests)) for (let i = 0; i < fact.outputDigests.length && i < 16; i++) {
 					const digest = fact.outputDigests[i];
@@ -362,7 +373,9 @@ export class CodemodeTreeComponent extends Container {
 			if (text.length !== block.text.length) { this.scriptOutput += "\n… (display truncated; canonical result retained)"; break; }
 		}
 		this.hasFailedChild = false;
+		this.admissionsOnly = this.rows.size > 0;
 		for (const row of this.rows.values()) {
+			if (row.status !== "background") this.admissionsOnly = false;
 			if (row.status !== "not executed") this.mayHaveSideEffects = true;
 			if (!this.partial && row.status === "running") {
 				row.status = "interrupted / result unavailable"; row.failed = !this.interrupted;
@@ -452,6 +465,7 @@ export class CodemodeTreeComponent extends Container {
 		this.output.setPreview("");
 		this.mayHaveSideEffects = false;
 		this.hasFailedChild = false;
+		this.admissionsOnly = false;
 		this.hasScriptError = false;
 		this.title.setText(""); this.source.setText(""); this.output.setText(""); this.hint.setText("");
 		this.interrupted = false;

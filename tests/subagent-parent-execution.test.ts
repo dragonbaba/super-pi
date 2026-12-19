@@ -228,6 +228,7 @@ test("first request exposes delegation and discovery preserves its prefix before
     assert.equal(reports.length, 1);
     const report = reports[0];
     assert.ok(report.role === "custom");
+    assert.equal(report.display, false, "the idle wake delivers the report only to the model");
     const content = JSON.stringify(report.content);
     assert.match(content, /Continue the parent task/);
     assert.ok(content.includes(taskId));

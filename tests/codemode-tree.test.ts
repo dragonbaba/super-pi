@@ -103,6 +103,67 @@ test("an interrupted assistant leaves an undispatched tool neutral during stream
 	check();
 });
 
+test("background reports and automatic task queries occupy no transcript rows in live and restored views", async t => {
+	const f = await alphaSession({ codemode: true, mediaReader: true, g2: false });
+	t.after(() => f.release());
+	const items: any[] = [];
+	for (const customType of ["subagent-completion", "shell-task-completion"]) {
+		const report = { role: "custom", customType, content: "private-report", display: true, timestamp: 1 };
+		items.push(report);
+		await f.internal.handleEvent({ type: "message_start", message: report });
+	}
+	for (const name of ["tasks", "subagent_tasks", "subagent", "codemode"]) {
+		const args = name === "subagent" ? { background: true, task: "private-task" } : { action: "status", id: "private-id" };
+		const call = { type: "toolCall", id: name, name, arguments: args };
+		const result = { role: "toolResult", toolCallId: name, toolName: name, isError: false,
+			content: [{ type: "text", text: "private-result" }], timestamp: 2,
+			details: name === "subagent" ? { backgroundCount: 1 } : { task: { state: "failed" } } };
+		if (name === "codemode") Object.assign(result, parent([{ ...fact("bg", "bash", "private-receipt"), backgroundTaskId: "private-id" }], []));
+		items.push({ role: "assistant", content: [call], stopReason: "toolUse", timestamp: 1 }, result);
+		await f.internal.handleEvent({ type: "tool_execution_start", toolCallId: name, toolName: name, args });
+		await f.internal.handleEvent({ type: "tool_execution_end", toolCallId: name, toolName: name, result, isError: false });
+	}
+	const chat = f.internal.chatContainer;
+	assert.deepEqual(chat.render(120), []);
+	assert.equal(chat.children.length, 0);
+	assert.equal(chat.getRetainedStats().retainedItems, 0);
+	assert.equal(f.internal.pendingToolResultDiscoveries?.size ?? 0, 0);
+	assert.equal(f.internal.pendingTools.size, 0);
+	chat.clear();
+	f.internal.renderSessionItems(items);
+	assert.deepEqual(chat.render(120), []);
+	// Rebuilt assistant messages keep their own presentation and history ownership.
+	assert.ok(chat.children.every((child: any) => child instanceof AssistantMessageComponent));
+	assert.equal(chat.getRetainedStats().retainedItems, chat.children.length);
+	assert.equal(chat.renderViewportTail(80, 24).totalHeight, 0);
+	f.internal.setToolsExpanded(true);
+	assert.doesNotMatch(plain(chat), /private-|subagent-completion|shell-task-completion/);
+	f.internal.addMessageToChat({ role: "custom", customType: "ordinary", display: true, content: "visible-note", timestamp: 3 });
+	assert.match(plain(chat), /visible-note/);
+	await f.internal.handleEvent({ type: "tool_execution_start", toolCallId: "bad", toolName: "tasks", args: { action: "status" } });
+	await f.internal.handleEvent({ type: "tool_execution_end", toolCallId: "bad", toolName: "tasks", result: result("unknown task"), isError: true });
+	assert.match(plain(chat), /unknown task/);
+});
+
+test("shell admissions disappear without hiding mixed-batch work, tool failures or explicit renderers", () => {
+	const ui = { requestRender() {} } as any;
+	const child = { ...fact("bg", "bash", "private-receipt"), backgroundTaskId: "private-id" };
+	const tool = new ToolExecutionComponent("codemode", "parent", {}, {}, undefined, ui, process.cwd());
+	tool.updateResult(parent([child], ["private-receipt"]));
+	assert.deepEqual(tool.render(90), []);
+	tool.updateResult(parent([child, fact("read", "read", "ok")], ["private-receipt"]));
+	assert.match(plain(tool), /command-read/);
+	assert.doesNotMatch(plain(tool), /private-|command-bg/);
+	tool.updateResult(parent([child], ["[CODEMODE_SCRIPT] script broke"], true));
+	assert.match(plain(tool), /script broke/);
+	const control = new ToolExecutionComponent("tasks", "q", { action: "status" }, {}, undefined, ui, process.cwd());
+	control.updateResult(result("unknown task"), false, true);
+	assert.match(plain(control), /unknown task/);
+	const custom = new ToolExecutionComponent("tasks", "c", {}, { rendererOverride: true }, undefined, ui, process.cwd());
+	custom.updateResult(result("explicit override"));
+	assert.match(plain(custom), /explicit override/);
+});
+
 test("handled parent completion keeps failed child rows and a partial completion title",()=>{
 	const tree=new CodemodeTreeComponent();
 	try {

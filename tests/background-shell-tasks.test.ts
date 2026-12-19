@@ -62,7 +62,7 @@ function harness(t: test.TestContext, expectedDisposalError?: RegExp) {
 	return { pi, owner, events, tools, hooks, messages, ctx, start };
 }
 
-test("background footer keeps the longer task visible and releases the status after cleanup", async t => {
+test("background footer summarizes one batch across providers, then resets on new work and cleanup", async t => {
 	const { FooterDataProvider } = await import("../packages/coding-agent/src/core/footer-data-provider.ts");
 	const { SubagentTasks } = await import("../packages/coding-agent/src/core/tasks/tasks.ts");
 	const { registerManagedTasks } = await import("../packages/coding-agent/src/core/tasks/managed-tasks.ts");
@@ -83,7 +83,7 @@ test("background footer keeps the longer task visible and releases the status af
 	shell.start(short);
 	assert.match(row()!, /Shell 2/);
 	shell.finish(short, "", false);
-	assert.equal(row(), "宿主机完全权限  ·  后台运行中：Shell 1  ·  /tasks");
+	assert.equal(row(), "宿主机完全权限  ·  后台运行中：Shell 1 · 已完成 1  ·  /tasks");
 	const revision = data.getExtensionStatusRevision();
 	const fg = agents.create("scout");
 	agents.start(fg);
@@ -95,7 +95,22 @@ test("background footer keeps the longer task visible and releases the status af
 	shell.finish(long, "", true);
 	assert.match(row()!, /后台运行中：子代理 1/);
 	data.setExtensionStatus("permissions", "宿主机受限");
-	agents.finish(fg, "", false);
+	agents.finish(fg, "private result", false);
+	assert.equal(row(), "宿主机受限  ·  后台任务 · 已完成 2 · 已取消 1  ·  /tasks");
+	agents.finish(fg, "late duplicate", false);
+	assert.match(row()!, /已完成 2 · 已取消 1/);
+	const next = shell.create("bash", undefined, undefined, true);
+	shell.start(next);
+	assert.doesNotMatch(row()!, /已完成|已取消/);
+	shell.finish(next, "private output", false, { exitCode: 7 } as any);
+	assert.equal(row(), "宿主机受限  ·  后台任务 · 失败 1  ·  /tasks");
+	assert.equal(next.state, "completed", "the display does not rewrite shell evidence");
+	for (const hook of h.hooks.get("session_tree")!) await hook({ type: "session_tree" }, h.ctx);
+	assert.equal(row(), "宿主机受限");
+	const last = agents.create("reviewer", undefined, undefined, true);
+	agents.finish(last, "private failure", true);
+	assert.match(row()!, /失败 1/);
+	registration.unregister();
 	assert.equal(row(), "宿主机受限");
 });
 
@@ -344,6 +359,7 @@ test("real bash and PowerShell foreground handoff keeps PID, stops progress and 
 		assert.equal((status.details as any).result.fullOutputPath, undefined);
 		assert.equal(publications, before);
 		await tick(); assert.equal(h.messages.length, 1); assert.ok(h.messages[0].content.includes(id));
+		assert.equal(h.messages[0].display, false);
 		assert.throws(() => process.kill(pid, 0), /ESRCH/);
 	}
 });

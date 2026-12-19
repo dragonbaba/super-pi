@@ -155,6 +155,7 @@ import {
 import type { OpenAICodexDispatch } from "./extensions/types.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import type { BashExecutionMessage, CustomMessage } from "./messages.ts";
+import { isTaskCompletion } from "./tasks/managed-tasks.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import {
@@ -3926,6 +3927,8 @@ export class AgentSession {
 		} else if (this.isStreaming && options?.triggerTurn !== false) {
 			if (options?.deliverAs === "followUp") {
 				this.agent.followUp(appMessage);
+			} else if (options?.triggerTurn && !appMessage.display && isTaskCompletion(appMessage.customType)) {
+				this.agent.queueObservation(appMessage);
 			} else {
 				this.agent.steer(appMessage);
 			}

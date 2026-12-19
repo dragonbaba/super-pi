@@ -76,7 +76,10 @@ const MAX_RETAINED_IMAGE_CHARS = MAX_CODEMODE_IMAGE_CHARS;
 const MAX_SHOWN_IMAGE_CHARS = MAX_CODEMODE_IMAGE_CHARS;
 /** Image data handed to the script per result; larger images stay host-side behind show(ref). */
 const MAX_SCRIPT_IMAGE_CHARS = 256 * 1024;
-const TOOL_RESULT_DECLARATION = 'type ToolResult = { content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>; details?: unknown; isError?: boolean; ref: string; outputs: Array<{ref:string;format:"text"|"json";complete:boolean|"unknown"}> };\n';
+const TOOL_RESULT_DECLARATION = 'type ToolResult = { content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>; details: unknown; isError?: boolean; ref: string; outputs: Array<{ref:string;format:"text"|"json";complete:boolean|"unknown"}> };\n';
+// Only the script projection supplies an empty record. The JSON bridge gives
+// each result its own object, while show(), evidence and history retain the original.
+const EMPTY_SCRIPT_DETAILS = Object.freeze({});
 const MAX_DESCRIBE_PAGE_CHARS = 16_000;
 const MAX_DESCRIBE_SCHEMA_CHARS = 64 * 1024;
 const MAX_DESCRIBE_TOOLS = 16;
@@ -197,7 +200,7 @@ export class CodemodeController {
 		this.saveResult = saveResult;
 		this.definition = { name: CODEMODE_NAME, label: "Codemode", description: CODEMODE_DESCRIPTION,
 			promptSnippet: "Run JavaScript to call ordinary tools via tools.NAME(args) or callTool(name,args)",
-			promptGuidelines: ["Write JavaScript inside codemode. Put shell text in the shell tool's command string and bind the awaited result before using it. Call control tools directly. Group known independent reads or checks with batch(). Continue computable steps in-script and return only the fields or source ranges needed for your next decision. Native revisions permit same-script edits under normal authorization."],
+			promptGuidelines: ["Write JavaScript inside codemode. Start with useful work. Skip startup tool inventories. If availability is uncertain, check the needed name with \"read\" in tools and use it in that same script. Put shell text in the shell tool's command string and bind the awaited result before using it. Call control tools directly. Group known independent reads or checks with batch(). Continue computable steps in-script and return only the fields or source ranges needed for your next decision. Native revisions permit same-script edits under normal authorization."],
 			parameters: CODEMODE_PARAMETERS, constrainedSampling: CODEMODE_SAMPLING, reachesTools, orchestration: true, executionMode: "sequential",
 			prepareArguments: args => typeof args === "string" ? { code: args } : args as { code: string },
 			execute: (_id, args, signal, _update, ctx, context) => this.execute((args as { code: string }).code, context, signal, ctx) };
@@ -536,7 +539,7 @@ export class CodemodeController {
 			throw new ChildToolFailure(`[${ref}] ${diagnostic}${fact.outputPath ? "\nOutput: " + fact.outputPath : ""}`);
 		}
 		const content = audioChars || mediaFrames || imageChars > MAX_SCRIPT_IMAGE_CHARS ? scriptContent(result.content) : result.content;
-		return { content, details: result.details, isError: result.isError, ref, outputs, executed: fact.executed, resultComplete: fact.resultComplete,
+		return { content, details: result.details === undefined ? EMPTY_SCRIPT_DETAILS : result.details, isError: result.isError, ref, outputs, executed: fact.executed, resultComplete: fact.resultComplete,
 			failureHandled, failureReason: result.isError ? codemodeFailureReason(fact.preview, "model") : undefined };
 	}
 	private show(ref: unknown): unknown {

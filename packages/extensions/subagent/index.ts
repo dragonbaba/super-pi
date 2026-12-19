@@ -1,4 +1,4 @@
-import { registerManagedTasks, configureTaskHistory, formatManagedTask, formatTaskCompletion, formatTaskCheckpoint, type RecordSubagentUsage, type UsageRecord } from "../managed-tasks.ts";
+import { registerManagedTasks, configureTaskHistory, formatManagedTask, sendTaskCompletion, formatTaskCheckpoint, type RecordSubagentUsage, type UsageRecord } from "../managed-tasks.ts";
 /**
  * Subagent Tool - Delegate tasks to specialized agents
  *
@@ -1533,7 +1533,11 @@ export default function (pi: ExtensionAPI) {
 		authority.abort(new Error("Subagent session branch changed; submit a fresh request."));
 		tasks.cancelAll();
 		try { await Promise.allSettled(pending); }
-		finally { authority = new AbortController(); changingSession--; }
+		finally {
+			authority = new AbortController();
+			changingSession--;
+			tasks.onBackgroundChange?.();
+		}
 	};
 	pi.registerExecutionOwner?.("subagent", { revoke: revokeExecution, async drain() {
 		try { await drain(); if (cleanupFailure) throw new Error(cleanupFailure); }
@@ -1936,7 +1940,7 @@ export default function (pi: ExtensionAPI) {
 						pending.delete(operation);
 						if (failed) foregroundOwner.fail(error); else foregroundOwner.complete(result!);
 						if (!foregroundOwner.background || closed || authoritySignal.aborted) return;
-						try { pi.sendMessage({ customType: "subagent-completion", content: formatTaskCompletion("subagent", ownedTasks, toolCallId), display: true }, { triggerTurn: true, deliverAs: "followUp" }); }
+						try { sendTaskCompletion(pi, "subagent", ownedTasks, toolCallId); }
 						catch { /* Session teardown can invalidate delivery after child cleanup. */ }
 					};
 					void operation.then(result => complete(result), error => complete(undefined, error, true));
@@ -1946,8 +1950,7 @@ export default function (pi: ExtensionAPI) {
 					const complete = () => {
 						pending.delete(operation);
 						if (closed || authoritySignal.aborted) return;
-						const summary = formatTaskCompletion("subagent", ownedTasks, toolCallId);
-						pi.sendMessage({ customType: "subagent-completion", content: summary, display: true }, { triggerTurn: true, deliverAs: "followUp" });
+						sendTaskCompletion(pi, "subagent", ownedTasks, toolCallId);
 					};
 					void operation.then(complete, complete).catch(() => { /* Session teardown can race notification delivery. */ });
 					let text = `Background subagents accepted. ${BACKGROUND_SUBAGENT_GUIDANCE}\n`;
