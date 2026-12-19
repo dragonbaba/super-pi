@@ -1,7 +1,7 @@
 import { Type } from "typebox";
+import { MAX_FIELD_CHARS, MAX_TASK_CHARS } from "@super-pi/coding-agent/internal/tasks/assignment-limits";
 
-export const MAX_TASK_CHARS = 16 * 1024;
-const MAX_FIELD_CHARS = 1024;
+export { MAX_TASK_CHARS };
 const SCOPE_LABEL = "\n\nScope: ";
 const DELIVERABLE_LABEL = "\nDeliverable: ";
 const STOP_LABEL = "\nStop condition: ";

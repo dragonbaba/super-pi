@@ -1,6 +1,6 @@
 # Super Pi Native Swarm 设计与实施契约 v1
 
-**状态**　已完成 [P0-A 离线后端对照](evidence/native-swarm-p0a-backend-benchmark.md)。生产代码基线为 2026-12-20 合入 #563 的 `4c74c2af0`。下文的 `/swarm` 和团队功能仍是目标接口。当前可用能力见[后台任务](background-tasks.md)与[子代理扩展](../packages/extensions/subagent/README.md)。[初始复核](evidence/native-swarm-review.md)区分已有行为和拟议保证，[评测规程](native-swarm-evaluation.md)冻结历史题、观测口径与决策方法。
+**状态**　已完成 [P0-A 离线后端对照](evidence/native-swarm-p0a-backend-benchmark.md)和 [P0-B 宿主接入](evidence/native-swarm-p0b-host.md)。下文的 `/swarm` 和团队功能仍是目标接口。当前可用能力见[后台任务](background-tasks.md)与[子代理扩展](../packages/extensions/subagent/README.md)。[初始复核](evidence/native-swarm-review.md)区分已有行为和拟议保证，[评测规程](native-swarm-evaluation.md)冻结历史题、观测口径与决策方法。
 
 ## 1. 产品决策
 
@@ -285,4 +285,11 @@ P0-A 选择 B 的依据是突发流吞吐、父线程可响应性和大结果回
 | 盲组与消息 | 成员失败、同名重建、重复投递、游标落后、冻结后追加修订、跨组读取、队列满 | 初判不可覆盖，旧消息不进入新成员，无关成员唤醒为 0，容量和缺口可见 |
 | 撤销与释放 | 在准备、执行、审批、排空、休眠恢复阶段分别触发切分支、撤权、关闭和清理超时 | 旧代次立即失效。排空成功后无相关句柄、订阅与大负载引用。清理未确认时禁止恢复接纳 |
 
-**当前下一步**　P0-B 先实现可信工具身份、授权与撤销、展示裁决、动态职责和模型池。P0-A 仅决定 Windows 原型的后端方向，完整宿主、真实跨模型收益和交互面板仍须分别验收。
+### P0-B 已实现的边界
+
+[宿主](../packages/coding-agent/src/core/swarm/host.ts)由空闲原生会话按需加载。只有宿主能提供调度器。当前没有注册 `/swarm`，也没有启动生产 Worker。预检和宿主分别有[输入与路由测试](../tests/swarm-admission.test.ts)和[会话测试](../tests/swarm-host.test.ts)。
+
+- [成员预检](../packages/coding-agent/src/core/swarm/admission.ts)只接受共享工作区的全新成员。名称与盲组按 NFKC 和小写键比较，成员地址保留 `coordinator / host / system / all`。按 UTF-16 计数，地址与路由最多 64，单项职责最多 1,024，含 brief 的五项任务资料合计最多 16,384。拒绝控制字符、双向控制符和未配对的代理码元。Worker 只用标准推理等级。
+- [模型池](../packages/coding-agent/src/core/swarm/pool.ts)使用用户配置目录的 `swarm-models.json`，版本 1。未配置时动态任务限主模型。显式空池拒绝所有路由。旧预设的专用授权不进入动态池。配置仅保存接入身份摘要、别名与策略。当前在激活时读取，更新授权时须先停用再重开。接纳时校验可用模型快照、接入身份及凭据代次，宿主消费不可枚举的精确模型绑定，成员数据不含传输对象。
+- 工具授权绑定执行代次、工作区身份、工具定义、调用及最终参数。未经隔离的调查与验证成员没有直接 Shell。成员用量按宿主签发的 workerId、提供方和模型记入同一用量账本。纯成功回执在模型历史中保留，另存对应的助手条目 ID 供当前分支核对。错误、未执行和前台混合内容可见。
+- P0-C 调度器必须先原子预留容量与读写租约，再启动成员。接入 `file_result` 时只开放当前成员在本次任务生成的结果，复用父通道的归属核验，禁止查询父会话或其他成员的结果。P0-B 暂不下发该工具。退出时同步撤销、排空后重算工具集。每次重新唤醒都要重新获得授权。

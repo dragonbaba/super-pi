@@ -154,6 +154,10 @@ export class GoalRunController {
 	}
 
 	register(pi: ExtensionAPI) {
+		pi.events.on("pi-goal:check-busy", data => {
+			if (data && typeof data === "object" && "busy" in data &&
+				(this.runtime.activeGoal?.status === "active" || this.runtime.continuationIntent || this.run)) data.busy = true;
+		});
 		pi.events.on(GOAL_RUN_START_CHANNEL, (data) => this.handleStart(data));
 		pi.events.on(GOAL_RUN_CANCEL_CHANNEL, (data) => {
 			this.handleCancel(data);

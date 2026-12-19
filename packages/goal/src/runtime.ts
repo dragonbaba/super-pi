@@ -348,6 +348,7 @@ export class GoalRuntime {
 	dispatchContinuationIfSettled(ctx: StatusContext) {
 		const intent = this.continuationIntent;
 		if (!intent) return false;
+		if (this.pi.getToolCatalog?.().selectionMode === "swarm") return false;
 		if (this.activeGoal?.status === "active" && !this.toolPolicy.toolsAvailable()) {
 			this.pauseGoalForUnavailableTools(ctx);
 			return false;

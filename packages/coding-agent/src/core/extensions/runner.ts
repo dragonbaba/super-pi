@@ -619,7 +619,11 @@ class PendingToolAuthorization implements ToolInvocationAuthorization {
 		try {
 			if (!this.live || signal?.aborted) throw new Error("Blocked by policy: final authorization is obsolete");
 			this.boundary!.assertCurrent(this.generation);
-      this.policy?.consume(args, id, name, signal);
+      const privateControl = this.policy?.consume(args, id, name, signal);
+      if (privateControl) {
+        if (this.authority || this.checks.length) throw new Error("Conflicting Swarm invocation authorization");
+        return privateControl;
+      }
       // An ordinary tool needs only the epoch gate; permission policy still ran
       // in tool_call. Native mutation grants retain their private value checks.
       if (!this.authority && this.checks.length === 0) return args;
@@ -2104,6 +2108,7 @@ export class ExtensionRunner {
 			}
 		}
 
+		this.runtime.nativePermissions?.assertSwarmPayload(currentPayload);
 		return currentPayload;
 	}
 

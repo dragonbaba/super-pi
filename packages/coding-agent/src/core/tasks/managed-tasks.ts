@@ -35,6 +35,15 @@ export interface ManagedTaskRegistration {
 	controlsAvailable(ctx: ExtensionContext, toolName?: string): boolean;
 }
 const DIRECTORY_EVENT = "super-pi:managed-tasks-directory";
+
+export function hasPendingManagedTasks(events: TaskHost["events"]): boolean {
+	const request: { directory?: TaskDirectory } = {};
+	events.emit(DIRECTORY_EVENT, request);
+	if (request.directory) for (const item of request.directory.providers.values()) {
+		if (item.tasks.size > item.tasks.retainedResults) return true;
+	}
+	return false;
+}
 export const SHELL_TASK_RESULT_EVENT = "super-pi:shell-task-result";
 const SHELL_COMPLETION = "shell-task-completion";
 const SUBAGENT_COMPLETION = "subagent-completion";

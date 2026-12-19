@@ -1,0 +1,83 @@
+import type { ThinkingLevel } from "@super-pi/agent-core";
+import { HARD_MAX_TASKS } from "../tasks/limits.ts";
+import { MAX_ADDRESS_CHARS, MAX_FIELD_CHARS, MAX_TASK_CHARS } from "../tasks/assignment-limits.ts";
+
+export type Capability = "observer" | "observer-shell" | "verifier" | "implementer";
+export interface SwarmMember {
+	readonly name: string;
+	readonly charter: string;
+	readonly scope: string;
+	readonly brief: string;
+	readonly deliverable: string;
+	readonly stopCondition: string;
+	readonly capability: Capability;
+	readonly route: string;
+	readonly thinkingLevel?: ThinkingLevel;
+	readonly visibility: "blind" | "shared";
+	readonly blindGroup?: string;
+}
+
+const address = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}_.-]*$/u;
+const reserved = new Set(["coordinator", "system", "host", "all"]);
+const controls = /[\p{Cc}\p{Cs}\p{Bidi_Control}]/u;
+const fields = new Set(["name", "charter", "scope", "brief", "deliverable", "stopCondition",
+	"capability", "route", "thinkingLevel", "visibility", "blindGroup", "workspace", "context"]);
+
+export function addressKey(name: string): string {
+	return name.normalize("NFKC").toLowerCase();
+}
+
+function record(input: unknown): Record<string, unknown> {
+	if (!input || typeof input !== "object" || Array.isArray(input)) throw Error("Invalid Swarm input");
+	return input as Record<string, unknown>;
+}
+
+function text(input: Record<string, unknown>, key: string, max = MAX_FIELD_CHARS): string {
+	const value = input[key];
+	if (!Object.hasOwn(input, key) || typeof value !== "string" || value.length > max || !value.trim() || controls.test(value))
+		throw Error("Invalid member " + key);
+	return value;
+}
+
+function member(input: unknown): SwarmMember {
+	const item = record(input);
+	for (const key of Object.keys(item)) if (!fields.has(key)) throw Error("Unknown Swarm member field");
+	if (item.workspace !== undefined && item.workspace !== "inherit" || item.context !== undefined && item.context !== "fresh")
+		throw Error("Only fresh members in the inherited workspace are supported");
+	const name = text(item, "name", MAX_ADDRESS_CHARS).normalize("NFKC");
+	const key = addressKey(name);
+	if (name.length > MAX_ADDRESS_CHARS || key.length > MAX_ADDRESS_CHARS || !address.test(name) || reserved.has(key))
+		throw Error("Invalid Swarm member name");
+	const capability = text(item, "capability"), visibility = text(item, "visibility");
+	if (capability !== "observer" && capability !== "observer-shell" && capability !== "verifier" && capability !== "implementer")
+		throw Error("Invalid Swarm capability");
+	if (visibility !== "blind" && visibility !== "shared") throw Error("Invalid Swarm visibility");
+	if (visibility === "blind" && capability === "implementer") throw Error("Blind members cannot write to a shared workspace");
+	const blindGroup = visibility === "blind" ? addressKey(text(item, "blindGroup", MAX_ADDRESS_CHARS)) : undefined;
+	if (blindGroup ? blindGroup.length > MAX_ADDRESS_CHARS || !address.test(blindGroup) : item.blindGroup !== undefined)
+		throw Error("Invalid Swarm blind group");
+	// Thinking levels are checked against the actual approved route before any ticket is issued.
+	const thinkingLevel = item.thinkingLevel === undefined ? undefined : text(item, "thinkingLevel") as ThinkingLevel;
+	const charter = text(item, "charter"), scope = text(item, "scope"), brief = text(item, "brief", MAX_TASK_CHARS);
+	const deliverable = text(item, "deliverable"), stopCondition = text(item, "stopCondition");
+	if (charter.length + scope.length + brief.length + deliverable.length + stopCondition.length > MAX_TASK_CHARS)
+		throw Error("Swarm assignment exceeds task budget");
+	return Object.freeze({ name, charter, scope, brief, deliverable, stopCondition,
+		capability, route: text(item, "route", MAX_ADDRESS_CHARS), thinkingLevel, visibility, blindGroup });
+}
+
+/** Copy only task data before any asynchronous lookup. Never accept an authority or model from the prompt. */
+export function parseSpawn(input: unknown): readonly SwarmMember[] {
+	const request = record(input);
+	if (request.action !== "spawn" || !Array.isArray(request.members) || Object.keys(request).length !== 2 ||
+		!Object.hasOwn(request, "members") || !Object.hasOwn(request, "action"))
+		throw Error("Expected a Swarm spawn request");
+	if (!request.members.length || request.members.length > HARD_MAX_TASKS) throw Error("Invalid Swarm batch capacity");
+	const members: SwarmMember[] = [];
+	for (const raw of request.members) {
+		const spec = member(raw);
+		if (spec.capability === "implementer" && request.members.length !== 1) throw Error("A writer requires an exclusive phase");
+		members.push(spec);
+	}
+	return Object.freeze(members);
+}

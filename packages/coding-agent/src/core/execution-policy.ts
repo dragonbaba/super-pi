@@ -24,6 +24,7 @@ import { attachSearchExclusions, attachToolPath } from "./files/tool-path-author
 import { mutationPathOf } from "./tools/path-utils.ts";
 import { resolveToolPath } from "./files/file-path.ts";
 import { prepareNativeDelegation } from "./files/native-delegation.ts";
+import type { SwarmHost } from "./swarm/host.ts";
 import { isParentExecutionTool } from "./files/subagent-execution.ts";
 import { attachSubagentWorkspaceDelegation,
     attachBrowserExecAuthorization, browserExecRequestHash } from "./files/extension-permissions.ts";
@@ -204,6 +205,8 @@ async function writesIntoDirectory(shell: NativeShellMutations, paths: readonly 
 
 /** One cold invocation snapshot. It is released by the existing pending tool owner. */
 export class NativePolicyInvocation {
+    private handoff?: object;
+    bindControl(key: object): void { this.handoff = key; }
     private original?: object;
     private check?: () => void;
     private readonly hash: string;
@@ -217,14 +220,17 @@ export class NativePolicyInvocation {
         this.name = event.toolName; this.check = check;
         this.context = new WeakRef(ctx); this.cwd = ctx.cwd; this.session = ctx.sessionManager.getSessionId();
     }
-    consume(args: unknown, id: string, name: string, signal?: AbortSignal): void {
+    consume(args: unknown, id: string, name: string, signal?: AbortSignal): object | undefined {
         if (!this.check || args !== this.original || id !== this.id || name !== this.name || invocationFingerprint(name, args) !== this.hash)
             throw new Error(BLOCKED + "Invocation changed after authorization");
         const ctx = this.context?.deref();
         if (!ctx || ctx.cwd !== this.cwd || ctx.sessionManager.getSessionId() !== this.session) throw new Error(BLOCKED + "Session changed");
         signal?.throwIfAborted(); this.check();
+        const key = this.handoff;
+        this.handoff = undefined;
+        return key;
     }
-    release(): void { this.original = undefined; this.check = undefined; this.context = undefined; }
+    release(): void { this.original = undefined; this.check = undefined; this.context = undefined; this.handoff = undefined; }
 }
 
 /** Native operation authorization, independent of the OS execution backend.
@@ -232,6 +238,16 @@ export class NativePolicyInvocation {
  * Configuration is immutable for this runtime; reload uses the execution barrier.
  */
 export class SessionExecutionPolicy implements SessionEntryVisitor {
+    #swarm?: SwarmHost;
+    get swarmActive(): boolean { return this.#swarm !== undefined; }
+    assertSwarmPayload(payload: unknown): void { this.#swarm?.assertPayload(payload); }
+    registerSwarm(host: SwarmHost): () => void {
+        this.runtime.executionBoundary.assertCurrent();
+        if (this.closed || this.#swarm || !this.mode || !this.runtime.openSubagentExecution)
+            throw Error(BLOCKED + "Swarm requires an available native parent");
+        this.#swarm = host;
+        return () => { if (this.#swarm === host) this.#swarm = undefined; };
+    }
     readonly mode?: SessionPermissionMode;
     readonly environment: ExecutionEnvironment;
     private readonly runtime: ExtensionRuntime;
@@ -294,6 +310,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         if (SANDBOX_TOOLS.has(definition.name) && (definition.name !== "bash" || this.mode !== undefined)) this.definitions.add(definition);
     }
     supports(definition: ToolDefinition): boolean {
+        if (this.#swarm && definition.name === this.#swarm.definition.name) return this.#swarm.owns(definition);
         return this.environment !== "sandbox" || this.definitions.has(definition)
             || this.mode !== undefined && this.runtime.openSubagentExecution !== undefined && isParentExecutionTool(definition);
     }
@@ -610,6 +627,12 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
     async authorize(event: ToolCallEvent, ctx: ExtensionContext, definition?: ToolDefinition, explicitUserCommand = false,
         prepareFiles?: (canonicalPaths: readonly string[]) => Promise<(() => string) | undefined>): Promise<NativePolicyInvocation> {
         const check = this.guard(ctx); check();
+        const swarm = this.#swarm;
+        if (swarm && (event.toolName === "subagent" || event.toolName === "subagent_tasks"))
+            throw Error(BLOCKED + "Ordinary delegation is suspended during Swarm");
+        const control = swarm && event.toolName === swarm.definition.name ? swarm : undefined;
+        if (control && (!control.owns(definition) || event.parentToolCallId || !this.runtime.openSubagentExecution))
+            throw Error(BLOCKED + "Swarm requires a trusted top-level registration");
         const invocation = new NativePolicyInvocation(event, check, ctx);
         if (this.environment === "sandbox" && (!definition || !this.supports(definition)))
             throw new Error("[SANDBOX_UNSUPPORTED] This entry has no sandbox backend: " + event.toolName);
@@ -873,6 +896,14 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         }
         shellBinding?.setAuthority(check);
         invocation.consume(event.input, event.toolCallId, event.toolName, ctx.signal);
+        if (control) {
+            const boundary = this.runtime.executionBoundary;
+            const key = await control.authorize(event.toolCallId, input, ctx.signal ?? boundary.signal,
+                this.guard(ctx, boundary.signal), this.runtime.openSubagentExecution!);
+            invocation.consume(event.input, event.toolCallId, event.toolName, ctx.signal);
+            if (this.#swarm !== control || !control.owns(definition)) throw Error(BLOCKED + "Swarm registration changed");
+            invocation.bindControl(key);
+        }
         if (event.toolName === "grep") attachSearchExclusions(input, event.toolCallId, searchExclusions ?? EMPTY_EXCLUSIONS, check);
         if (delegation?.subagent) {
             const signal = this.runtime.executionBoundary.signal;

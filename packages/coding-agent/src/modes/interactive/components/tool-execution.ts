@@ -13,6 +13,7 @@ import {
 import type { StreamedToolArgumentOwnership } from "@super-pi/ai";
 import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../core/extensions/types.ts";
 import type { ToolResultPresentation } from "../../../core/tool-result-presentation.ts";
+import type { SessionMessageEntry } from "../../../core/session-manager.ts";
 import { acceptedShellTaskId } from "../../../core/codemode-display.ts";
 import { renderEditHeader } from "../../../core/tools/edit.ts";
 import { createAllToolDefinitions, type ToolName } from "../../../core/tools/index.ts";
@@ -735,6 +736,22 @@ function getBuiltInToolDefinition(cwd: string, toolName: ToolName): ToolDefiniti
 		cachedBuiltInToolDefinitions = createAllToolDefinitions(cwd);
 	}
 	return cachedBuiltInToolDefinitions[toolName];
+}
+
+/** Archived host decision. Match within the current branch and turn, never by a result's details. */
+export function archivedControlCall(assistant: SessionMessageEntry | undefined, entry: SessionMessageEntry) {
+	const result = entry.message;
+	if (!assistant || !entry.swarmCallEntryId || assistant.id !== entry.swarmCallEntryId ||
+		assistant.message.role !== "assistant" || assistant.message.stopReason === "error" ||
+		assistant.message.stopReason === "aborted" || result.role !== "toolResult" || result.isError ||
+		result.details !== undefined || result.content?.length !== 1 || result.content[0]?.type !== "text") return;
+	let match;
+	for (const part of assistant.message.content ?? []) {
+		if (part.type !== "toolCall" || part.id !== result.toolCallId) continue;
+		if (match || part.name !== result.toolName) return;
+		match = part;
+	}
+	return match;
 }
 
 export interface ToolExecutionOptions {
