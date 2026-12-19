@@ -29,8 +29,8 @@ In practice, that means keeping two representations of context alive at once:
 
 ### Normal supported turn
 
-1. The host checks automatic-compaction readiness and submitted media, runs context hooks, then resolves the actual route and headers once for the request.
-2. The runtime owner selects a committed checkpoint only for the same session, model and request scope. The host checks the materialized prefix, including JSON-cloned messages, before selecting its suffix.
+1. The host checks automatic-compaction readiness and submitted media. With a candidate private checkpoint it resolves the route and final headers before context hooks. Ordinary requests without a candidate keep the existing hook order.
+2. The runtime owner selects a committed checkpoint only for the same session, model and request scope. The host verifies the materialized prefix and submitted image projection before exposing only the suffix to context hooks. This suffix can be empty immediately after a tool turn. On a scope miss, hooks receive the full portable view. Both requests and authenticated previews run context hooks once and reject duplicate summaries or a stale selected checkpoint.
 3. The host budgets the selected messages and projects media before the native Responses builder assigns deferred tools, emits the checkpoint and converts the suffix. A preview hands the same frozen headers to its compaction dispatch.
 4. Payload hooks see full logical input. The generic extension patch can set store and context management. Azure always sends complete input without a previous ID.
 5. Direct OpenAI WS and HTTP generate a previous ID and its suffix together only for a proven successful prefix. Private checkpoint replay and audio use full input.

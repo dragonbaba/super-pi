@@ -17,7 +17,7 @@ import { getAgentDir, getConfigDir } from "../config.ts";
 import { type RequestImageBudget, supportsRequestImageBudgetApi } from "./request-image-budget.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { reuseUnchangedToolImages } from "../utils/processed-image.ts";
-import { selectResponsesSuffix } from "./responses-history.ts";
+import { assertResponsesSuffix, selectResponsesSuffix } from "./responses-history.ts";
 import { AgentSession } from "./agent-session.ts";
 import { normalizeUnconsumedCompaction } from "./compaction/normalize-checkpoint.ts";
 import { formatNoModelsAvailableMessage } from "./auth-guidance.ts";
@@ -582,10 +582,20 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 					});
 					if (history) selected = selectResponsesSuffix(sessionManager, messages, history, projection);
 				}
+				if (projection?.deferContext) {
+					const leafId = sessionManager.getLeafId();
+					const source = selected;
+					selected = await runner.emitContext(source);
+					assertCurrent();
+					if (history) assertResponsesSuffix(sessionManager, selected, history, leafId);
+					reuseUnchangedToolImages(selected as Message[], source as Message[]);
+				}
 				stream = (target, context, opts) => {
 					assertCurrent();
 					return streamRequest(target, context, opts, undefined, resolved, intent);
 				};
+			} else if (projection?.deferContext) {
+				throw new Error("Responses dispatch changed during context preparation");
 			}
 			await session.prepareRequestImages(selected as Message[], model);
 			session.assertImageRequestAllowed(model);
@@ -620,6 +630,14 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			const runner = extensionRunnerRef.current;
 			const prepared = await session.prepareSubmittedImages(messages, signal);
 			if (projection) projection.projected = prepared;
+			// A private checkpoint replaces the whole local prefix. Filters such as Plan Mode
+			// must see only the selected input, including full portable history on a scope miss.
+			if (projection && agent.streamFunction === streamRequest && runner?.hasHandlers("context") &&
+				session.model && session.getRemoteCheckpointId(session.model)) {
+				projection.deferContext = true;
+				session.assertImageRequestAllowed();
+				return prepared;
+			}
 			const result = runner ? await runner.emitContext(prepared) : prepared;
 			reuseUnchangedToolImages(result as Message[], prepared as Message[]);
 			session.assertImageRequestAllowed();

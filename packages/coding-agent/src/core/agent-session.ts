@@ -172,7 +172,7 @@ import type {
 	PrefixResponseObservation,
 } from "./prefix-manifest.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
-import { selectResponsesSuffix } from "./responses-history.ts";
+import { assertResponsesSuffix, selectResponsesSuffix } from "./responses-history.ts";
 import { mergeProviderAttributionHeaders } from "./provider-attribution.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionManager } from "./session-manager.ts";
 import { collectSkillUsage } from "./skill-usage.ts";
@@ -2957,7 +2957,8 @@ export class AgentSession {
 		} finally { boundary.endPreparation(); }
 	}
 
-	private _remoteCheckpointId(model: Model<any>): string | undefined {
+	/** A possible checkpoint only. The final account and headers decide whether it can be used. */
+	getRemoteCheckpointId(model: Model<any>): string | undefined {
 		const runtime = this._resourceLoader.getExtensions().runtime;
 		if (!runtime.openAIResponsesDispatch || !(model.api === "openai-codex-responses"
 			? this._modelRuntime.usesBuiltinOpenAICodex?.(model)
@@ -2979,7 +2980,9 @@ export class AgentSession {
 		const sessionId = this.sessionManager.getSessionId();
 		const generation = this._resourceLoader.getExtensions().runtime.executionBoundary.generation;
 		this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
-		const messages = runner.hasHandlers("context")
+		const hasContext = runner.hasHandlers("context");
+		const deferContext = hasContext && !!auth && !!this.getRemoteCheckpointId(model);
+		const messages = hasContext && !deferContext
 			? await runner.emitContext(input.messages, true)
 			: input.messages;
 		this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
@@ -3000,7 +3003,13 @@ export class AgentSession {
 			}
 			input.onPrepared?.(prepared);
 		}
-		const selected = history ? selectResponsesSuffix(this.sessionManager, messages, history) : messages;
+		let selected = history ? selectResponsesSuffix(this.sessionManager, messages, history) : messages;
+		if (deferContext) {
+			const leafId = this.sessionManager.getLeafId();
+			selected = await runner.emitContext(selected, true);
+			this._assertProviderPreviewCurrent(model, runner, sessionId, generation);
+			if (history) assertResponsesSuffix(this.sessionManager, selected, history, leafId);
+		}
 		let payload: Record<string, unknown> | undefined;
 		// Only this synchronous builder is a preview conversion. Keep the flag out
 		// of awaited context/payload hooks so another request cannot inherit it.
@@ -4464,7 +4473,7 @@ export class AgentSession {
 			const pathEntries = this.sessionManager.getBranch();
 			const settings = this.settingsManager.getCompactionSettings(requestModel);
 
-			const preparation = prepareCompaction(pathEntries, settings, this._remoteCheckpointId(this.model));
+			const preparation = prepareCompaction(pathEntries, settings, this.getRemoteCheckpointId(this.model));
 			if (!preparation) {
 				// Check why we can't compact
 				const lastEntry = pathEntries[pathEntries.length - 1];
@@ -4815,7 +4824,7 @@ export class AgentSession {
 			const omitted = abandonedLengthIndex >= 0 ? lengthRecoveryMessages(pathEntries, abandonedLengthIndex) : undefined;
 			const compactionPathEntries = omitted ? projectLengthRecoveryEntries(pathEntries, omitted) : pathEntries;
 
-			const preparation = prepareCompaction(compactionPathEntries, settings, this._remoteCheckpointId(model));
+			const preparation = prepareCompaction(compactionPathEntries, settings, this.getRemoteCheckpointId(model));
 			if (!preparation) {
 				return { committed: false, continue: false, errorMessage: "No compaction checkpoint could be prepared." };
 			}

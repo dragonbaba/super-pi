@@ -44,8 +44,19 @@ export function selectResponsesSuffix(manager: SessionManager, messages: AgentMe
 			if (kept) for (const message of sessionEntryToContextMessages(legacyRetainedEntry(entry))) verify(message);
 		}
 	}
-	for (let i = end; i < messages.length; i++) {
+	assertNoCompactionSummary(messages, end);
+	return messages.slice(end);
+}
+
+function assertNoCompactionSummary(messages: AgentMessage[], start: number): void {
+	for (let i = start; i < messages.length; i++) {
 		if (messages[i].role === "compactionSummary") throw new Error("Responses compaction context boundary was duplicated");
 	}
-	return messages.slice(end);
+}
+
+/** Hooks only receive the suffix. Reject a second boundary or a checkpoint change while they ran. */
+export function assertResponsesSuffix(manager: SessionManager, messages: AgentMessage[], history: ResponsesHistory, leafId: string | null): void {
+	if (manager.getLeafId() !== leafId && getLatestCompactionEntry(manager.getBranch())?.id !== history.checkpointId)
+		throw new Error("Stale Responses compaction checkpoint");
+	assertNoCompactionSummary(messages, 0);
 }
