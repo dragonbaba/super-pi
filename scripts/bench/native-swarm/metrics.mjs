@@ -100,10 +100,14 @@ export async function windowsMeter() {
 	const open = kernel.func("void * __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)");
 	const read = kernel.func("int __stdcall K32GetProcessMemoryInfo(void *handle, void *data, uint32_t size)");
 	const close = kernel.func("int __stdcall CloseHandle(void *handle)");
+	return processMeter(open, read, close);
+}
+
+export function processMeter(open, read, close) {
 	const counters = Buffer.alloc(80);
 	counters.writeUInt32LE(80);
 	const handles = new Map();
-	let timer, peak, rss, n, maxSpan;
+	let timer, peak, rss, n, maxSpan, failure;
 	function scan() {
 		const start = now();
 		let sum = 0, working = 0;
@@ -118,6 +122,19 @@ export async function windowsMeter() {
 		n++;
 		return sum;
 	}
+	function tick() {
+		try { scan(); }
+		catch (error) {
+			failure = error;
+			clearInterval(timer);
+		}
+	}
+	function release() {
+		clearInterval(timer);
+		timer = failure = undefined;
+		for (const handle of handles.values()) close(handle);
+		handles.clear();
+	}
 	function join(pid) {
 		if (handles.has(pid)) throw Error("Duplicate PID");
 		const handle = open(0x1000, 0, pid);
@@ -126,21 +143,24 @@ export async function windowsMeter() {
 	}
 	return {
 		begin() {
+			if (handles.size) throw Error("Memory sample already active");
 			peak = rss = n = maxSpan = 0;
-			join(process.pid);
-			timer = setInterval(scan, 10);
-			return scan();
+			try {
+				join(process.pid);
+				timer = setInterval(tick, 10);
+				return scan();
+			} catch (error) {
+				release();
+				throw error;
+			}
 		},
 		join,
 		end() {
-			clearInterval(timer);
 			try {
+				if (failure) throw failure;
 				const current = scan();
 				return { peak, rss, current, n, maxSpan, processes: handles.size };
-			} finally {
-				for (const handle of handles.values()) close(handle);
-				handles.clear();
-			}
+			} finally { release(); }
 		},
 	};
 }

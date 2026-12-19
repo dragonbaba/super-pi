@@ -13,21 +13,22 @@ async function measure(ctx, host, workers, op, boot = false) {
 	const children = ctx.kind === "B" ? workers : [];
 	const parent = new Isolate();
 	const baseline = meter?.begin();
-	if (!boot) {
-		for (const w of children) meter?.join(w.proc.pid);
-		await Promise.all(children.map(w => w.call("begin", sampled, !!profile)));
-	}
-	if (profile) await profile.start();
-	parent.begin(sampled);
-	const start = now();
 	let value, ms, memory, stats;
 	try {
-		value = await op(host, workers);
-		ms = now() - start;
+		if (!boot) {
+			for (const w of children) meter?.join(w.proc.pid);
+			await Promise.all(children.map(w => w.call("begin", sampled, !!profile)));
+		}
+		if (profile) await profile.start();
+		parent.begin(sampled);
+		const start = now();
+		try {
+			value = await op(host, workers);
+			ms = now() - start;
+		} finally { stats = parent.end(); }
 	} finally {
-		stats = parent.end();
-		memory = meter?.end();
-		if (profile) stats.profile = await profile.stop();
+		try { memory = meter?.end(); }
+		finally { if (profile && stats) stats.profile = await profile.stop(); }
 	}
 	const child = await Promise.all(children.map(w => w.call("end")));
 	if (memory) assert.equal(memory.processes, child.length + 1);

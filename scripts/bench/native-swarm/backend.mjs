@@ -121,14 +121,24 @@ export class PersistentSubprocess extends WorkerBackend {
 	onReply = packet => {
 		if (typeof packet === "string") return;
 		const pending = this.request;
+		if (!pending) return; // Failure can race a reply already queued on IPC.
 		this.request = undefined;
 		if (packet.error) pending.reject(new Error(packet.error));
 		else pending.resolve(packet.value);
 	};
 	fail = reason => {
-		this.request?.reject(new Error(String(reason)));
+		if (this.failure) return;
+		this.failure = new Error(String(reason));
+		this.request?.reject(this.failure);
 		this.request = undefined;
-		if (this.proc.connected) this.proc.kill();
+		this.terminate();
+	};
+	terminate = () => {
+		const child = this.proc;
+		if (child.exitCode === null && child.signalCode === null && !child.killed) child.kill("SIGKILL");
+	};
+	disconnected = () => {
+		if (!this.closing) this.fail("worker IPC disconnected");
 	};
 	async start(fail) {
 		const child = this.proc = fork(new URL("./worker.mjs", import.meta.url), [], {
@@ -140,34 +150,39 @@ export class PersistentSubprocess extends WorkerBackend {
 		}));
 		child.on("error", this.fail);
 		child.on("message", this.onReply);
+		child.once("disconnect", this.disconnected);
 		this.meter?.join(child.pid);
 		this.server = new SubagentExecutionServer(this.owner);
 		this.server.attach(child, this.fail);
 		assert.equal(await this.call("start", this.index, fail, !!this.meter), child.pid);
 	}
 	call(op, ...args) {
+		if (this.failure) return Promise.reject(this.failure);
 		assert.ok(!this.request && this.proc.connected);
 		const pending = this.request = Promise.withResolvers();
 		this.proc.send({ op, args }, error => { if (error) this.fail(error); });
 		return pending.promise;
 	}
-	abort() { if (this.proc?.connected) this.proc.send({ op: "abort" }); }
+	abort() { if (!this.failure && this.proc?.connected) this.proc.send({ op: "abort" }); }
 	async close(trace) {
 		const child = this.proc;
 		if (!child) { await this.owner.dispose(); return { retained: 0 }; }
-		const timer = setTimeout(() => child.kill(), 5000);
+		this.closing = true;
+		const timer = setTimeout(this.terminate, 5000).unref();
 		try {
 			const data = await this.call("close", trace);
 			const { code } = await this.exit;
 			assert.equal(code, 0);
 			return data;
 		} finally {
-			if (child.connected) child.kill();
+			this.terminate();
 			await this.exit;
 			clearTimeout(timer);
+			child.off("disconnect", this.disconnected);
 			child.off("message", this.onReply);
 			child.off("error", this.fail);
-			await this.server?.dispose();
+			if (this.server) await this.server.dispose();
+			else await this.owner.dispose(); // Sampling setup may fail before attach.
 		}
 	}
 }

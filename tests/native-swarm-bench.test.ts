@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,6 +8,56 @@ import ts from "typescript";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 
 const folder = "scripts/bench/native-swarm";
+
+test("a failed worker rejects once, ignores late replies and joins a disconnected live child", async () => {
+	const { PersistentSubprocess } = await import("../" + folder + "/backend.mjs");
+	let disposed = 0, kills = 0;
+	const worker = new PersistentSubprocess({ owner: () => ({ dispose() { disposed++; } }) }, 0);
+	const child = Object.assign(new EventEmitter(), {
+		connected: true, exitCode: null, signalCode: null, killed: false,
+		send() {},
+		kill() { kills++; this.killed = true; child.emit("close"); },
+	});
+	worker.proc = child;
+	worker.exit = once(child, "close");
+	const request = worker.call("start");
+	child.connected = false;
+	worker.disconnected();
+	await assert.rejects(request, /IPC disconnected/);
+	worker.onReply({ value: "late" });
+	worker.onReply({ error: "late" });
+	await assert.rejects(worker.snapshot(), /IPC disconnected/);
+	assert.equal(kills, 1);
+	await assert.rejects(worker.close(), /IPC disconnected/);
+	assert.equal(kills, 1);
+	assert.equal(disposed, 1);
+});
+
+test("sampling failures stop ticks, release all handles at end and allow a clean next phase", async t => {
+	const { processMeter } = await import("../" + folder + "/metrics.mjs");
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	let reads = 0, fail = -1;
+	const closed: number[] = [];
+	const meter = processMeter((_access: number, _inherit: number, pid: number) => pid,
+		(pid: number) => { reads++; return pid !== fail; }, (pid: number) => closed.push(pid));
+	meter.begin();
+	meter.join(process.pid + 1);
+	fail = process.pid + 1;
+	t.mock.timers.tick(10);
+	assert.equal(reads, 3);
+	t.mock.timers.tick(100);
+	assert.equal(reads, 3);
+	assert.throws(() => meter.end(), /Incomplete process memory sample/);
+	assert.deepEqual(closed, [process.pid, process.pid + 1]);
+	fail = process.pid;
+	assert.throws(() => meter.begin(), /Incomplete process memory sample/);
+	assert.equal(closed.length, 3);
+	fail = -1;
+	meter.begin();
+	t.mock.timers.tick(10);
+	assert.equal(meter.end().n, 3);
+	assert.equal(closed.length, 4);
+});
 
 test("Swarm fixture drives paired calls and rejects a failed drain on both backends", { timeout: 60_000 }, t => {
 	const fixture = createOwnedTaskFixture("swarm-p0a-test-");
