@@ -130,6 +130,7 @@
 ## 图片、终端和嵌入
 
 - [图片和终端体验](../README.zh-CN.md#图片和终端体验)介绍图片草稿、[短音频附件与模型切换](codemode.md#音频附件)、提交、音视频文件识别和终端输入边界。
+- [Astra 本地音视频读取设计](astra-media-design.md)保留实施前的约束与验收目标。[录屏验收](evidence/astra-media-acceptance.md)记录实际验证范围，当前用法见[视频片段](codemode.md#视频片段)。
 - [请求图片预算](request-image-budget.md)：完整历史 OpenAI 兼容请求的工具图预算、质量设置和有限 413 恢复；[后续执行方案](codemode-batch-revision-image-budget-plan.md)记录文件修订与批量语义工作。
 - [Auxiliary Vision](../packages/extensions/auxiliary-vision/README.md)：文本模型的可选图像描述、配置和文件范围。
 - [TUI](../packages/tui/README.md)：终端组件和布局包参考。
@@ -169,6 +170,8 @@
 ## 历史、来源和评估
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
+
+- 历史对照包括 [OMP 工具清点](evidence/omp-super-pi-tool-inventory.md)、[OMP 19.4.11 本机审查](evidence/omp-19.4.11-local-audit.md)、[结构改写与行为检索评估](evidence/omp-rewrite-behavior-evaluation.md)和 [Astra 6.3 运行性能审查](evidence/super-pi-63-astra-runtime-audit.md)。结论仅适用于各自标明的基线。
 
 - [Pi 1.9.0 吸收计划](upstream-pi-1.9.0-implementation-plan.md) 给出五个串行 PR 的范围、复现条件、订阅验证和逐项合并门禁。
 

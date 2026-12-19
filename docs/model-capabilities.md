@@ -32,6 +32,8 @@ Use a mono or stereo 16-bit PCM WAV with an accurate `durationSeconds`. The fina
 
 Compaction checkpoints retain source labels and time ranges. The subscription transport can send deltas after verifying the complete projected prefix. The API extension uses full input for histories containing audio because its continuation stores only a message count. See [request verification](evidence/astra-audio-requests.md).
 
+For local media, see the current `read_media` examples for [audio](codemode.md#音频引用) and [video clips](codemode.md#视频片段). The [original design](astra-media-design.md) records the pre-implementation assumptions.
+
 ### GPT-6.3 Astra agent modes
 
 For the built-in ChatGPT route, choose `/thinking ultra` or `/thinking persistent` (∞). CLI equivalents are `--thinking ultra` and `--thinking persistent`. Super Pi remembers the selection in the session. The per-model settings picker can save it for future sessions. Other models keep their normal choices. Agent modes sit above the standard provider effort levels.
