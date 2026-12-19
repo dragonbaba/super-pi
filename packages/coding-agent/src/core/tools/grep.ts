@@ -22,6 +22,7 @@ import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import {
 	DEFAULT_MAX_BYTES,
 	formatSize,
+	GREP_LINE_TRUNCATION_SUFFIX,
 	GREP_MAX_LINE_LENGTH,
 	type TruncationResult,
 	truncateHead,
@@ -240,7 +241,7 @@ class GrepContextBuffer {
 		let text = value.replace(GREP_CARRIAGE_RETURN_PATTERN, "").replace(GREP_TRAILING_LINE_FEED_PATTERN, "");
 		if (text.length > GREP_MAX_LINE_LENGTH) {
 			// Copy only the small prefix; a sliced string can retain a giant JSON record.
-			text = Buffer.from(text.slice(0, GREP_MAX_LINE_LENGTH), "utf16le").toString("utf16le") + "... [truncated]";
+			text = Buffer.from(text.slice(0, GREP_MAX_LINE_LENGTH), "utf16le").toString("utf16le") + GREP_LINE_TRUNCATION_SUFFIX;
 			this.linesTruncated = true;
 		}
 		const bytes = Buffer.byteLength(displayPath) + String(lineNumber).length + 3 + Buffer.byteLength(text) + (this.text.length > 0 ? 1 : 0);
@@ -267,6 +268,113 @@ class GrepContextBuffer {
 		this.text.length = 0;
 		this.files.length = 0;
 		this.numbers.length = 0;
+	}
+}
+
+const GREP_SUFFIX_BYTES = Buffer.byteLength(GREP_LINE_TRUNCATION_SUFFIX);
+
+function fileLineEnd(source: string, offset: number): number {
+	while (offset < source.length && source.charCodeAt(offset) !== 10 && source.charCodeAt(offset) !== 13) offset++;
+	return offset;
+}
+
+function afterFileLine(source: string, end: number): number {
+	return end + (source.charCodeAt(end) === 13 && source.charCodeAt(end + 1) === 10 ? 2 : 1);
+}
+
+/** A custom readFile supplies a string, which can differ from the file rg saw.
+ * Keep only the current file. Advance the start of each window monotonically,
+ * but reproduce overlapping context in the original match order. */
+class GrepFileContext {
+	private file?: string;
+	source?: string;
+	private line = 1;
+	private offset = 0;
+	private afterLine = 1;
+	private afterOffset = 0;
+	private windowBytes = 0;
+	private pathBytes = 0;
+	totalLines = 0;
+	totalBytes = 0;
+	linesTruncated = false;
+
+	select(file: string, path: string): boolean {
+		if (file === this.file) return false;
+		this.file = file;
+		this.source = undefined;
+		this.pathBytes = Buffer.byteLength(path);
+		this.resetWindow();
+		return true;
+	}
+
+	private resetWindow(): void {
+		this.line = this.afterLine = 1;
+		this.offset = this.afterOffset = this.windowBytes = 0;
+	}
+
+	private rowBytes(text: string, line: number, truncated: boolean): number {
+		// The two label forms have the same length. Include one newline per row.
+		return this.pathBytes + String(line).length + 4 + Buffer.byteLength(text) + (truncated ? GREP_SUFFIX_BYTES : 0);
+	}
+
+	format(path: string, match: number, context: number, output: string[]): void {
+		const source = this.source;
+		if (source === undefined) {
+			this.single(path, match, "(unable to read file)", output);
+			return;
+		}
+		const first = Math.max(1, match - context), last = match + context;
+		if (first < this.line || last < this.afterLine - 1) this.resetWindow();
+		const counting = this.totalBytes > DEFAULT_MAX_BYTES;
+		while (this.line < first && this.offset <= source.length) {
+			const end = fileLineEnd(source, this.offset);
+			if (counting && this.line < this.afterLine) {
+				const text = source.slice(this.offset, Math.min(end, this.offset + GREP_MAX_LINE_LENGTH));
+				this.windowBytes -= this.rowBytes(text, this.line, end - this.offset > GREP_MAX_LINE_LENGTH);
+			}
+			this.offset = afterFileLine(source, end);
+			this.line++;
+		}
+		if (this.offset > source.length) {
+			if (!context) this.single(path, match, "", output);
+			return;
+		}
+		// Once the output prefix is full, count overlapping lines from the last
+		// window without walking them again. Only the two moving edges need work.
+		if (counting && this.afterLine > this.line) {
+			this.totalBytes += this.windowBytes;
+			this.totalLines += this.afterLine - this.line;
+		} else {
+			this.afterLine = this.line;
+			this.afterOffset = this.offset;
+			this.windowBytes = 0;
+		}
+		while (this.afterLine <= last && this.afterOffset <= source.length) {
+			const line = this.afterLine, offset = this.afterOffset;
+			const end = fileLineEnd(source, offset);
+			const truncated = end - offset > GREP_MAX_LINE_LENGTH;
+			if (truncated) this.linesTruncated = true;
+			let text = source.slice(offset, truncated ? offset + GREP_MAX_LINE_LENGTH : end);
+			const bytes = this.rowBytes(text, line, truncated);
+			if (this.totalBytes <= DEFAULT_MAX_BYTES) {
+				// A retained substring must not pin an entire backend response.
+				if (source.length > DEFAULT_MAX_BYTES && text.length > 0)
+					text = Buffer.from(text, "utf16le").toString("utf16le");
+				if (truncated) text += GREP_LINE_TRUNCATION_SUFFIX;
+				output.push(line === match ? `${path}:${line}: ${text}` : `${path}-${line}- ${text}`);
+			}
+			this.windowBytes += bytes;
+			this.totalBytes += this.totalLines ? bytes : bytes - 1;
+			this.totalLines++;
+			this.afterOffset = afterFileLine(source, end);
+			this.afterLine++;
+		}
+	}
+
+	private single(path: string, line: number, text: string, output: string[]): void {
+		if (this.totalBytes <= DEFAULT_MAX_BYTES) output.push(`${path}:${line}: ${text}`);
+		this.totalBytes += this.pathBytes + String(line).length + 3 + Buffer.byteLength(text) + (this.totalLines ? 1 : 0);
+		this.totalLines++;
 	}
 }
 
@@ -505,20 +613,7 @@ export function createGrepToolDefinition(
 						const effectiveLimit = Math.max(1, limit ?? DEFAULT_LIMIT);
 
 						const streamedContext = !customOps && contextValue > 0 ? new GrepContextBuffer() : undefined;
-						const fileCache = new Map<string, string[]>();
-						const getFileLines = async (filePath: string): Promise<string[]> => {
-							let lines = fileCache.get(filePath);
-							if (!lines) {
-								try {
-									const content = await ops.readFile(filePath);
-									lines = content.replace(GREP_CRLF_PATTERN, "\n").replace(GREP_CARRIAGE_RETURN_PATTERN, "\n").split("\n");
-								} catch {
-									lines = [];
-								}
-								fileCache.set(filePath, lines);
-							}
-							return lines;
-						};
+						let fileContext: GrepFileContext | undefined;
 
 						const args: string[] = ["--no-config", "--json", "--line-number", "--color=never", "--hidden"];
 						const inRepo = await insideGitRepo(isDirectory ? searchPath : path.dirname(searchPath), signal);
@@ -548,25 +643,6 @@ export function createGrepToolDefinition(
 						let currentExcluded = false;
 						const outputLines: string[] = [];
 
-						const formatBlock = async (filePath: string, relativePath: string, lineNumber: number): Promise<string[]> => {
-							const lines = await getFileLines(filePath);
-							if (!lines.length) return [`${relativePath}:${lineNumber}: (unable to read file)`];
-							const block: string[] = [];
-							const start = contextValue > 0 ? Math.max(1, lineNumber - contextValue) : lineNumber;
-							const end = contextValue > 0 ? Math.min(lines.length, lineNumber + contextValue) : lineNumber;
-							for (let current = start; current <= end; current++) {
-								const lineText = lines[current - 1] ?? "";
-								const sanitized = lineText.replace(GREP_CARRIAGE_RETURN_PATTERN, "");
-								const isMatchLine = current === lineNumber;
-								// Truncate long lines so grep output stays compact.
-								const { text: truncatedText, wasTruncated } = truncateLine(sanitized);
-								if (wasTruncated) linesTruncated = true;
-								if (isMatchLine) block.push(`${relativePath}:${current}: ${truncatedText}`);
-								else block.push(`${relativePath}-${current}- ${truncatedText}`);
-							}
-							return block;
-						};
-
 						// Collect matches during streaming, then format them after rg exits.
 						const matches: Array<{ filePath: string; displayPath: string; lineNumber: number; lineText?: string }> = [];
 						const onLine = (line: string) => {
@@ -592,7 +668,7 @@ export function createGrepToolDefinition(
 							} else if (currentExcluded) {
 								return;
 							}
-							const lineText = decodeRipgrepText(event.data?.lines);
+							const lineText = streamedContext || contextValue === 0 ? decodeRipgrepText(event.data?.lines) : undefined;
 							if (streamedContext && lineText !== undefined) streamedContext.append(currentFile, currentDisplayPath, lineNumber, lineText);
 							if (event.type === "match" && matchCount < effectiveLimit) {
 								matchCount++;
@@ -644,16 +720,24 @@ export function createGrepToolDefinition(
 									if (wasTruncated) linesTruncated = true;
 									outputLines.push(`${relativePath}:${match.lineNumber}: ${truncatedText}`);
 								} else {
-									const block = await formatBlock(match.filePath, match.displayPath, match.lineNumber);
-									if (signal?.aborted) throw new Error("Operation aborted", { cause: cleanupError });
-									outputLines.push(...block);
+									const view = fileContext ??= new GrepFileContext();
+									if (view.select(match.filePath, match.displayPath)) {
+										try { view.source = await ops.readFile(match.filePath); }
+										catch { /* Preserve the per-match read failure diagnostic. */ }
+										if (signal?.aborted) throw new Error("Operation aborted", { cause: cleanupError });
+									}
+									view.format(match.displayPath, match.lineNumber, contextValue, outputLines);
 								}
 							}
-							if (streamedContext?.linesTruncated) linesTruncated = true;
+							if (streamedContext?.linesTruncated || fileContext?.linesTruncated) linesTruncated = true;
 
 							const rawOutput = outputLines.join("\n");
 							// Apply byte truncation. There is no line limit here because the match limit already capped rows.
 							const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
+							if (contextValue > 0 && fileContext && truncation.truncated) {
+								truncation.totalLines = fileContext.totalLines;
+								truncation.totalBytes = fileContext.totalBytes;
+							}
 							let output = truncation.content;
 							const details: GrepToolDetails = {
 								matchCount,
@@ -693,7 +777,7 @@ export function createGrepToolDefinition(
 							settle(() => reject(error as Error));
 						} finally {
 							streamedContext?.clear();
-							fileCache.clear();
+							if (fileContext) fileContext.source = undefined;
 							matches.length = 0;
 							outputLines.length = 0;
 						}

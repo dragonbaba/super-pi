@@ -13,6 +13,25 @@ import { killTrackedDetachedChildren, windowsTaskkillPath } from "../packages/co
 import { WindowsSearchJob, windowsShellJobDiagnostics } from "../packages/coding-agent/src/utils/windows-shell-job.ts";
 import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
+import { DEFAULT_MAX_BYTES } from "../packages/coding-agent/src/core/tools/truncate.ts";
+
+test("search stderr drains oversized UTF-8, retaining both diagnostics and complete small output", async () => {
+  const whole = Math.floor((DEFAULT_MAX_BYTES - 9) / 3);
+  for (const count of [4, whole, whole + 1, DEFAULT_MAX_BYTES * 2]) {
+    const code = `const bytes = Buffer.from("first" + "界".repeat(${count}) + "last"); process.stderr.write(bytes.subarray(0, 6)); setTimeout(() => { process.stderr.write(bytes.subarray(6)); process.exitCode = 2; }, 20)`;
+    const result = await runNativeSearch("ripgrep", process.execPath, ["-e", code], process.cwd(), undefined, undefined, () => {});
+    assert.equal(result.code, 2);
+    assert.equal(result.limited, false);
+    assert.equal(result.cleanupError, undefined);
+    if (count <= whole) assert.equal(result.stderr, "first" + "界".repeat(count) + "last");
+    else {
+      assert.ok(Buffer.byteLength(result.stderr) <= DEFAULT_MAX_BYTES + 100);
+      assert.ok(result.stderr.startsWith("first界") && result.stderr.endsWith("界last"));
+      assert.ok(result.stderr.includes("stderr truncated"));
+      assert.ok(!result.stderr.includes("�"));
+    }
+  }
+});
 
 test("find waits for the real search child to close before reporting cancellation", async t => {
   const owner = createOwnedTaskFixture("find-cancel-");

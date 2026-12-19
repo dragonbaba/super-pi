@@ -1,5 +1,7 @@
 # H08 — grep 默认上下文流式读取
 
+本文记录 H08 合入时的行为。自定义后端后来已移除整文件拆行和跨文件缓存，见[搜索上下文和错误输出的复测](../evidence/history-render-search-performance.md)。
+
 状态：已合并 [PR #207](https://github.com/dragonbaba/super-pi/pull/207)，两端任务分支和本项临时根均已删除并验证。原分支 `codex/h08-grep-context` 基于 H07 merge `098cc11c3d681fda9852d3163e2e5deddc45b0ed`。本项任务根 `D:\RMProjects\Pi\.task-tmp\h08-ba69993a9cf9`，Node 26.13.0，child TMP/TEMP/TMPDIR 已验证。
 
 ## 先行范围与容量

@@ -1,13 +1,43 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
+import { OutputTail } from "../../utils/output-tail.ts";
 import {
 	killProcessTreeAndWait, stopOwnedProcessGroup, trackDetachedChildPid, untrackDetachedChildPid, watchUnconfirmedGroup,
 } from "../../utils/shell.ts";
 import { WindowsSearchJob } from "../../utils/windows-shell-job.ts";
 import type { AuthorizedPath } from "../files/tool-path-authorization.ts";
 import { checkPathSignal } from "./path-utils.ts";
+import { DEFAULT_MAX_BYTES } from "./truncate.ts";
 
 const windows = process.platform === "win32";
+
+/** Keep the first diagnostic and most recent failure. Never stop draining the pipe. */
+class SearchStderr {
+	private head?: Buffer;
+	private used = 0;
+	private tail?: OutputTail;
+
+	append(chunk: Buffer): void {
+		if (this.tail) { this.tail.append(chunk); return; }
+		const head = this.head ??= Buffer.allocUnsafe(DEFAULT_MAX_BYTES / 2);
+		const copied = chunk.copy(head, this.used);
+		this.used += copied;
+		if (copied < chunk.length) {
+			// Only the chunk crossing the head boundary can need a view.
+			this.tail = new OutputTail(DEFAULT_MAX_BYTES - head.length);
+			this.tail.append(copied ? chunk.subarray(copied) : chunk);
+		}
+	}
+
+	finish(): string {
+		if (!this.head) return "";
+		if (!this.tail) return this.head.toString("utf8", 0, this.used);
+		if (!this.tail.truncated) return this.tail.finish(this.head);
+		// Discard a partial character at the cut. Cleanup warnings travel separately.
+		return new StringDecoder("utf8").write(this.head) + "\n[stderr truncated]\n" + this.tail.finish();
+	}
+}
 
 function cleanupFailure(error: unknown): string {
 	return `Search cleanup failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -72,7 +102,7 @@ export async function runNativeSearch(
 		if (!windows && child.pid) trackDetachedChildPid(child.pid);
 
 		let reader: ReturnType<typeof createInterface> | undefined;
-		let stderr = "";
+		const diagnostic = new SearchStderr();
 		let limited = false;
 		let stopped = false;
 		let stopping: Promise<string | undefined> | undefined;
@@ -102,7 +132,7 @@ export async function runNativeSearch(
 				}
 			} catch (error) { onError(error instanceof Error ? error : new Error(String(error))); }
 		};
-		const onStderr = (chunk: Buffer) => { if (!stopped) stderr += chunk.toString(); };
+		const onStderr = (chunk: Buffer) => { if (!stopped) diagnostic.append(chunk); };
 		const closed = new Promise<number | null>(resolve => child.once("close", resolve));
 		child.on("error", onError);
 		// readline drops its stream error handler on close, before taskkill finishes.
@@ -134,6 +164,7 @@ export async function runNativeSearch(
 			}
 			if (signal?.aborted) throw new Error("Operation aborted", { cause: cleanupError });
 			if (failure) throw new Error(`Failed to run ${name}: ${failure.message}${cleanupError ? "\n" + cleanupError : ""}`, { cause: failure });
+			let stderr = diagnostic.finish();
 			if (code === null && !limited && child.signalCode && !stderr) stderr = `${name} terminated by ${child.signalCode}`;
 			return { code, stderr, limited, cleanupError };
 		} finally {

@@ -13,6 +13,7 @@ import { createOwnedTaskFixture } from "../../tests/helpers/owned-task-fixture.t
 
 const phase = process.argv[2] ?? "counts", rows = Number(process.argv[3] ?? 4096);
 const contextLines = Number(process.argv[4] ?? 1);
+const custom = process.argv.includes("--custom");
 assert.ok(["counts", "profile", "lifecycle"].includes(phase)); assert.ok(Number.isSafeInteger(rows) && rows > 0);
 assert.ok(Number.isSafeInteger(contextLines) && contextLines > 0);
 assert.equal(tmpdir(), process.env.TMP); assert.equal(process.env.TMP, process.env.TEMP); assert.equal(process.env.TMP, process.env.TMPDIR);
@@ -25,6 +26,7 @@ writeSync(fd, "before\nHIT marker\nafter\n"); closeSync(fd);
 process.env.PATH = dirname(rgPath) + delimiter + (process.env.PATH ?? "");
 process.env.SP_CODING_AGENT_DIR = owned.root; process.env.SP_OFFLINE = "1"; process.env.RIPGREP_CONFIG_PATH = "";
 const sourceUrl = new URL("../../packages/coding-agent/src/core/tools/grep.ts", import.meta.url);
+const processUrl = new URL("./native-search-process.ts", sourceUrl);
 const baselinePath = process.env.GREP_BASELINE_PATH;
 const source = readFileSync(baselinePath ?? sourceUrl, "utf8");
 const counters = { reads: 0, readBytes: 0, wholeFileSplits: 0, splitLines: 0, jsonRecords: 0, jsonCharacters: 0, retainedRows: 0, retainedBytes: 0 };
@@ -44,11 +46,19 @@ function afterMatch(): void {
 }
 Object.assign(globalThis, { __grepCounts: counters, __grepTrack: track, __grepAfterMatch: afterMatch });
 if (phase !== "profile" || baselinePath) registerHooks({ load(url, context, nextLoad) {
-  const loaded = nextLoad(url, context); if (url !== sourceUrl.href) return loaded;
+  const loaded = nextLoad(url, context);
+  if (phase === "lifecycle" && url === processUrl.href) {
+    return { ...loaded, source: readFileSync(processUrl, "utf8").replace("new SearchStderr()", "globalThis.__grepTrack(new SearchStderr())") };
+  }
+  if (url !== sourceUrl.href) return loaded;
   if (phase === "profile") return { ...loaded, source };
   let text = source;
-  text = text.replace("const fileCache = new Map<string, string[]>();", "const fileCache = globalThis.__grepTrack(new Map<string, string[]>());");
-  text = text.replace("fileCache.set(filePath, lines);", "globalThis.__grepTrack(lines); globalThis.__grepCounts.wholeFileSplits++; globalThis.__grepCounts.splitLines += lines.length; fileCache.set(filePath, lines);");
+  if (baselinePath) {
+    text = text.replace("const fileCache = new Map<string, string[]>();", "const fileCache = globalThis.__grepTrack(new Map<string, string[]>());");
+    text = text.replace("fileCache.set(filePath, lines);", "globalThis.__grepTrack(lines); fileCache.set(filePath, lines);");
+  }
+  text = text.replace("new GrepFileContext()", "globalThis.__grepTrack(new GrepFileContext())");
+  text = text.replace("this.windowBytes += bytes;", "if (this.totalBytes <= DEFAULT_MAX_BYTES) { globalThis.__grepCounts.retainedRows = output.length; globalThis.__grepCounts.retainedBytes = this.totalBytes + bytes - (this.totalLines ? 0 : 1); } this.windowBytes += bytes;");
   text = text.replace("event = JSON.parse(line);", "globalThis.__grepCounts.jsonRecords++; globalThis.__grepCounts.jsonCharacters += line.length; event = JSON.parse(line);" + (phase === "lifecycle" ? "if (event.type === 'match') globalThis.__grepAfterMatch();" : ""));
   text = text.replace("new GrepContextBuffer()", "globalThis.__grepTrack(new GrepContextBuffer())");
   text = text.replace("this.bytes += bytes;", "this.bytes += bytes; globalThis.__grepCounts.retainedRows = Math.max(globalThis.__grepCounts.retainedRows, this.text.length); globalThis.__grepCounts.retainedBytes = Math.max(globalThis.__grepCounts.retainedBytes, this.bytes);");
@@ -79,7 +89,18 @@ fs.readFile = (async (...args: Parameters<typeof fs.readFile>) => {
 }) as typeof fs.readFile;
 syncBuiltinESMExports();
 const { createGrepTool } = await import("../../packages/coding-agent/src/core/tools/grep.ts");
-const tool = createGrepTool(owned.root);
+const split = String.prototype.split;
+if (phase === "counts") String.prototype.split = function (this: string, separator: any, limit?: number) {
+  const result = split.call(this, separator, limit);
+  if (separator === "\n" && this.length >= rows * 128 && this.startsWith(filler)) {
+    counters.wholeFileSplits++; counters.splitLines += result.length;
+  }
+  return result;
+};
+const tool = createGrepTool(owned.root, custom ? { operations: {
+  isDirectory: absolute => absolute === data,
+  readFile: absolute => fs.readFile(absolute, "utf8"),
+} } : undefined);
 async function run(): Promise<void> {
   faultQueued = false;
   controller = new AbortController(); if (phase === "lifecycle") signals.push(controller.signal);
@@ -96,7 +117,7 @@ async function run(): Promise<void> {
   observeHeap(); assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 }
 try {
-  console.log(JSON.stringify({ phase, node: process.version, rows, contextLines, fileBytes: rows * 128 + 24,
+  console.log(JSON.stringify({ phase, custom, node: process.version, rows, contextLines, fileBytes: rows * 128 + 24,
     sourceHash: createHash("sha256").update(source).digest("hex"), benchmarkHash: createHash("sha256").update(readFileSync(new URL(import.meta.url))).digest("hex") }));
   if (phase === "counts") { await run(); console.log(JSON.stringify(counters)); }
   else if (phase === "profile") {
@@ -123,6 +144,7 @@ try {
     if (source.includes("GrepContextBuffer")) assert.equal(retained, 0);
   }
 } finally {
+  if (phase === "counts") String.prototype.split = split;
   writeFileSync(manifest, JSON.stringify({ root: owned.root, resources: [data, file, manifest], processes }));
   owned.cleanup();
 }

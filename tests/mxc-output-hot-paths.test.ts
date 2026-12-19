@@ -5,19 +5,21 @@ import test from "node:test";
 import ts from "typescript";
 
 test("MXC output delivery allocates no callbacks, promises, wrappers or arrays", () => {
-  const file = "packages/coding-agent/src/core/sandbox/mxc-process.ts";
-  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  const files = ["packages/coding-agent/src/core/sandbox/mxc-process.ts", "packages/coding-agent/src/utils/output-tail.ts"];
   let checked = 0;
   function inspect(node: ts.Node): void {
     assert.equal(ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isNewExpression(node)
-      || ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node) || ts.isRegularExpressionLiteral(node), false, node.getText(source));
+      || ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node) || ts.isRegularExpressionLiteral(node), false, node.getText());
     ts.forEachChild(node, inspect);
   }
-  for (const declaration of source.statements) if (ts.isClassDeclaration(declaration)) {
-    for (const member of declaration.members) {
-      if (ts.isMethodDeclaration(member) && member.name.getText(source) === "append") { inspect(member.body!); checked++; }
-      if (ts.isPropertyDeclaration(member) && ["onStdout", "onStderr"].includes(member.name.getText(source))) {
-        assert.ok(member.initializer && ts.isArrowFunction(member.initializer)); inspect(member.initializer.body); checked++;
+  for (const file of files) {
+    const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+    for (const declaration of source.statements) if (ts.isClassDeclaration(declaration)) {
+      for (const member of declaration.members) {
+        if (ts.isMethodDeclaration(member) && member.name.getText(source) === "append") { inspect(member.body!); checked++; }
+        if (ts.isPropertyDeclaration(member) && ["onStdout", "onStderr"].includes(member.name.getText(source))) {
+          assert.ok(member.initializer && ts.isArrowFunction(member.initializer)); inspect(member.initializer.body); checked++;
+        }
       }
     }
   }
