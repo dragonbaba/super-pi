@@ -15,6 +15,8 @@ export interface SupplementalSummaryDependencies {
   sessionId: string;
   assertCurrent(): void;
   customStream?: StreamFn;
+  /** Only a same-route prefix summary opts into normal cache retention. */
+  cacheRetention?: SimpleStreamOptions["cacheRetention"];
 }
 
 /** One low-frequency callback scope; no delta observer, transport cache or ordinary-state writer. */
@@ -63,7 +65,7 @@ export class SupplementalSummaryScope {
       ...options,
       signal: requestSignal,
       sessionId: state.sessionId,
-      cacheRetention: "none",
+      cacheRetention: state.cacheRetention ?? "none",
       transport: "sse",
       codexRemoteCompaction: false,
       timeoutMs: retry.timeoutMs ?? (idle === 0 ? 2147483647 : idle),

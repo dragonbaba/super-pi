@@ -702,6 +702,10 @@ export function getSummarizationFailure(response: AssistantMessage, label: strin
 	if (response.stopReason === "length") {
 		return `${label} failed: generation hit the token cap and the summary is incomplete`;
 	}
+	if (response.stopReason === "aborted") return "Compaction cancelled";
+	if (response.stopReason === "toolUse" || hasToolCall(response.content)) return `${label} attempted to call a tool`;
+	if (response.stopReason !== "stop") return `${label} failed: incomplete response`;
+	if (!contentText(response.content).trim()) return `${label} returned no summary text`;
 	return undefined;
 }
 
@@ -741,7 +745,7 @@ export async function completeSummarization(
 	// callers without a session ID, including branch summaries, receive a fresh routing ID.
 	const requestOptions: SimpleStreamOptions = {
 		...options,
-		cacheRetention: "none",
+		cacheRetention: options.cacheRetention ?? "none",
 		sessionId: options.sessionId ?? uuidv7(),
 		toolChoice: "none",
 	};
@@ -749,7 +753,9 @@ export async function completeSummarization(
 		streamFn
 			? (await streamFn(model, context, requestOptions)).result()
 			: completeSimple(model, context, requestOptions);
-	return retryAssistantCall(produce, retry, requestOptions.signal, callbacks);
+	const result = await retryAssistantCall(produce, retry, requestOptions.signal, callbacks);
+	if (requestOptions.signal?.aborted && result.stopReason !== "aborted") return { ...result, stopReason: "aborted" };
+	return result;
 }
 
 /**
@@ -863,9 +869,6 @@ export async function generateSummaryWithUsage(
 	const failure = getSummarizationFailure(response, "Summarization");
 	if (failure) {
 		throw new Error(failure);
-	}
-	if (hasToolCall(response.content)) {
-		throw new Error("Summarization attempted to call a tool");
 	}
 
 	const textContent = contentText(response.content);
@@ -1186,9 +1189,6 @@ async function generateTurnPrefixSummary(
 	const failure = getSummarizationFailure(response, "Turn prefix summarization");
 	if (failure) {
 		throw new Error(failure);
-	}
-	if (hasToolCall(response.content)) {
-		throw new Error("Turn prefix summarization attempted to call a tool");
 	}
 
 	return {

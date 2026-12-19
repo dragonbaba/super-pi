@@ -714,8 +714,19 @@ export interface SessionBeforeForkEvent {
 	position: "before" | "at";
 }
 
+/** Summary target and instructions selected by a compaction strategy. */
+export interface PolicySummaryRequest {
+	auth: ProviderRequestAuthSnapshot;
+	reserveTokens: number;
+	instruction: string;
+	/** Present only for a self summary using the captured source route. */
+	originalPrefix?: AgentMessage[];
+}
+
 /** Fired before context compaction (can be cancelled or customized) */
 export interface SessionBeforeCompactEvent {
+	/** Available only while the host owns this compaction attempt. */
+	summarize?: (request: PolicySummaryRequest) => Promise<CompactionResult>;
 	type: "session_before_compact";
 	preparation: CompactionPreparation;
 	branchEntries: SessionEntry[];
@@ -841,6 +852,8 @@ export type SessionEvent =
 export interface ContextEvent {
 	type: "context";
 	messages: AgentMessage[];
+	/** A scoped summary uses the target model and must not inherit ordinary request state. */
+	purpose?: "supplemental-summary";
 	/** True when building a request preview. Handlers must not perform external or durable side effects. */
 	dryRun: boolean;
 }

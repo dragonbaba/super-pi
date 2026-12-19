@@ -14,7 +14,7 @@ import { clampAgentThinkingLevel, codexAgentMode, standardReasoning, type Contex
 import { CONTEXT_SAFETY_TOKENS, resolveRequestOutputFloor, requestThinkingTokens, resolveRequestOutputTokens, usesAdaptiveRequestBudget } from "@super-pi/ai/api/simple-options";
 import { buildOpenAIResponsesRequestBody } from "@super-pi/ai/api/openai-responses";
 import { getAgentDir, getConfigDir } from "../config.ts";
-import { supportsRequestImageBudgetApi } from "./request-image-budget.ts";
+import { type RequestImageBudget, supportsRequestImageBudgetApi } from "./request-image-budget.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { reuseUnchangedToolImages } from "../utils/processed-image.ts";
 import { selectResponsesSuffix } from "./responses-history.ts";
@@ -395,24 +395,27 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		conversionModel?: Model<any>,
 		requestedMaxTokens?: number,
 		history?: Context["responsesHistory"],
+		summaryImages?: RequestImageBudget,
 	): Message[] => {
 		session.assertAutomaticCompactionReady();
 		const requestPlanning = usesAdaptiveRequestBudget(conversionModel?.api);
 		const toolCalling = requestPlanning && conversionModel ? getModelCapabilities(conversionModel).toolCalling : true;
 		const output = requestPlanning && conversionModel ? resolveRequestOutputTokens(conversionModel, requestedMaxTokens ?? conversionModel.maxTokens) : conversionModel?.maxTokens;
 		const outputFloor = requestPlanning && conversionModel ? resolveRequestOutputFloor(conversionModel, output!, requestThinkingTokens(conversionModel, standardReasoning(agent.state.thinkingLevel), agent.thinkingBudgets)) : undefined;
-		const usageEpoch = session.getRequestUsageEpoch(messages, !!history);
+		const usageEpoch = summaryImages ? null : session.getRequestUsageEpoch(messages, !!history);
 		const converted = convertToLlmWithUsageEpoch(messages, usageEpoch);
 		let budgetWindow = conversionModel?.contextWindow;
 		if (history && budgetWindow && !usageEpoch)
 			budgetWindow = Math.max(1, budgetWindow - history.reservedTokens);
 		// Check setting dynamically so mid-session changes take effect
-		const blockImages = settingsManager.getBlockImages();
+		const blockImages = settingsManager.getBlockImages() ||
+			(summaryImages !== undefined && (!tools || !conversionModel?.input.includes("image")));
+		const images = summaryImages ?? session.requestImages;
 		const imageBudget = !blockImages && conversionModel && supportsRequestImageBudgetApi(conversionModel.api) && conversionModel.input.includes("image");
 		try {
 		const projected = session.projectToolResultMessagesForModel(
 			converted,
-			blockImages ? replaceBlockedImages : imageBudget ? session.requestImages.apply : undefined,
+			blockImages ? replaceBlockedImages : imageBudget ? images.apply : undefined,
 			systemPrompt,
 			tools,
 			budgetWindow,
@@ -420,8 +423,9 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			requestPlanning,
 			toolCalling,
 			outputFloor,
+			summaryImages !== undefined,
 		);
-		return blockImages ? replaceBlockedImagesInMessages(projected) : imageBudget ? session.requestImages.applyMessages(projected) : projected;
+		return blockImages ? replaceBlockedImagesInMessages(projected) : imageBudget ? images.applyMessages(projected) : projected;
 		} catch (error) {
 			if (error instanceof ToolResultContinuationError && error.code === "budget-too-small" && !error.message.startsWith("Request preparation blocked:")) {
 				const configuredBudget = options.toolResultPresentation?.budgetTokens;
@@ -663,6 +667,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			const request = { auth, assertCurrent };
 			return (model, context, options) => streamRequest(model, context, options, request);
 		},
+		projectSummaryInput: (messages, model, images, prompt, tools) =>
+			convertToLlmWithBlockImages(messages, prompt, tools, model, undefined, undefined, images),
 		getSupplementalSummaryCustomStream: () => agent.streamFunction === streamRequest ? undefined : agent.streamFunction,
 		getSummarizationCodexDispatch: model => agent.streamFunction === streamRequest && modelRuntime.usesBuiltinOpenAICodex?.(model) === true
 			? resourceLoader.getExtensions().runtime.codexDispatch : undefined,

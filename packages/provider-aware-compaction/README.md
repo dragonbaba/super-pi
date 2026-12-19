@@ -1,10 +1,10 @@
 # @super-pi/provider-aware-compaction
 
-A narrowly scoped, fail-closed Pi 0.84 compaction policy extension for providers whose default high-density summaries are empty, unstable, or too short.
+Opt-in summary policies for Super Pi. Summary requests require a host that provides scoped dispatch through `session_before_compact.summarize`.
 
 On current Super Pi hosts, this package registers a native compaction strategy. The host captures each matching strategy's model/configuration before execution: zero matches use the native summary, one match executes once, and overlapping matches cancel before either candidate performs authentication, request preview or summary dispatch. The host may already have resolved the active model's authentication snapshot. Explicit policy selection never grants cross-provider consent.
 
-Legacy `session_before_compact` hooks have compatibility priority: their cancellation or custom result ends the operation before native strategy selection. Otherwise, selected strategy errors propagate; only an explicit `undefined` result requests native fallback. Older hosts without the strategy API retain the previous hook path and its ordering limitations.
+Legacy `session_before_compact` hooks have compatibility priority: their cancellation or custom result ends the operation before native strategy selection. Otherwise, selected strategy errors propagate; only an explicit `undefined` result requests native fallback. A legacy hook can still select a policy. When scoped dispatch is unavailable, the selected policy cancels before sending history.
 
 ## Opt-in policy presets
 
@@ -12,25 +12,25 @@ No presets are enabled by default. Installing this package, setting `SP_PORTABLE
 
 | Preset ID | Active model | Summary model | Policy |
 |---|---|---|---|
-| `claude-deepseek-fallback-v1` | `superapi-claude/*` | `deepseek/deepseek-flash` | Cross-provider fallback with exact-state preservation |
+| `claude-deepseek-fallback-v1` | `superapi-claude/*` | `deepseek/deepseek-flash` | Standalone summary with a preservation prompt and explicit project consent |
 | `deepseek-self-preserve-v1` | `deepseek/deepseek-flash` | self | Original system/tools/message prefix replay plus one trailing compaction instruction; current mapped thinking level |
-| `kimi-self-preserve-32k-v1` | `kimi-coding/k3-256k` | self | Same-provider preservation focus and a 32K reserve (26,214-token summary cap) |
+| `kimi-self-preserve-32k-v1` | `kimi-coding/k3-256k` | self | Standalone summary with a 32K reserve (up to 26,214 generated tokens) |
 
 All other models—including xAI Grok and DeepSeek V4 Pro—are untouched.
 
-Every enabled policy cancels compaction when its summary model is missing, unauthenticated, errors, or returns an empty summary. It never writes an empty checkpoint. These presets do not match OpenAI/Codex remote compaction; a custom target that overlaps another native strategy causes an explicit conflict.
+A policy requires an authenticated target and a normally completed, nonempty text response. Cancellation, a failed hook, a branch change during dispatch, a truncated response or a tool call discards the attempt. File lists are appended only after validating the summary text. These presets do not match OpenAI/Codex remote compaction; a custom target that overlaps another native strategy causes an explicit conflict.
 
 Only the superapi Claude policy routes the summarized history prefix to another provider. DeepSeek and Kimi remain same-provider.
 
 ## DeepSeek original-prefix replay
 
-For DeepSeek Flash self-compaction, the extension reconstructs the discarded head directly from Pi's active compaction-aware Session entries, converts it with Pi's normal message converter, reuses the current effective system prompt and active tool schemas in active order, and appends exactly one final user compaction instruction. It calls the same OpenAI-compatible adapter with the current Session ID and does not set `cacheRetention: "none"`, allowing the provider's existing KV prefix to be reused.
+The host reconstructs the active branch using the most recent checkpoint. When a cut lands inside its retained messages, a checkpoint ID and an offset identify exactly which messages precede the cut. Reloading a session uses the same materialized history. A missing or stale boundary cancels the attempt.
 
-The path is scoped to `deepseek-self-preserve-v1`. Claude→DeepSeek cross-provider fallback and Kimi keep the existing standalone-summary request because they cannot reuse the active DeepSeek prefix under the same policy. A missing cut boundary or active tool schema cancels compaction fail-closed.
+For DeepSeek Flash self-compaction, the host reuses the session ID, current system prompt, model-visible tools and mapped thinking level. It appends one user instruction after the projected prefix and applies the normal cache retention setting, including `SP_CACHE_RETENTION=long`. Actual cache reuse depends on the target and deterministic context transformations.
 
-No request, prompt, message, tool schema, response, URL, header, credential, or cache-key body is persisted or emitted. Prefix objects exist only for the compaction call and are released afterward; there is no request-history cache, listener, timer, or resume/branch state. Session reload and branching reconstruct from their own active append-only branch.
+Kimi and approved fallbacks receive standalone summary requests with `cacheRetention: "none"`. The request omits the active tool table, original system prompt, assistant thinking blocks and previous response ID. A null header value deletes the target header and never selects a different summary mode. Cross-provider authorization covers the visible conversation and any earlier summary needed to update the checkpoint.
 
-Exact replay is defined at Pi's normal Session→LLM conversion boundary. An extension that performs a model-visible `context` rewrite not represented in Session remains outside this compatibility guarantee; this package does not retain provider payload bodies merely to mask that boundary.
+Both paths use the target authentication snapshot and the host's tool-result budget, image settings, request hooks, retry settings and configured stream. Context hooks see the target model and `dryRun: true`. Context, header and payload hooks receive `purpose: "supplemental-summary"`. Summary requests have isolated image state and leave ordinary usage, continuation and tool budget tracking intact.
 
 ## Project data boundary
 
@@ -73,7 +73,7 @@ Embedding callers can pass `options.policies` to `createProviderAwareCompactionE
 - `SP_PORTABLE_COMPACTION_TARGET_PROVIDER`: replace preset selection with one explicit custom target provider.
 - `SP_PORTABLE_COMPACTION_FALLBACK_MODEL`: custom fallback `provider/model`; default `deepseek/deepseek-flash`.
 
-## Evidence
+## Historical evidence
 
 Retained 50K-token product-defaults pilots, 15 held-out questions:
 
@@ -93,15 +93,13 @@ On cancellation only, the extension best-effort appends `compaction-telemetry-v1
 
 ## Verification
 
-From the monorepo root:
+Run the following checks from the monorepo root.
 
 ```bash
-node --experimental-strip-types --test tests/provider-aware-policy-config.test.ts
+node --test tests/provider-aware-policy-config.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts
+node --expose-gc scripts/bench/provider-request-preview.ts --provider-aware
 ```
 
-The maintained regression checks explicit preset configuration and native strategy
-selection. The former package-local test and prefix-benchmark npm scripts are not
-provided by this checkout. The pilot results above remain historical measurements;
-this regression is not a replacement measurement of live prefix reuse or memory.
+The offline tests cover policy selection, repeated compaction across reload, target routing, cancellation and rejection. The benchmark measures ownership and release during policy selection with a synthetic summary callback. Live provider cache hits require separate measurement.
 
-The package is version-gated to Super Pi 1.x and legacy 0.84.x. Re-audit before widening its model or version gates.
+The version gate recognizes Super Pi 1.x and legacy 0.84.x. Scoped summary support is checked separately.

@@ -2,6 +2,8 @@ import { clampThinkingLevel } from "../models.ts";
 import { getModelCapabilities } from "../model-capabilities.ts";
 import type {
 	Api,
+	CacheRetention,
+	ProviderEnv,
 	Context,
 	Model,
 	ModelThinkingLevel,
@@ -12,6 +14,17 @@ import type {
 	ThinkingLevel,
 } from "../types.ts";
 import { estimateContextTokens } from "../utils/estimate.ts";
+import { getProviderEnvValue } from "../utils/provider-env.ts";
+
+export function resolveCacheRetention(cacheRetention?: CacheRetention, env?: ProviderEnv): CacheRetention {
+	if (cacheRetention) {
+		return cacheRetention;
+	}
+	if (getProviderEnvValue("SP_CACHE_RETENTION", env) === "long") {
+		return "long";
+	}
+	return "short";
+}
 
 export const CONTEXT_SAFETY_TOKENS = 4096;
 

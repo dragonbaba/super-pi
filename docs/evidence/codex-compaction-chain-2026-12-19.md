@@ -1,6 +1,6 @@
 # Astra 在原生压缩后仍越过阈值的对照验证
 
-2026-12-19，Super Pi `cdbf7aef75d69670b0f2e4e07de887fd7f2bc730`，Node 26.13.0，内置订阅 `openai-codex/gpt-6.3-astra`，Ultra，WebSocket，`remote_compaction_v2`。编译适配器 SHA-256 为 `09ef3d7cb72a09840eeff87ae686a3815bbec92424db3108761aab17e7ac7ebd`。只发送合成数据，没有执行模型生成的工具。本文记录诊断和候选行为，产品尚未修改。
+2026-12-19，Super Pi `cdbf7aef75d69670b0f2e4e07de887fd7f2bc730`，Node 26.13.0，内置订阅 `openai-codex/gpt-6.3-astra`，Ultra，WebSocket，`remote_compaction_v2`。编译适配器 SHA-256 为 `09ef3d7cb72a09840eeff87ae686a3815bbec92424db3108761aab17e7ac7ebd`。只发送合成数据，没有执行模型生成的工具。真实对照在修改产品前完成。下方三个交付单元分别记录本地离线验收。
 
 ## 两次压缩的原因
 
@@ -119,4 +119,21 @@ npm run build:offline
 node --test --expose-gc --test-concurrency=2 tests/compaction-policy-epoch.test.ts tests/compaction-request-boundary.test.ts tests/compaction-request-epoch.test.ts tests/compaction-tail-policy.test.ts tests/compaction-usage-epoch.test.ts tests/compaction-usage-epoch-hot-paths.test.ts tests/auto-compaction-hot-paths.test.ts tests/auto-compaction-percentage.test.ts tests/auto-compaction-save-recovery.test.ts tests/overflow-provider-boundary.test.ts tests/request-input-estimate.test.ts tests/audio-history.test.ts tests/provider-contract/bedrock-incremental-arguments.contract.test.ts tests/provider-contract/gemini-signed-history.contract.test.ts
 node --test --expose-gc --test-concurrency=2 tests/pi087-length-recovery.test.ts tests/provider-aware-policy-config.test.ts tests/moonshot-long-cache-usage.test.ts tests/model-cost-accounting.test.ts tests/compaction-instructions-lifecycle.test.ts tests/compaction-instructions-allocation.test.ts tests/compaction-custom-instructions.test.ts tests/tui-resume-compaction-history.test.ts tests/tui-context-usage.test.ts tests/source-invariants.test.ts tests/allocation-cleanup-hot-paths.test.ts tests/provider-tool-args-hot-paths.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts tests/provider-contract/openai-remote-compaction-fallback.contract.test.ts
 node --expose-gc scripts/bench/compaction-usage-epoch.ts
+```
+
+## PR 3 离线验收
+
+以 `9301424ee` 为基线。修复前，删头标记会改变摘要模式，独立调用也会接受被取消或截断的正文。宿主测试还复现了跨供应商上下文钩子拿到源模型、拒绝后继续派发以及纯文本模型的自定义流拿到图片的问题。
+
+候选通过 207 项生命周期与摘要测试和 289 项预算、媒体、能力与分配检查。DeepSeek 连续压缩的切点先落在尾部偏移 1，重载后落在偏移 0，最后落入新历史。下一条普通请求只看到新摘要、保留尾部和新问题。自定义流确认原前缀使用 long，Kimi 和跨供应商独立摘要使用 none。模拟 HTTP 请求确认目标地址、凭据和删头生效。钩子拒绝、分支变化和注入旧续接 ID 均无派发。迟到、取消、截断、空正文和混入工具调用的结果均未生成检查点。
+
+同机策略选择探针各 32 次，显式预设与配置文件两组均复用 32 份认证快照，额外查询为零。每组 177 个追踪引用和 36 个准备回调全部释放，销毁后注册数为零。显式预设基线和候选每次采样分配约 15.0 和 12.4 KB，p95 为 0.060 和 0.045 ms，主要分配点为扩展上下文、探针及策略执行。配置文件组每次约 27.4 KB，p95 为 0.149 ms，包含路径构建和文件读取。探针使用合成回调，未测线上缓存命中、完整推理耗时或峰值堆。此次变更在请求准备与摘要完成时执行，没有新增逐增量回调。
+
+```powershell
+npm run check
+npm run build:offline
+node --test --expose-gc --test-concurrency=2 tests/provider-contract/openai-compaction-lifecycle.contract.test.ts tests/provider-aware-policy-config.test.ts tests/compaction-tail-policy.test.ts tests/compaction-custom-instructions.test.ts tests/compaction-instructions-lifecycle.test.ts tests/compaction-instructions-allocation.test.ts tests/provider-contract/branch-summary-options.contract.test.ts tests/provider-contract/openai-remote-compaction-fallback.contract.test.ts tests/auto-compaction-save-recovery.test.ts tests/pi087-length-recovery.test.ts
+node --expose-gc --test --test-concurrency=2 tests/prefix-request-source-invariants.test.ts tests/tool-result-contextual-budget-source-invariants.test.ts tests/auto-compaction-hot-paths.test.ts tests/compaction-usage-epoch-hot-paths.test.ts tests/source-invariants.test.ts tests/compaction-request-epoch.test.ts tests/compaction-request-boundary.test.ts tests/tool-result-budgeted-model-view.test.ts tests/tool-result-contextual-budget.test.ts tests/provider-contract/model-capability-matrix.contract.test.ts tests/provider-contract/model-capability-authority.contract.test.ts tests/bundled-extensions.test.ts tests/tool-result-presentation-source-invariants.test.ts tests/request-image-budget-session.test.ts tests/tool-result-budget-status.test.ts tests/allocation-cleanup-hot-paths.test.ts tests/moonshot-long-cache-usage.test.ts
+node --expose-gc scripts/bench/provider-request-preview.ts --provider-aware
+node --expose-gc scripts/bench/provider-request-preview.ts --provider-aware --policy-file
 ```

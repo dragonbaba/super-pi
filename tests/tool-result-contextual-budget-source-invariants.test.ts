@@ -67,8 +67,8 @@ test("agent loop and SDK pass the request envelope without allocating a context 
 	let projections = 0;
 	function inspect(node: ts.Node): void {
 		if (ts.isCallExpression(node) && node.expression.getText(ast) === "session.projectToolResultMessagesForModel") {
-			assert.deepEqual(node.arguments.map(argument => argument.getText(ast)), ["converted", "blockImages ? replaceBlockedImages : imageBudget ? session.requestImages.apply : undefined", "systemPrompt", "tools", "budgetWindow",
-				"output", "requestPlanning", "toolCalling", "outputFloor"]);
+			assert.deepEqual(node.arguments.map(argument => argument.getText(ast)), ["converted", "blockImages ? replaceBlockedImages : imageBudget ? images.apply : undefined", "systemPrompt", "tools", "budgetWindow",
+				"output", "requestPlanning", "toolCalling", "outputFloor", "summaryImages !== undefined"]);
 			projections++;
 		}
 		ts.forEachChild(node, inspect);
@@ -78,6 +78,9 @@ test("agent loop and SDK pass the request envelope without allocating a context 
 	assert.match(sdk, /const toolCalling = requestPlanning && conversionModel \? getModelCapabilities\(conversionModel\).toolCalling : true/);
 	assert.match(sdk, /resolveRequestOutputFloor\(conversionModel, output!, requestThinkingTokens\(conversionModel, standardReasoning\(agent\.state\.thinkingLevel\), agent\.thinkingBudgets\)\)/);
 	assert.match(sdk, /convertToLlmWithBlockImages\(messages, systemPrompt, tools, model, undefined, history\)/);
+	assert.ok(sdk.includes("const images = summaryImages ?? session.requestImages;"));
+	assert.ok(sdk.includes("const usageEpoch = summaryImages ? null : session.getRequestUsageEpoch(messages, !!history);"));
+	assert.ok(sdk.includes("convertToLlmWithBlockImages(messages, prompt, tools, model, undefined, undefined, images)"));
 	assert.match(sdk, /budgetWindow = Math\.max\(1, budgetWindow - history\.reservedTokens\)/);
 	assert.equal(sdk.includes("ToolResultBudgetContext"), false);
 	assert.equal(sdk.includes("LlmConversionContext"), false);

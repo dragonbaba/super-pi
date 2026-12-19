@@ -31,7 +31,6 @@ import type {
 	Model,
 	OpenAICompletionsCompat,
 	OpenAIReasoningDetail,
-	ProviderEnv,
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StopReason,
@@ -54,7 +53,6 @@ import { headersToRecord } from "../utils/headers.ts";
 import { stringifyToolArguments } from "../utils/json-parse.ts";
 import { IncrementalToolArguments } from "../utils/incremental-tool-arguments.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
-import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import {
@@ -69,7 +67,7 @@ import {
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { OPENAI_CHAT_SAMPLING_RESERVED_KEYS, QWEN_CHAT_SAMPLING_RESERVED_KEYS } from "./openai-sampling-reserved.ts";
-import { buildBaseOptions, clampMaxTokensToContext, MIN_ANSWER_TOKENS, resolveSamplingParams, thinkingBudgetForLevel } from "./simple-options.ts";
+import { buildBaseOptions, clampMaxTokensToContext, MIN_ANSWER_TOKENS, resolveCacheRetention, resolveSamplingParams, thinkingBudgetForLevel } from "./simple-options.ts";
 import { transformMessages } from "./transform-messages.ts";
 
 const REASONING_FIELDS: readonly string[] = ["reasoning_content", "reasoning", "reasoning_text"];
@@ -268,16 +266,6 @@ type ChatCompletionTextPartWithCacheControl = ChatCompletionContentPartText & {
 type ChatCompletionToolWithCacheControl = OpenAI.Chat.Completions.ChatCompletionTool & {
 	cache_control?: OpenAICompatCacheControl;
 };
-
-function resolveCacheRetention(cacheRetention?: CacheRetention, env?: ProviderEnv): CacheRetention {
-	if (cacheRetention) {
-		return cacheRetention;
-	}
-	if (getProviderEnvValue("SP_CACHE_RETENTION", env) === "long") {
-		return "long";
-	}
-	return "short";
-}
 
 export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptions> = (
 	model: Model<"openai-completions">,
