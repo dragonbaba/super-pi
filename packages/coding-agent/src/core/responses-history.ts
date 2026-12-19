@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@super-pi/agent-core";
 import type { ResponsesHistory } from "@super-pi/ai";
-import { getLatestCompactionEntry, legacyRetainedEntry, sessionEntryToContextMessages, type SessionManager } from "./session-manager.ts";
+import { legacyRetainedEntry, sessionEntryToContextMessages, type SessionEntry, type SessionManager } from "./session-manager.ts";
 
 // Context hooks can round-trip the journal through JSON. Ignore only metadata
 // JSON would omit. In particular, never use text matching to locate a cut.
@@ -19,12 +19,18 @@ function sameJournalValue(left: unknown, right: unknown): boolean {
 	return true;
 }
 
+// An ID lookup alone would accept an older checkpoint or one from another branch.
+function activeCheckpoint(manager: SessionManager, history: ResponsesHistory) {
+	let entry = manager.getLeafEntry();
+	while (entry && entry.type !== "compaction") entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
+	if (!entry || entry.id !== history.checkpointId) throw new Error("Stale Responses compaction checkpoint");
+	return entry;
+}
+
 /** Only the current committed checkpoint may replace its own materialized prefix. */
 export function selectResponsesSuffix(manager: SessionManager, messages: AgentMessage[], history: ResponsesHistory,
 	projection?: { source: AgentMessage[]; projected: AgentMessage[] }): AgentMessage[] {
-	const branch = manager.getBranch();
-	const checkpoint = getLatestCompactionEntry(branch);
-	if (!checkpoint || checkpoint.id !== history.checkpointId) throw new Error("Stale Responses compaction checkpoint");
+	const checkpoint = activeCheckpoint(manager, history);
 	let end = 0;
 	function verify(message: AgentMessage): void {
 		// Submitted images may have been replaced by a committed input projection
@@ -37,11 +43,21 @@ export function selectResponsesSuffix(manager: SessionManager, messages: AgentMe
 	}
 	for (const message of sessionEntryToContextMessages(checkpoint)) verify(message);
 	if (!checkpoint.retainedTail) {
-		let kept = false;
-		for (const entry of branch) {
-			if (entry === checkpoint) break;
-			if (entry.id === checkpoint.firstKeptEntryId) kept = true;
-			if (kept) for (const message of sessionEntryToContextMessages(legacyRetainedEntry(entry))) verify(message);
+		// Legacy journals replay only the range preceding this checkpoint, in
+		// forward order. A missing cut contributes no entries, as in buildContextEntries.
+		const kept: SessionEntry[] = [];
+		let id = checkpoint.parentId;
+		while (id) {
+			const entry = manager.getEntry(id);
+			if (!entry) break;
+			kept.push(entry);
+			if (entry.id === checkpoint.firstKeptEntryId) {
+				for (let i = kept.length - 1; i >= 0; i--) {
+					for (const message of sessionEntryToContextMessages(legacyRetainedEntry(kept[i]))) verify(message);
+				}
+				break;
+			}
+			id = entry.parentId;
 		}
 	}
 	assertNoCompactionSummary(messages, end);
@@ -56,7 +72,6 @@ function assertNoCompactionSummary(messages: AgentMessage[], start: number): voi
 
 /** Hooks only receive the suffix. Reject a second boundary or a checkpoint change while they ran. */
 export function assertResponsesSuffix(manager: SessionManager, messages: AgentMessage[], history: ResponsesHistory, leafId: string | null): void {
-	if (manager.getLeafId() !== leafId && getLatestCompactionEntry(manager.getBranch())?.id !== history.checkpointId)
-		throw new Error("Stale Responses compaction checkpoint");
+	if (manager.getLeafId() !== leafId) activeCheckpoint(manager, history);
 	assertNoCompactionSummary(messages, 0);
 }
