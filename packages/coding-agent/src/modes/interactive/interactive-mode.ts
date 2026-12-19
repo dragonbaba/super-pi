@@ -144,6 +144,7 @@ import { CompactionSummaryMessageComponent } from "./components/compaction-summa
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
+import { isTaskCompletion } from "../../core/tasks/managed-tasks.ts";
 import { DaxnutsComponent } from "./components/daxnuts.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { EarendilAnnouncementComponent } from "./components/earendil-announcement.ts";
@@ -4598,8 +4599,9 @@ export class InteractiveMode {
 				}
 				const component = this.pendingTools.get(event.toolCallId);
 				if (component) {
-					this.updateTrackedToolResult(component, event.toolCallId, event.result, false, event.isError, event.durationMs);
-					this.trackToolResultPresentationTarget(event.toolCallId, event.result, component);
+					if (this.updateTrackedToolResult(component, event.toolCallId, event.result, false, event.isError, event.durationMs)) {
+						this.trackToolResultPresentationTarget(event.toolCallId, event.result, component);
+					}
 					this.pendingTools.delete(event.toolCallId);
 					this.ui.requestRender();
 				} else if (this.deferredReadExecutions.has(event.toolCallId)) {
@@ -4770,9 +4772,9 @@ export class InteractiveMode {
 		component: ToolExecutionComponent | ReadToolGroupComponent,
 	): void {
 		if (!placeholder) return;
-		replaceToolPlaceholder(this.chatContainer.children, placeholder, component);
+		const mounted = replaceToolPlaceholder(this.chatContainer.children, placeholder, component);
 		this.chatContainer.notifyChildrenChanged();
-		this.retainActiveToolComponent(component, toolCallId);
+		this.retainActiveToolComponent(component, toolCallId, mounted);
 		this.deferredReadPlaceholders.delete(toolCallId);
 	}
 
@@ -4882,7 +4884,7 @@ export class InteractiveMode {
 			if (applyBoundary) this.finalizeReadToolGroup();
 			component = this.createToolExecutionComponent(toolName, toolCallId, args, renderers);
 			component.setExpanded(this.toolOutputExpanded);
-			if (!placeholder) this.retainActiveToolComponent(component, toolCallId);
+			if (!placeholder && !component.isTaskControl) this.retainActiveToolComponent(component, toolCallId);
 		}
 		this.replaceDeferredReadPlaceholder(toolCallId, placeholder, component);
 		this.pendingTools.set(toolCallId, component);
@@ -4932,7 +4934,7 @@ export class InteractiveMode {
 		let component = this.pendingTools.get(content.id);
 		const firstStreamingAppearance = !this.streamedToolIds.has(content.id);
 		this.streamedToolIds.add(content.id);
-		if (component && firstStreamingAppearance && content.name !== "read") {
+		if (component && firstStreamingAppearance && content.name !== "read" && !(component instanceof ToolExecutionComponent && component.isTaskControl)) {
 			const placeholder = new Container();
 			this.chatContainer.addChild(placeholder);
 			this.replaceDeferredReadPlaceholder(content.id, placeholder, component);
@@ -4974,6 +4976,7 @@ export class InteractiveMode {
 		this.advanceActiveToolVersion(component);
 	}
 
+	/** Returns whether the result still has a presentation target in the transcript. */
 	private updateTrackedToolResult(
 		component: ToolExecutionComponent | ReadToolGroupComponent,
 		toolCallId: string,
@@ -4981,11 +4984,19 @@ export class InteractiveMode {
 		isPartial = false,
 		isError = result?.isError === true,
 		durationMs: number | undefined = result?.durationMs,
-	): void {
+	): boolean {
 		if (component instanceof ReadToolGroupComponent) component.updateResult(toolCallId, result, isPartial, isError);
-		else component.updateResult(result, isPartial, isError, durationMs);
+		else {
+			if (component.isTaskControl && (isError || result === UNDISPATCHED_TOOL_CALL)) this.retainActiveToolComponent(component, toolCallId);
+			component.updateResult(result, isPartial, isError, durationMs);
+			if (!isPartial && component.isModelOnlyTask) {
+				if (this.chatContainer.getRetainedItem(component)) this.chatContainer.removeChild(component);
+				return false;
+			}
+		}
 		this.advanceActiveToolVersion(component);
 		if (!isPartial) this.completeTrackedToolIfReady(component);
+		return true;
 	}
 
 	private updateToolResultDiscoveryHighWaterMarks(): void {
@@ -5164,7 +5175,10 @@ export class InteractiveMode {
 		}
 		const canonicalPayloadRefreshRequired = disposition !== "none";
 		if (canonicalPayloadRefreshRequired) {
-			this.updateTrackedToolResult(registration.component, message.toolCallId, message, false, message.isError);
+			if (!this.updateTrackedToolResult(registration.component, message.toolCallId, message, false, message.isError)) {
+				this.releasePendingToolResultDiscovery(message.toolCallId, registration);
+				return;
+			}
 			this.toolResultDiscoveryCanonicalPayloadRefreshes++;
 			if (disposition === "host-finalized") {
 				this.toolResultDiscoveryCanonicalPayloadHostFinalizationRefreshes++;
@@ -5359,10 +5373,10 @@ export class InteractiveMode {
 		};
 	}
 
-	private retainActiveToolComponent(component: ToolExecutionComponent | ReadToolGroupComponent, toolCallId: string): void {
+	private retainActiveToolComponent(component: ToolExecutionComponent | ReadToolGroupComponent, toolCallId: string, mounted = false): void {
 		if (this.chatContainer.getRetainedItem(component)) return;
 		const options = { id: this.nextTranscriptItemId(`tool:${toolCallId}`), version: 0, completed: false } as const;
-		if (this.chatContainer.children.includes(component)) this.chatContainer.retainChild(component, options);
+		if (mounted) this.chatContainer.retainChild(component, options);
 		else this.chatContainer.addRetainedChild(component, options);
 	}
 
@@ -5451,7 +5465,8 @@ export class InteractiveMode {
 				break;
 			}
 			case "custom": {
-				if (message.display) {
+				// Older sessions persisted automatic task reports with display=true.
+				if (message.display && !isTaskCompletion(message.customType)) {
 					const renderer = this.session.extensionRunner.getMessageRenderer(message.customType);
 					const component = new CustomMessageComponent(
 						message,
@@ -5666,7 +5681,7 @@ export class InteractiveMode {
 							finalizeRebuildReadGroup();
 							component = this.createToolExecutionComponent(content.name, content.id, content.arguments, renderers);
 							component.setExpanded(this.toolOutputExpanded);
-							this.retainActiveToolComponent(component, content.id);
+							if (!component.isTaskControl) this.retainActiveToolComponent(component, content.id);
 						}
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
@@ -5686,8 +5701,8 @@ export class InteractiveMode {
 				// Match tool results to pending tool components
 				const component = renderedPendingTools.get(message.toolCallId);
 				if (component) {
-					this.updateTrackedToolResult(component, message.toolCallId, message);
-					const presentation = discoverableMessages?.get(message);
+					const visible = this.updateTrackedToolResult(component, message.toolCallId, message);
+					const presentation = visible && discoverableMessages?.get(message);
 					if (presentation) {
 						const registration = this.createToolResultDiscoveryRegistration(component, message.content);
 						if (this.attachToolResultPresentation(message, registration, presentation)) {

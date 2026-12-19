@@ -14,7 +14,7 @@ Super Pi 默认通过 Codemode 执行普通工具。模型直接调用 `codemode
 
 ### 执行前检查
 
-**脚本和返回值。** `code` 从第一行起使用 JavaScript。把 shell 命令放进当前已激活工具的 `command` 字符串内，使用对应 shell 的语法。从 `ALL_TOOLS` 取得名称后可用 `await tools[name](args)`。需要消费返回值时先用 `const` 接住，再用同一个变量名读取内容或状态。
+**脚本和返回值。** `code` 从第一行起使用 JavaScript。新会话直接执行已知操作，无需先列出 `ALL_TOOLS`。不确定某个工具是否可用时，在同一段脚本内检查 `"read" in tools` 等具体名称并继续执行。把 shell 命令放进当前已激活工具的 `command` 字符串内，使用对应 shell 的语法。需要消费返回值时先用 `const` 接住，再用同一个变量名读取内容或状态。
 
 ```js
 const result = await tools.bash({ command: "pwd" });
@@ -33,7 +33,7 @@ text(result.content[0]?.text);
 
 ### 运行与查看结果
 
-后台完成通知为每项列出的任务提供状态查询参数。将整组参数传给顶层 `tasks`，子代理也可使用已暴露的顶层 `subagent_tasks`。任务 ID 包含末尾序号。
+后台完成通知仅供模型使用，TUI 在状态栏汇总进度和终态。需要查看保留结果时，将通知中的查询参数传给顶层 `tasks`，子代理也可使用已暴露的顶层 `subagent_tasks`。任务 ID 包含末尾序号。用户可通过 [后台任务命令](background-tasks.md) 主动查看详情。
 
 已授权的 Git 和文件操作可直接执行。遇到尚未满足的前置条件时，先报告事实并完成其余可做的步骤。只有用户的决定会改变后续执行时才调用 `ask_user`。单题使用 `question`，同时需要决定的独立事项可以放入一次调用的 `questions` 数组（1–3 题，每题有独立 ID）。依赖前一个答案的追问留到下一轮。每题可提供 2–3 个具体方案，界面在末尾追加「自定义回答…」。开放题直接填写文字。
 
@@ -76,6 +76,8 @@ await show(result.ref);
 ```
 
 工具返回 `{ content, details, isError, ref, outputs }`。`ref` 是宿主为本次脚本签发的展示引用；`show(ref)` 展示未被脚本改写的原生结果。`text(value)`、`console.log(value)` 和 `return` 用于报告计算结果，已有图片文件用 `tools.read` 后 `await show(result.ref)` 预览。手头已有完整 PNG Base64 字符串时用 `image("data:image/png;base64," + pngBase64)`，`exit()` 成功结束脚本。
+
+工具省略 `details` 时，脚本会收到独立的空对象 `{}`，`show(ref)` 和历史记录仍保留原始结果。混合批次按 `item.tool` 区分工具，仅对 Shell 结果读取 `item.result.details?.shellExecution?.exitCode`。缺少退出码时，命令是否成功仍未知。
 
 ### 音频附件
 
@@ -303,7 +305,7 @@ MCP 的完整说明通过宿主 `fullDescription` 元数据保留，工具目录
 
 `ALL_TOOLS` 是本次脚本开始时的目录快照。`tools.tool_search(...)` 可以发现并激活允许使用的工具；`"mcp_search_tools" in tools` 成立时，可查询已配置的 MCP 服务器目录。发现工具缺席时，从 `ALL_TOOLS` 或顶层 schema 选择当前可用工具。激活后若工具不在脚本起始快照中，用 `await callTool(name, args)` 调用。发现结果不扩大权限，执行前仍检查当前活动工具和授权。
 
-先检查活动目录，缺少工具时才搜索。准确搜索已激活本地工具会报告原名，不再激活描述碰巧匹配的其他工具；类别已用尽时也报告已激活项。MCP 搜索的结构化结果区分 `activated`、`alreadyActive`、`rejected`；只使用宿主接受的名称。无配置、无匹配和策略拒绝含义不同；搜索不是公网检索，也不执行目标工具。远端内容和发现结果均不能授予权限。
+缺少所需工具时才搜索。准确搜索已激活本地工具会报告原名，不再激活描述碰巧匹配的其他工具；类别已用尽时也报告已激活项。MCP 搜索的结构化结果区分 `activated`、`alreadyActive`、`rejected`；只使用宿主接受的名称。无配置、无匹配和策略拒绝含义不同；搜索不是公网检索，也不执行目标工具。远端内容和发现结果均不能授予权限。
 
 ## 分支状态与限制
 

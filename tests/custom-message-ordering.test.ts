@@ -10,6 +10,7 @@ import { createAgentSession } from "../packages/coding-agent/src/core/sdk.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { SettingsManager } from "../packages/coding-agent/src/core/settings-manager.ts";
 import { AgentSessionRuntime } from "../packages/coding-agent/src/core/agent-session-runtime.ts";
+import { sendTaskCompletion } from "../packages/coding-agent/src/core/tasks/managed-tasks.ts";
 import { ALPHA_MODEL, alphaModelRuntime } from "./helpers/alpha-session.ts";
 
 function chatResponse(delta: unknown, finish: string): Response {
@@ -57,6 +58,40 @@ async function customMessageSession(execute: (session: any, signal: AbortSignal)
 }
 
 const sendNote = (session: any) => session.sendCustomMessage({ customType: "note", content: "noted", display: true }, { triggerTurn: false });
+
+for (const mode of ["one-at-a-time", "all"] as const) test(`task reports join the next request without displacing user steering (${mode})`, async () => {
+	const f = await customMessageSession(async session => {
+		const host = { sendMessage: session.sendCustomMessage.bind(session) };
+		for (const kind of ["shell", "subagent"] as const) {
+			sendTaskCompletion(host, kind, [{ id: kind + "-1", agent: kind, state: "completed", createdAt: 1,
+				completedAt: 2, result: kind + "-evidence" }], "background");
+		}
+		await session.steer("first correction");
+		await session.steer("second correction");
+	});
+	try {
+		f.session.agent.steeringMode = mode;
+		await f.session.prompt("Work");
+		await f.session.waitForIdle();
+		const one = mode === "one-at-a-time";
+		assert.equal(f.payloads.length, one ? 3 : 2);
+		const wire = JSON.stringify(f.payloads[1].messages);
+		for (const marker of ["shell-evidence", "subagent-evidence", "first correction"]) {
+			assert.equal(wire.split(marker).length - 1, 1, marker);
+		}
+		assert.equal(wire.includes("second correction"), !one);
+		assert.ok(wire.indexOf("subagent-evidence") < wire.indexOf("first correction"));
+		const persisted = f.sessionManager.getEntries();
+		assert.deepEqual(roles(persisted).slice(0, 6), ["user", "assistant", "toolResult", "custom", "custom", "user"]);
+		assert.deepEqual(persisted.filter((e: any) => e.type === "custom_message").map((e: any) => e.display), [false, false]);
+		assert.equal(f.session.agent.hasQueuedMessages(), false);
+		assert.equal(f.session.agent.steeringQueue.observations, undefined);
+		f.session.agent.queueObservation({ role: "custom", content: "pending" });
+		assert.equal(f.session.agent.hasQueuedMessages(), true);
+		f.session.clearQueue();
+		assert.equal(f.session.agent.steeringQueue.observations, undefined);
+	} finally { f.release(); }
+});
 
 test("FIFO custom messages including a reentrant delivery reach the very next provider request exactly once", async () => {
 	const send = (session: any, content: string) => session.sendCustomMessage({ customType: "note", content, display: true }, { triggerTurn: false });

@@ -6,7 +6,7 @@ import type { BackgroundShellExecution, BackgroundShellLaunch, ForegroundShellLa
 import type { BashToolDetails } from "../tools/bash.ts";
 import type { ExtensionContext } from "../extensions/types.ts";
 import type { TaskHost } from "./managed-tasks.ts";
-import { registerManagedTasks, configureTaskHistory, formatManagedTask, formatTaskCompletion, SHELL_TASK_RESULT_EVENT, type ManagedTaskRegistration } from "./managed-tasks.ts";
+import { registerManagedTasks, configureTaskHistory, formatManagedTask, sendTaskCompletion, SHELL_TASK_RESULT_EVENT, type ManagedTaskRegistration } from "./managed-tasks.ts";
 import { loadSubagentLimits, HARD_MAX_CONCURRENT, HARD_MAX_TASKS } from "./limits.ts";
 import { SubagentScheduler, type TaskReservation } from "./scheduler.ts";
 import { SubagentTasks, type ManagedSubagentTask } from "./tasks.ts";
@@ -92,7 +92,10 @@ export class BackgroundShellTasks {
 		this.changingSession++;
 		this.revoke();
 		try { await Promise.allSettled(this.pending); }
-		finally { this.changingSession--; }
+		finally {
+			this.changingSession--;
+			this.tasks.onBackgroundChange?.();
+		}
 	};
 	/** Native boundary lifecycle only; the existing scheduler and pending operations retain ownership. */
 	readonly revokeExecution = (): void => this.revoke();
@@ -221,7 +224,7 @@ export class BackgroundShellTasks {
 		this.pi.events.emit(SHELL_TASK_RESULT_EVENT, { toolName: task.agent, toolCallId: callId, input, cwd: sessionCwd, details, isError: failed || signal.aborted });
 		if (authority.aborted) return;
 		try {
-			this.pi.sendMessage({ customType: "shell-task-completion", content: formatTaskCompletion("shell", [task], callId), display: true }, { triggerTurn: true, deliverAs: "followUp" });
+			sendTaskCompletion(this.pi, "shell", [task], callId);
 		} catch { /* Session replacement can invalidate delivery after process cleanup. */ }
 	}
 

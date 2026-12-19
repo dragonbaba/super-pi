@@ -138,7 +138,9 @@ deadline, and the delegation tool no longer accepts `timeoutMs` at any task leve
 The management tool's `wait.timeoutMs` only bounds waiting and does not kill work.
 
 Continue independent work while background tasks run. End the current turn if
-the next step depends on a result. The completion report wakes the idle session.
+the next step depends on a result. The completion report goes to the parent model
+and wakes an idle session. The TUI shows counts in the status line. Use `/tasks`
+and `/tasks status <id>` to inspect a result.
 Use the existing task IDs for status and refine a running checkpoint task with
 `tasks steer`. Verify deliverables and assign only unresolved work. Reuse
 successful work and never replay completed tools or modifications as failure recovery.

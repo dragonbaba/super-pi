@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import type { AgentToolResult } from "@super-pi/agent-core";
 import { Type } from "typebox";
-import type { ManagedSubagentTask, SubagentTasks } from "./tasks.ts";
+import type { BackgroundOutcome, ManagedSubagentTask, SubagentTasks } from "./tasks.ts";
 import type { TaskObservation } from "./task-history.ts";
 import type { UsageRecord } from "../session-manager.ts";
 export type { UsageRecord } from "../session-manager.ts";
@@ -25,7 +25,7 @@ export interface ManagedTaskProvider {
 interface TaskDirectory {
 	captureSubagentUsage?: () => RecordSubagentUsage;
 	providers: Map<Kind, ManagedTaskProvider>;
-	refreshStatus(): void;
+	refreshStatus(outcome?: BackgroundOutcome): void;
 	parameters: ToolDefinition["parameters"];
 	stopDiscovery(): void;
 }
@@ -36,6 +36,20 @@ export interface ManagedTaskRegistration {
 }
 const DIRECTORY_EVENT = "super-pi:managed-tasks-directory";
 export const SHELL_TASK_RESULT_EVENT = "super-pi:shell-task-result";
+const SHELL_COMPLETION = "shell-task-completion";
+const SUBAGENT_COMPLETION = "subagent-completion";
+
+export function isTaskCompletion(customType: string): boolean {
+	return customType === SHELL_COMPLETION || customType === SUBAGENT_COMPLETION;
+}
+
+/** Wake an idle parent or join its next request after the current tool results. */
+export function sendTaskCompletion(pi: Pick<TaskHost, "sendMessage">, kind: Kind, tasks: readonly TaskObservation[], callId: string): void {
+	pi.sendMessage({
+		customType: kind === "shell" ? SHELL_COMPLETION : SUBAGENT_COMPLETION,
+		content: formatTaskCompletion(kind, tasks, callId), display: false,
+	}, { triggerTurn: true, deliverAs: "steer" });
+}
 
 /** One terminal notification, never a progress snapshot. UTF-8 size is at most 3x this UTF-16 bound. */
 export const TASK_COMPLETION_CHARS = 8192;
@@ -80,7 +94,7 @@ export function formatTaskCompletion(kind: Kind, tasks: readonly TaskObservation
 	}
 	if (shown < tasks.length) text += `\n${tasks.length - shown} additional task reports omitted by the notification budget; use the IDs returned at acceptance or list via ${controls}.\n`;
 	const statusPurpose = kind === "subagent" ? "to inspect the retained result" : "before reporting verified success or retrying";
-	return text + `\nCall the top-level ${controls} tool directly with the status arguments above ${statusPurpose}. IDs and retained results expire on history eviction.`;
+	return text + `\nIntegrate new findings into the parent response. Do not echo receipts or repeat an already reported outcome. If the terminal result is still needed, call the top-level ${controls} tool directly with the status arguments above ${statusPurpose}. IDs and retained results expire on history eviction.`;
 }
 
 export function formatManagedTask(task: ManagedSubagentTask): string {
@@ -120,15 +134,26 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 		}, { additionalProperties: false });
 		let ui: ExtensionContext["ui"] | undefined;
 		let displayed: string | undefined;
-		function refreshStatus(): void {
+		// One summary per overlapping group of background tasks, shared across providers.
+		let active = false, completed = 0, failed = 0, cancelled = 0;
+		function refreshStatus(outcome?: BackgroundOutcome): void {
 			if (!ui) return;
 			const shell = owned.get("shell")?.tasks;
 			const subagent = owned.get("subagent")?.tasks;
 			const running = shell?.backgroundRunning ?? 0;
 			const agents = subagent?.backgroundRunning ?? 0;
 			const queued = (shell?.backgroundQueued ?? 0) + (subagent?.backgroundQueued ?? 0);
+			if (!active || (!outcome && !running && !agents && !queued)) completed = failed = cancelled = 0;
+			active = running + agents + queued > 0;
+			if (outcome === "completed") completed++;
+			else if (outcome === "failed") failed++;
+			else if (outcome === "cancelled") cancelled++;
 			const counts = (running ? `Shell ${running}` : "") + (agents ? `${running ? " · " : ""}子代理 ${agents}` : "");
-			const status = counts || queued ? `${counts ? "后台运行中：" + counts : "后台任务"}${queued ? " · 排队 " + queued : ""}  ·  /tasks` : undefined;
+			const status = active || completed || failed || cancelled
+				? (counts ? "后台运行中：" + counts : "后台任务") + (queued ? " · 排队 " + queued : "")
+					+ (completed ? " · 已完成 " + completed : "") + (failed ? " · 失败 " + failed : "")
+					+ (cancelled ? " · 已取消 " + cancelled : "") + "  ·  /tasks"
+				: undefined;
 			if (status === displayed) return;
 			try { ui.setStatus("background-tasks", status); displayed = status; }
 			catch { /* UI teardown must not affect task execution. */ }
@@ -139,7 +164,7 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 		directory.stopDiscovery = () => { ui = undefined; unsubscribe(); };
 		pi.on("session_start", (_event, ctx) => {
 			ui = ctx.mode === "tui" ? ctx.ui : undefined;
-			displayed = undefined;
+			active = false;
 			refreshStatus();
 		});
 		pi.on("session_before_shutdown", async (event, ctx) => {

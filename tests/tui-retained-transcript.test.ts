@@ -267,6 +267,28 @@ test("retained cache keys cover width and presentation versions without retainin
 	assert.equal(instrumentation.snapshot().retainedCacheHits, 1);
 });
 
+test("removing transient tail tools keeps measured history and releases the last height block", () => {
+	const transcript = new RetainedContainer();
+	for (let i = 0; i < 256; i++) transcript.addRetainedChild(new MutableLine(String(i)), { id: String(i), version: 0, completed: true });
+	const baseline = transcript.renderViewportTail(80, 2);
+	const original = transcript.getViewportIndexStats();
+	const blocks = (transcript as any).viewportBlockHeights;
+	const first = new MutableLine("first"), second = new MutableLine("second");
+	const item = transcript.addRetainedChild(first, { id: "first", version: 0 });
+	transcript.addRetainedChild(second, { id: "second", version: 0 });
+	assert.equal(transcript.renderViewportTail(80, 2).totalHeight, baseline.totalHeight + 2);
+	transcript.removeChild(second);
+	assert.equal(transcript.renderViewportTail(80, 2).totalHeight, baseline.totalHeight + 1);
+	item.advanceVersion();
+	transcript.removeChild(first);
+	assert.equal(item.released, true);
+	assert.deepEqual(transcript.getViewportIndexStats(), original);
+	assert.equal((transcript as any).viewportBlockHeights, blocks);
+	const remaining = transcript.renderViewportTail(80, 2);
+	assert.equal(remaining.measuredItems, 0);
+	assert.deepEqual(remaining.lines, baseline.lines);
+});
+
 test("completion freezes logical version and removal releases retained resources", () => {
 	const transcript = new RetainedContainer();
 	const component = new MutableLine("active");

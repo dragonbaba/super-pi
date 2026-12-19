@@ -838,15 +838,16 @@ export class RetainedContainer extends Container implements LineViewportComponen
 	}
 
 	override removeChild(component: Component): void {
-		const index = this.children.indexOf(component);
+		const last = this.children.length - 1;
+		const index = this.children[last] === component && this.retainedByComponent.has(component) ? last : this.children.indexOf(component);
 		if (index < 0) return;
-		const removed = this.children[index];
-		this.children.splice(index, 1);
+		if (index === last) this.children.pop();
+		else this.children.splice(index, 1);
 		this.recordUnsafeViewportMutation();
-		this.removeViewportRecord(removed);
-		const retained = this.retainedByComponent.get(removed);
+		this.removeViewportRecord(component);
+		const retained = this.retainedByComponent.get(component);
 		if (retained) {
-			this.retainedByComponent.delete(removed);
+			this.retainedByComponent.delete(component);
 			this.retainedById.delete(retained.id);
 			retained.release();
 		}
@@ -948,19 +949,28 @@ export class RetainedContainer extends Container implements LineViewportComponen
 			this.markViewportStructureDirty();
 			return;
 		}
-		const index = this.viewportRecords.indexOf(record);
-		if (index < 0) {
+		const index = record.index;
+		if (this.viewportRecords[index] !== record) {
 			this.markViewportStructureDirty();
 			return;
 		}
-		this.viewportRecords.splice(index, 1);
-		for (let nextIndex = index; nextIndex < this.viewportRecords.length; nextIndex++) {
-			this.viewportRecords[nextIndex].index = nextIndex;
+		// A transient tool often disappears at the tail. Keep older height blocks intact.
+		if (index === this.viewportRecords.length - 1) {
+			this.viewportRecords.pop();
+			const block = Math.floor(index / VIEWPORT_HEIGHT_BLOCK_SIZE);
+			if (index % VIEWPORT_HEIGHT_BLOCK_SIZE === 0) this.viewportBlockHeights.pop();
+			else this.viewportBlockHeights[block] -= record.height;
+			this.viewportTotalHeight -= record.height;
+		} else {
+			this.viewportRecords.splice(index, 1);
+			for (let nextIndex = index; nextIndex < this.viewportRecords.length; nextIndex++) {
+				this.viewportRecords[nextIndex].index = nextIndex;
+			}
+			this.rebuildViewportBlockHeights();
 		}
 		this.viewportRecordByComponent.delete(component);
 		this.dirtyViewportRecords.delete(record);
 		this.clearPreparedViewportRecord(record);
-		this.rebuildViewportBlockHeights();
 	}
 
 	private ensureViewportStructure(): void {
