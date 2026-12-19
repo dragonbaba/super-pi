@@ -7,11 +7,12 @@ import test from "node:test";
 import ts from "typescript";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 
-for (const [phase, rows, context] of [["counts", "4096", "1"], ["counts", "65536", "1"], ["counts", "65536", "65537"], ["lifecycle", "65536", "1"]]) {
-  test(`grep context bounded storage and release: ${phase}/${rows}/${context}`, t => {
+for (const [phase, rows, context, custom] of [["counts", "4096", "1"], ["counts", "65536", "1"], ["counts", "65536", "65537"], ["lifecycle", "65536", "1"],
+  ["counts", "65536", "1", true], ["counts", "65536", "65537", true], ["lifecycle", "65536", "1", true]] as const) {
+  test(`grep context bounded storage and release: ${phase}/${rows}/${context}/${custom ? "custom" : "native"}`, t => {
     const owned = createOwnedTaskFixture("h08-grep-gate-"); t.after(owned.cleanup);
     const startedAt = new Date().toISOString();
-    const child = spawnSync(process.execPath, ["--expose-gc", "--experimental-strip-types", fileURLToPath(new URL("../scripts/bench/grep-context.ts", import.meta.url)), phase!, rows!, context!], {
+    const child = spawnSync(process.execPath, ["--expose-gc", "--experimental-strip-types", fileURLToPath(new URL("../scripts/bench/grep-context.ts", import.meta.url)), phase, rows, context, ...(custom ? ["--custom"] : [])], {
       cwd: fileURLToPath(new URL("../", import.meta.url)), encoding: "utf8", timeout: 30000, killSignal: "SIGKILL", maxBuffer: 1024 * 1024,
       env: { ...process.env, TMP: owned.root, TEMP: owned.root, TMPDIR: owned.root },
     });
@@ -19,11 +20,14 @@ for (const [phase, rows, context] of [["counts", "4096", "1"], ["counts", "65536
     assert.ifError(child.error); assert.equal(child.status, 0, child.stderr + child.stdout);
     const report = JSON.parse(child.stdout.trim().split("\n")[1]!);
     if (phase === "counts") {
-      assert.equal(report.reads, 0); assert.equal(report.readBytes, 0); assert.equal(report.wholeFileSplits, 0); assert.equal(report.splitLines, 0);
-      if (context === "1") { assert.equal(report.jsonRecords, 6); assert.equal(report.retainedRows, 3); assert.ok(report.retainedBytes <= 80); }
-      else { assert.equal(report.jsonRecords, 65542); assert.ok(report.retainedRows < 400); assert.ok(report.retainedBytes > 51200 && report.retainedBytes < 51400); }
+      assert.equal(report.reads, custom ? 1 : 0); assert.equal(report.readBytes, custom ? Number(rows) * 128 + 24 : 0);
+      assert.equal(report.wholeFileSplits, 0); assert.equal(report.splitLines, 0);
+      assert.equal(report.jsonRecords, custom ? 4 : context === "1" ? 6 : 65542);
+      if (context === "1") { assert.equal(report.retainedRows, 3); assert.ok(report.retainedBytes <= 80); }
+      else { assert.ok(report.retainedRows < 400); assert.ok(report.retainedBytes > 51200 && report.retainedBytes < 51400); }
     } else {
-      assert.equal(report.weakRefs, 8); assert.equal(report.retained, 0); assert.equal(report.childrenAlive, 4); assert.equal(report.signalsAlive, 4);
+      // Four stderr owners, plus one native context per search or one custom context on success.
+      assert.equal(report.weakRefs, custom ? 5 : 8); assert.equal(report.retained, 0); assert.equal(report.childrenAlive, 4); assert.equal(report.signalsAlive, 4);
       assert.equal(report.faultsAfterMatch, 2);
       assert.equal(report.childPipesDestroyed, true); assert.deepEqual(report.listeners, [0, 0, 0, 0]);
     }
@@ -38,11 +42,13 @@ test("grep context callbacks use owner state without per-record closures or asyn
     if (ts.isVariableDeclaration(node) && node.name.getText(file) === "onLine") {
       assert.ok(node.initializer && ts.isArrowFunction(node.initializer)); selected.push(node.initializer.body);
     }
-    if (ts.isClassDeclaration(node) && node.name?.text === "GrepContextBuffer") {
+    if (ts.isClassDeclaration(node) && (node.name?.text === "GrepContextBuffer" || node.name?.text === "GrepFileContext")) {
       for (const member of node.members) if (ts.isMethodDeclaration(member)) selected.push(member.body!);
     }
     if (ts.isFunctionDeclaration(node) && [
       "decodeRipgrepText",
+      "fileLineEnd",
+      "afterFileLine",
       "relativeGrepPath",
       "formatGrepPath",
       "sameOrInsideRelativePath",
@@ -55,7 +61,7 @@ test("grep context callbacks use owner state without per-record closures or asyn
     ].includes(node.name?.text ?? "")) selected.push(node.body!);
     ts.forEachChild(node, locate);
   }
-  locate(file); assert.equal(selected.length, 14);
+  locate(file); assert.equal(selected.length, 21);
   const onLine = selected.find(body => body.getText(file).includes("currentExcluded ="))!.getText(file);
   assert.match(onLine, /matchesExcluded\(relative, excludedPaths\);\s*if \(currentExcluded\) return;\s*currentDisplayPath = formatGrepPath/);
   const violations: string[] = []; let matchRecords = 0;

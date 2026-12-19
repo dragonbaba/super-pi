@@ -6,6 +6,54 @@ import test from "node:test";
 import { rgPath } from "@vscode/ripgrep";
 import { createGrepToolDefinition, formatGrepPath } from "../packages/coding-agent/src/core/tools/grep.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
+import { DEFAULT_MAX_BYTES, truncateHead, truncateLine } from "../packages/coding-agent/src/core/tools/truncate.ts";
+
+test("custom context scans requested ranges once per file without splitting the source or spreading blocks", async t => {
+  const fixture = createOwnedTaskFixture("grep-custom-");
+  t.after(fixture.cleanup);
+  const oldPath = process.env.PATH;
+  process.env.PATH = path.dirname(rgPath) + path.delimiter + (oldPath ?? "");
+  t.after(() => { if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; });
+  const file = path.join(fixture.root, "custom.txt");
+  writeFileSync(file, "a\nHIT\nHIT\nb\nc\nd\nHIT\n");
+  let reads = 0;
+  let source = "before\r\none\rtwo\nthree\r\n\r🙂\rfinal\r";
+  const tool = createGrepToolDefinition(fixture.root, { operations: {
+    isDirectory: () => false,
+    readFile() { reads++; return source; },
+  } });
+  const run = (context: number, limit = 100) => tool.execute("ranges", { path: file, pattern: "HIT", context, limit }, undefined, undefined, undefined!);
+  const small = await run(1);
+  assert.equal(reads, 1);
+  assert.deepEqual(small.content, [{ type: "text", text: [
+    "custom.txt-1- before", "custom.txt:2: one", "custom.txt-3- two",
+    "custom.txt-2- one", "custom.txt:3: two", "custom.txt-4- three",
+    "custom.txt-6- 🙂", "custom.txt:7: final", "custom.txt-8- ",
+  ].join("\n") }]);
+  source = "x\n".repeat(160000);
+  const large = await run(160000);
+  assert.equal(large.details?.truncation?.truncated, true);
+  assert.ok(large.details!.truncation!.outputBytes <= DEFAULT_MAX_BYTES);
+  assert.equal(large.details?.truncation?.totalLines, 3 * 160001);
+  assert.equal(reads, 2);
+  source = "长".repeat(1000000) + "\nsecond\nlast";
+  const long = await run(1, 1);
+  assert.equal(long.details?.linesTruncated, true);
+  assert.ok(long.content[0]?.type === "text" && long.content[0].text.includes("长".repeat(500) + "... [truncated]\ncustom.txt:2: second"));
+  const hits = [110, 126, 185, 700, 799];
+  const rows = Array.from({ length: 800 }, (_, i) => i % 11 ? "字".repeat(130) : "x".repeat(510));
+  source = rows.join("\r\n");
+  writeFileSync(file, rows.map((_, i) => hits.includes(i + 1) ? "HIT" : "no").join("\n"));
+  const bounded = await run(100);
+  const expected: string[] = [];
+  for (const hit of hits) {
+    for (let n = hit - 100; n <= Math.min(rows.length, hit + 100); n++) {
+      const { text } = truncateLine(rows[n - 1]!);
+      expected.push(n === hit ? `custom.txt:${n}: ${text}` : `custom.txt-${n}- ${text}`);
+    }
+  }
+  assert.deepEqual(bounded.details?.truncation, truncateHead(expected.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER }));
+});
 
 test("grep displays only basenames for actual parent segments and different Windows roots", () => {
   for (const [base, file] of [

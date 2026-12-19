@@ -11,6 +11,7 @@
 export const DEFAULT_MAX_LINES = 2000;
 export const DEFAULT_MAX_BYTES = 50 * 1024; // 50KB
 export const GREP_MAX_LINE_LENGTH = 500; // Max chars per grep match line
+export const GREP_LINE_TRUNCATION_SUFFIX = "... [truncated]";
 
 export interface TruncationResult {
 	/** The truncated content */
@@ -282,5 +283,5 @@ export function truncateLine(
 	if (line.length <= maxChars) {
 		return { text: line, wasTruncated: false };
 	}
-	return { text: `${line.slice(0, maxChars)}... [truncated]`, wasTruncated: true };
+	return { text: line.slice(0, maxChars) + GREP_LINE_TRUNCATION_SUFFIX, wasTruncated: true };
 }
