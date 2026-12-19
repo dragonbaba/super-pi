@@ -4,7 +4,40 @@ import { estimateContextTokens, withHistoricalContextUsage } from "../packages/a
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { convertToLlm, convertToLlmWithUsageEpoch } from "../packages/coding-agent/src/core/messages.ts";
 import { compactionEpochFixture, epochAssistant } from "./helpers/compaction-epoch-fixture.ts";
-import { selectResponsesSuffix } from "../packages/coding-agent/src/core/responses-history.ts";
+import { assertResponsesSuffix, selectResponsesSuffix } from "../packages/coding-agent/src/core/responses-history.ts";
+
+for (const legacy of [false, true]) test(`Responses suffix stops at the active checkpoint and its retained range, legacy=${legacy}`, () => {
+	const manager = SessionManager.inMemory();
+	let old = "";
+	for (let i = 0; i < 1000; i++) old = manager.appendMessage({ role: "user", content: "old", timestamp: i });
+	const first = { role: "user" as const, content: "one", timestamp: 1001 };
+	const last = { role: "user" as const, content: "two", timestamp: 1002 };
+	const kept = manager.appendMessage(first);
+	manager.appendCustomEntry("metadata", {});
+	manager.appendMessage(last);
+	const checkpointId = manager.appendCompaction("summary", kept, 1000, {}, true, undefined, legacy ? undefined : [first, last]);
+	const history = { checkpointId, scope: "test", version: 2 as const, items: [], reservedTokens: 1 };
+	const next = { role: "user" as const, content: "next", timestamp: 1003 };
+	const leaf = manager.appendMessage(next);
+	const messages = manager.buildSessionContext().messages;
+	const getEntry = manager.getEntry.bind(manager);
+	let lookups = 0;
+	manager.getEntry = id => { lookups++; return getEntry(id); };
+	manager.getBranch = () => assert.fail("request must not materialize the branch");
+	assert.deepEqual(selectResponsesSuffix(manager, messages, history), [next]);
+	assert.equal(lookups, legacy ? 4 : 1);
+	manager.appendCustomEntry("hook", {});
+	assertResponsesSuffix(manager, [next], history, leaf);
+	assert.equal(lookups, legacy ? 6 : 3);
+	manager.appendCompaction("summary", leaf, 1001, {}, true, undefined, []);
+	assert.throws(() => assertResponsesSuffix(manager, [next], history, leaf), /Stale Responses/);
+	manager.branch(old);
+	assert.throws(() => selectResponsesSuffix(manager, messages, history), /Stale Responses/);
+	manager.branch(leaf);
+	assert.deepEqual(selectResponsesSuffix(manager, messages, history), [next]);
+	manager.resetLeaf();
+	assert.throws(() => assertResponsesSuffix(manager, [next], history, leaf), /Stale Responses/);
+});
 
 for (const legacy of [false, true]) test(`checkpoint accepts only the host projection of retained image input, legacy=${legacy}`, async t => {
 	const f = await compactionEpochFixture();
