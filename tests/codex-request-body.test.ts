@@ -462,6 +462,9 @@ test("Persistent preserves the deadline and clock across deltas, reconnect, comp
   assert.equal(f.bodies[2].input.filter((item: any) => item.content?.[0]?.text?.startsWith("<persistent_mode>")).length, 1);
   assert.equal(f.bodies[2].previous_response_id, undefined);
   assert.deepEqual(f.bodies[2].input.slice(0, 3), f.bodies[0].input);
+  // Both previews represent the same next request, even if the clock ticks between builds.
+  const previewTime = Date.now() + 1000;
+  t.mock.method(Date, "now", () => previewTime);
   const payload = buildOpenAICodexRequestBody(astra, context, options, options.sessionId);
   const last = context.messages.at(-1)!;
   const patched = buildOpenAICodexRequestBody(astra, { ...context, messages: [last], responsesHistory: replacement }, options, options.sessionId);
@@ -472,6 +475,7 @@ test("Persistent preserves the deadline and clock across deltas, reconnect, comp
   assert.deepEqual(restored.slice(0, 2), [payload.input![0], artifact]);
   assert.equal(restored[3].role, "assistant");
   assert.deepEqual(restored.at(-1), payload.input!.at(-1));
+  assert.ok(restored.at(-1).content[0].text.includes(new Date(previewTime).toISOString()));
   assert.match(restored.at(-1).content[0].text, /^<current_time_reminder>/);
   const standard = buildOpenAICodexRequestBody(astra, context, { reasoningEffort: "medium" }, options.sessionId);
   assert.deepEqual(standard.input!.at(-1), { type: "configuration_update", reasoning: { effort: "medium" } });
