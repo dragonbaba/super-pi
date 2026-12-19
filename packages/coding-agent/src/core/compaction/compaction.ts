@@ -905,6 +905,7 @@ export interface CompactionPreparation {
 export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
+	remoteCheckpointId?: string,
 ): CompactionPreparation | undefined {
 	if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
 		return undefined;
@@ -968,9 +969,10 @@ export function prepareCompaction(
 		}
 	}
 
-	// The prior summary is a real prefix even when the entire visible tail
-	// fits. A provider-native strategy may still need to replace opaque history.
-	if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0 && !previousSummary) {
+	// Only an active native owner can replace opaque history when no local messages
+	// would be discarded. A previous portable summary alone is never new work.
+	if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0 &&
+		(!remoteCheckpointId || pathEntries[prevCompactionIndex]?.id !== remoteCheckpointId)) {
 		return undefined;
 	}
 	const retainedTail: AgentMessage[] = [];
@@ -1054,6 +1056,8 @@ export async function compact(
 		fileOps,
 		settings,
 	} = preparation;
+
+	if (!messagesToSummarize.length && !turnPrefixMessages.length) throw new Error("Nothing to compact (session too small)");
 
 	// Generate summaries and merge into one
 	let summary: string;

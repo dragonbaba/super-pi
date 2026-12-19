@@ -36,17 +36,17 @@ test("repeat compaction cuts the materialized tail, preserving the original pref
 	const anchor = manager.appendCompaction(prune.summary, prune.firstKeptEntryId, prune.tokensBefore, prune.details, false, undefined, prune.retainedTail);
 	user("NEW_SUFFIX"); assistant("answer");
 	for (const keepRecentTokens of [32,128,256,512,1024,20000]) {
-		const preparation = prepareCompaction(manager.getBranch(), {...settings, keepRecentTokens})!;
+		const preparation = prepareCompaction(manager.getBranch(), {...settings, keepRecentTokens});
+		if (keepRecentTokens === 20000) {
+			assert.equal(preparation, undefined, "a maintenance note alone is not a summary request");
+			continue;
+		}
 		assert.ok(preparation);
 		assert.equal(preparation.previousSummary, prune.summary);
 		const prefix = buildOriginalPrefixMessages({preparation} as any, manager.buildContextEntries());
 		assert.doesNotMatch(JSON.stringify([preparation, prefix]), /DISCARDED_TOOL_MIDDLE/);
 		assert.match(JSON.stringify(prefix), /Context maintenance/);
 		assert.match(JSON.stringify(preparation.retainedTail), /NEW_SUFFIX/);
-		if (keepRecentTokens === 20000) {
-			assert.equal(preparation.retainedTailCut?.offset, 0);
-			assert.equal(prefix.length, 1, "the previous summary is itself a valid prefix");
-		}
 		if (keepRecentTokens === 512) {
 			assert.equal(preparation.retainedTailCut?.checkpointId, anchor);
 			assert.equal(preparation.firstKeptEntryId, anchor);
@@ -55,6 +55,17 @@ test("repeat compaction cuts the materialized tail, preserving the original pref
 		}
 	}
 	assert.match(JSON.stringify(manager.getEntries()), /DISCARDED_TOOL_MIDDLE/);
+});
+
+test("an empty summary queue after a checkpoint does not re-summarize the old summary", () => {
+	const manager = SessionManager.inMemory();
+	const first = { role: "user" as const, content: "tiny", timestamp: 1 };
+	const kept = manager.appendMessage(first);
+	manager.appendCompaction("previous", kept, 40000, {}, false, undefined, [first, epochAssistant(10)]);
+	manager.appendMessage(first);
+	manager.appendMessage(epochAssistant(20));
+	assert.equal(prepareCompaction(manager.getBranch(), {enabled:true, autoCompactPercentage:85,
+		keepRecentTokens:20000, reserveTokens:16384}), undefined);
 });
 
 test("empty tails and folded attempts stay authoritative on the next cut", () => {

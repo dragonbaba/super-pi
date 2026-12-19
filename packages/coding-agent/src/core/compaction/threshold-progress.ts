@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { calculateContextTokens, type AssistantMessage, type Model } from "@super-pi/ai";
-import type { CompactionEntry, SessionEntry } from "../session-manager.ts";
+import { sessionEntryToContextMessages, type CompactionEntry, type SessionEntry } from "../session-manager.ts";
 import { estimateTokens } from "./compaction.ts";
 import { isLocalCompactionMaintenance } from "./normalize-checkpoint.ts";
 
@@ -78,22 +78,22 @@ export function thresholdProgress(branch: SessionEntry[], model: Model<any>, thr
 		const response = ordinary(entry, model);
 		if (response) {
 			const input = trustedInput(response);
-			if (calculateContextTokens(response.usage, response.api) < threshold || (input !== undefined && input < threshold))
-				return "compact";
+			if (input !== undefined && input < threshold) return "compact";
 			if (!first) first = response;
 			// Include the first output in new history, never in the input comparison.
 			if (Number.isSafeInteger(response.usage.output) && response.usage.output > 0)
 				generatedAndTrailing += response.usage.output;
-		} else if (entry.type === "message" && (entry.message.role === "user" || entry.message.role === "toolResult")) {
-			if (!first) added += estimateTokens(entry.message);
-			else generatedAndTrailing += estimateTokens(entry.message);
+		} else {
+			const message = entry.type === "message" ? entry.message :
+				entry.type === "branch_summary" || entry.type === "custom_message" ? sessionEntryToContextMessages(entry)[0] : undefined;
+			if (!message || message.role === "assistant" || message.role === "compactionSummary" ||
+				(message.role === "bashExecution" && message.excludeFromContext)) continue;
+			if (!first) added += estimateTokens(message);
+			else generatedAndTrailing += estimateTokens(message);
 		}
 	}
 	if (!first) return "compact";
 	const input = trustedInput(first);
-	if (input !== undefined && added > input - threshold) return "compact";
-	const baseline = accounting.materializedTokensAfter;
-	if (baseline != null && baseline < threshold && added + generatedAndTrailing >= threshold - baseline) return "compact";
 	// A chars/4 prune can overstate savings. Give the real summarizer its first attempt.
 	if (details?.maintenance === "tool-result-prune-v1") return "summarize";
 	if (!accounting.owner?.api || input === undefined || (details?.remoteCompaction?.requestScope && details.remoteCompaction.requestScope !== first.responsesScope))
@@ -107,6 +107,14 @@ export function thresholdProgress(branch: SessionEntry[], model: Model<any>, thr
 	const previousInput = before && trustedInput(before);
 	if (!before || previousInput === undefined || before.responseModel !== first.responseModel ||
 		(before.responsesScope && first.responsesScope !== before.responsesScope)) return "unknown";
+	// Only pre-request additions can explain a first input already above the line.
+	if (added > input - threshold) return "compact";
+	// A large new history may warrant another cut even if the first input never fell.
+	// Never credit more estimated retained history than actual new work. In particular
+	// a checkpoint estimated just below threshold cannot turn a short reply into growth.
+	const growth = added + generatedAndTrailing;
+	const baseline = accounting.materializedTokensAfter;
+	if (baseline != null && baseline < threshold && growth + Math.min(growth, baseline) >= threshold) return "compact";
 	if (input >= previousInput) return "stalled";
 	// A measurable decrease above threshold buys at most one additional summary.
 	if (prior >= 0) {

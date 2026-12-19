@@ -20,6 +20,7 @@ export type ContinuationState = {
   updatedAt: number;
   contextLength?: number;
   prefix?: { items: number; hash: string };
+  usedPreviousResponseId?: boolean;
 };
 
 export type ResponsesRequestShapeState = {

@@ -348,6 +348,37 @@ test("provider-aware fallback applies deletion markers to the target HTTP reques
   } finally { await f.release(); }
 });
 
+for (const policy of ["deepseek", "kimi-coding", "default"] as const)
+test(`summary-only checkpoint does not cause a paid ${policy} summary`, async () => {
+  const f = await fixture(false, undefined, "gpt-5.1", {
+    compactionExtension: createProviderAwareCompactionExtension({ policies: enabledPolicies }),
+  });
+  try {
+    const id = policy === "kimi-coding" ? "k3-256k" : "deepseek-flash";
+    await f.session.setModel({ ...f.model, api: "openai-completions", provider: policy === "default" ? "deepseek" : policy,
+      id: policy === "default" ? "other" : id });
+    const first = { role: "user" as const, content: "tiny", timestamp: 1 };
+    const kept = f.manager.appendMessage(first);
+    let attempts = 0;
+    f.session.agent.streamFunction = model => {
+      attempts++;
+      const output = createAssistantMessageEventStream();
+      output.push({type:"done", reason:"stop", message:{role:"assistant", api:model.api, provider:model.provider,
+        model:model.id, content:[{type:"text",text:"unnecessary"}], timestamp:1, stopReason:"stop", usage:responsesUsage}});
+      return output;
+    };
+        const checkpoint = f.manager.appendCompaction("summary", kept, 10000, {}, false, undefined, [first]);
+    f.manager.appendMessage(first);
+    await assert.rejects(f.session.compact(), /Nothing to compact/);
+    assert.equal(f.requests.length, 0);
+    assert.equal(attempts, 0);
+    assert.equal(f.manager.buildContextEntries()[0]?.id, checkpoint);
+    const auto = await (f.session as any)._runAutoCompaction("threshold", false, 62000);
+    assert.equal(auto.committed, false);
+    assert.equal(attempts, 0);
+  } finally { await f.release(); }
+});
+
 test("provider-aware DeepSeek repeats a materialized tail cut across reload and then cuts into new history", async () => {
   const cuts: any[] = [];
   const f = await fixture(false, undefined, "gpt-5.1", {
@@ -373,20 +404,22 @@ test("provider-aware DeepSeek repeats a materialized tail cut across reload and 
     const last = f.manager.buildContextEntries()[0]!;
     await f.sessionRuntime.switchSession(f.manager.getSessionFile()!);
     await f.session.setModel(target);
-    await f.session.compact();
-    assert.deepEqual(cuts[1], { checkpointId: last.id, offset: 0 });
-    assert.match(latest(), /offline policy summary/);
-    assert.doesNotMatch(latest(), /SEED_SUMMARY|DISCARDED_RAW|TAIL_A|TAIL_B|TAIL_C|NEW_D/);
+    await assert.rejects(f.session.compact(), /Nothing to compact/);
+    assert.equal(f.manager.buildContextEntries()[0]?.id, last.id);
+    assert.equal(cuts.length, 1);
+    assert.equal(f.requests.length, 1);
     f.manager.appendMessage(user("FRESH_E " + "e".repeat(900)));
     f.manager.appendMessage(user("FRESH_F " + "f".repeat(900)));
     await f.session.compact();
-    assert.equal(cuts[2], undefined);
+    assert.equal(cuts.length, 2);
+    assert.equal(cuts[1], undefined);
+    assert.match(latest(), /offline policy summary/);
     assert.match(latest(), /TAIL_B.*TAIL_C.*NEW_D.*FRESH_E/);
     assert.doesNotMatch(latest(), /DISCARDED_RAW|TAIL_A|FRESH_F/);
     await f.session.prompt("NEXT_NORMAL");
     assert.match(latest(), /offline policy summary.*FRESH_F.*NEXT_NORMAL/);
     assert.doesNotMatch(latest(), /DISCARDED_RAW|TAIL_A|FRESH_E/);
-    assert.equal(f.requests.length, 4);
+    assert.equal(f.requests.length, 3);
   } finally { await f.release(); }
 });
 
@@ -738,6 +771,103 @@ test("paced direct WS deltas do not add per-event Promise waits", async t => {
   assert.ok(promises < count, "a waiting parser must not allocate Promises per frame");
 });
 
+for (const transport of ["websocket", "sse"] as const) for (const kind of ["function", "custom", "unsigned", "effort", "reenable"] as const)
+test(`direct replay proof supports ${kind} over ${transport}`, async t => {
+  const bodies: any[] = [];
+  const tool = kind === "function" || kind === "custom";
+  const withEffort = kind === "effort" || kind === "reenable";
+  const model: any = { id: withEffort ? "gpt-6-astra" : "gpt-5.1", api: "openai-responses", provider: "openai",
+    baseUrl: "https://api.openai.com/v1", input: ["text"], reasoning: withEffort, contextWindow: 272000, maxTokens: 512,
+    cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, thinkingLevelMap: { off: "low" },
+    compat: { supportsOpenAIGrammarTools: true } };
+  function events() {
+    const id = "replay_" + bodies.length;
+    if (bodies.length === 1 && tool) {
+      const call = { call_id: "call_note", name: "note", status: "completed", ...(kind === "custom"
+        ? { type: "custom_tool_call", id: "ctc_note", input: "raw" }
+        : { type: "function_call", id: "fc_note", arguments: '{"code":"raw"}' }) };
+      return [{ type: "response.output_item.added", output_index: 0, item: call },
+        { type: "response.output_item.done", output_index: 0, item: call },
+        { type: "response.completed", response: { id, status: "completed", output: [call] } }];
+    }
+    const data: any[] = structuredClone(textEvents());
+    data.at(-1).response.id = id;
+    if (kind === "unsigned") data[2].item.id = "";
+    if (kind === "reenable" && bodies.length === 1 && bodies[0].include?.includes("reasoning.encrypted_content")) {
+      const item = { type: "reasoning", id: "rs_replay", summary: [], encrypted_content: "encrypted-fixture" };
+      data.splice(3, 0, { type: "response.output_item.added", output_index: 1, item },
+        { type: "response.output_item.done", output_index: 1, item });
+      data.at(-1).response.output.push(item);
+    }
+    return data;
+  }
+  class Socket extends EventEmitter {
+    readyState = 1;
+    send(body: string) {
+      bodies.push(JSON.parse(body));
+      queueMicrotask(() => { for (const event of events()) this.emit("message", JSON.stringify(event)); });
+    }
+    close() { this.readyState = 3; }
+    terminate() { this.close(); }
+  }
+  const owner = createOpenAIResponsesOwner({ socketFactory: async () => new Socket() });
+  t.after(() => owner.dispose());
+  if (kind !== "unsigned") owner.state.setSessionConfig("direct-replay", { ...loadConfig(), enabled: true, usePreviousResponseId: true });
+  const user = { role: "user", content: "first", timestamp: 1 };
+  const context: any = { messages: [user] };
+  if (kind === "unsigned") context.messages.push({ ...user, content: [] });
+  if (withEffort) context.messages.push({ role: "assistant", api: model.api, provider: model.provider, model: model.id,
+    content: [{ type: "text", text: "earlier" }], timestamp: 2, usage: responsesUsage, stopReason: "stop", providerThinkingLevel: kind === "reenable" ? "none" : "high" }, user);
+  if (tool) context.tools = [{ name: "note", description: "note", parameters: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
+    ...(kind === "custom" ? { constrainedSampling: { type: "grammar", variants: { openai_regex: "[a-z]+" } } } : {}) }];
+  const send = async (reasoning: "high" | "low" = "high") => {
+    const reply = await owner.streamSimple(model, context, { apiKey: "offline", sessionId: "direct-replay", transport,
+      reasoning: withEffort ? reasoning : undefined, maxRetries: 0,
+      fetch: async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return response(events()); },
+    }).result();
+    assert.equal(reply.stopReason, tool && bodies.length === 1 ? "toolUse" : "stop", reply.errorMessage);
+    context.messages.push(reply);
+    return reply;
+  };
+  const first = await send();
+  if (kind === "reenable") {
+    assert.equal(bodies[0].reasoning.effort, "none");
+    assert.deepEqual(bodies[0].input.at(-1), { type: "configuration_update", reasoning: { effort: "high" } });
+    assert.deepEqual(bodies[0].include, ["reasoning.encrypted_content"]);
+    assert.equal(first.providerThinkingLevel, "high");
+    owner.releaseSession("direct-replay");
+    owner.state.clearContinuationState("direct-replay");
+    context.messages.push(user);
+    await send();
+    assert.equal(bodies[1].previous_response_id, undefined);
+    assert.equal(bodies[1].input.find((item: any) => item.type === "reasoning")?.encrypted_content, "encrypted-fixture");
+    return;
+  }
+  if (kind === "effort") {
+    assert.equal(bodies[0].input.some((item: any) => item.type === "configuration_update"), false);
+    assert.equal(first.providerThinkingLevel, "high");
+  }
+  context.messages.push(tool ? { role: "toolResult", toolCallId: (first.content[0] as any).id, toolName: "note", isError: false,
+    content: [{ type: "text", text: "actual" }], timestamp: 3 } : user);
+  await send();
+  assert.equal(bodies[1].previous_response_id, "replay_1");
+  assert.equal(bodies[1].input.length, 1);
+  if (tool) {
+    assert.equal(bodies[1].input[0].type, kind === "custom" ? "custom_tool_call_output" : "function_call_output");
+    assert.equal(bodies[1].input[0].output, "actual");
+  }
+  if (kind === "effort") {
+    context.messages.push(user);
+    const changed = await send("low");
+    assert.equal(changed.providerThinkingLevel, "low");
+    assert.deepEqual(bodies[2].input.at(-1), { type: "configuration_update", reasoning: { effort: "low" } });
+    context.messages.push(user);
+    await send("low");
+    assert.equal(bodies[3].previous_response_id, "replay_3");
+    assert.equal(bodies[3].input.length, 1);
+  }
+});
+
 test("direct WebSocket continuation binds final tier to a successful response only", async () => {
   const sessionId = "audit-ws-tier-continuation";
   const bodies: any[] = [];
@@ -1017,6 +1147,46 @@ for (const outcome of ["success", "cancel", "shutdown", "provider-error", "provi
     } finally { release(); await pending; await disposal; await f.release(); }
   });
 }
+
+test("direct continuation UI reports a consumed previous ID only after a successful delta", async () => {
+  const prior = process.env.SP_OPENAI_SERVER_COMPACTION_NOTIFY;
+  process.env.SP_OPENAI_SERVER_COMPACTION_NOTIFY = "1";
+  const f = await fixture();
+  try {
+    const notices: string[] = [];
+    const runner = f.session.extensionRunner;
+    runner.setUIContext({ ...runner.getUIContext(), notify: (value: string) => { notices.push(value); } });
+    await f.session.prompt("first");
+    assert.equal(notices.some(value => value.includes("previous_response_id")), false);
+    await f.session.prompt("second");
+    assert.equal(f.requests[1].payload.previous_response_id, "resp_1");
+    await f.session.prompt("third");
+    assert.equal(notices.filter(value => value.includes("previous_response_id")).length, 1);
+  } finally {
+    await f.release();
+    if (prior === undefined) Reflect.deleteProperty(process.env, "SP_OPENAI_SERVER_COMPACTION_NOTIFY");
+    else process.env.SP_OPENAI_SERVER_COMPACTION_NOTIFY = prior;
+  }
+});
+
+test("summary-only checkpoint allows a matching native replacement but no paid portable rewrite", async () => {
+  const f = await fixture(true);
+  try {
+    await f.session.prompt("first");
+    const first = await f.session.compact();
+    await f.session.prompt("next");
+    const second = await f.session.compact();
+    assert.equal(second.summary, first.summary);
+    assert.equal(f.requests.length, 4);
+    const input = f.requests.at(-1)!.payload.input;
+    assert.equal(input.filter((item: any) => item.type === "compaction").length, 1);
+    assert.equal(input.at(-1).type, "compaction_trigger");
+    await f.session.prompt("tiny");
+    f.changeKey(token("new-account"));
+    await assert.rejects(f.session.compact(), /Nothing to compact/);
+    assert.equal(f.requests.length, 5);
+  } finally { await f.release(); }
+});
 
 test("manual Codex compaction immediately after session resume sends saved history without replaying tools", async () => {
   const f = await fixture(true);
@@ -2386,6 +2556,9 @@ test("manifest-loaded compaction packages preserve selection and configuration i
         await f.session.prompt("/fast on");
         assert.equal(f.requests.length, 2, "the loaded /fast command must not become a model prompt");
         configure("openai-server-compaction.json", { portableSummaryMode: "always" });
+        // Give the portable summary real discarded messages, not just a prior summary.
+        freshHistory("PORTABLE_INPUT");
+        f.session.agent.state.messages = f.manager.buildSessionContext().messages;
         await f.session.prompt("MANIFEST_FAST_PORTABLE"); await f.session.compact();
         assert.equal(f.requests.length, 5); assert.equal(summaryHooks, 1);
         for (const request of f.requests.slice(2)) assert.equal(request.payload.service_tier, "priority");

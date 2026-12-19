@@ -38,7 +38,11 @@
 
 以下命令对应修复前离线基线，实测 4 项通过。它不执行上面的真实对照，且旧断言允许出现上述问题。
 
+```powershell
+node --test --test-name-pattern='native Astra retains CodeMode pairs|Astra probe preserves the third user|Codex post-compaction preflight|Codex post-compaction boundary rejection' tests/codex-request-body.test.ts tests/astra-continuation.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts
 ```
+
+三组共 18 帧，合计输入 1,072,973（含缓存 788,915），输出 898。每种规模一次，仅覆盖该路由当时报告的用量和合成任务连续性，未测其他路由、实际服务端内部存储或完整产品修复。
 
 ## PR 1 离线验收
 
@@ -58,11 +62,7 @@ node --expose-gc --test --test-concurrency=2 tests/prefix-request-source-invaria
 node --expose-gc --test --test-concurrency=2 tests/allocation-cleanup-hot-paths.test.ts tests/codemode-hot-paths.test.ts tests/provider-tool-args-hot-paths.test.ts tests/codex-header-overrides.test.ts tests/prefix-request-attribution.test.ts tests/request-image-budget-hot-paths.test.ts tests/request-image-budget-session.test.ts tests/provider-contract/capability-downgrade.contract.test.ts tests/provider-contract/codex-sse-framing.contract.test.ts tests/provider-contract/openai-custom-tool-generation.contract.test.ts tests/provider-contract/openai-service-tier-pricing.contract.test.ts tests/provider-contract/responses-reasoning-replay.contract.test.ts tests/provider-contract/responses-terminal-tool-calls.contract.test.ts tests/provider-contract/streamed-tool-argument-ownership.contract.test.ts
 node --expose-gc scripts/bench/codex-request-body.ts
 node --expose-gc scripts/bench/astra-audio-lifecycle.ts
-```powershell
-node --test --test-name-pattern='native Astra retains CodeMode pairs|Astra probe preserves the third user|Codex post-compaction preflight|Codex post-compaction boundary rejection' tests/codex-request-body.test.ts tests/astra-continuation.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts
 ```
-
-三组共 18 帧，合计输入 1,072,973（含缓存 788,915），输出 898。每种规模一次，仅覆盖该路由当时报告的用量和合成任务连续性，未测其他路由、实际服务端内部存储或完整产品修复。
 
 ## 跨模型离线复核
 
@@ -136,4 +136,39 @@ node --test --expose-gc --test-concurrency=2 tests/provider-contract/openai-comp
 node --expose-gc --test --test-concurrency=2 tests/prefix-request-source-invariants.test.ts tests/tool-result-contextual-budget-source-invariants.test.ts tests/auto-compaction-hot-paths.test.ts tests/compaction-usage-epoch-hot-paths.test.ts tests/source-invariants.test.ts tests/compaction-request-epoch.test.ts tests/compaction-request-boundary.test.ts tests/tool-result-budgeted-model-view.test.ts tests/tool-result-contextual-budget.test.ts tests/provider-contract/model-capability-matrix.contract.test.ts tests/provider-contract/model-capability-authority.contract.test.ts tests/bundled-extensions.test.ts tests/tool-result-presentation-source-invariants.test.ts tests/request-image-budget-session.test.ts tests/tool-result-budget-status.test.ts tests/allocation-cleanup-hot-paths.test.ts tests/moonshot-long-cache-usage.test.ts
 node --expose-gc scripts/bench/provider-request-preview.ts --provider-aware
 node --expose-gc scripts/bench/provider-request-preview.ts --provider-aware --policy-file
+```
+
+## 补修与冻结候选复验
+
+基线 `924aa96f3`。直连 OpenAI 的 WS 与 HTTP 两条路径在函数工具、语法工具、无有效签名文本和推理档位四组样本中，8 项都未能按预期续接或保留档位。Codex 跳过已取消回复或补齐孤立调用后，WS 两组失去增量，SSE 两组拒绝压缩。阈值 231,200、旧输入 234,000、本地估算 230,000、实际输入 237,000、输出 1,200 的样本会再次压缩。仅有总量或不可核实输入时结果相同。默认摘要、DeepSeek 和 Kimi 在切点为零时均请求重新摘要。
+
+修复后统一按实际转换游标记录助手回复，排除合成工具结果。以上 12 项传输测试全部通过。旧通知在两次成功增量后仍为零，现按成功派发去重提示一次。阈值样本分别暂停或报告未知。空队列不生成本地摘要，匹配的远端检查点可以单独替换。跨账户不复用。覆盖手动、自动、恢复、后续正常请求及可见的 Bash、自定义消息和分支摘要。
+
+### 冻结候选的 Astra 实机复验
+
+2026-12-19，Windows，Node 26.13.0。以基线加代码及测试生成 Git 树 `34c26f6446a2a6e2b5d810f1ff9b5943400b6866`，离线构建的 Codex 适配器 SHA-256 为 `2babfd5e83589e68b7b5cd5331d69acba533063bcfd665cc9ade0a8c6507d6db`。一次真实内置 `openai-codex/gpt-6.3-astra` 订阅，Ultra，`websocket-cached`，窗口 272,000，85% 阈值 231,200。预检首次未加载认证状态，发送零帧。恢复正常的本地状态加载后执行以下四帧。表内为服务端原始数据，缓存读已含于输入。
+
+| 同一连接的请求 | 输入 | 缓存读 | 输出 | 总量 | 实发字节 | 续接依据 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 初始合成工具输出 | 231,761 | 0 | 26 | 231,787 | 763,606 | 完整历史 |
+| 原生压缩 | 231,807 | 231,748 | 78 | 231,885 | 856 | 初始响应 ID |
+| 提交后的替换窗口 | 324 | 0 | 33 | 357 | 5,309 | 一个压缩项，无旧 ID |
+| 下轮普通请求 | 387 | 0 | 14 | 401 | 992 | 新普通响应 ID |
+
+使用一次性进程内探针，调用编译产物的 `owner.stream`、`owner.compact` 和扩展的规范请求与历史构建器。沿用上文 15,500 行合成 CodeMode 结果，末尾放随机标记。首轮要求复述标记，再压缩并给替换窗口和下轮各追加一个不同的随机值。校验三次回显、连接身份、帧内 ID 归属、标记没有明文重发和完成事件用量。3/3 精确回显。没有 HTTP 回退、工具执行或原会话上传。该探针手动驱动一次检查点替换，未在真实订阅运行会话调度器、其他模型或直连 OpenAI。实测后仅调整直连 OpenAI WS、测试和文档。重建后的 Codex 适配器及共享转换器校验值与实测时一致。
+
+### 补修离线验证
+
+直连历史的初始推理档位为 `none`，当前请求改为 `high` 时，HTTP 请求加密推理内容，WS 漏发 `include`。统一沿用请求构建器的 `include` 后，两条路径重置续接再完整回放均保留了加密推理项。
+
+类型检查、12 包构建、两组 288 和 204 项测试通过。相同机器、每组 32 次、六组传输样本，WS 完整帧 524,690 字节、增量 343 字节，前后相同。请求分配采样约 3.27–3.30 MB，主要为序列化及哈希，峰值堆 56.95 → 56.90 MB。未计量 WS 请求对 p50 为 4.94 → 4.48 ms。36/36 引用释放，逐增量新增回调、Promise、数组和完整副本均为零。直连 WS 的 64 个分时帧全部交付，测量区间新增 Promise 为零。音频样本 65 次请求、2 次压缩，CPU 468 ms，峰值堆 106.53 MB，结束时 57.26 MB，68/68 引用释放。256 次状态查询没有历史序列化和遗留会话，峰值堆约 49.09 MB，CPU 低于时钟分辨率。无提速结论。
+
+```powershell
+npm run check
+npm run build:offline
+node --test --test-concurrency=2 --expose-gc tests/codex-request-body.test.ts tests/provider-contract/openai-compaction-lifecycle.contract.test.ts tests/compaction-policy-epoch.test.ts tests/compaction-tail-policy.test.ts tests/compaction-usage-epoch.test.ts tests/overflow-provider-boundary.test.ts tests/provider-aware-policy-config.test.ts tests/provider-contract/mid-conversation-effort.contract.test.ts tests/provider-contract/openai-remote-compaction-fallback.contract.test.ts tests/auto-compaction-save-recovery.test.ts tests/compaction-request-boundary.test.ts tests/codex-transport-owner.test.ts tests/compaction-custom-instructions.test.ts tests/compaction-instructions-lifecycle.test.ts tests/audio-history.test.ts
+node --expose-gc --test --test-concurrency=2 tests/prefix-request-source-invariants.test.ts tests/tool-result-contextual-budget-source-invariants.test.ts tests/auto-compaction-hot-paths.test.ts tests/compaction-usage-epoch-hot-paths.test.ts tests/source-invariants.test.ts tests/compaction-request-epoch.test.ts tests/compaction-request-boundary.test.ts tests/tool-result-budgeted-model-view.test.ts tests/tool-result-contextual-budget.test.ts tests/provider-contract/model-capability-matrix.contract.test.ts tests/provider-contract/model-capability-authority.contract.test.ts tests/bundled-extensions.test.ts tests/provider-contract/openai-service-tier-pricing.contract.test.ts tests/provider-contract/responses-reasoning-replay.contract.test.ts tests/provider-contract/responses-terminal-tool-calls.contract.test.ts tests/provider-contract/openai-custom-tool-generation.contract.test.ts tests/provider-tool-args-hot-paths.test.ts tests/allocation-cleanup-hot-paths.test.ts tests/compaction-request-boundary.test.ts tests/compaction-instructions-allocation.test.ts tests/astra-continuation.test.ts tests/astra-evidence.test.ts
+node --expose-gc scripts/bench/codex-request-body.ts
+node --expose-gc scripts/bench/compaction-usage-epoch.ts
+node --expose-gc scripts/bench/astra-audio-lifecycle.ts
 ```

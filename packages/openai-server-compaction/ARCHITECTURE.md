@@ -126,7 +126,10 @@ The custom stream implementation.
 Responsibilities:
 - decide between WS path and HTTP fallback
 - reuse a live WebSocket session when safe
-- send incremental post-turn deltas for direct OpenAI continuation when request shape is unchanged
+- prove a matching replay prefix before sending a direct OpenAI delta over WebSocket or HTTP
+- use the converter's final message index for unsigned text and exclude synthesized tool results from the reply proof
+- preserve the current effort and its history through the native builder and record the effective effort after hooks
+- report previous response ID use to the UI only after a successful delta
 - replay remote compaction history when available
 - translate OpenAI WS events into Pi assistant stream events/messages
 - compute usage/cost information for the WS path

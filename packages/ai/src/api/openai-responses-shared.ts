@@ -143,7 +143,16 @@ export interface OpenAIResponsesStreamOptions {
 	) => void;
 }
 
+export const RESPONSES_TOOL_CALL_PROVIDERS: ReadonlySet<string> = new Set(["openai", "openai-codex", "opencode"]);
+
+/** Request-local state for projecting the next assistant at the exact replay boundary. */
+export interface ResponsesReplayCursor {
+	messageOffset: number;
+	grammarToolInputProperties?: ReadonlyMap<string, string>;
+}
+
 export interface ConvertResponsesMessagesOptions {
+	replay?: ResponsesReplayCursor;
 	/** Index in the next replay when recording a single assistant reply. */
 	messageOffset?: number;
 	/** Current dispatch when recording its freshly completed response in isolation. */
@@ -430,8 +439,36 @@ export function convertResponsesMessages<TApi extends Api>(
 		msgIndex++;
 	}
 
+	if (options?.replay) {
+		options.replay.messageOffset = msgIndex;
+		options.replay.grammarToolInputProperties = options.grammarToolInputProperties;
+	}
 	if (options?.effort) appendResponsesEffort(messages, options.effort, options.effort.current);
 	return messages;
+}
+
+// =============================================================================
+// Completed reply projection
+// =============================================================================
+
+/** The request already contains its final effort marker. The reply alone has no tool results. */
+export function convertAssistantResponseItems<TApi extends Api>(
+	model: Model<TApi>,
+	output: AssistantMessage,
+	grammarToolInputProperties: ReadonlyMap<string, string> | undefined,
+	messageOffset: number,
+): ResponseInput {
+	const converted = convertResponsesMessages(model, { messages: [output] }, RESPONSES_TOOL_CALL_PROVIDERS, {
+		includeSystemPrompt: false, messageOffset, responseScope: output.responsesScope, grammarToolInputProperties,
+	});
+	// transformMessages repairs dangling calls in a complete conversation. Those
+	// placeholders must never precede the real output in a continuation proof.
+	let count = 0;
+	for (const item of converted) {
+		if (item.type !== "function_call_output" && item.type !== "custom_tool_call_output") converted[count++] = item;
+	}
+	converted.length = count;
+	return converted;
 }
 
 // =============================================================================

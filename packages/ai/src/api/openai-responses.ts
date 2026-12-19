@@ -15,7 +15,6 @@ import type {
 	ProviderEnv,
 	ProviderHeaders,
 	SimpleStreamOptions,
-	StreamFunction,
 	StreamOptions,
 	Usage,
 } from "../types.ts";
@@ -33,12 +32,12 @@ import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
 import { OPENAI_RESPONSES_SAMPLING_RESERVED_KEYS } from "./openai-sampling-reserved.ts";
-import { convertResponsesMessages, convertResponsesTools, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
+import { RESPONSES_TOOL_CALL_PROVIDERS, type ResponsesReplayCursor, convertResponsesMessages, convertResponsesTools, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
 import { buildBaseOptions, clampMaxTokensToContext, resolveSamplingParams } from "./simple-options.ts";
 
-export { createGrammarToolInputProperties, processResponsesStream };
+export { createGrammarToolInputProperties, processResponsesStream, effectiveResponsesEffort };
+export { convertAssistantResponseItems } from "./openai-responses-shared.ts";
 
-const OPENAI_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
 // OpenAI Responses rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
 const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
 
@@ -110,10 +109,11 @@ export interface OpenAIResponsesOptions extends StreamOptions {
 /**
  * Generate function for OpenAI Responses API
  */
-export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> = (
+export const stream = (
 	model: Model<"openai-responses">,
 	context: Context,
 	options?: OpenAIResponsesOptions,
+	replay?: ResponsesReplayCursor,
 ): AssistantMessageEventStream => {
 	const stream = new AssistantMessageEventStream();
 
@@ -152,7 +152,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				compat.supportsOpenAIGrammarTools,
 			);
 			const client = createClient(model, context, apiKey, options?.headers, observeRequestBody(options?.fetch, options?.onRequestBodyBytes), cacheSessionId);
-			let params = buildOpenAIResponsesRequestBody(model, context, options, compat, grammarToolInputProperties, output);
+			let params = buildOpenAIResponsesRequestBody(model, context, options, compat, grammarToolInputProperties, output, replay);
 			const nextParams = await options?.onPayload?.(params, model, options);
 			if (nextParams !== undefined) {
 				params = nextParams as ResponseCreateParamsStreaming;
@@ -212,10 +212,11 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 	return stream;
 };
 
-export const streamSimple: StreamFunction<"openai-responses", SimpleStreamOptions> = (
+export const streamSimple = (
 	model: Model<"openai-responses">,
 	context: Context,
 	options?: SimpleStreamOptions,
+	replay?: ResponsesReplayCursor,
 ): AssistantMessageEventStream => {
 	getClientApiKey(model.provider, options?.apiKey, options?.headers);
 
@@ -229,7 +230,7 @@ export const streamSimple: StreamFunction<"openai-responses", SimpleStreamOption
 	return stream(model, context, {
 		...base,
 		reasoningEffort,
-	} satisfies OpenAIResponsesOptions);
+	} satisfies OpenAIResponsesOptions, replay);
 };
 
 function createClient(
@@ -313,6 +314,7 @@ export function buildOpenAIResponsesRequestBody(
 		compat.supportsOpenAIGrammarTools,
 	),
 	output?: AssistantMessage,
+	replay?: ResponsesReplayCursor,
 ) {
 	const capabilities = getModelCapabilities(model);
 	const supportsStrictMode = compat.supportsStrictMode && capabilities.strictToolSchema;
@@ -322,7 +324,8 @@ export function buildOpenAIResponsesRequestBody(
 	const effort = thinkingLevel !== "off" ? (model.thinkingLevelMap?.[thinkingLevel] ?? thinkingLevel) :
 		model.provider !== "github-copilot" && model.thinkingLevelMap?.off !== null ? (model.thinkingLevelMap?.off ?? "none") : undefined;
 	const effortHistory: ResponsesEffortHistory | undefined = effort && compat.supportsMidConvoEffort && capabilities.reasoning.mode !== "none" ? { current: effort } : undefined;
-	const messages = convertResponsesMessages(model, wireContext, OPENAI_TOOL_CALL_PROVIDERS, {
+	const messages = convertResponsesMessages(model, wireContext, RESPONSES_TOOL_CALL_PROVIDERS, {
+		replay,
 		effort: effortHistory,
 		grammarToolInputProperties,
 		deferredTools: toolPlacement.deferred,
