@@ -209,6 +209,8 @@ export interface AgentRunControl { readonly requiresUserInput: boolean; }
 export interface RequestProjection {
 	readonly source: AgentMessage[];
 	projected: AgentMessage[];
+	/** The host will run context hooks once it knows which history this route can use. */
+	deferContext?: boolean;
 }
 
 export interface AgentLoopConfig extends SimpleStreamOptions {

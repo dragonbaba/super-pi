@@ -987,6 +987,7 @@ async function fixture(codex = false, fail?: "remote" | "summary", modelId = "gp
   let key = codex ? token() : "sk-offline-one", endpoint = model.baseUrl;
   const requests: Array<{ payload: any; url: string; authorization: string | null; headers: Headers }> = [];
   let callTool = false, headerCalls = 0;
+  let toolInputTokens = 0;
   const refreshRequests: string[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: any, init: any) => {
@@ -1015,7 +1016,8 @@ async function fixture(codex = false, fail?: "remote" | "summary", modelId = "gp
       const item = { type: "function_call", id: "fc_note", call_id: "call_note", name: "note", arguments: "{}", status: "completed" };
       return response([{ type: "response.output_item.added", output_index: 0, item },
         { type: "response.output_item.done", output_index: 0, item },
-        { type: "response.completed", response: { id: "resp_tool", status: "completed", output: [item] } }]);
+        { type: "response.completed", response: { id: "resp_tool", status: "completed", output: [item],
+          usage: toolInputTokens ? { input_tokens: toolInputTokens, output_tokens: 6, total_tokens: toolInputTokens + 6 } : undefined } }]);
     }
     const events: any[] = structuredClone(textEvents());
     events[2].item.status = "completed";
@@ -1069,7 +1071,7 @@ async function fixture(codex = false, fail?: "remote" | "summary", modelId = "gp
   sessionRuntime.setRebindSession(async active => { await active.bindExtensions({}); });
   return { get session() { return sessionRuntime.session; }, get manager() { return sessionRuntime.session.sessionManager; }, sessionRuntime, runtime, credentials, requests, refreshRequests, model, root, settings,
     setAuthResolver(resolver: () => Promise<any>) { runtime.getAuth = resolver; },
-    requestTool() { callTool = true; }, get headerCalls() { return headerCalls; },
+    requestTool(inputTokens = 0) { callTool = true; toolInputTokens = inputTokens; }, get headerCalls() { return headerCalls; },
     changeKey(value: string) { key = value; }, changeEndpoint(value: string) { endpoint = value; },
     clearFailure() { fail = undefined; },
     async release() { try { await sessionRuntime.dispose(); } finally { globalThis.fetch = originalFetch; rmSync(root, { recursive: true, force: true }); } } };
@@ -1167,6 +1169,114 @@ test("direct continuation UI reports a consumed previous ID only after a success
     if (prior === undefined) Reflect.deleteProperty(process.env, "SP_OPENAI_SERVER_COMPACTION_NOTIFY");
     else process.env.SP_OPENAI_SERVER_COMPACTION_NOTIFY = prior;
   }
+});
+
+async function loadPlanMode() {
+  const { createJiti } = await import("jiti");
+  const { default: planMode } = await createJiti(import.meta.url).import<typeof import("../../packages/plan-mode/src/plan-mode.ts")>("../../packages/plan-mode/src/plan-mode.ts");
+  return planMode;
+}
+
+test("checkpoint isolates retained errors on the automatic turn following a completed tool", async () => {
+  const planMode = await loadPlanMode();
+  let executions = 0;
+  const lengths: number[] = [];
+  const f = await fixture(true, undefined, undefined, {
+    tool: async () => { executions++; },
+    previewHooks(pi) {
+      planMode(pi, { readSettings: async () => ({ kind: "missing" }) });
+      pi.on("context", (event: any) => { if (!event.dryRun) lengths.push(event.messages.length); });
+    },
+  });
+  try {
+    f.manager.appendMessage({ role: "user", content: "kept", timestamp: 4 });
+    f.manager.appendMessage({ role: "assistant", content: [], api: f.model.api, provider: f.model.provider,
+      model: f.model.id, usage: responsesUsage, stopReason: "error", errorMessage: "offline failure", timestamp: 5 });
+    f.session.agent.state.messages = f.manager.buildSessionContext().messages;
+    f.settings.setCompactionEnabled(true);
+    f.requestTool(55000);
+    await f.session.prompt("TRIGGER_THRESHOLD");
+    const reply = f.session.messages.at(-1) as any;
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    const checkpoint = f.manager.buildContextEntries()[0]!;
+    assert.ok(checkpoint.type === "compaction" && checkpoint.retainedTail?.some(m => m.role === "assistant" && m.stopReason === "error"));
+    assert.equal(f.requests.length, 3);
+    assert.equal(f.requests[1].payload.input.at(-1).type, "compaction_trigger");
+    assert.equal(f.requests[2].payload.input.filter((item: any) => item.type === "compaction").length, 1);
+    assert.equal(lengths.length, 2);
+    assert.equal(lengths[1], 0, "the whole tool turn is owned by the checkpoint");
+    await f.session.prompt("NEXT");
+    assert.equal(f.requests.length, 4);
+    assert.equal(executions, 1);
+    assert.equal(f.manager.getEntries().filter(entry => entry.type === "compaction").length, 1);
+  } finally { await f.release(); }
+});
+
+for (const codex of [true, false]) test(`checkpoint isolates the retained error from Plan Mode during replay and preview, codex=${codex}`, async () => {
+  const planMode = await loadPlanMode();
+  const views: Array<{ dry: boolean; summary: boolean }> = [];
+  let inject = false, duplicate = false, changeCheckpoint = false;
+  const f = await fixture(codex, undefined, "gpt-5.1", { compactionExtension(pi) {
+    extension(pi);
+    planMode(pi, { readSettings: async () => ({ kind: "missing" }) });
+    pi.on("context", (event: any) => {
+      const messages = JSON.parse(JSON.stringify(event.messages));
+      views.push({ dry: event.dryRun, summary: messages.some((item: any) => item.role === "compactionSummary") });
+      if (inject) messages.unshift({ role: "user", timestamp: 7, content: "FRESH_HOOK_CONTEXT" });
+      if (duplicate) messages.push({ role: "compactionSummary", summary: "extra", timestamp: 8, tokensBefore: 10 });
+      if (changeCheckpoint) f.manager.appendCompaction("concurrent", f.manager.getLeafId()!, 123, {}, false, undefined, []);
+      return { messages };
+    });
+  } });
+  try {
+    f.manager.appendMessage({ role: "user", content: "SHORT_TURN", timestamp: 4 });
+    f.manager.appendMessage({ role: "assistant", content: [], api: f.model.api, provider: f.model.provider,
+      model: f.model.id, usage: responsesUsage, stopReason: "error", errorMessage: "offline failure", timestamp: 5 });
+    await f.sessionRuntime.switchSession(f.manager.getSessionFile()!);
+    await f.session.prompt("BEFORE_CHECKPOINT");
+    await f.session.compact();
+    const checkpoint = f.manager.buildContextEntries()[0]!;
+    assert.ok(checkpoint.type === "compaction" && checkpoint.retainedTail?.some(m => m.role === "assistant" && m.stopReason === "error"));
+    const saved = JSON.stringify(checkpoint);
+    views.length = 0;
+    await f.session.prompt("AFTER_CHECKPOINT");
+    const reply = f.session.messages.at(-1) as any;
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    assert.deepEqual(views, [{ dry: false, summary: false }]);
+    const sent = f.requests.at(-1)!.payload.input;
+    assert.equal(sent.filter((item: any) => item.type === "compaction").length, 1);
+    assert.match(JSON.stringify(sent), /AFTER_CHECKPOINT/);
+    await f.sessionRuntime.switchSession(f.manager.getSessionFile()!);
+    const preview = async () => f.session.buildProviderRequestPayload({ systemPrompt: f.session.systemPrompt,
+      messages: f.session.messages, auth: await (f.session as any)._getRequiredRequestAuth(f.model) });
+    views.length = 0;
+    inject = true;
+    const payload = await preview();
+    assert.deepEqual(views, [{ dry: true, summary: false }]);
+    assert.equal(JSON.stringify(payload?.input).match(/FRESH_HOOK_CONTEXT/g)?.length, 1);
+    await f.session.prompt("AFTER_RESTART");
+    assert.equal(JSON.stringify(f.requests.at(-1)!.payload.input).match(/FRESH_HOOK_CONTEXT/g)?.length, 1);
+    duplicate = true;
+    await assert.rejects(preview(), /boundary was duplicated/);
+    const sentCount = f.requests.length;
+    await f.session.prompt("DUPLICATE");
+    assert.match((f.session.messages.at(-1) as any).errorMessage, /boundary was duplicated/);
+    assert.equal(f.requests.length, sentCount);
+    duplicate = false;
+    inject = false;
+    f.changeKey(codex ? token("other-account") : "sk-offline-other");
+    const portable = await preview();
+    assert.deepEqual(views.at(-1), { dry: true, summary: true });
+    assert.doesNotMatch(JSON.stringify(portable?.input), /OPAQUE_LIFECYCLE_SENTINEL/);
+    await f.session.prompt("PORTABLE");
+    assert.deepEqual(views.at(-1), { dry: false, summary: true });
+    assert.equal(f.requests.length, sentCount + 1);
+    assert.doesNotMatch(JSON.stringify(f.requests.at(-1)!.payload.input), /OPAQUE_LIFECYCLE_SENTINEL/);
+    assert.equal(JSON.stringify(f.manager.buildContextEntries()[0]), saved);
+    f.changeKey(codex ? token() : "sk-offline-one");
+    changeCheckpoint = true;
+    await assert.rejects(preview(), /Stale Responses compaction checkpoint/);
+  } finally { await f.release(); }
 });
 
 test("summary-only checkpoint allows a matching native replacement but no paid portable rewrite", async () => {

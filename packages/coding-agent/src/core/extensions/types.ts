@@ -848,7 +848,9 @@ export type SessionEvent =
 // Agent Events
 // ============================================================================
 
-/** Fired before each LLM call. Can modify messages. */
+/** Fired before each LLM call. Can modify the selected messages. A matched private
+ * Responses checkpoint replaces the local summary and retained tail before this
+ * hook runs. The remaining list may be empty. A portable replay keeps both. */
 export interface ContextEvent {
 	type: "context";
 	messages: AgentMessage[];
