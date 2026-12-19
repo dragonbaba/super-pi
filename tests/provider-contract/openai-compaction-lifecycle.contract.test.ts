@@ -771,12 +771,13 @@ test("paced direct WS deltas do not add per-event Promise waits", async t => {
   assert.ok(promises < count, "a waiting parser must not allocate Promises per frame");
 });
 
-for (const transport of ["websocket", "sse"] as const) for (const kind of ["function", "custom", "unsigned", "effort"] as const)
+for (const transport of ["websocket", "sse"] as const) for (const kind of ["function", "custom", "unsigned", "effort", "reenable"] as const)
 test(`direct replay proof supports ${kind} over ${transport}`, async t => {
   const bodies: any[] = [];
   const tool = kind === "function" || kind === "custom";
-  const model: any = { id: kind === "effort" ? "gpt-6-astra" : "gpt-5.1", api: "openai-responses", provider: "openai",
-    baseUrl: "https://api.openai.com/v1", input: ["text"], reasoning: kind === "effort", contextWindow: 272000, maxTokens: 512,
+  const withEffort = kind === "effort" || kind === "reenable";
+  const model: any = { id: withEffort ? "gpt-6-astra" : "gpt-5.1", api: "openai-responses", provider: "openai",
+    baseUrl: "https://api.openai.com/v1", input: ["text"], reasoning: withEffort, contextWindow: 272000, maxTokens: 512,
     cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, thinkingLevelMap: { off: "low" },
     compat: { supportsOpenAIGrammarTools: true } };
   function events() {
@@ -792,6 +793,12 @@ test(`direct replay proof supports ${kind} over ${transport}`, async t => {
     const data: any[] = structuredClone(textEvents());
     data.at(-1).response.id = id;
     if (kind === "unsigned") data[2].item.id = "";
+    if (kind === "reenable" && bodies.length === 1 && bodies[0].include?.includes("reasoning.encrypted_content")) {
+      const item = { type: "reasoning", id: "rs_replay", summary: [], encrypted_content: "encrypted-fixture" };
+      data.splice(3, 0, { type: "response.output_item.added", output_index: 1, item },
+        { type: "response.output_item.done", output_index: 1, item });
+      data.at(-1).response.output.push(item);
+    }
     return data;
   }
   class Socket extends EventEmitter {
@@ -809,13 +816,13 @@ test(`direct replay proof supports ${kind} over ${transport}`, async t => {
   const user = { role: "user", content: "first", timestamp: 1 };
   const context: any = { messages: [user] };
   if (kind === "unsigned") context.messages.push({ ...user, content: [] });
-  if (kind === "effort") context.messages.push({ role: "assistant", api: model.api, provider: model.provider, model: model.id,
-    content: [{ type: "text", text: "earlier" }], timestamp: 2, usage: responsesUsage, stopReason: "stop", providerThinkingLevel: "high" }, user);
+  if (withEffort) context.messages.push({ role: "assistant", api: model.api, provider: model.provider, model: model.id,
+    content: [{ type: "text", text: "earlier" }], timestamp: 2, usage: responsesUsage, stopReason: "stop", providerThinkingLevel: kind === "reenable" ? "none" : "high" }, user);
   if (tool) context.tools = [{ name: "note", description: "note", parameters: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
     ...(kind === "custom" ? { constrainedSampling: { type: "grammar", variants: { openai_regex: "[a-z]+" } } } : {}) }];
   const send = async (reasoning: "high" | "low" = "high") => {
     const reply = await owner.streamSimple(model, context, { apiKey: "offline", sessionId: "direct-replay", transport,
-      reasoning: kind === "effort" ? reasoning : undefined, maxRetries: 0,
+      reasoning: withEffort ? reasoning : undefined, maxRetries: 0,
       fetch: async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return response(events()); },
     }).result();
     assert.equal(reply.stopReason, tool && bodies.length === 1 ? "toolUse" : "stop", reply.errorMessage);
@@ -823,6 +830,19 @@ test(`direct replay proof supports ${kind} over ${transport}`, async t => {
     return reply;
   };
   const first = await send();
+  if (kind === "reenable") {
+    assert.equal(bodies[0].reasoning.effort, "none");
+    assert.deepEqual(bodies[0].input.at(-1), { type: "configuration_update", reasoning: { effort: "high" } });
+    assert.deepEqual(bodies[0].include, ["reasoning.encrypted_content"]);
+    assert.equal(first.providerThinkingLevel, "high");
+    owner.releaseSession("direct-replay");
+    owner.state.clearContinuationState("direct-replay");
+    context.messages.push(user);
+    await send();
+    assert.equal(bodies[1].previous_response_id, undefined);
+    assert.equal(bodies[1].input.find((item: any) => item.type === "reasoning")?.encrypted_content, "encrypted-fixture");
+    return;
+  }
   if (kind === "effort") {
     assert.equal(bodies[0].input.some((item: any) => item.type === "configuration_update"), false);
     assert.equal(first.providerThinkingLevel, "high");

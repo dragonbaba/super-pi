@@ -97,7 +97,7 @@ function applyServiceTierPricing(
   usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
 }
 
-type RequestReasoning = ReturnType<ResponsesProtocol["buildOpenAIResponsesRequestBody"]>["reasoning"];
+type BuiltRequest = ReturnType<ResponsesProtocol["buildOpenAIResponsesRequestBody"]>;
 
 class LocalAssistantMessageEventStream implements AssistantMessageEventStreamLike {
   private readonly queue: AssistantMessageEvent[] = [];
@@ -229,7 +229,8 @@ function buildWsRequestKey(params: {
   model: Model<any>;
   context: Context;
   tools: ResponsesToolDefinition[];
-  reasoning: RequestReasoning;
+  reasoning: BuiltRequest["reasoning"];
+  include: BuiltRequest["include"];
   options: WsOptions | undefined;
 }): string {
   return JSON.stringify({
@@ -242,6 +243,7 @@ function buildWsRequestKey(params: {
     tool_choice: params.options?.toolChoice,
     service_tier: params.options?.serviceTier,
     reasoning: params.reasoning,
+    include: params.include,
     text: params.options?.text,
     metadata: params.options?.metadata,
   });
@@ -260,7 +262,8 @@ function buildResponseCreatePayload(params: {
   context: Context;
   inputItems: unknown[];
   tools: ResponsesToolDefinition[];
-  reasoning: RequestReasoning;
+  reasoning: BuiltRequest["reasoning"];
+  include: BuiltRequest["include"];
   options: WsOptions | undefined;
 }): Record<string, unknown> {
   const reasoning = params.reasoning;
@@ -277,9 +280,8 @@ function buildResponseCreatePayload(params: {
     ...(params.options?.toolChoice !== undefined ? { tool_choice: params.options.toolChoice } : {}),
     ...(params.options?.serviceTier !== undefined ? { service_tier: params.options.serviceTier } : {}),
     ...(reasoning ? { reasoning } : {}),
-    ...(reasoning && reasoning.effort && reasoning.effort !== "none"
-      ? { include: ["reasoning.encrypted_content"] }
-      : {}),
+    // The initial effort can differ from the active one after configuration_update.
+    ...(params.include ? { include: params.include } : {}),
     ...(params.options?.text ? { text: params.options.text } : {}),
     ...(params.options?.metadata ? { metadata: params.options.metadata as Record<string, string> } : {}),
   };
@@ -592,7 +594,6 @@ export function createOpenAIWebSocketStreamOwner(
           reasoningEffort: typedOptions?.reasoning, reasoningSummary: typedOptions?.reasoningSummary,
         }, undefined, grammar, assistantMsg, replay);
         const functionTools = built.tools ?? [];
-        const requestReasoning = built.reasoning;
         if (resolveWsWarmup(options) && !session.warmUpAttempted) {
           session.warmUpAttempted = true;
           try {
@@ -629,7 +630,8 @@ export function createOpenAIWebSocketStreamOwner(
           model,
           context,
           tools: functionTools,
-          reasoning: requestReasoning,
+          reasoning: built.reasoning,
+          include: built.include,
           options: typedOptions,
         });
         const incrementalAllowed = session.lastRequestKey === undefined || session.lastRequestKey === requestKey;
@@ -647,7 +649,8 @@ export function createOpenAIWebSocketStreamOwner(
           context,
           inputItems,
           tools: functionTools,
-          reasoning: requestReasoning,
+          reasoning: built.reasoning,
+          include: built.include,
           options: typedOptions,
         });
 
@@ -656,7 +659,7 @@ export function createOpenAIWebSocketStreamOwner(
         const nextPayload = continuePayload(full, prevResponseId, continuationState?.prefix);
         if (assistantMsg.providerThinkingLevel !== undefined) {
           const base = nextPayload.previous_response_id ? assistantMsg.providerThinkingLevel
-            : (nextPayload.reasoning as RequestReasoning)?.effort;
+            : (nextPayload.reasoning as BuiltRequest["reasoning"])?.effort;
           assistantMsg.providerThinkingLevel = protocol.effectiveResponsesEffort(nextPayload.input, base);
         }
         assertResponsesAudio(model, audioHistory ? projectAudioHistory(context, model) : context, nextPayload);
