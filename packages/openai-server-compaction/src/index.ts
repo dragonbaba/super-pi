@@ -596,6 +596,10 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
   const owner = createOpenAIResponsesOwner();
   const runtimeState = owner.state;
   Object.assign(owner, {
+    remoteCheckpointId(sessionId: string, model: Model<any>) {
+      const state = runtimeState.getRemoteCompactionState(sessionId);
+      return state?.modelKey === modelKey(model) ? state.compactionEntryId : undefined;
+    },
     selectHistory(sessionId: string, auth: CompactionAuthSnapshot) {
       if (!runtimeState.getRemoteCompactionState(sessionId)) return undefined;
       const scope = requestScope(auth.model, auth.apiKey, auth.headers);
@@ -799,7 +803,15 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
       return undefined;
     }
 
-    const shouldGeneratePortable = shouldGeneratePortableModelSummary(
+    const remoteOnly = event.preparation.messagesToSummarize?.length === 0 && event.preparation.turnPrefixMessages?.length === 0;
+    if (remoteOnly) {
+      // Final headers may select a different account. Never summarize an empty
+      // local queue or reuse a portable summary as an opaque replacement.
+      const scope = requestScope(preparedAuth.model, preparedAuth.apiKey, preparedAuth.headers);
+      const current = getMatchingRemoteState(runtimeState, sessionId, model, scope);
+      if (!current || !canonicalRequest.input.some(item => item.type === "compaction")) return undefined;
+    }
+    const shouldGeneratePortable = !remoteOnly && shouldGeneratePortableModelSummary(
       cfg.portableSummaryMode,
       event.customInstructions,
       true,
@@ -881,7 +893,7 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
       localResultPromise = settlePromise(generateConfiguredLocalSummary(localSummaryInput, pi));
     }
 
-    if (!remoteResult && !localResultPromise && !localResult) {
+    if (!remoteOnly && !remoteResult && !localResultPromise && !localResult) {
       localResultPromise = settlePromise(generateConfiguredLocalSummary(localSummaryInput, pi));
     }
 
@@ -942,7 +954,7 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
       localResult
         ? localResult
         : {
-            summary: event.customInstructions?.trim()
+            summary: remoteOnly && event.preparation.previousSummary ? event.preparation.previousSummary : event.customInstructions?.trim()
               ? buildCustomInstructionFallbackSummary(event.preparation.previousSummary)
               : buildEmergencyContinuitySummary({
                   messages: contextMessages,
@@ -996,6 +1008,11 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
 
     const currentModelKey = modelKey(model);
     const currentContinuation = runtimeState.getContinuationState(sessionId);
+    if (currentContinuation?.usedPreviousResponseId && currentContinuation.responseId === responseId &&
+        currentContinuation.modelKey === currentModelKey) {
+      maybeNotifyRequestFeatures({ notifiedModels, hasUI: ctx.hasUI, notify: cfg.notify, ui: ctx.ui, model,
+        features: ["previous_response_id"] });
+    }
     const transportContext = runtimeState.getTransportContextState(sessionId);
     const contextLength =
       currentContinuation?.responseId === responseId &&
@@ -1074,8 +1091,6 @@ export default function openaiServerCompactionExtension(pi: ExtensionAPI) {
     const features = ["store=true", "context_management"];
     if (remoteState !== undefined) {
       features.push("remote_compaction_history");
-    } else if (payload.previous_response_id) {
-      features.push("previous_response_id");
     }
 
     if (!dryRun) {

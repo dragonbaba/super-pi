@@ -58,6 +58,40 @@ for (const [before, after, output, action] of [
 	assert.equal(thresholdProgress(manager.getBranch(), model, threshold, 100), action);
 });
 
+for (const source of ["trusted", "unverified", "total"] as const)
+test(`progress guard does not credit a near-threshold estimate with ${source} input`, () => {
+	const manager = SessionManager.inMemory();
+	const kept = manager.appendMessage(epochAssistant(234000));
+	manager.appendCompaction("summary", kept, 234000, {contextAccounting:{...accounting, materializedTokensAfter:230000}}, false, undefined, []);
+	const reply = epochAssistant(237000);
+	reply.usage.output = 1200;
+	reply.usage.totalTokens += 1200;
+	if (source === "unverified") reply.usage.inputUnverified = true;
+	if (source === "total") reply.usage.input = 0;
+	manager.appendMessage(reply);
+	const expected = source === "trusted" ? "stalled" : "unknown";
+	assert.equal(thresholdProgress(manager.getBranch(), model, threshold, 100), expected);
+	manager.appendMessage({role:"toolResult", toolName:"note",toolCallId:"c",content:[{type:"text",text:"x".repeat(4800)}],isError:false,timestamp:2});
+	assert.equal(thresholdProgress(manager.getBranch(), model, threshold, 100), expected);
+});
+
+test("progress guard includes only model-visible bash, custom and branch summary growth", () => {
+	const large = "x".repeat(28000);
+	for (const role of ["bashExecution", "custom_message", "branch_summary", "hidden"] as const) {
+		const manager = SessionManager.inMemory();
+		const kept = manager.appendMessage(epochAssistant(234000));
+		manager.appendCompaction("summary", kept, 234000, {contextAccounting:accounting}, false, undefined, []);
+		if (role === "custom_message") manager.appendCustomMessageEntry("fixture", large, false);
+		else if (role !== "branch_summary") manager.appendMessage({role:"bashExecution",command:"echo",output:large,
+			exitCode:0,cancelled:false,truncated:false,timestamp:2,excludeFromContext:role === "hidden"});
+		manager.appendMessage(epochAssistant(237000));
+		const branch = manager.getBranch();
+		if (role === "branch_summary") branch.splice(2, 0, {type:"branch_summary", id:"branch", parentId:kept,
+			timestamp:new Date(0).toISOString(), fromId:kept, summary:large});
+		assert.equal(thresholdProgress(branch, model, threshold, 100), role === "hidden" ? "stalled" : "compact", role);
+	}
+});
+
 test("first ordinary output contributes to real growth without inflating the provider input comparison", () => {
 	const small = { ...model, contextWindow: 100000 };
 	for (const output of [122, 39999, 40000]) {

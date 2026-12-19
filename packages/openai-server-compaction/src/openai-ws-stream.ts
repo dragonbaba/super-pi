@@ -13,6 +13,7 @@ import {
   hasAudioHistory,
   projectAudioHistory,
   createAssistantMessageEventStream,
+  type Api,
   type AssistantMessage,
   type AssistantMessageEvent,
   type AssistantMessageEventStream,
@@ -30,7 +31,6 @@ import { requestScope } from "./request-scope.ts";
 import {
   isDirectOpenAIResponsesModel,
   modelKey,
-  thinkingLevelToResponsesReasoning,
 } from "./openai.ts";
 import {
   type ResponsesToolDefinition,
@@ -97,20 +97,7 @@ function applyServiceTierPricing(
   usage.cost.total = usage.cost.input + usage.cost.output + usage.cost.cacheRead + usage.cost.cacheWrite;
 }
 
-function resolveResponsesReasoning(
-  model: Model<any>,
-  options: WsOptions | undefined,
-): { effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh"; summary?: "auto" | "concise" | "detailed" | null } | undefined {
-  if (!model.reasoning) return undefined;
-  const configured = thinkingLevelToResponsesReasoning(options?.reasoning);
-  if (!configured) {
-    return model.provider !== "github-copilot" ? { effort: "none" } : undefined;
-  }
-  return {
-    effort: configured.effort,
-    summary: options?.reasoningSummary ?? configured.summary ?? "auto",
-  };
-}
+type RequestReasoning = ReturnType<ResponsesProtocol["buildOpenAIResponsesRequestBody"]>["reasoning"];
 
 class LocalAssistantMessageEventStream implements AssistantMessageEventStreamLike {
   private readonly queue: AssistantMessageEvent[] = [];
@@ -209,11 +196,13 @@ function inputProof(input: unknown[], count: number, reply?: unknown[]): InputPr
   return { items: count + (reply?.length ?? 0), hash: hash.digest("hex") };
 }
 
-function completedPrefix({ buildOpenAIResponsesRequestBody }: ResponsesProtocol, model: ResponsesModel, context: Context, input: unknown[], reply: AssistantMessage): InputProof | undefined {
+type ReplayCursor = NonNullable<Parameters<ResponsesProtocol["streamSimple"]>[3]>;
+
+function completedPrefix(protocol: ResponsesProtocol, model: ResponsesModel, context: Context,
+  input: unknown[], reply: AssistantMessage, replay: ReplayCursor): InputProof | undefined {
   if (context.responsesHistory || hasAudioHistory(context)) return undefined;
-  const response = buildOpenAIResponsesRequestBody(model, { tools: context.tools, messages: [reply] }, undefined);
-  if (!Array.isArray(response.input) || !response.input.length) return undefined;
-  return inputProof(input, input.length, response.input);
+  const response = protocol.convertAssistantResponseItems(model, reply, replay.grammarToolInputProperties, replay.messageOffset);
+  return response.length ? inputProof(input, input.length, response) : undefined;
 }
 
 function continuePayload(payload: Record<string, unknown>, previousId: string | undefined, prefix?: InputProof): Record<string, unknown> {
@@ -240,7 +229,7 @@ function buildWsRequestKey(params: {
   model: Model<any>;
   context: Context;
   tools: ResponsesToolDefinition[];
-  reasoning: ReturnType<typeof resolveResponsesReasoning>;
+  reasoning: RequestReasoning;
   options: WsOptions | undefined;
 }): string {
   return JSON.stringify({
@@ -271,7 +260,7 @@ function buildResponseCreatePayload(params: {
   context: Context;
   inputItems: unknown[];
   tools: ResponsesToolDefinition[];
-  reasoning: ReturnType<typeof resolveResponsesReasoning>;
+  reasoning: RequestReasoning;
   options: WsOptions | undefined;
 }): Record<string, unknown> {
   const reasoning = params.reasoning;
@@ -386,7 +375,7 @@ async function fallbackToHttp(
   context: Context,
   options: SimpleStreamOptions | undefined,
   eventStream: AssistantMessageEventStreamLike,
-  signal?: AbortSignal,
+  allowContinuation: boolean,
 ): Promise<void> {
   const sessionId = options?.sessionId;
   const scope = requestScope(model, options?.apiKey, options?.headers);
@@ -402,11 +391,15 @@ async function fallbackToHttp(
       requestScope: scope,
     });
   }
+  const protocol = await loadOpenAIResponsesProtocol();
+  options?.signal?.throwIfAborted();
+  const replay: ReplayCursor = { messageOffset: 0 };
   let fullInput: unknown[] | undefined;
+  let usedPreviousResponseId = false;
   const mergedOptions = {
-    ...(signal ? { ...options, signal } : options),
-    onPayload: async (payload: unknown, payloadModel: Model<any>) =>
-      await prepareHttpFallbackPayload({
+    ...options,
+    onPayload: async (payload: unknown, payloadModel: Model<any>) => {
+      const prepared = await prepareHttpFallbackPayload({
         payload,
         payloadModel,
         model,
@@ -415,36 +408,28 @@ async function fallbackToHttp(
         captureInput: input => { fullInput = input; },
         requestAuth: options,
         remoteCompactionState,
-        continuationState: sessionId && state.getSessionConfig(sessionId)?.usePreviousResponseId ? continuationState : undefined,
-      }),
-  } satisfies SimpleStreamOptions | undefined;
-  const httpStream = streamSimpleOpenAIResponses(model, context, mergedOptions);
+        continuationState: allowContinuation ? continuationState : undefined,
+      });
+      usedPreviousResponseId = !!(prepared as { previous_response_id?: string } | undefined)?.previous_response_id;
+      return prepared;
+    },
+  } satisfies SimpleStreamOptions;
+  const httpStream = protocol.streamSimple(model, context, mergedOptions, replay);
   for await (const event of httpStream) {
     if (event.type === "done" && event.message.responseId && sessionId && fullInput && scope) {
       state.setContinuationState(sessionId, {
         responseId: event.message.responseId, modelKey: modelKey(model), updatedAt: Date.now(),
         requestScope: scope, contextLength: context.messages.length + 1,
-        prefix: completedPrefix(await loadOpenAIResponsesProtocol(), model, context, fullInput, event.message),
+        usedPreviousResponseId, prefix: completedPrefix(protocol, model, context, fullInput, event.message, replay),
       });
     }
     eventStream.push(event);
   }
 }
 
-async function fallbackToHttpResponses(
-  state: CompactionState,
-  model: Model<any>,
-  context: Context,
-  options: SimpleStreamOptions | undefined,
-  eventStream: AssistantMessageEventStreamLike,
-  signal?: AbortSignal,
-): Promise<void> {
-  return await fallbackToHttp(state, asResponsesModel(model), context, options, eventStream, signal);
-}
-
 export interface OpenAIResponsesTransportOwner {
   readonly state: CompactionState;
-  readonly streamSimple: StreamFunction;
+  readonly streamSimple: StreamFunction<Api, SimpleStreamOptions>;
   readonly pendingRequests: number;
   readonly queuedSessions: number;
   readonly connections: number;
@@ -499,7 +484,7 @@ export function createOpenAIWebSocketStreamOwner(
       cleanupFailed = true; cleanupFailure = error; throw error;
     }).finally(() => { draining = undefined; });
   }
-  const streamSimple: StreamFunction = (model, context, callerOptions) => {
+  const streamSimple: StreamFunction<Api, SimpleStreamOptions> = (model, context, callerOptions) => {
     if (!accepting || disposed) throw new Error("Responses owner is revoked or disposed");
     if (pending.size >= 128) throw new Error("Responses owner request queue exceeds capacity");
     const ownerSignal = cancellation.signal;
@@ -527,13 +512,13 @@ export function createOpenAIWebSocketStreamOwner(
           return;
         }
         if (!cfg.usePreviousResponseId) {
-          return await fallbackToHttpResponses(state, model, context, options, eventStream);
+          return await fallbackToHttp(state, asResponsesModel(model), context, options, eventStream, cfg.usePreviousResponseId);
         }
 
         const apiKey = options?.apiKey;
         const transport = resolveWsTransport(options);
         if (transport === "sse" || !sessionId || !apiKey) {
-          return await fallbackToHttpResponses(state, model, context, options, eventStream);
+          return await fallbackToHttp(state, asResponsesModel(model), context, options, eventStream, cfg.usePreviousResponseId);
         }
 
         let session = wsRegistry.get(sessionId);
@@ -580,7 +565,7 @@ export function createOpenAIWebSocketStreamOwner(
             wsRegistry.delete(sessionId);
             signal.throwIfAborted();
             if (transport === "websocket") throw error;
-            return await fallbackToHttpResponses(state, model, context, options, eventStream);
+            return await fallbackToHttp(state, asResponsesModel(model), context, options, eventStream, cfg.usePreviousResponseId);
           }
         }
         signal.throwIfAborted();
@@ -590,7 +575,7 @@ export function createOpenAIWebSocketStreamOwner(
             throw new Error("WebSocket session disconnected");
           }
           releaseWsSession(sessionId);
-          return await fallbackToHttpResponses(state, model, context, options, eventStream);
+          return await fallbackToHttp(state, asResponsesModel(model), context, options, eventStream, cfg.usePreviousResponseId);
         }
 
         const typedOptions = options as WsOptions | undefined;
@@ -601,9 +586,13 @@ export function createOpenAIWebSocketStreamOwner(
         const grammar = createGrammarToolInputProperties(context.tools, target.compat?.supportsOpenAIGrammarTools ?? false);
         // WS carries its instructions separately. Use the same native tool placement
         // and history projection as HTTP, including custom tools and tool search.
-        const built = buildOpenAIResponsesRequestBody(target, { ...context, systemPrompt: undefined }, undefined, undefined, grammar);
+        const assistantMsg = buildAssistantMessageWithZeroUsage({ model: modelInfo, content: [], stopReason: "stop" });
+        const replay: ReplayCursor = { messageOffset: 0 };
+        const built = buildOpenAIResponsesRequestBody(target, { ...context, systemPrompt: undefined }, {
+          reasoningEffort: typedOptions?.reasoning, reasoningSummary: typedOptions?.reasoningSummary,
+        }, undefined, grammar, assistantMsg, replay);
         const functionTools = built.tools ?? [];
-        const requestReasoning = resolveResponsesReasoning(model, typedOptions);
+        const requestReasoning = built.reasoning;
         if (resolveWsWarmup(options) && !session.warmUpAttempted) {
           session.warmUpAttempted = true;
           try {
@@ -665,6 +654,11 @@ export function createOpenAIWebSocketStreamOwner(
         const full = ((await options?.onPayload?.(payload, model, options)) ?? payload) as Record<string, unknown>;
         if (!Array.isArray(full.input)) throw new Error("Invalid WebSocket response input");
         const nextPayload = continuePayload(full, prevResponseId, continuationState?.prefix);
+        if (assistantMsg.providerThinkingLevel !== undefined) {
+          const base = nextPayload.previous_response_id ? assistantMsg.providerThinkingLevel
+            : (nextPayload.reasoning as RequestReasoning)?.effort;
+          assistantMsg.providerThinkingLevel = protocol.effectiveResponsesEffort(nextPayload.input, base);
+        }
         assertResponsesAudio(model, audioHistory ? projectAudioHistory(context, model) : context, nextPayload);
         const requestServiceTier = (nextPayload as { service_tier?: WsOptions["serviceTier"] }).service_tier;
         signal?.throwIfAborted();
@@ -675,10 +669,9 @@ export function createOpenAIWebSocketStreamOwner(
           releaseWsSession(sessionId);
           signal.throwIfAborted();
           if (transport === "websocket") throw error;
-          return await fallbackToHttpResponses(state, model, context, options, eventStream, signal);
+          return await fallbackToHttp(state, asResponsesModel(model), context, options, eventStream, cfg.usePreviousResponseId);
         }
 
-        const assistantMsg = buildAssistantMessageWithZeroUsage({ model: modelInfo, content: [], stopReason: "stop" });
         eventStream.push({ type: "start", partial: assistantMsg });
         let terminal: ResponseObject | undefined;
         let completedItems = 0;
@@ -755,7 +748,8 @@ export function createOpenAIWebSocketStreamOwner(
         session.lastContextLength = completedContextLength;
         state.setContinuationState(sessionId, {
           responseId: terminal.id, modelKey: currentModelKey, updatedAt: Date.now(), requestScope: scope,
-          contextLength: completedContextLength, prefix: completedPrefix(protocol, target, context, full.input, assistantMsg),
+          contextLength: completedContextLength, usedPreviousResponseId: !!nextPayload.previous_response_id,
+          prefix: completedPrefix(protocol, target, context, full.input, assistantMsg, replay),
         });
         eventStream.push({ type: "done", reason: assistantMsg.stopReason as "stop" | "length" | "toolUse", message: assistantMsg });
       };

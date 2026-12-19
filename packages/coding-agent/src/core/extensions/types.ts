@@ -2039,6 +2039,8 @@ export interface OpenAICodexDispatch {
 
 /** One runtime's transport and state lifecycle; separate from the Provider registry. */
 export interface OpenAIResponsesOwner {
+	/** Candidate only. The prepared request must still confirm the final route. */
+	remoteCheckpointId?(sessionId: string, model: Model<any>): string | undefined;
 	selectHistory?(sessionId: string, auth: ProviderRequestAuthSnapshot): Context["responsesHistory"];
 	revoke(): void;
 	drain(): Promise<void>;

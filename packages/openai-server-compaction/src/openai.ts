@@ -137,17 +137,6 @@ export function applyPayloadPatch(params: {
   return nextPayload;
 }
 
-export function thinkingLevelToResponsesReasoning(
-  thinkingLevel: unknown,
-): ResponsesReasoningConfig | undefined {
-  if (thinkingLevel === "minimal") return { effort: "minimal", summary: "auto" };
-  if (thinkingLevel === "low") return { effort: "low", summary: "auto" };
-  if (thinkingLevel === "medium") return { effort: "medium", summary: "auto" };
-  if (thinkingLevel === "high") return { effort: "high", summary: "auto" };
-  if (thinkingLevel === "xhigh") return { effort: "xhigh", summary: "auto" };
-  return undefined;
-}
-
 export function extractResponsesReasoningConfig(payload: unknown): ResponsesReasoningConfig | undefined {
   if (!isRecord(payload) || !isRecord(payload.reasoning)) return undefined;
   const effort = payload.reasoning.effort;

@@ -744,6 +744,41 @@ test("Codex pre-send compaction observer abort preserves a reusable live commitm
   assert.equal(f.frames.length,2);assert.equal(f.bodies[1].previous_response_id,first.responseId);
 });
 
+for (const transport of ["auto", "sse"] as const) for (const gap of ["skip", "repair"] as const)
+test(`Codex replay proof counts transformed messages for ${gap} over ${transport}`, async t => {
+  const unsigned = () => {
+    const events: any[] = structuredClone(textEvents());
+    // No output_item.done, so the text delta has no signature.
+    return [events[0], events[1], events[3]];
+  };
+  const wire = sockets(t, unsigned), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const options = { apiKey: codexToken(), sessionId: "cursor-" + gap, transport, maxRetries: 0, codexRemoteCompaction: true,
+    fetch: async (_url: unknown, init?: RequestInit) => {
+      const body = typeof init!.body === "string" ? init!.body : zstdDecompressSync(init!.body as Uint8Array).toString();
+      return new Response(sseFrames(JSON.parse(body).input.some((item: any) => item.type === "compaction_trigger") ? compactEvents : unsigned()),
+        {headers:{"content-type":"text/event-stream"}});
+    } };
+  const user = {role: "user" as const, content: "message", timestamp: 2};
+  const assistant = { role: "assistant", api: model.api, model: model.id, provider: model.provider, timestamp: 1,
+    stopReason: gap === "skip" ? "aborted" : "toolUse", content: [{ type: "toolCall", name: "note", id: "note|fc_note", arguments: {} }] };
+  const messages: any[] = [user, assistant, user];
+  const first = await owner.stream(model, {messages}, options).result();
+  assert.equal(first.stopReason, "stop", first.errorMessage);
+  assert.equal((first.content[0] as any).textSignature, undefined);
+  messages.push(first);
+  const body = buildOpenAICodexRequestBody(model, { messages }, options, options.sessionId);
+  assert.equal((body.input as any[]).at(-1).id, gap === "skip" ? "msg_pi_2" : "msg_pi_4");
+  if (transport === "auto") {
+    const next = await owner.stream(model, {messages: [...messages, user]}, options).result();
+    assert.equal(next.stopReason, "stop", next.errorMessage);
+    assert.equal(wire.bodies[1].previous_response_id, first.responseId);
+    assert.equal(wire.bodies[1].input.length, 1);
+  } else {
+    assert.deepEqual((await owner.compact(model, body, options)).compactionItem, artifact);
+  }
+});
+
 test("Codex preserves stream-only continuation and identifies semantic changes", async t => {
   const f = sockets(t), owner = createOpenAICodexTransportOwner();
   t.after(() => owner.dispose());

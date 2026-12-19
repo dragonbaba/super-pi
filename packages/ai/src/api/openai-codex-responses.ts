@@ -61,7 +61,7 @@ import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
-import { convertResponsesMessages, convertResponsesTools, convertToolResultOutput, convertUserParts, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
+import { convertAssistantResponseItems, RESPONSES_TOOL_CALL_PROVIDERS, type ResponsesReplayCursor, convertResponsesMessages, convertResponsesTools, convertToolResultOutput, convertUserParts, effectiveResponsesEffort, processResponsesStream, supportsResponsesEffortUpdates, type ResponsesEffortHistory } from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
 export interface OpenAICodexResponsesOptions extends StreamOptions {
@@ -216,7 +216,6 @@ const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS = 15_000;
 // The Codex backend accepts zstd-compressed request bodies on the SSE responses
 // endpoint (the same endpoint the official Codex client compresses against).
 const REQUEST_COMPRESSION_ZSTD_LEVEL = 3;
-const CODEX_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
 const WEBSOCKET_MESSAGE_TOO_BIG_CLOSE_CODE = 1009;
 const MAX_PENDING_WEBSOCKET_DECODES = 128;
 const WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE = "websocket_connection_limit_reached";
@@ -447,7 +446,8 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                     owner.replacements.set(cacheSessionId, checkpoint);
                 } else owner.replacements.delete(cacheSessionId);
             }
-            let body = buildOpenAICodexRequestBody(model, context, options, codexSessionId, grammarToolInputProperties, output);
+            const replay = { messageOffset: 0 };
+            let body = buildOpenAICodexRequestBody(model, context, options, codexSessionId, grammarToolInputProperties, output, replay);
             const nextBody = await options?.onPayload?.(body, model, options);
             if (nextBody !== undefined) {
                 body = nextBody as OpenAICodexRequestBody;
@@ -526,7 +526,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                                 startEmitted = true;
                                 stream.push({ type: "start", partial: output });
                             }
-                        }, httpTimeoutMs, websocketConnectTimeoutMs, cacheSessionId, accountId, grammarToolInputProperties, requestServiceTier, options, routing, checkpoint, capabilityContext.messages.length);
+                        }, httpTimeoutMs, websocketConnectTimeoutMs, cacheSessionId, accountId, grammarToolInputProperties, requestServiceTier, options, routing, checkpoint, replay.messageOffset);
                         if (options?.signal?.aborted) {
                             throw new Error("Request was aborted");
                         }
@@ -688,7 +688,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             }
             assertSuccessfulOutput(output);
             if (dispatch) {
-                const responseItems = cacheSessionId ? convertAssistantResponseItems(model, output, grammarToolInputProperties, capabilityContext.messages.length) : undefined;
+                const responseItems = cacheSessionId ? convertAssistantResponseItems(model, output, grammarToolInputProperties, replay.messageOffset) : undefined;
                 recordSuccessfulDispatch(owner, cacheSessionId, dispatch, responseItems, model, options, output.responseId);
             }
             options.signal?.throwIfAborted();
@@ -739,6 +739,7 @@ export function buildOpenAICodexRequestBody(
     cacheSessionId: string | undefined,
     grammarToolInputProperties: ReadonlyMap<string, string> = createGrammarToolInputProperties(context.tools, model.compat?.supportsOpenAIGrammarTools ?? false),
     output?: AssistantMessage,
+    replay?: ResponsesReplayCursor,
 ): OpenAICodexRequestBody {
 	const capabilities = getModelCapabilities(model);
     const supportsStrictMode = (model.compat?.supportsStrictMode ?? true) && capabilities.strictToolSchema;
@@ -761,7 +762,8 @@ export function buildOpenAICodexRequestBody(
     const effort = persistent ? "disabled" : ultra ? "xhigh" : capabilities.reasoning.mode === "none" || selected === undefined ? undefined :
         selected === "none" ? (model.thinkingLevelMap?.off ?? "none") : (model.thinkingLevelMap?.[selected] ?? selected);
     const effortHistory: ResponsesEffortHistory | undefined = effort && supportsResponsesEffortUpdates(model, officialCodex) ? { current: effort } : undefined;
-    const messages = convertResponsesMessages(model, wireContext, CODEX_TOOL_CALL_PROVIDERS, {
+    const messages = convertResponsesMessages(model, wireContext, RESPONSES_TOOL_CALL_PROVIDERS, {
+        replay,
         effort: effortHistory,
         replayCodexModes: cacheableInstructions && model.id === "gpt-6.3-astra",
         includeSystemPrompt: cacheableInstructions,
@@ -2158,26 +2160,6 @@ function markDispatchCommitmentConsumed(owner: CodexTransportOwner, sessionId: s
         owner.consumedDispatchCommitments.delete(oldest);
     }
     owner.consumedDispatchCommitments.add(sessionId);
-}
-function convertAssistantResponseItems(
-    model: Model<"openai-codex-responses">,
-    output: AssistantMessage,
-    grammarToolInputProperties: ReadonlyMap<string, string>,
-    messageOffset: number,
-): ResponseInput {
-    const converted = convertResponsesMessages(model, { messages: [output] }, CODEX_TOOL_CALL_PROVIDERS, {
-        includeSystemPrompt: false,
-        messageOffset,
-        responseScope: output.responsesScope,
-        grammarToolInputProperties,
-    });
-    const responseItems: ResponseInput = [];
-    for (const item of converted) {
-        if (item.type === "function_call_output" || item.type === "custom_tool_call_output")
-            continue;
-        responseItems.push(item);
-    }
-    return responseItems;
 }
 function getCachedWebSocketInputDelta(body: RequestBody, continuation: CachedWebSocketContinuationState, trace: CodexRequestTrace): ResponseInput | undefined {
     const changedSetting = changedContinuationSetting(body, continuation.lastRequestBody);

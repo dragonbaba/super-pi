@@ -2957,6 +2957,14 @@ export class AgentSession {
 		} finally { boundary.endPreparation(); }
 	}
 
+	private _remoteCheckpointId(model: Model<any>): string | undefined {
+		const runtime = this._resourceLoader.getExtensions().runtime;
+		if (!runtime.openAIResponsesDispatch || !(model.api === "openai-codex-responses"
+			? this._modelRuntime.usesBuiltinOpenAICodex?.(model)
+			: model.api === "openai-responses" && this._modelRuntime.usesBuiltinOpenAIResponses?.(model))) return undefined;
+		return runtime.openAIResponsesOwner?.remoteCheckpointId?.(this.sessionId, model);
+	}
+
 	async buildProviderRequestPayload(
 		input: ProviderRequestPayloadInput,
 	): Promise<Record<string, unknown> | undefined> {
@@ -4456,7 +4464,7 @@ export class AgentSession {
 			const pathEntries = this.sessionManager.getBranch();
 			const settings = this.settingsManager.getCompactionSettings(requestModel);
 
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, this._remoteCheckpointId(this.model));
 			if (!preparation) {
 				// Check why we can't compact
 				const lastEntry = pathEntries[pathEntries.length - 1];
@@ -4807,7 +4815,7 @@ export class AgentSession {
 			const omitted = abandonedLengthIndex >= 0 ? lengthRecoveryMessages(pathEntries, abandonedLengthIndex) : undefined;
 			const compactionPathEntries = omitted ? projectLengthRecoveryEntries(pathEntries, omitted) : pathEntries;
 
-			const preparation = prepareCompaction(compactionPathEntries, settings);
+			const preparation = prepareCompaction(compactionPathEntries, settings, this._remoteCheckpointId(model));
 			if (!preparation) {
 				return { committed: false, continue: false, errorMessage: "No compaction checkpoint could be prepared." };
 			}
