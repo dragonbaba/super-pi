@@ -3,6 +3,7 @@ export { IMAGE_ATTACHMENT_VERSION, IMAGE_VISION_RESULT_TYPE, type ImageAttachmen
 
 export { type Args, parseArgs } from "./cli/args.ts";
 export type { ToolSelectionOptions } from "./core/tool-selection.ts";
+export { borrowResultInputs } from "./core/tools/tool-render-lifecycle.ts";
 
 // Config paths
 export {

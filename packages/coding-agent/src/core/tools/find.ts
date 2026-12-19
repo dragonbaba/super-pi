@@ -1,3 +1,4 @@
+import { borrowResultInputs } from "./tool-render-lifecycle.ts";
 import { runNativeSearch, searchFailure } from "./native-search-process.ts";
 import type { AgentTool } from "@super-pi/agent-core";
 import { Text } from "@super-pi/tui";
@@ -305,11 +306,11 @@ export function createFindToolDefinition(
 			text.setText(formatFindCall(args, theme));
 			return text;
 		},
-		renderResult(result, options, theme, context) {
+		renderResult: borrowResultInputs(function (result, options, theme, context) {
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
 			text.setText(formatFindResult(result as any, options, theme, context.showImages));
 			return text;
-		},
+		}),
 	};
 }
 

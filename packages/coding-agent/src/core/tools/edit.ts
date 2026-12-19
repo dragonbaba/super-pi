@@ -22,6 +22,7 @@ import { attachMutationPath, checkPathSignal, resolveToCwd } from "./path-utils.
 import { renderToolPath, str } from "./render-utils.ts";
 import {
 	RELEASE_TOOL_RENDER_DERIVED_STATE,
+	borrowResultInputs,
 	TOOL_RENDER_LIFECYCLE_GENERATION,
 	type ToolRenderLifecycleState,
 } from "./tool-render-lifecycle.ts";
@@ -478,7 +479,7 @@ export function createEditToolDefinition(
 
 			return buildEditCallComponent(component, args, theme, literal ? context.cwd : cwd, link, context.expanded, context.outputPad ?? 1);
 		},
-		renderResult(result, options, theme, context) {
+		renderResult: borrowResultInputs(function (result, options, theme, context) {
 			const callComponent = context.state.callComponent;
 			const argsKey = options.isPartial ? callComponent?.previewArgsKey : undefined;
 			const typedResult = result as EditToolResultLike;
@@ -537,7 +538,7 @@ export function createEditToolDefinition(
 			component.addChild(new Spacer(1));
 			component.addChild(new Text(output, context.outputPad ?? 1, 0));
 			return component;
-		},
+		}),
 	};
 	return attachMutationPath(definition, target);
 }

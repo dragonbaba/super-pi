@@ -1,4 +1,5 @@
 import type { ToolDefinition } from "../extensions/types.ts";
+import { borrowResultInputs } from "../tools/tool-render-lifecycle.ts";
 import { RELEASE_COMPONENT_RENDER_CACHE, Text } from "@super-pi/tui";
 
 /** Presentation only: never infer a successful mutation from human-readable output. */
@@ -32,7 +33,7 @@ class WriteResultText extends Text {
   }
 }
 
-export const renderWriteResult: NonNullable<ToolDefinition<any, any>["renderResult"]> = function renderWriteResult(result, options, _theme, context) {
+export const renderWriteResult: NonNullable<ToolDefinition<any, any>["renderResult"]> = borrowResultInputs(function renderWriteResult(result, options, _theme, context) {
   const component = context.lastComponent instanceof WriteResultText ? context.lastComponent : new WriteResultText("", 0, 0);
   const path = (context.args as { path?: unknown } | undefined)?.path;
   if (!component.summary || component.receipt !== result.details || component.source !== result.content || component.path !== path || component.error !== context.isError) {
@@ -45,4 +46,4 @@ export const renderWriteResult: NonNullable<ToolDefinition<any, any>["renderResu
   const primary = result.content[0];
   component.setText(options.isPartial ? "Write running" : options.expanded && primary?.type === "text" ? `${component.summary}\n${primary.text}` : component.summary);
   return component;
-};
+});

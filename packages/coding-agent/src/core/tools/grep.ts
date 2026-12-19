@@ -1,3 +1,4 @@
+import { borrowResultInputs } from "./tool-render-lifecycle.ts";
 import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import { runNativeSearch, searchFailure } from "./native-search-process.ts";
 import type { AgentTool } from "@super-pi/agent-core";
@@ -707,11 +708,11 @@ export function createGrepToolDefinition(
 			text.setText(formatGrepCall(args, theme));
 			return text;
 		},
-		renderResult(result, options, theme, context) {
+		renderResult: borrowResultInputs(function (result, options, theme, context) {
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
 			text.setText(formatGrepResult(result as any, options, theme, context.showImages, context.state));
 			return text;
-		},
+		}),
 	};
 }
 

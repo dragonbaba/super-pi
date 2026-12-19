@@ -12,6 +12,7 @@ import {
 	type ToolExecutionAllocationMetrics,
 } from "../packages/coding-agent/src/modes/interactive/components/tool-execution.ts";
 import { InteractiveMode } from "../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
+import { borrowResultInputs } from "../packages/coding-agent/src/core/tools/tool-render-lifecycle.ts";
 import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { RetainedContainer } from "../packages/tui/src/components/retained-item.ts";
 import { FakeScheduler } from "./helpers/runtime-instrumentation.ts";
@@ -78,6 +79,65 @@ function createDefinition(
 		renderResult,
 	} as ToolDefinition<any, any>;
 }
+
+test("sync result inputs release both payload fields on return and throw, including reentrant refresh", () => {
+	initTheme("dark");
+	const metrics = createMetrics();
+	let previous: any, reentered = false, calls = 0;
+	const renderer = borrowResultInputs<{ value: string }>((result, options, _theme, context) => {
+		calls++;
+		if (!previous) previous = result;
+		if (!reentered) {
+			reentered = true;
+			context.refreshResult!();
+			assert.equal(result.details.value, "one");
+		}
+		if (result.details.value === "fail") throw Error("test fallback");
+		return new Text(result.details.value + "-" + options.isPartial + "-" + options.expanded, 0, 0);
+	});
+	const tool = new ToolExecutionComponent("extension", "sync", {}, { allocationMetrics: metrics }, { renderResult: renderer }, createTui(), process.cwd());
+	tool.updateResult({ content: [], details: { value: "one" } }, true);
+	assert.equal(calls, 2);
+	assert.match(tool.render(80).join(" "), /one-true-false/);
+	assert.equal(previous.content, undefined);
+	assert.equal(previous.details, undefined);
+	assert.equal(metrics.internalWrapperObjects, 2, "only nested invocation needs snapshots");
+	tool.updateResult({ content: [{ type: "text", text: "fallback" }], details: { value: "fail" } });
+	assert.match(tool.render(80).join(" "), /fallback/);
+	assert.equal(previous.content, undefined);
+	assert.equal(previous.details, undefined);
+	tool.updateResult({ content: [], details: { value: "two" } });
+	tool.setExpanded(true);
+	assert.match(tool.render(80).join(" "), /two-false-true/);
+	assert.equal(metrics.internalWrapperObjects, 2);
+});
+
+test("built-in result updates need no wrappers and legacy overrides keep isolated mutable snapshots", () => {
+	initTheme("dark");
+	const metrics = createMetrics();
+	const first = { content: [{ type: "text", text: "one" }], details: { value: 1 }, extra: true };
+	const builtin = new ToolExecutionComponent("read", "native", {}, { allocationMetrics: metrics }, undefined, createTui(), process.cwd());
+	for (let i = 0; i < 100; i++) builtin.updateResult(first, true);
+	assert.equal(metrics.resultRendererCalls, 100);
+	assert.equal(metrics.internalWrapperObjects, 0);
+	const snapshots: any[] = [];
+	const custom = new ToolExecutionComponent("read", "legacy", {}, { allocationMetrics: metrics, rendererOverride: true }, {
+		renderResult(result, options) {
+			snapshots.push({ result, options });
+			return new Text("visible", 0, 0);
+		},
+	}, createTui(), process.cwd());
+	custom.updateResult(first, true);
+	custom.updateResult({ content: [], details: { value: 2 } });
+	assert.equal(snapshots[0].result.details.value, 1);
+	assert.equal(snapshots[0].options.isPartial, true);
+	assert.equal(snapshots[0].result.extra, undefined);
+	snapshots[0].result.content = [];
+	snapshots[0].options.expanded = true;
+	assert.equal(first.content[0].text, "one");
+	assert.equal(snapshots[1].options.expanded, false);
+	assert.equal(metrics.internalWrapperObjects, 4);
+});
 
 test("legacy same-reference mutations repaint generic and custom call views", () => {
 	initTheme("dark");

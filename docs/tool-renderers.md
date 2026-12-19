@@ -42,6 +42,16 @@ in when execution state, result changes and presentation settings cannot change
 the call component. Reuse components and avoid repeating expensive work on
 progress updates.
 
+By default each call to `renderResult` gets independent result and options
+objects. If the renderer only reads them synchronously, import
+`borrowResultInputs` from `@super-pi/coding-agent` and register
+`renderResult: borrowResultInputs(renderResult)`. The helper marks that exact
+function wherever it is used. The host can then reuse a result view per tool
+row and share frozen options. Never mutate either object or retain it in state,
+a component, a closure or asynchronous work. The host clears the view on return
+or error. Reentrant calls get independent inputs. `ToolRenderContext` remains
+an independent snapshot on every invocation.
+
 `context.outputPad` supplies the transcript's horizontal padding (0 or 1).
 The default tool shell applies it; `renderShell: "self"` renderers should apply
 it themselves, using `context.outputPad ?? 1` for legacy contexts. Reused `Text`

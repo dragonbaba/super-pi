@@ -19,6 +19,8 @@ import { inspectBashResourceLifecycle } from "../packages/extensions/resource-li
 import { validateToolArguments } from "../packages/ai/src/utils/validation.ts";
 import { createEventBus } from "../packages/coding-agent/src/core/event-bus.ts";
 import { SessionExecutionBoundary } from "../packages/coding-agent/src/core/execution-boundary.ts";
+import { borrowResultInputs } from "@super-pi/coding-agent";
+import { borrowsResultInputs } from "../packages/coding-agent/src/core/tools/tool-render-lifecycle.ts";
 import mutationExtension from "../packages/extensions/mutation-guard-write/index.ts";
 import browserExtension, { browserResultText, formatFailure, withOwnedScreenshotDefault } from "../packages/extensions/browser-use/index.ts";
 import { codemodeFailureReason } from "../packages/coding-agent/src/core/codemode-display.ts";
@@ -644,7 +646,7 @@ test("browser extension preserves failure details and bounds cleanup without con
   }, loadRecentScreenshot: async () => undefined, extractScreenshotCandidates: () => [] };
  const modules: Record<string, unknown> = { "node:crypto": crypto, "node:path": path,
   "node:fs/promises": { mkdir: async () => {}, rm: async (target: string) => { removed.push(target); states.delete(target); }, stat: async (file: string) => ({ size: states.get(path.dirname(file)) ?? 2 }) },
-  "@super-pi/coding-agent": { getAgentDir: () => path.resolve("fixture-agent") }, "@super-pi/tui": { Text: class {} }, typebox: { Type },
+  "@super-pi/coding-agent": { borrowResultInputs, getAgentDir: () => path.resolve("fixture-agent") }, "@super-pi/tui": { Text: class {} }, typebox: { Type },
   "./tab-lifecycle.ts": { ownedTabsPrelude }, "./core.ts": runtime, "./runner.ts": runner,
   "../resource-lifecycle-guard/permission-contract.ts": {
    consumeBrowserExecAuthorization() { return { revocationSignal: new AbortController().signal, assertCurrent() {} }; },
@@ -660,6 +662,7 @@ test("browser extension preserves failure details and bounds cleanup without con
  initialize();
  const ctx = { cwd: path.resolve("fixture-work"), sessionManager: { getSessionId: () => "fixture" }, ui: { notify: (message: string) => notices.push(message) } };
  let tool = tools.get("browser_exec");
+ assert.equal(borrowsResultInputs(tool.renderResult), true);
  const failed = await tool.execute("first", { code: "print('fixture')" }, undefined, undefined, ctx);
  assert.equal(failed.isError, true); assert.equal(failed.details.exitCode, 1); assert.equal(failed.details.stdoutBytes, 20);
  assert.match(failed.content[1].text, /completed extraction/);

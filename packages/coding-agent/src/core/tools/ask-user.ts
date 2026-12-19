@@ -1,3 +1,4 @@
+import { borrowResultInputs } from "./tool-render-lifecycle.ts";
 import { Type } from "typebox";
 import { Text } from "@super-pi/tui";
 import { sanitizeDialogText } from "../../modes/interactive/components/selector-text.ts";
@@ -35,7 +36,7 @@ export function createAskUserToolDefinition(): ToolDefinition<typeof parameters>
 			row.setText(theme.bold("提问") + "  " + (Array.isArray(args?.questions) ? `${args.questions.length} 项` : sanitizeDialogText(typeof args?.question === "string" ? args.question : "")));
 			return row;
 		},
-		renderResult(result, options, theme, context) {
+		renderResult: borrowResultInputs(function (result, options, theme, context) {
 			const row = (context.lastComponent as Text | undefined) ?? new Text("", 1, 0);
 			const details = result.details as { status?: string; answer?: { text?: string }; answers?: GroupAnswer[] } | undefined;
 			let label: string;
@@ -57,7 +58,7 @@ export function createAskUserToolDefinition(): ToolDefinition<typeof parameters>
 			else label = getTextOutput(result, false);
 			row.setText(label);
 			return row;
-		},
+		}),
 		async execute(_id, params, signal, onUpdate, ctx) {
 			const stopped = (status: string) => ({ content: [{ type: "text" as const, text: status }], details: { status }, terminate: true });
 			if (!ctx?.hasUI) return stopped("requires_user_input");

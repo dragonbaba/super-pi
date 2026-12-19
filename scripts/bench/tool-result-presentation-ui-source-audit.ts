@@ -474,6 +474,7 @@ export function auditToolResultPresentationUiSources(): ToolResultPresentationUi
 			"hasRendererDefinition",
 			"getRenderShell",
 			"getRenderContext",
+			"renderToolResult",
 			"setToolResultPresentation",
 			"clearToolResultPresentation",
 			"detachToolResultPresentation",

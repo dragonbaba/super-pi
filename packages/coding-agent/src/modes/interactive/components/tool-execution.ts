@@ -21,6 +21,7 @@ import { isCleanShellCancellation, readShellExecution } from "../../../core/tool
 import {
 	RELEASE_TOOL_RENDER_DERIVED_STATE,
 	TOOL_RENDER_LIFECYCLE_GENERATION,
+	borrowsResultInputs,
 	type ToolRenderLifecycleState,
 } from "../../../core/tools/tool-render-lifecycle.ts";
 import {
@@ -59,6 +60,14 @@ type ToolResultLike = {
 
 /** Display-only outcome for a tool call interrupted before the assistant finished submitting it. */
 export const UNDISPATCHED_TOOL_CALL: ToolResultLike = { content: [] };
+
+// Four immutable combinations, shared only by renderers that opt into borrowing.
+const RESULT_OPTIONS = [
+	Object.freeze({ expanded: false, isPartial: false }),
+	Object.freeze({ expanded: false, isPartial: true }),
+	Object.freeze({ expanded: true, isPartial: false }),
+	Object.freeze({ expanded: true, isPartial: true }),
+] as const;
 
 type ConvertedTerminalImage = { data: string; mimeType: string };
 
@@ -814,6 +823,8 @@ export class ToolExecutionComponent extends Container {
 	private selfWidth = 0;
 	private callRendererComponent?: Component;
 	private resultRendererComponent?: Component;
+	private readonly borrowedRenderer?: ToolRenderers["renderResult"];
+	private readonly resultView?: { content: ToolResultLike["content"] | undefined; details: unknown };
 	private rendererState: any = {};
 	private renderLifecycleGeneration = 1;
 	private imageComponents: Image[] = [];
@@ -927,6 +938,11 @@ export class ToolExecutionComponent extends Container {
 			this.addChild(this.contentBox);
 		} else {
 			this.builtInToolDefinition = getBuiltInToolDefinition(cwd, toolName as ToolName);
+			const renderer = this.getResultRenderer();
+			if (borrowsResultInputs(renderer)) {
+				this.borrowedRenderer = renderer;
+				this.resultView = { content: undefined, details: undefined };
+			}
 			if (!this.hasRendererDefinition()) {
 				this.contentText = new Text("", this.outputPad, 1, toolPendingBackground);
 				this.addChild(this.contentText);
@@ -1010,6 +1026,26 @@ export class ToolExecutionComponent extends Container {
 			durationMs: this.resultDurationMs,
 			outputPad: this.outputPad,
 		};
+	}
+
+	private renderToolResult(renderer: NonNullable<ToolRenderers["renderResult"]>, result: ToolResultLike): Component {
+		if (this.allocationMetrics) this.allocationMetrics.resultRendererCalls++;
+		const view = this.resultView;
+		// A synchronous refresh can re-enter while the outer invocation still reads the view.
+		if (view && renderer === this.borrowedRenderer && view.content === undefined) {
+			try {
+				view.content = result.content;
+				view.details = result.details;
+				return renderer(view as Parameters<typeof renderer>[0], RESULT_OPTIONS[(this.expanded ? 2 : 0) + (this.isPartial ? 1 : 0)],
+					theme, this.getRenderContext(this.resultRendererComponent));
+			} finally {
+				view.content = undefined;
+				view.details = undefined;
+			}
+		}
+		if (this.allocationMetrics) this.allocationMetrics.internalWrapperObjects += 2;
+		return renderer({ content: result.content as any, details: result.details },
+			{ expanded: this.expanded, isPartial: this.isPartial }, theme, this.getRenderContext(this.resultRendererComponent));
 	}
 
 	private createCallFallback(): Component {
@@ -1575,16 +1611,7 @@ export class ToolExecutionComponent extends Container {
 					}
 				} else {
 					try {
-						if (this.allocationMetrics) {
-							this.allocationMetrics.resultRendererCalls++;
-							this.allocationMetrics.internalWrapperObjects += 2;
-						}
-						const component = resultRenderer(
-							{ content: this.result.content as any, details: this.result.details },
-							{ expanded: this.expanded, isPartial: this.isPartial },
-							theme,
-							this.getRenderContext(this.resultRendererComponent),
-						);
+						const component = this.renderToolResult(resultRenderer, this.result);
 						this.resultRendererComponent = component;
 						renderContainer.addChild(component);
 						hasContent = true;

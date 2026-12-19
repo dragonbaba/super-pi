@@ -2,7 +2,7 @@ import type { ToolDefinition } from "../extensions/types.ts";
 import type { MutationStatus } from "./native-file-core.ts";
 import type { BatchInput, Operation } from "./file-batch-protocol.ts";
 import { batchExpandedSummary, BatchResultText, releaseBatchRenderState, displayMetadata, type ChangePreview } from "./change-preview.ts";
-import { RELEASE_TOOL_RENDER_DERIVED_STATE } from "../tools/tool-render-lifecycle.ts";
+import { borrowResultInputs, RELEASE_TOOL_RENDER_DERIVED_STATE } from "../tools/tool-render-lifecycle.ts";
 import { commitSummary } from "./file-commit.ts";
 
 export interface ItemResult { itemId: string; operation: Operation; target: string; destination?: string; status: MutationStatus | "preview"; stateChanged: boolean | "unknown"; requiresVerification?: true; reason?: string; receipt?: unknown; preview?: ChangePreview }
@@ -31,7 +31,7 @@ export function formatBatchResult(input: Pick<BatchInput, "dryRun">, results: It
     return { content: [{ type: "text" as const, text: summary }], details: { mutationReceiptVersion: 2, operation: "file_batch", preview, collapsedSummary, expandedSummary, plannedDirectories, succeeded, failed, notStarted, requiresVerification: requiresVerification || undefined, items: results }, isError: failed > 0 };
 }
 
-export const renderBatchResult: NonNullable<ToolDefinition<any, any>["renderResult"]> = function renderBatchResult(result, options, _theme, context) {
+export const renderBatchResult: NonNullable<ToolDefinition<any, any>["renderResult"]> = borrowResultInputs(function renderBatchResult(result, options, _theme, context) {
   const component = context.lastComponent instanceof BatchResultText ? context.lastComponent : new BatchResultText("", 0, 0);
   context.state.batchComponent = component;
   context.state[RELEASE_TOOL_RENDER_DERIVED_STATE] = releaseBatchRenderState;
@@ -39,4 +39,4 @@ export const renderBatchResult: NonNullable<ToolDefinition<any, any>["renderResu
   const full = primary?.type === "text" ? primary.text : "";
   component.setBatchText(options.isPartial ? "File batch running" : options.expanded ? result.details?.expandedSummary ?? full : result.details?.collapsedSummary ?? full);
   return component;
-};
+});

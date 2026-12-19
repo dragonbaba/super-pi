@@ -1,3 +1,4 @@
+import { borrowResultInputs } from "./tool-render-lifecycle.ts";
 import type { AgentTool } from "@super-pi/agent-core";
 import { Container, RELEASE_COMPONENT_RENDER_CACHE, Text } from "@super-pi/tui";
 import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
@@ -295,7 +296,7 @@ export function createWriteToolDefinition(
 			);
 			return component;
 		},
-		renderResult(result, _options, theme, context) {
+		renderResult: borrowResultInputs(function (result, _options, theme, context) {
 			const output = formatWriteResult({ ...result, isError: context.isError }, theme);
 			if (!output) {
 				const component = (context.lastComponent as Container | undefined) ?? new Container();
@@ -305,7 +306,7 @@ export function createWriteToolDefinition(
 			const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
 			text.setText(output);
 			return text;
-		},
+		}),
 	};
 	if (ops === defaultWriteOperations) localWrites.set(definition, { execute: definition.execute });
 	return attachMutationPath(definition, target);

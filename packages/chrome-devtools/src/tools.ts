@@ -1,4 +1,4 @@
-import { defineTool } from "@super-pi/coding-agent";
+import { borrowResultInputs, defineTool } from "@super-pi/coding-agent";
 import { Type } from "typebox";
 import {
 	formatPage,
@@ -34,7 +34,7 @@ export const listPagesTool = defineTool({
 	description: `List Chrome tabs/pages from a Chrome DevTools Protocol endpoint. ${CDP_SCOPE}`,
 	parameters: Type.Object({}),
 	renderCall: renderToolCall("list pages"),
-	renderResult: renderTextResult,
+	renderResult: borrowResultInputs(renderTextResult),
 	async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
 		return withStatus(ctx, "list pages", async () => {
 			const pages = await listPages();
@@ -52,7 +52,7 @@ export const selectPageTool = defineTool({
 		pageId: Type.String({ description: "Page id from chrome_devtools_list_pages." }),
 	}),
 	renderCall: renderToolCall("select page"),
-	renderResult: renderTextResult,
+	renderResult: borrowResultInputs(renderTextResult),
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 		return withStatus(ctx, "select page", async () => {
 			const page = await getPage(params.pageId);
@@ -76,7 +76,7 @@ export const navigateTool = defineTool({
 		),
 	}),
 	renderCall: renderToolCall("navigate"),
-	renderResult: renderTextResult,
+	renderResult: borrowResultInputs(renderTextResult),
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 		return withStatus(ctx, "navigate", async () => {
 			const { created, page } = await resolvePageForNavigation(params.pageId);
@@ -110,7 +110,7 @@ export const evaluateTool = defineTool({
 		),
 	}),
 	renderCall: renderToolCall("evaluate"),
-	renderResult: renderTextResult,
+	renderResult: borrowResultInputs(renderTextResult),
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 		return withStatus(ctx, "evaluate", async () => {
 			const page = await resolvePage(params.pageId);
@@ -152,7 +152,7 @@ export const screenshotTool = defineTool({
 		),
 	}),
 	renderCall: renderToolCall("screenshot"),
-	renderResult: renderScreenshotResult,
+	renderResult: borrowResultInputs(renderScreenshotResult),
 	async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 		return withStatus(ctx, "screenshot", async () => {
 			const page = await resolvePage(params.pageId);
