@@ -72,7 +72,7 @@ export function thresholdProgress(branch: SessionEntry[], model: Model<any>, thr
 	const accounting = details!.contextAccounting!;
 	let first: AssistantMessage | undefined;
 	let added = accounting.prefixTokens === undefined ? 0 : Math.max(0, prefixTokens - accounting.prefixTokens);
-	let later = 0;
+	let generatedAndTrailing = 0;
 	for (let i = index + 1; i < branch.length; i++) {
 		const entry = branch[i];
 		const response = ordinary(entry, model);
@@ -81,17 +81,19 @@ export function thresholdProgress(branch: SessionEntry[], model: Model<any>, thr
 			if (calculateContextTokens(response.usage, response.api) < threshold || (input !== undefined && input < threshold))
 				return "compact";
 			if (!first) first = response;
-			else if (response.usage.output > 0) later += response.usage.output;
+			// Include the first output in new history, never in the input comparison.
+			if (Number.isSafeInteger(response.usage.output) && response.usage.output > 0)
+				generatedAndTrailing += response.usage.output;
 		} else if (entry.type === "message" && (entry.message.role === "user" || entry.message.role === "toolResult")) {
 			if (!first) added += estimateTokens(entry.message);
-			else later += estimateTokens(entry.message);
+			else generatedAndTrailing += estimateTokens(entry.message);
 		}
 	}
 	if (!first) return "compact";
 	const input = trustedInput(first);
 	if (input !== undefined && added > input - threshold) return "compact";
 	const baseline = accounting.materializedTokensAfter;
-	if (baseline != null && baseline < threshold && later >= threshold - baseline) return "compact";
+	if (baseline != null && baseline < threshold && added + generatedAndTrailing >= threshold - baseline) return "compact";
 	// A chars/4 prune can overstate savings. Give the real summarizer its first attempt.
 	if (details?.maintenance === "tool-result-prune-v1") return "summarize";
 	if (!accounting.owner?.api || input === undefined || (details?.remoteCompaction?.requestScope && details.remoteCompaction.requestScope !== first.responsesScope))

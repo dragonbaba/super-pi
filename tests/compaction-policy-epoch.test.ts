@@ -58,6 +58,21 @@ for (const [before, after, output, action] of [
 	assert.equal(thresholdProgress(manager.getBranch(), model, threshold, 100), action);
 });
 
+test("first ordinary output contributes to real growth without inflating the provider input comparison", () => {
+	const small = { ...model, contextWindow: 100000 };
+	for (const output of [122, 39999, 40000]) {
+		const manager = SessionManager.inMemory();
+		const kept = manager.appendMessage(epochAssistant(55000));
+		manager.appendCompaction("summary", kept, 55000, { contextAccounting: { ...accounting,
+			contextWindow: small.contextWindow, thresholdTokens:50000, materializedTokensAfter:10000 } }, false, undefined, []);
+		const message = epochAssistant(55000);
+		message.usage.output = output;
+		message.usage.totalTokens += output;
+		manager.appendMessage(message);
+		assert.equal(thresholdProgress(manager.getBranch(), small, 50000, 100), output === 40000 ? "compact" : "stalled");
+	}
+});
+
 test("mechanical maintenance upgrades to summary and real summaries have a bounded retry", () => {
 	const manager = SessionManager.inMemory();
 	const kept = manager.appendMessage(epochAssistant(260000));
