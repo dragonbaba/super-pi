@@ -9,6 +9,39 @@ import { bedrockArgumentsModel } from "../helpers/bedrock-arguments-fixture.ts";
 // Agent consumes the built ai package's completeness registry. Keep this integration on that same graph.
 import { stream as builtBedrock } from "@super-pi/ai/api/bedrock-converse-stream";
 
+import { estimateContextTokens as requestTokens } from "../../packages/ai/src/utils/estimate.ts";
+import { estimateContextTokens as harnessTokens } from "../../packages/agent/src/harness/compaction/compaction.ts";
+import { estimateContextTokens as agentTokens, shouldCompact } from "../../packages/coding-agent/src/core/compaction/compaction.ts";
+import { compactionEpochFixture } from "../helpers/compaction-epoch-fixture.ts";
+
+test("Bedrock mixed cache counts once across stream, persisted history, threshold and footer", async t => {
+	const session = await compactionEpochFixture();
+	t.after(() => session.release());
+	session.session.agent.state.model = { ...bedrockArgumentsModel, contextWindow: 200000 };
+	for (const totalTokens of [undefined, 1500, 181500, 190000]) {
+		const fixture = bedrockArgumentsFixture(["{}"], 1);
+		try {
+			const metadata = { usage: { inputTokens: 1000, outputTokens: 500, cacheReadInputTokens: 160000, cacheWriteInputTokens: 20000, totalTokens } };
+			fixture.events.push({ metadata }, { metadata });
+			const result = await fixture.start().result();
+			const expected = Math.max(181500, totalTokens ?? 0);
+			assert.equal(result.usage.totalTokens, expected);
+			const legacy = { ...result, usage: { ...result.usage, cacheWrite1h: 8000, reasoning: 100, totalTokens: totalTokens ?? 0 } };
+			const original = JSON.stringify(legacy);
+			for (const estimate of [agentTokens([legacy]), harnessTokens([legacy]), requestTokens([legacy])]) {
+				assert.equal(estimate.tokens, expected);
+				assert.ok(shouldCompact(estimate.tokens, 200000, { enabled:true, autoCompactPercentage:85, keepRecentTokens:128, reserveTokens:16384 }));
+			}
+			session.sessionManager.appendMessage(legacy);
+			session.session.agent.state.messages = session.sessionManager.buildSessionContext().messages;
+			assert.equal(session.session.getContextUsage()!.tokens, expected);
+			assert.equal(session.session.getRequestUsageEpoch(session.session.messages), legacy);
+			assert.equal(JSON.stringify(legacy), original);
+			if (totalTokens === 1500) assert.equal(requestTokens([{ ...legacy, api:"openai-completions" }]).tokens, 1500);
+		} finally { fixture.release(); }
+	}
+});
+
 test("Bedrock wire indices stay separate from output order across text, thinking and parallel tools", async () => {
 	const fixture = bedrockArgumentsFixture(['{"path":"a"}', '{"path":"b"}'], 1);
 	fixture.events.splice(1, 0,

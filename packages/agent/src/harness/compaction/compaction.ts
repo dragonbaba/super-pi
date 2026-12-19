@@ -1,4 +1,5 @@
 import {
+	calculateContextTokens,
 	type Api,
 	type AssistantMessage,
 	type Context,
@@ -167,9 +168,7 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 };
 
 /** Calculate total context tokens from provider usage. */
-export function calculateContextTokens(usage: Usage): number {
-	return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-}
+export { calculateContextTokens };
 function getAssistantUsage(msg: AgentMessage): Usage | undefined {
 	if (msg.role === "assistant" && "usage" in msg) {
 		const assistantMsg = msg as AssistantMessage;
@@ -177,7 +176,7 @@ function getAssistantUsage(msg: AgentMessage): Usage | undefined {
 			assistantMsg.stopReason !== "aborted" &&
 			assistantMsg.stopReason !== "error" &&
 			assistantMsg.usage &&
-			calculateContextTokens(assistantMsg.usage) > 0
+			calculateContextTokens(assistantMsg.usage, assistantMsg.api) > 0
 		) {
 			return assistantMsg.usage;
 		}
@@ -234,7 +233,7 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 		};
 	}
 
-	const usageTokens = calculateContextTokens(usageInfo.usage);
+	const usageTokens = calculateContextTokens(usageInfo.usage, (messages[usageInfo.index] as AssistantMessage).api);
 	let trailingTokens = 0;
 	for (let i = usageInfo.index + 1; i < messages.length; i++) {
 		trailingTokens += estimateTokens(messages[i]);

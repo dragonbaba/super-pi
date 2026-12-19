@@ -16,6 +16,65 @@ import { SettingsManager } from "../packages/coding-agent/src/core/settings-mana
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 import { serializeConversation } from "../packages/coding-agent/src/core/compaction/utils.ts";
 
+import { prepareCompaction, prepareToolResultPruneCheckpoint } from "../packages/coding-agent/src/core/compaction/compaction.ts";
+import { buildOriginalPrefixMessages } from "../packages/provider-aware-compaction/src/index.ts";
+
+test("repeat compaction cuts the materialized tail, preserving the original prefix without resurrecting tool output", () => {
+	const manager = SessionManager.inMemory();
+	const user = (content: string) => manager.appendMessage({role:"user", content, timestamp:1});
+	const assistant = (text: string) => manager.appendMessage({...epochAssistant(0), content:[{type:"text",text}]});
+	user("start");
+	const [call, result] = pair();
+	manager.appendMessage({...call, content:[{type:"toolCall",id:"read",name:"read",arguments:{}}]});
+	manager.appendMessage({...result, toolCallId:"read", toolName:"read", isError:false, details:undefined,
+		content:[{type:"text", text:"a".repeat(33000)+"DISCARDED_TOOL_MIDDLE"+"b".repeat(33000)}]});
+	assistant("done");
+	for (let i = 0; i < 5; i++) { user("recent"+i); assistant("ok".repeat(100)); }
+	const settings = {enabled:true, autoCompactPercentage:50, keepRecentTokens:128, reserveTokens:16384};
+	const prune = prepareToolResultPruneCheckpoint(manager.getBranch(), 60000, 100000, settings)!;
+	assert.ok(prune);
+	const anchor = manager.appendCompaction(prune.summary, prune.firstKeptEntryId, prune.tokensBefore, prune.details, false, undefined, prune.retainedTail);
+	user("NEW_SUFFIX"); assistant("answer");
+	for (const keepRecentTokens of [32,128,256,512,1024,20000]) {
+		const preparation = prepareCompaction(manager.getBranch(), {...settings, keepRecentTokens})!;
+		assert.ok(preparation);
+		assert.equal(preparation.previousSummary, prune.summary);
+		const prefix = buildOriginalPrefixMessages({preparation} as any, manager.buildContextEntries());
+		assert.doesNotMatch(JSON.stringify([preparation, prefix]), /DISCARDED_TOOL_MIDDLE/);
+		assert.match(JSON.stringify(prefix), /Context maintenance/);
+		assert.match(JSON.stringify(preparation.retainedTail), /NEW_SUFFIX/);
+		if (keepRecentTokens === 20000) {
+			assert.equal(preparation.retainedTailCut?.offset, 0);
+			assert.equal(prefix.length, 1, "the previous summary is itself a valid prefix");
+		}
+		if (keepRecentTokens === 512) {
+			assert.equal(preparation.retainedTailCut?.checkpointId, anchor);
+			assert.equal(preparation.firstKeptEntryId, anchor);
+			assert.throws(() => buildOriginalPrefixMessages({preparation} as any, []), /boundary/);
+			assert.doesNotMatch(JSON.stringify(prefix), /NEW_SUFFIX/);
+		}
+	}
+	assert.match(JSON.stringify(manager.getEntries()), /DISCARDED_TOOL_MIDDLE/);
+});
+
+test("empty tails and folded attempts stay authoritative on the next cut", () => {
+	for (const empty of [true, false]) {
+		const manager = SessionManager.inMemory();
+		const original = pair();
+		const kept = manager.appendMessage(original[0]);
+		manager.appendMessage(original[1]);
+		manager.appendCompaction("prior", kept, 120000, {}, false, undefined, empty ? [] : condenseFailedCodemodeAttempts(original,128));
+		for (let i = 0; i < 6; i++) {
+			manager.appendMessage({role:"user", content:"u"+i, timestamp:i});
+			manager.appendMessage({...epochAssistant(0),content:[{type:"text", text:"Y".repeat(3000)}]});
+		}
+		const preparation = prepareCompaction(manager.getBranch(), {enabled:true,autoCompactPercentage:85,keepRecentTokens:128,reserveTokens:16384});
+		assert.ok(preparation);
+		assert.doesNotMatch(JSON.stringify(preparation), /x{1000}/);
+		assert.equal(JSON.stringify(preparation).includes("effect-one"), !empty);
+	}
+});
+
 test("a long post-compaction branch preserves every selected entry in order", () => {
 	const timestamp = new Date(0).toISOString();
 	const entries: SessionEntry[] = [{ type: "compaction", id: "0", parentId: null, timestamp,

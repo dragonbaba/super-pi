@@ -1,9 +1,10 @@
 import { type AttachmentMessage, type ImageSubmission, snapshotImageSubmission, verifyImmutableImage, isDecodedImage, verifySubmittedImage } from "./image-attachments.ts";
 import { createHash } from "node:crypto";
 import { CodemodeController, nestedAllowed } from "./codemode.ts";
+import { compactionEndpoint, thresholdProgress } from "./compaction/threshold-progress.ts";
 import { withLocalCompactionMaintenance } from "./compaction/normalize-checkpoint.ts";
 import { IMAGE_KEEP_BYTES, IMAGE_STEP_BYTES, RequestImageBudget, supportsRequestImageBudgetApi } from "./request-image-budget.ts";
-import { isRequestBodyTooLarge } from "@super-pi/ai";
+import { estimateContextTokensFromParts, isRequestBodyTooLarge } from "@super-pi/ai";
 import { COMPACTION_CHARS_PER_TOKEN, getAutoCompactionThreshold } from "@super-pi/agent-core";
 import { WorkspaceSandboxTools } from "./sandbox/workspace-tools.ts";
 import { SandboxNetworkSession } from "./sandbox/network-policy.ts";
@@ -835,7 +836,7 @@ function estimateCompactionAwareContextTokens(
 		if (message.role === "assistant" && model && message.api === model.api &&
 			message.provider === model.provider && message.model === model.id &&
 			message.stopReason !== "error" && message.stopReason !== "aborted" && message.usage) {
-			const usageTokens = calculateContextTokens(message.usage);
+			const usageTokens = calculateContextTokens(message.usage, message.api);
 			if (Number.isFinite(usageTokens) && usageTokens > 0) {
 				// Retained tails carry usage from the old epoch. Trust only a response
 				// actually present in this context and committed after the checkpoint.
@@ -877,6 +878,7 @@ function withContextAccounting(
 	retainedTail: AgentMessage[] | undefined,
 	contextWindow: number,
 	settings: ReturnType<SettingsManager["getCompactionSettings"]>,
+	prefixTokens?: number,
 ): Record<string, unknown> {
 	const materializedTokensAfter = Array.isArray(retainedTail)
 		? estimateMessagesTokens([
@@ -889,7 +891,9 @@ function withContextAccounting(
 		...baseDetails,
 		contextAccounting: {
 			schemaVersion: 1,
-			owner: { provider: model.provider, model: model.id },
+			owner: { provider: model.provider, model: model.id, api: model.api },
+			endpoint: compactionEndpoint(model),
+			...(prefixTokens !== undefined && { prefixTokens }),
 			providerUsageState: "unverified",
 			estimateSource: "materialized",
 			materializedTokensAfter,
@@ -978,6 +982,8 @@ export class AgentSession {
 	private _autoCompactionAbortController: AbortController | undefined = undefined;
 	/** One bounded failure per run; cleared by a new prompt, committed checkpoint or disposal. */
 	private _autoCompactionRequestBlock: Error | undefined;
+	/** Presentation only. Decisions are always reconstructed from the current branch. */
+	private _lastThresholdWarning?: string;
 	private _overflowRecoveryAttempted = false;
 	// Only owns primitive identities during one length-recovery continuation.
 	private _pendingLengthRecovery: { sessionId: string; compactionId: string; abandonedEntryId: string } | undefined;
@@ -1530,11 +1536,13 @@ export class AgentSession {
 				const settings = this.settingsManager.getCompactionSettings(this.model);
 				const contextWindow = this.model?.contextWindow ?? 0;
 				if (settings.enabled && contextWindow > 0) {
+					const branch = this.sessionManager.getBranch();
 					const estimate = estimateCompactionAwareContextTokens(
-						this.sessionManager.getBranch(), turn.context.messages, this.model, getAutoCompactionThreshold(contextWindow, settings.autoCompactPercentage),
+						branch, turn.context.messages, this.model, getAutoCompactionThreshold(contextWindow, settings.autoCompactPercentage),
 					);
-					if (shouldAutoThresholdCompact(estimate, contextWindow, settings)) {
-						const outcome = await this._runAutoCompaction("threshold", false, estimate.tokens);
+					const action = this._thresholdAction(branch, estimate, contextWindow, settings);
+					if (action) {
+						const outcome = await this._runAutoCompaction("threshold", false, estimate.tokens, undefined, action === "summarize");
 						signal?.throwIfAborted();
 						if (!outcome.committed) this._blockUncommittedAutoCompaction(outcome);
 						this.assertAutomaticCompactionReady();
@@ -4392,7 +4400,7 @@ export class AgentSession {
 				tokensBefore = extensionCompaction.tokensBefore;
 				usage = extensionCompaction.usage;
 				details = extensionCompaction.details;
-				retainedTail = extensionCompaction.retainedTail;
+				retainedTail = extensionCompaction.retainedTail ?? (preparation.retainedTailCut && firstKeptEntryId === preparation.firstKeptEntryId ? preparation.retainedTail : undefined);
 			} else {
 				// Generate compaction result
 				boundary.assertCurrent(generation);
@@ -4618,14 +4626,38 @@ export class AgentSession {
 		}
 
 		const estimate = estimateCompactionAwareContextTokens(
-			this.sessionManager.getBranch(), this.agent.state.messages, this.model, getAutoCompactionThreshold(contextWindow, settings.autoCompactPercentage),
+			compactionBranch, this.agent.state.messages, this.model, getAutoCompactionThreshold(contextWindow, settings.autoCompactPercentage),
 		);
-		if (shouldAutoThresholdCompact(estimate, contextWindow, settings)) {
-			const outcome = await this._runAutoCompaction("threshold", false, estimate.tokens);
+		const action = this._thresholdAction(compactionBranch, estimate, contextWindow, settings);
+		if (action) {
+			const outcome = await this._runAutoCompaction("threshold", false, estimate.tokens, undefined, action === "summarize");
 			if (!outcome.committed) this._blockUncommittedAutoCompaction(outcome);
 			return outcome.continue;
 		}
 		return false;
+	}
+
+	private _thresholdAction(branch: SessionEntry[], estimate: CompactionAwareEstimate, window: number,
+		settings: ReturnType<SettingsManager["getCompactionSettings"]>): "compact" | "summarize" | undefined {
+		if (!shouldAutoThresholdCompact(estimate, window, settings)) return undefined;
+		const model = this.model;
+		if (estimate.source !== "provider" || !model) return "compact";
+		const checkpoint = getLatestCompactionEntry(branch);
+		if (!checkpoint) return "compact";
+		const threshold = getAutoCompactionThreshold(window, settings.autoCompactPercentage);
+		const prefix = estimateContextTokensFromParts(this.systemPrompt, [], this.agent.state.modelTools ?? this.agent.state.tools).tokens;
+		const action = thresholdProgress(branch, model, threshold, prefix);
+		if (action === "compact" || action === "summarize") return action;
+		const key = `${checkpoint.id}/${threshold}/${model.api}/${model.provider}/${model.id}`;
+		const issue = action === "stalled" ? "provider input is still above threshold after compaction" : "provider input progress cannot be verified";
+		if (this._lastThresholdWarning !== key) {
+			this._lastThresholdWarning = key;
+			this._extensionRunner?.getUIContext().notify(`Automatic threshold compaction paused: ${issue}. Use /compact to retry manually.`, "warning");
+		}
+		if (estimate.tokens >= window) {
+			this._autoCompactionRequestBlock = new Error(`${AUTO_COMPACTION_INCOMPLETE} ${issue}. No context headroom remains. Use /compact or switch models. Completed tools must not be replayed.`);
+		}
+		return undefined;
 	}
 
 	/**
@@ -4636,6 +4668,7 @@ export class AgentSession {
 		willRetry: boolean,
 		contextTokens?: number,
 		abandonedMessage?: AssistantMessage,
+		skipMechanicalPrune = false,
 	): Promise<AutoCompactionOutcome> {
 		const settings = this.settingsManager.getCompactionSettings(this.model);
 		let started = false;
@@ -4730,7 +4763,7 @@ export class AgentSession {
 				}
 			}
 			const mechanicalCompaction =
-				!extensionCompaction && reason === "threshold"
+				!extensionCompaction && reason === "threshold" && !skipMechanicalPrune
 					? prepareToolResultPruneCheckpoint(compactionPathEntries, contextTokens!, model.contextWindow, settings)
 					: undefined;
 			const providedCompaction = extensionCompaction ?? mechanicalCompaction;
@@ -4748,7 +4781,7 @@ export class AgentSession {
 				tokensBefore = providedCompaction.tokensBefore;
 				usage = providedCompaction.usage;
 				details = providedCompaction.details;
-				retainedTail = providedCompaction.retainedTail;
+				retainedTail = providedCompaction.retainedTail ?? (preparation.retainedTailCut && firstKeptEntryId === preparation.firstKeptEntryId ? preparation.retainedTail : undefined);
 			} else {
 				// Generate compaction result
 				const compactResult = await compact(
@@ -4799,8 +4832,9 @@ export class AgentSession {
 				let foundFirstKept = false;
 				for (const entry of compactionPathEntries) {
 					if (entry.id === firstKeptEntryId) foundFirstKept = true;
-					if (foundFirstKept) retainedTail.push(...sessionEntryToContextMessages(entry));
+					if (foundFirstKept) for (const message of sessionEntryToContextMessages(entry)) retainedTail.push(message);
 				}
+				if (!foundFirstKept) throw new Error("Length recovery checkpoint boundary is unavailable");
 			}
 			if (omitted && retainedTail) {
 				// This copy belongs to the checkpoint; never mutate an extension's array.
@@ -4808,6 +4842,7 @@ export class AgentSession {
 			}
 			details = withContextAccounting(
 				details, model, reason, summary, tokensBefore, retainedTail, model.contextWindow, settings,
+				reason === "threshold" ? estimateContextTokensFromParts(this.systemPrompt, [], this.agent.state.modelTools ?? this.agent.state.tools).tokens : undefined,
 			);
 			const savedCompactionId = this.sessionManager.appendCompaction(
 				summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage, retainedTail,
@@ -6430,7 +6465,7 @@ export class AgentSession {
 			if (entry.type === "compaction") { checkpoint = true; break; }
 			if (!current && entry.type === "message" && entry.message.role === "assistant" && entry.message.usage) {
 				const message = entry.message;
-				const tokens = calculateContextTokens(message.usage);
+				const tokens = calculateContextTokens(message.usage, message.api);
 				if (model && message.provider === model.provider && message.model === model.id && message.api === model.api && message.stopReason !== "error" && message.stopReason !== "aborted" && Number.isFinite(tokens) && tokens > 0) current = message;
 			}
 			entry = entry.parentId ? this.sessionManager.getEntry(entry.parentId) : undefined;

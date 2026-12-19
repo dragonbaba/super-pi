@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@super-pi/agent-core";
 import type { ResponsesHistory } from "@super-pi/ai";
-import { getLatestCompactionEntry, sessionEntryToContextMessages, type SessionManager } from "./session-manager.ts";
+import { getLatestCompactionEntry, legacyRetainedEntry, sessionEntryToContextMessages, type SessionManager } from "./session-manager.ts";
 
 // Context hooks can round-trip the journal through JSON. Ignore only metadata
 // JSON would omit. In particular, never use text matching to locate a cut.
@@ -41,7 +41,7 @@ export function selectResponsesSuffix(manager: SessionManager, messages: AgentMe
 		for (const entry of branch) {
 			if (entry === checkpoint) break;
 			if (entry.id === checkpoint.firstKeptEntryId) kept = true;
-			if (kept) for (const message of sessionEntryToContextMessages(entry)) verify(message);
+			if (kept) for (const message of sessionEntryToContextMessages(legacyRetainedEntry(entry))) verify(message);
 		}
 	}
 	for (let i = end; i < messages.length; i++) {

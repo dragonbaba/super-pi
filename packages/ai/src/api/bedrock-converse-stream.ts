@@ -1,4 +1,5 @@
 import type { Agent as HttpsAgent } from "node:https";
+import { calculateContextTokens } from "../utils/estimate.ts";
 import { audioNotice } from "../audio.ts";
 import {
 	BedrockRuntimeClient,
@@ -739,7 +740,8 @@ function handleMetadata(
 		output.usage.output = event.usage.outputTokens || 0;
 		output.usage.cacheRead = event.usage.cacheReadInputTokens || 0;
 		output.usage.cacheWrite = event.usage.cacheWriteInputTokens || 0;
-		output.usage.totalTokens = event.usage.totalTokens || output.usage.input + output.usage.output;
+		output.usage.totalTokens = event.usage.totalTokens || 0;
+		output.usage.totalTokens = calculateContextTokens(output.usage, "bedrock-converse-stream");
 		calculateCost(model, output.usage);
 	}
 }

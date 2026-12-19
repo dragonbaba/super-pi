@@ -600,6 +600,8 @@ export interface ToolCall {
 }
 
 export interface Usage {
+	/** Provider input components were inconsistent. Keep billing data but skip progress comparisons. */
+	inputUnverified?: boolean;
 	/** Whether the provider supplied a cache-read count. Absent on legacy records and adapters without provenance. */
 	cacheReadReported?: boolean;
 	input: number;

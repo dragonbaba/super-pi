@@ -2,13 +2,29 @@
  * Shared utilities for Google Generative AI and Google Vertex providers.
  */
 
-import { type Content, FinishReason, FunctionCallingConfigMode, type Part } from "@google/genai";
-import type { Context, ImageContent, Model, StopReason, StreamOptions, TextContent, Tool } from "../types.ts";
+import { type Content, type GenerateContentResponseUsageMetadata, FinishReason, FunctionCallingConfigMode, type Part } from "@google/genai";
+import type { Context, ImageContent, Model, StopReason, StreamOptions, TextContent, Tool, Usage } from "../types.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { setOwnProperty } from "../utils/record.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
 import { transformMessages } from "./transform-messages.ts";
+
+/** Gemini prompt totals already include cached tokens. Tool-use prompts are separate. */
+export function googleUsage(metadata: GenerateContentResponseUsageMetadata): Usage {
+	const prompt = metadata.promptTokenCount || 0;
+	const cached = metadata.cachedContentTokenCount || 0;
+	const reasoning = metadata.thoughtsTokenCount || 0;
+	const usage: Usage = {
+		input: Math.max(0, prompt - cached) + (metadata.toolUsePromptTokenCount || 0),
+		cacheRead: cached, cacheWrite: 0,
+		output: (metadata.candidatesTokenCount || 0) + reasoning,
+		reasoning, totalTokens: metadata.totalTokenCount || 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+	if (cached > prompt || metadata.promptTokenCount === undefined) usage.inputUnverified = true;
+	return usage;
+}
 
 type GoogleApiType = "google-generative-ai" | "google-vertex";
 

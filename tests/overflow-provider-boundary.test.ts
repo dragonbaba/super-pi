@@ -20,6 +20,27 @@ function message(provider: string, errorMessage: string): AssistantMessage {
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
 }
 
+test("silent and empty length overflow include cache writes once", () => {
+	for (const api of ["bedrock-converse-stream", "anthropic-messages", "openai-completions"] as const) {
+		for (const cache of ["cacheRead", "cacheWrite"] as const) {
+			const m = message("fixture", "");
+			m.api = api;
+			m.usage.input = 1000;
+			m.usage.cacheWrite1h = cache === "cacheWrite" ? 500 : 0;
+			m.stopReason = "stop";
+			m.usage[cache] = 199000;
+			assert.equal(isContextOverflow(m, 200000), false);
+			m.usage[cache]++;
+			assert.equal(isContextOverflow(m, 200000), true);
+			m.stopReason = "length";
+			m.usage[cache] = 197000;
+			assert.equal(isContextOverflow(m, 200000), true);
+			m.usage.output = 1;
+			assert.equal(isContextOverflow(m, 200000), false);
+		}
+	}
+});
+
 test("bodyless HTTP errors have a Cerebras boundary and explicit overflow remains recognized", () => {
 	for (const provider of ["fixture", "openai", "zai", "cerebras"]) {
 		for (const error of ["400 (no body)", "413 status code (no body)"]) {

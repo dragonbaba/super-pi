@@ -5,6 +5,19 @@ import { stream } from "../../packages/ai/src/api/google-generative-ai.ts";
 import { GOOGLE_MODELS } from "../../packages/ai/src/providers/google.models.ts";
 import type { Context } from "../../packages/ai/src/types.ts";
 
+import { googleUsage } from "../../packages/ai/src/api/google-shared.ts";
+
+test("both Gemini adapters split cached prompt, tool prompt and thoughts exactly once", () => {
+	const reported = {promptTokenCount:100, cachedContentTokenCount:80, candidatesTokenCount:6, thoughtsTokenCount:4,
+		toolUsePromptTokenCount:5, totalTokenCount:115};
+	const usage = googleUsage(reported);
+	assert.deepEqual([usage.input, usage.cacheRead, usage.output, usage.reasoning, usage.totalTokens], [25,80,10,4,115]);
+	const anomaly = googleUsage({...reported, toolUsePromptTokenCount:0, cachedContentTokenCount:110});
+	assert.equal(anomaly.input, 0);
+	assert.equal(anomaly.inputUnverified, true);
+	assert.equal(googleUsage({totalTokenCount:120}).inputUnverified, true);
+});
+
 const model = GOOGLE_MODELS["gemini-3-flash-preview"];
 const cases = [
 	{ name: "standard", signature: "+/8=", keep: true },
