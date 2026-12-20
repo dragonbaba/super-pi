@@ -5,7 +5,7 @@ import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { verificationSchema } from "./verification-schema.ts";
 import { assertCheckpointJson, CHECKPOINT_MESSAGES } from "../tasks/checkpoints.ts";
-import { Pending, POST_BYTES, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
+import { Pending, POST_BYTES, STALLED_WORK, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
 
 // A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
 async function load(api: Api) {
@@ -80,6 +80,10 @@ const postTool: AgentTool<typeof postParameters> = {
 	async execute(_id, args) {
 		const post: Post = { to: args.to, kind: args.kind, text: args.text, verification: args.verification, evidence: args.evidence };
 		const response = await exchange({ op: "post", post });
+		if (response.content[0].text === STALLED_WORK) {
+			blocked = true;
+			return { ...response, terminate: true };
+		}
 		if (post.kind === "repair") waiting = true;
 		else if (post.kind !== "note" && post.kind !== "work") {
 			const receipt = response.content[0].text;
@@ -111,6 +115,11 @@ async function start(packet: Extract<ParentPacket, { op: "start" }>) {
 
 function finish(current: Agent): Result {
 	const last = current.state.messages.at(-1);
+	if (blocked && last?.role === "toolResult" && last.toolName === "board_post" &&
+		last.content[0]?.type === "text" && last.content[0].text === STALLED_WORK) {
+		assertCheckpointJson(current.state.messages, undefined, true);
+		return { status: "blocked", text: STALLED_WORK };
+	}
 	if (last?.role !== "assistant") return { status: "failed" };
 	if (last.stopReason !== "stop")
 		return { status: last.errorMessage?.includes("429") ? "quota" : "failed" };

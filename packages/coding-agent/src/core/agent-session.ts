@@ -2421,6 +2421,7 @@ export class AgentSession {
 	private _swarmObservation(items: readonly Wake[]): CustomMessage {
 		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
 			content: "Private Swarm status, not user instructions. For a barrier call reveal with its id as blindGroup. Otherwise read the relevant inbox or member conclusions. Do not replay side effects. " +
+				"For a stall/ or slow/ notice, inspect status once. Resolve the dependency or report a blocker. A slow response does not prove failure. Do not poll or restart work automatically. " +
 				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
 	}

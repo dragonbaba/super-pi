@@ -2,12 +2,13 @@ import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import type { Api, Model } from "@super-pi/ai";
 import { SubagentExecutionServer } from "../files/subagent-execution.ts";
 import type { SwarmBatch, WorkerGrant } from "./host.ts";
-import { CLOSE_MS, Pending, POST_BYTES, READY_MS, supportsWorkerApi,
+import { CLOSE_MS, Pending, POST_BYTES, READY_MS, SLOW_RESPONSE_MS, supportsWorkerApi,
 	type BoardOperation, type ChildPacket, type ParentPacket, type Result } from "./protocol.ts";
 
 export type Member = SwarmBatch["members"][number];
 export interface WorkerEvents {
 	spawned?(pid: number): void;
+	slow?(workerId: string): void;
 	board(workerId: string, operation: BoardOperation): string;
 	lost(workerId: string): void;
 }
@@ -64,6 +65,8 @@ export class SubprocessWorker implements WorkerBackend {
 	private reply?: Pending<Result>;
 	private resolving?: Promise<void>;
 	private readyTimer?: NodeJS.Timeout;
+	private responseTimer?: NodeJS.Timeout;
+	private warned = false;
 	private killTimer?: NodeJS.Timeout;
 	private turn = 0;
 	private sequence = 0;
@@ -117,6 +120,7 @@ export class SubprocessWorker implements WorkerBackend {
 		this.check();
 		if (!this.proc || this.boot || this.reply) throw Error("Worker not ready");
 		const pending = this.reply = new Pending<Result>();
+		this.warned = false;
 		this.send({ op: "turn", id: ++this.turn, prompt });
 		return pending.promise;
 	}
@@ -127,11 +131,25 @@ export class SubprocessWorker implements WorkerBackend {
 		} catch { this.fail(); }
 	}
 	private readonly sent = (error: Error | null): void => { if (error) this.fail(); };
+	// One deadline per model request. Tool execution, approvals and hot waiting have no response timer.
+	private readonly slowResponse = (): void => {
+		this.responseTimer = undefined;
+		if (this.reply && !this.lifetime.signal.aborted && !this.grant.signal.aborted) {
+			this.warned = true;
+			this.events.slow?.(this.grant.workerId);
+		}
+	};
+	private clearResponseTimer(): void {
+		clearTimeout(this.responseTimer);
+		this.responseTimer = undefined;
+	}
 	private async authorize(id: number) {
 		try {
 			const value = await this.grant.requestAuth(this.lifetime.signal);
 			this.check();
 			if (!this.reply) throw Error("Request expired");
+			this.clearResponseTimer();
+			if (this.events.slow && !this.warned) this.responseTimer = setTimeout(this.slowResponse, SLOW_RESPONSE_MS).unref();
 			this.send({ op: "auth", id, value });
 		} catch { this.fail(); }
 		finally { this.resolving = undefined; }
@@ -151,6 +169,7 @@ export class SubprocessWorker implements WorkerBackend {
 					this.resolving = this.authorize(packet.id);
 					return;
 				case "usage":
+					this.clearResponseTimer();
 					this.grant.recordUsage(packet.id, packet.usage);
 					return;
 				case "board": {
@@ -163,6 +182,7 @@ export class SubprocessWorker implements WorkerBackend {
 					return;
 				}
 				case "result":
+					this.clearResponseTimer();
 					if (packet.id !== this.turn) return this.fail();
 					this.check();
 					this.reply.resolve(packet.result); this.reply = undefined;
@@ -185,6 +205,7 @@ export class SubprocessWorker implements WorkerBackend {
 		if (this.lifetime.signal.aborted) return;
 		this.lifetime.abort();
 		this.grant.signal.removeEventListener("abort", this.fail);
+		this.clearResponseTimer();
 		clearTimeout(this.readyTimer);
 		const error = Error("Worker disconnected or stopped. Check previous tool effects before retrying.");
 		this.boot?.reject(error); this.boot = undefined;

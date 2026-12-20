@@ -27,7 +27,7 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "model", description: "Select model (opens selector UI)", argumentHint: "<provider/model>" },
 	{ name: "thinking", description: "Set thinking level", argumentHint: "<level>" },
 	{ name: "scoped-models", description: "Enable/disable models for Ctrl+P cycling" },
-	{ name: "swarm", description: "组建团队，独立探索、协作开发或交叉验证", argumentHint: "[任务] | explore <问题> | verify [范围] | build <任务> | models | stop" },
+	{ name: "swarm", description: "组建团队，独立探索、协作开发、交叉验证或攻坚", argumentHint: "[任务] | explore <问题> | verify [范围] | build <任务> | boost <难题> | models | stop" },
 	{ name: "export", description: "Export session (HTML default, or specify path: .html/.jsonl)" },
 	{ name: "import", description: "Import and resume a session from a JSONL file" },
 	{ name: "share", description: "Share session as a secret GitHub gist" },

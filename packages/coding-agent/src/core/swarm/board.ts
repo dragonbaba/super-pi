@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
-import { BOARD_BYTES, BOARD_RECORDS, PAGE_BYTES, POST_BYTES, type Post } from "./protocol.ts";
+import { BOARD_BYTES, BOARD_RECORDS, MAX_PEER_HANDOFFS, PAGE_BYTES, POST_BYTES, type Post } from "./protocol.ts";
 import type { Member } from "./backend.ts";
 import type { VerificationRequest, VerificationResult } from "./verification.ts";
 
@@ -51,6 +51,7 @@ function measure(text: string): number {
 }
 
 export const coordinator = "coordinator";
+export class PeerWorkStalled extends Error {}
 export const EMPTY_INBOX = '{"messages":[]}';
 
 /** One team. Global sequence and blind slots never appear in an unrevealed inbox. */
@@ -58,6 +59,13 @@ export class Board {
 	readonly #inboxes = new Map<string, Inbox>([[coordinator, { letters: [] }]]);
 	readonly #addresses = new Map<string, string>([[coordinator, coordinator]]);
 	readonly #groups = new Map<string, Group>();
+	readonly #handoffs = new Set<string>();
+	#stall?: "repeated_work" | "peer_limit";
+	get stall() { return this.#stall; }
+	resetHandoffs(): void {
+		this.#handoffs.clear();
+		this.#stall = undefined;
+	}
 	#sequence = 0;
 	#bytes = 0;
 	#records = 0;
@@ -111,9 +119,19 @@ export class Board {
 			default: throw Error("Unsupported board event");
 		}
 		measure(post.text);
+		let handoff: string | undefined;
+		if (post.kind === "work" && from.member) {
+			// Keep fixed-size fingerprints, never acknowledged message bodies. Only a host-directed task resets the chain.
+			handoff = createHash("sha256").update(sender).update("\0").update(target).update("\0").update(post.text.trim()).digest("hex");
+			if (this.#handoffs.size >= MAX_PEER_HANDOFFS) this.#stall ??= "peer_limit";
+			else if (this.#handoffs.has(handoff)) this.#stall ??= "repeated_work";
+			if (this.#stall) throw new PeerWorkStalled(this.#stall);
+		}
 		const letter: Letter = { id: randomUUID(), source: from.member ? "worker" : "coordinator", user_input: false,
 			from: from.member?.name ?? coordinator, kind: post.kind, text: post.text };
 		this.enqueue(to, letter);
+		if (handoff) this.#handoffs.add(handoff);
+		else if (post.kind === "work") this.resetHandoffs();
 		return { id: letter.id, target };
 	}
 	/** Only the scheduler can stamp a repair or its reply with an observed workspace epoch. */
@@ -232,6 +250,7 @@ export class Board {
 		return inbox?.final;
 	}
 	dispose(): void {
+		this.resetHandoffs();
 		this.#groups.clear(); this.#addresses.clear(); this.#inboxes.clear();
 		this.#records = this.#bytes = 0;
 	}
