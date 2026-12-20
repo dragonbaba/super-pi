@@ -431,10 +431,7 @@ export class SubagentExecution {
                 exclusionBound = true;
             }
             this.delegated?.add(toolCallId);
-            if (sandbox) {
-                if (typeof args.command !== "string") throw Error("Missing verification command");
-                sandbox.beginVerification(toolCallId, args.command, typeof args.cwd === "string" ? args.cwd : this.profile.cwd);
-            }
+            sandbox?.beginVerification(toolCallId, args);
             const result = await scope.callTool(name, args, { allowFailure: true });
             if (sandbox) verified = result;
             if (result.isError) {

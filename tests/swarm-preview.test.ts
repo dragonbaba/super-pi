@@ -502,13 +502,12 @@ test("MXC verification receipts are single-use and bound to the original native 
 	await f.mode.init();
 	const sandbox = (f.session as any)._workspaceSandbox;
 	const definition = sandbox.definition("powershell");
-	const cwd = sandbox.backend.workspace();
 	let closed = true;
 	t.mock.method(sandbox.backend, "invoke", async () => ({ ok: true, text: "observed",
 		execution: { exitCode: 0, stdout: "observed", stderr: "", closed, timedOut: false } }));
 	const command = "Write-Output observed";
-	async function dispatch(id: string, expected = command) {
-		sandbox.beginVerification(id, expected, cwd);
+	async function dispatch(id: string, expected = command, cwd?: string) {
+		sandbox.beginVerification(id, { command: expected, cwd });
 		const result = await definition.execute(id, { command }, undefined, undefined, { hasUI: false });
 		return { ...result, toolCallId: id };
 	}
@@ -521,6 +520,7 @@ test("MXC verification receipts are single-use and bound to the original native 
 	altered.content[0].text = "not the native output";
 	assert.equal(sandbox.endVerification("altered", altered), false);
 	assert.equal(sandbox.endVerification("other", await dispatch("other", "different")), false);
+	assert.equal(sandbox.endVerification("cwd", await dispatch("cwd", command, "subdir")), false);
 	closed = false;
 	assert.equal(sandbox.endVerification("open", await dispatch("open")), false);
 	closed = true;

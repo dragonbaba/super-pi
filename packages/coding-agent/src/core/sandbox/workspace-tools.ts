@@ -55,9 +55,11 @@ export class WorkspaceSandboxTools {
   // Verification owns the exclusive workspace lease. No receipt survives the nested dispatch.
   #verification?: { id: string; command: string; cwd: string; facts?: ShellExecutionFacts; text?: string };
 
-  beginVerification(id: string, command: string, cwd: string): void {
+  beginVerification(id: string, input: Record<string, unknown>): void {
     if (this.#verification) throw Error("Concurrent sandbox verification");
-    this.#verification = { id, command, cwd };
+    if (typeof input.command !== "string") throw Error("Missing verification command");
+    const root = this.backend.workspace();
+    this.#verification = { id, command: input.command, cwd: typeof input.cwd === "string" ? path.resolve(root, input.cwd) : root };
   }
 
   endVerification(id: string, reply?: { toolCallId: string; details?: unknown; content: readonly { type: string; text?: string }[] }): boolean {
