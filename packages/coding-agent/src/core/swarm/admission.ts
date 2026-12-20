@@ -37,8 +37,8 @@ function planMembers(view: SwarmHostView, members: readonly SwarmMember[]) {
 		const tools: string[] = [];
 		let writes = false, shell = false;
 		for (const name of view.tools) {
-			// P0-C only exposes file_result through an owner that verifies this member's result references.
-			if (name === "file_result" || tools.includes(name) || !allowsDelegatedTool(name, view.mode, writable)) continue;
+			// Only mutations create pageable journals. SubagentExecution verifies the exact owner on every page.
+			if ((!writable && name === "file_result") || tools.includes(name) || !allowsDelegatedTool(name, view.mode, writable)) continue;
 			if (isFileMutationOperation(name)) writes = true;
 			if (name === "bash" || name === "powershell") shell = true;
 			tools.push(name);

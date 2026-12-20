@@ -54,10 +54,12 @@ test("MXC cleanup failure blocks reuse and resource deletion", async () => {
   const child = new ExecFixture(), restore = installExecFixture(child), owner = new MxcProcess();
   child.cleanupFailure = "fixture cleanup failure";
   try {
+    assert.equal(owner.cleanupUnconfirmed, false);
     const pending = owner.run("fixture", [], process.cwd(), {}, new AbortController().signal, 1000);
     const rejected = assert.rejects(pending, /fixture cleanup failure/);
     await child.ready; child.finish(); await rejected;
     assert.throws(() => owner.assertStopped(), /fixture cleanup failure/);
+    assert.equal(owner.cleanupUnconfirmed, true);
     await assert.rejects(owner.run("fixture", [], process.cwd(), {}, new AbortController().signal, 1000), /fixture cleanup failure/);
     child.assertReleased(); assert.equal(owner.diagnostics.retainedStreams, 0);
   } finally { restore(); }

@@ -86,6 +86,18 @@ test("per-call cancellation, same-object endpoint changes and replacement policy
 	assert.throws(() => f.gate.models(f.definition), /registration/);
 });
 
+test("only an authorized writer can be offered file_result and only once", async t => {
+	const f = fixture(t);
+	const writer = member("owner", "implementer");
+	const original = await f.gate.consume(f.definition, "call", await f.prepare(writer));
+	assert.ok(!original.members[0].tools.includes("file_result"));
+	f.change({ tools: [...f.view.tools, "file_result", "file_result"] });
+	const enabled = await f.gate.consume(f.definition, "call", await f.prepare(writer));
+	assert.equal(enabled.members[0].tools.filter(name => name === "file_result").length, 1);
+	const reader = await f.gate.consume(f.definition, "call", await f.prepare(member()));
+	assert.ok(!reader.members[0].tools.includes("file_result"));
+});
+
 test("full-width names normalize on their own and collide only after normalization", async t => {
 	const f = fixture(t);
 	const normalized = await f.gate.consume(f.definition, "call", await f.prepare(member("ＴＵＩ-auditor")));

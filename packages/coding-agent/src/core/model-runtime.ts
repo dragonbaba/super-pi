@@ -165,6 +165,7 @@ export class ModelRuntime implements Models {
 	private readonly lifetime = new AbortController();
 	private readonly credentialOperations = new Map<string, Promise<unknown>>();
 	private readonly credentialGenerations = new Map<string, number>();
+	private credentialSignals?: Map<string, AbortController>;
 
 	private constructor(
 		credentials: RuntimeCredentials,
@@ -667,6 +668,10 @@ export class ModelRuntime implements Models {
 	/** Stop new rotations. An already-started OAuth transaction has its own deadline and must finish. */
 	dispose(): Promise<void> {
 		this.lifetime.abort();
+		if (this.credentialSignals) {
+			for (const controller of this.credentialSignals.values()) controller.abort();
+			this.credentialSignals.clear();
+		}
 		this.openRouterCatalog.clear();
 		return this.settleCredentialWrites();
 	}
@@ -727,6 +732,15 @@ export class ModelRuntime implements Models {
 		return this.credentialGenerations.get(providerId) ?? 0;
 	}
 
+	/** A resident transport must retire on rotation, including while a request is already in flight. */
+	credentialSignal(providerId: string): AbortSignal {
+		this.lifetime.signal.throwIfAborted();
+		const signals = this.credentialSignals ??= new Map();
+		let current = signals.get(providerId);
+		if (!current) signals.set(providerId, current = new AbortController());
+		return current.signal;
+	}
+
 	private async synchronizeCredentialState(
 		providerId: string,
 		operation: CredentialSynchronizationOperation,
@@ -735,6 +749,9 @@ export class ModelRuntime implements Models {
 	): Promise<void> {
 		// The credential mutation has committed, even if local synchronization fails.
 		this.credentialGenerations.set(providerId, this.getCredentialGeneration(providerId) + 1);
+		const previous = this.credentialSignals?.get(providerId);
+		this.credentialSignals?.delete(providerId);
+		previous?.abort();
 		if (providerId === "openrouter") this.openRouterCatalog.clear();
 		try {
 			signal.throwIfAborted();

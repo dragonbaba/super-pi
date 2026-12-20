@@ -18,6 +18,7 @@ export interface SwarmRoute {
 }
 
 export interface SwarmRoutes {
+	readonly queues?: boolean;
 	readonly routes: readonly SwarmRoute[];
 	readonly runtime: Pick<ModelRuntime, "getAvailableSnapshot">;
 }
@@ -67,9 +68,9 @@ export function checkRoutes(host: SwarmRoutes, members: readonly SwarmMember[]) 
 		const thinking = member.thinkingLevel ?? entry.thinking[0];
 		if (!thinking || thinking === "ultra" || thinking === "persistent" || !entry.thinking.includes(thinking))
 			throw Error("Unsupported or unauthorized thinking level");
-		if (--entry.remaining < 0) throw Error("Swarm route capacity exceeded");
+		if (!host.queues && --entry.remaining < 0) throw Error("Swarm route capacity exceeded");
 		const model = entry.route.model;
-		bindings.push(Object.freeze({ model, thinking, key: routeKey(model) }));
+		bindings.push(Object.freeze({ model, thinking, key: routeKey(model), maxConcurrent: entry.route.maxConcurrent }));
 	}
 	return Object.freeze(bindings);
 }

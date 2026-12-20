@@ -1,0 +1,83 @@
+import { BOARD_RECORDS } from "./protocol.ts";
+
+export type WakeKind = "barrier" | "escalation" | "quiet" | "route";
+export interface Wake { readonly kind: WakeKind; readonly id: string; readonly version: number }
+export type Deliver = (items: readonly Wake[], signal: AbortSignal) => Promise<boolean>;
+
+/** A single owner delivers at most one private summary at a time. No timer or model call. */
+export class WakeGate {
+	private readonly pending = new Map<string, Wake>();
+	private readonly deliver?: Deliver;
+	private scheduled = false;
+	private busy = false;
+	private paused = false;
+	private stopped = false;
+	private inFlight?: Promise<void>;
+	private current?: AbortController;
+	private seq = 0;
+	private delivered = 0;
+	private escalations = 0;
+	constructor(deliver?: Deliver) { this.deliver = deliver; }
+	get watermark(): number { return this.delivered; }
+	snapshot(): readonly Wake[] { return Array.from(this.pending.values()); }
+	assertEscalationCapacity(): void {
+		// Barriers, route failures and quiet have separate, team-bounded keys.
+		if (this.escalations >= BOARD_RECORDS) throw Error("Coordinator inbox is full");
+	}
+	raise(kind: WakeKind, id: string): void {
+		if (this.stopped) return;
+		const key = kind === "quiet" ? kind : kind + "/" + id;
+		if (this.pending.get(key)?.id === id) return;
+		if (kind === "escalation") {
+			this.assertEscalationCapacity();
+			this.escalations++;
+		}
+		this.pending.set(key, Object.freeze({ kind, id, version: ++this.seq }));
+		this.schedule();
+	}
+	setBusy(value: boolean): void { this.busy = value; this.schedule(); }
+	pause(): void { this.paused = true; this.current?.abort(); }
+	resume(): void { this.paused = false; this.schedule(); }
+	private schedule(): void {
+		if (!this.deliver || this.stopped || this.paused || this.busy || this.scheduled || this.inFlight || !this.pending.size) return;
+		this.scheduled = true;
+		queueMicrotask(this.dispatch);
+	}
+	private readonly dispatch = (): void => {
+		this.scheduled = false;
+		if (!this.deliver || this.stopped || this.paused || this.busy || this.inFlight || !this.pending.size) return;
+		const controller = this.current = new AbortController();
+		// Publish ownership before the callback can synchronously re-enter.
+		this.inFlight = Promise.resolve().then(async () => {
+			let accepted = false;
+			try {
+				if (controller.signal.aborted || this.busy || !this.pending.size) return;
+				const items = this.snapshot();
+				accepted = await this.deliver!(items, controller.signal);
+				if (accepted && !controller.signal.aborted) this.acknowledge(items);
+			} catch { /* Keep items for an explicit retry. */ }
+			finally {
+				this.inFlight = undefined;
+				this.current = undefined;
+				if (accepted || controller.signal.aborted) this.schedule();
+			}
+		});
+	};
+	/** Also used when a busy Coordinator accepts a summary at its next request boundary. */
+	acknowledge(items: readonly Wake[]): void {
+		for (const item of items) {
+			const key = item.kind === "quiet" ? item.kind : item.kind + "/" + item.id;
+			if (this.pending.get(key) !== item) continue;
+			this.pending.delete(key);
+			if (item.kind === "escalation") this.escalations--;
+			this.delivered = Math.max(this.delivered, item.version);
+		}
+	}
+	revoke(): void {
+		this.stopped = true;
+		this.pause();
+		this.pending.clear();
+		this.escalations = 0;
+	}
+	async drain(): Promise<void> { await this.inFlight; }
+}

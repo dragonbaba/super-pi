@@ -1,6 +1,6 @@
 import { withMsysStdinBridge } from "./msys-stdin.ts";
 import { prepareShellInvocation } from "@super-pi/agent-core/shell-invocation";
-import { consumeBackgroundShellLaunch, consumeForegroundShellLaunch, validateBackgroundShellInput, DEFAULT_BACKGROUND_SHELL_TIMEOUT, MAX_BACKGROUND_SHELL_TIMEOUT, type ShellForegroundControl } from "./shell-background.ts";
+import { consumeBackgroundShellLaunch, consumeForegroundShellLaunch, takeShellFamily, validateBackgroundShellInput, DEFAULT_BACKGROUND_SHELL_TIMEOUT, MAX_BACKGROUND_SHELL_TIMEOUT, type ShellForegroundControl, type ShellFamilyOwner } from "./shell-background.ts";
 import { shellHeredocKind, CUSTOM_HEREDOC_REFUSAL } from "./shell-heredoc-gate.ts";
 import { prepareShellCwd, getShellCwdBinding, isLocalShellBackend, registerLocalShellBackend } from "./shell-cwd.ts";
 import { stopOwnedProcessGroup } from "../../utils/shell.ts";
@@ -951,6 +951,7 @@ export function createShellToolDefinition(
 			onUpdate?: (value: AgentToolResult<BashToolDetails | undefined>) => void,
 			ctx?: ExtensionContext,
 			foreground?: ShellForegroundControl,
+			family?: ShellFamilyOwner,
 		): Promise<AgentToolResult<BashToolDetails | undefined>> => {
 			const { command } = input;
 			const timeout = input.timeout ?? (input.background ? DEFAULT_BACKGROUND_SHELL_TIMEOUT : undefined);
@@ -1091,18 +1092,20 @@ export function createShellToolDefinition(
 				let processResult: ShellProcessResult | undefined, executionError: unknown;
 				try {
 					executionEntered = true;
+					if (family) family.unconfirmed = true;
 					processResult = await (cwdBinding ? backendExecute : ops.exec).call(ops, spawnContext.command, spawnContext.cwd, {
 						onData: handleData,
 						signal: executionSignal,
 						timeout,
 						env: spawnContext.env,
 						beforeSpawn: cwdBinding?.beforeSpawn,
-						managedBackground: input.background || foreground !== undefined,
+						managedBackground: input.background || foreground !== undefined || family !== undefined,
 						foreground,
 					});
 				} catch (err) {
 					executionError = err; processResult = shellProcessResultFromError(err);
 				}
+				if (family && processResult?.processCleanup === "complete") family.unconfirmed = false;
 
 				if (foreground) foreground.completing = true;
 				const snapshot = await finishOutput();
@@ -1207,6 +1210,14 @@ export function createShellToolDefinition(
 		async execute(id, input, signal, onUpdate, ctx) {
 			if (!input.background) {
 				const launch = consumeForegroundShellLaunch(input);
+				const family = takeShellFamily(input);
+				if (family) {
+					if (!isLocalShellBackend(ops) || ops.exec !== backendExecute) {
+						getShellCwdBinding(input)?.release();
+						throw new Error("[SHELL_FAMILY_UNAVAILABLE] Workspace leases require a local process-family owner.");
+					}
+					return executeForeground(id, input, signal, onUpdate, ctx, undefined, family);
+				}
 				if (!launch || !isLocalShellBackend(ops) || commandPrefix || (spawnHook && spawnHook !== withMsysStdinBridge) || ops.exec !== backendExecute) {
 					return executeForeground(id, input, signal, onUpdate, ctx);
 				}

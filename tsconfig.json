@@ -14,6 +14,7 @@
 			"@super-pi/ai/*": ["./packages/ai/src/*.ts", "./packages/ai/src/providers/*.ts"],
 			"@super-pi/ai/dist/*": ["./packages/ai/src/*"],
 			"@super-pi/agent-core": ["./packages/agent/src/index.ts"],
+			"@super-pi/agent-core/agent": ["./packages/agent/src/agent.ts"],
 			"@super-pi/agent-core/node": ["./packages/agent/src/node.ts"],
 			"@super-pi/agent-core/path-spellings": ["./packages/agent/src/path-spellings.ts"],
 			"@super-pi/agent-core/shell-invocation": ["./packages/agent/src/shell-invocation.ts"],

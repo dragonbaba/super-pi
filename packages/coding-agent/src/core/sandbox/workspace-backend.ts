@@ -144,6 +144,7 @@ export class WorkspaceSandboxBackend {
     this.cwd = cwd; this.parent = parent; this.mode = mode; this.options = options; this.network = parseSandboxNetwork(options.network);
   }
   get networkEnabled(): boolean { return this.network === "enabled" || this.options.networkSession?.enabled === true; }
+  get cleanupUnconfirmed(): boolean { return this.runner.cleanupUnconfirmed; }
   get diagnostics() { return { backend: "mxc", starts: this.starts, calls: this.calls, pending: !!this.pending, closed: this.closed,
     root: this.root, ownedArtifacts: this.artifacts.size + this.manifests.size, process: this.runner.diagnostics,
     fileRpcRequests: this.fileRpcRequests, maxFileRpcRequestBytes: this.maxFileRpcRequestBytes, maxFileRpcReplyBytes: this.maxFileRpcReplyBytes }; }
@@ -393,7 +394,10 @@ export class WorkspaceSandboxBackend {
     need(this.exchange && this.artifacts.has(artifact.name) && ARTIFACT_NAME.test(artifact.name), "Unknown image artifact");
     await fs.unlink(path.join(this.exchange, artifact.name)); this.artifacts.delete(artifact.name);
   }
-  async drain(): Promise<void> { try { await this.pending; } catch { /* original caller owns its failure */ } }
+  async drain(): Promise<void> {
+    try { await this.pending; } catch { /* original caller owns its failure */ }
+    this.runner.assertStopped();
+  }
   close(): Promise<void> { this.closed = true; this.shutdown.abort(); return this.closeOperation ??= this.performClose().catch(this.closeFailed); }
   private readonly closeFailed = (error: unknown): never => { this.closeOperation = undefined; throw error; };
   private async performClose(): Promise<void> {
