@@ -610,6 +610,7 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 	}
 
 	async function changeMode(publish: () => undefined): Promise<void> {
+		if (pi.getToolCatalog?.().selectionMode === "swarm") throw new Error("Stop Swarm before switching to Plan mode.");
 		if (!pi.transitionExecution || !pi.registerExecutionOwner) throw new Error("This host cannot safely switch Plan mode. Native execution transitions are required.");
 		const generation = menuGeneration;
 		await pi.transitionExecution(() => {

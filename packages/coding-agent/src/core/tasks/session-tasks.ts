@@ -1,5 +1,6 @@
 import type { ToolInvocationAuthorization } from "@super-pi/agent-core";
 import type { EventBus } from "../event-bus.ts";
+import { hasPendingManagedTasks } from "./managed-tasks.ts";
 import type { ExtensionContext, ExtensionRuntime, HandlerFn, RegisteredCommand, ToolCallEvent, ToolDefinition } from "../extensions/types.ts";
 import { createSyntheticSourceInfo } from "../source-info.ts";
 import { attachBackgroundShellLaunch, attachForegroundShellLaunch } from "../tools/shell-background.ts";
@@ -70,6 +71,14 @@ class NativeShellInvocation implements ToolInvocationAuthorization {
 
 /** Explicit native contribution, assembled before optional extension factories; never an Extension entry. */
 export class SessionTasks {
+	private readonly events: EventBus;
+	hasPending(): boolean {
+		if (hasPendingManagedTasks(this.events)) return true;
+		const probe = { busy: false };
+		this.events.emit("pi-goal:check-busy", probe);
+		return probe.busy;
+	}
+	notifyUsage(): void { this.events.emit("session_usage_appended", undefined); }
 	definition!: ToolDefinition;
 	command!: RegisteredCommand;
 	readonly shell: BackgroundShellTasks;
@@ -78,6 +87,7 @@ export class SessionTasks {
 	private disposal: Promise<void> | undefined;
 	private readonly runtime: ExtensionRuntime;
 	constructor(runtime: ExtensionRuntime, events: EventBus) {
+		this.events = events;
 		this.runtime = runtime;
 		const ownedEvents: EventBus = {
 			emit: events.emit,

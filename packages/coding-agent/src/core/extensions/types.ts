@@ -1959,7 +1959,7 @@ export interface ToolCatalogSnapshot {
 	/** Actual active order, independent of host availability and current invocation permission. */
 	activeTools: string[];
 	/** Selection coordination only, not permission/admission. Absent on hosts predating this field. */
-	selectionMode?: "default" | "plan";
+	selectionMode?: "default" | "plan" | "swarm";
 }
 
 export type GetToolCatalogHandler = () => ToolCatalogSnapshot;

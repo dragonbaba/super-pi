@@ -15,6 +15,7 @@ import { consumeToolPathBinding, peekToolPathBinding } from "./files/tool-path-a
 import { NATIVE_FILE_REVISION } from "./files/file-host.ts";
 import { FILE_RESULT_ENTRY, FILE_MUTATION_CALL_ENTRY } from "./files/file-result-protocol.ts";
 import { SubagentExecution, type OpenSubagentExecution } from "./files/subagent-execution.ts";
+import type { SwarmHost, SwarmScheduler } from "./swarm/host.ts";
 import type { ToolSelection } from "./tool-selection.ts";
 import { CODEMODE_NAME, CODEMODE_DESCRIPTION, CODEMODE_STORE_ENTRY, CODEMODE_CALL_ENTRY, CODEMODE_RESULT_ENTRY, DIRECT_CONTROL_NAMES, CODEMODE_MUTATION_NAMES } from "./codemode-constants.ts";
 import type { CodemodeReadEvent } from "./extensions/types.ts";
@@ -1773,6 +1774,7 @@ export class AgentSession {
 		this._codemode.finalizeStore(toolCallId, isError || this._operationDisposed || this.requiresUserInput);
 	};
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		if (this._swarm && (event.type === "turn_end" || event.type === "agent_end")) this._swarm.host.endTurn();
 		// Final provider completion (including error/abort) releases its image guard
 		// before extension callbacks or compaction can issue unrelated requests.
 		if (event.type === "agent_end" || (event.type === "message_end" && event.message.role === "assistant")) { this._imageRequest = undefined; this._imagePreparationSignal = undefined; this.requestImages.releaseRequestViews(); }
@@ -1900,7 +1902,8 @@ export class AgentSession {
 					}
 					// This is the complete post-listener message_end tail for tool results.
 					if (!this._hostOperation) this.sessionManager.appendMessage(event.message.role === "toolResult" && evidenceBlock
-						? durableEvidenceMessage(event.message, toolResultSourceContent, evidenceBlock, evidenceText) : event.message);
+						? durableEvidenceMessage(event.message, toolResultSourceContent, evidenceBlock, evidenceText) : event.message,
+						this._swarm && event.message.role === "toolResult" ? this.swarmReceipt(event.message) : undefined);
 					if (this._evidenceLedger) this._admitCompletedReadEvidence(event.message, evidenceGeneration);
 					return;
 				}
@@ -1951,8 +1954,12 @@ export class AgentSession {
 				event.message.role === "toolResult"
 			) {
 				// Regular LLM message - persist as SessionMessageEntry
-				if (!this._hostOperation) this.sessionManager.appendMessage(event.message.role === "toolResult" && evidenceBlock
-						? durableEvidenceMessage(event.message, toolResultSourceContent, evidenceBlock, evidenceText) : event.message);
+				if (!this._hostOperation) {
+					const entryId = this.sessionManager.appendMessage(event.message.role === "toolResult" && evidenceBlock
+						? durableEvidenceMessage(event.message, toolResultSourceContent, evidenceBlock, evidenceText) : event.message,
+						this._swarm && event.message.role === "toolResult" ? this.swarmReceipt(event.message) : undefined);
+					if (this._swarm && event.message.role === "assistant") this._swarm.host.observeAssistant(entryId, event.message);
+				}
 				if (this._evidenceLedger && event.message.role === "toolResult") this._admitCompletedReadEvidence(event.message);
 			}
 			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
@@ -2384,10 +2391,135 @@ export class AgentSession {
 		return this._retryAttempt;
 	}
 
-	/**
-	 * Get the names of currently active tools.
-	 * Returns the names of tools currently set on the agent.
-	 */
+	private _swarm?: {
+		host: SwarmHost;
+		selection: string[];
+		legacy: Map<string, ToolDefinition>;
+		unregister(): void;
+		stopping?: Promise<void>;
+	};
+	private _swarmBoundary?: import("./execution-boundary.ts").SessionExecutionBoundary;
+
+	// One service per runtime. Its callbacks must not close over the activating team's scope.
+	private _registerSwarmBoundary(boundary: import("./execution-boundary.ts").SessionExecutionBoundary): void {
+		if (this._swarmBoundary === boundary) return;
+		boundary.register("swarm", {
+			revoke: () => { if (this._swarmBoundary === boundary) this._swarm?.host.revoke(); },
+			drain: async () => { if (this._swarmBoundary === boundary) await this._closeSwarm(); },
+		});
+		this._swarmBoundary = boundary;
+	}
+
+	/** Internal mode boundary. No slash command or backend is installed at startup. */
+	async startSwarm(scheduler: SwarmScheduler): Promise<void> {
+		const runtime = this._resourceLoader.getExtensions().runtime;
+		const boundary = runtime.executionBoundary, generation = boundary.generation;
+		const policy = runtime.nativePermissions, primary = this.model;
+		if (!primary || !policy?.mode || runtime.parentExecution || this._baseToolsOverride || !runtime.nativeTasks)
+			throw Error("Swarm requires a native session and a selected model");
+		const { SwarmHost, swarmLimits } = await import("./swarm/host.ts");
+		boundary.assertCurrent(generation);
+		if (runtime !== this._resourceLoader.getExtensions().runtime || primary !== this.model || this._operationDisposed ||
+			this._swarm || !this.isIdle || this.agent.state.isStreaming || this.isCompacting || this.requiresUserInput ||
+			boundary.getToolSelectionMode() === "plan" || runtime.nativeTasks.hasPending() || this.getToolDefinition("swarm"))
+			throw Error("Swarm requires an idle, unoccupied registration and no active Plan, Goal or managed work");
+		const manager = this.sessionManager, session = manager.getSessionId();
+		const host = new SwarmHost({
+			scheduler, primary, boundary, mode: policy.mode, runtime: this._modelRuntime, cwd: this._cwd,
+			agentDir: this._agentDir, limits: swarmLimits(this._agentDir),
+			definition: () => this.getToolDefinition("swarm"),
+			assertCurrent: () => {
+				if (this._swarm?.host !== host || this._operationDisposed || manager.getSessionId() !== session ||
+					runtime !== this._resourceLoader.getExtensions().runtime || this.model !== primary)
+					throw Error("Swarm session or model changed");
+			},
+			tools: () => {
+				const names: string[] = [];
+				for (const tool of this.agent.state.tools) {
+					if (this._toolRegistry.get(tool.name) === tool && this._baseToolDefinitions.has(tool.name) &&
+						this._baseToolDefinitions.get(tool.name) === this.getToolDefinition(tool.name)) names.push(tool.name);
+				}
+				return names;
+			},
+			record: (workerId, provider, model, usage) => {
+				if (this._swarm?.host !== host || this._usageRecordingClosed || manager.getSessionId() !== session)
+					throw Error("Swarm usage session closed");
+				const entry = manager.appendSubagentUsage({ kind: "subagent", provider, model, usage }, workerId);
+				if (!this._operationDisposed) {
+					this._emit({ type: "entry_appended", entry });
+					runtime.nativeTasks?.notifyUsage();
+				}
+			},
+		});
+		const selection = this.getActiveToolNames();
+		const legacy = new Map<string, ToolDefinition>();
+		for (const name of ["subagent", "subagent_tasks"]) {
+			const definition = this.getToolDefinition(name);
+			if (definition && selection.includes(name)) legacy.set(name, definition);
+		}
+		try {
+			this._registerSwarmBoundary(boundary);
+			this._swarm = { host, selection, legacy, unregister: policy.registerSwarm(host) };
+			this._refreshToolRegistry({ activeToolNames: selection });
+			if (!host.owns(this.getToolDefinition("swarm")) || !this.getActiveToolNames().includes("swarm"))
+				throw Error("Swarm is excluded by the session tool selection");
+		} catch (error) {
+			if (this._swarm?.host === host) await this._closeSwarm();
+			else host.revoke();
+			throw error;
+		}
+	}
+
+	async stopSwarm(): Promise<void> {
+		if (!this._swarm) return;
+		if (!this.isIdle || this.agent.state.isStreaming) throw Error("Wait for the current turn before stopping Swarm");
+		await this._closeSwarm();
+	}
+
+	private _closeSwarm(): Promise<void> {
+		const current = this._swarm;
+		if (!current) return Promise.resolve();
+		if (current.stopping) return current.stopping;
+		current.host.revoke();
+		return current.stopping = current.host.drain().then(() => {
+			if (this._swarm !== current) return;
+			current.unregister();
+			this._swarm = undefined;
+			if (this._operationDisposed) {
+				// Do not rebuild prompts or reactivate delegation during teardown. Replace
+				// both the live tools and the Agent's cached provider projection.
+				const definition = current.host.definition;
+				if (this.getToolDefinition(definition.name) === definition) {
+					const wrapper = this._toolRegistry.get(definition.name);
+					this._toolDefinitions.delete(definition.name);
+					this._toolRegistry.delete(definition.name);
+					const remaining: AgentTool[] = [];
+					for (const tool of this.agent.state.tools) if (tool !== wrapper) remaining.push(tool);
+					this.agent.state.tools = remaining;
+				}
+				return;
+			}
+			const restore: string[] = [];
+			for (const name of current.selection) {
+				if (name === "swarm") continue;
+				if ((name === "subagent" || name === "subagent_tasks") &&
+					(!current.legacy.has(name) || current.legacy.get(name) !== this.getToolDefinition(name))) continue;
+				restore.push(name);
+			}
+			this._refreshToolRegistry({ activeToolNames: restore });
+		});
+	}
+
+	isSwarmControl(name: string): boolean {
+		return this._swarm?.host.owns(this.getToolDefinition(name)) === true &&
+			this.getToolRenderers(name) === this.getToolDefinition(name);
+	}
+
+	swarmReceipt(message: import("@super-pi/ai").ToolResultMessage): string | undefined {
+		if (this._swarm && this.isSwarmControl(message.toolName)) return this._swarm.host.receipt(message);
+	}
+
+	/** Names of tools currently set on the agent. */
 	getActiveToolNames(): string[] {
 		const names: string[] = [];
 		for (const tool of this.agent.state.tools) names.push(tool.name);
@@ -2791,26 +2923,29 @@ export class AgentSession {
 	getAllTools(): ToolInfo[] {
 		const powerShellAvailable = this.isPowerShellAvailable();
 		const tools: ToolInfo[] = [];
-		for (const { definition, sourceInfo } of this._toolDefinitions.values()) tools.push({
-			name: definition.name,
-			available: definition.name !== "powershell" || powerShellAvailable,
-			mcpServer: definition.mcpServer,
-			directControl: DIRECT_CONTROL_NAMES.has(definition.name) || !nestedAllowed(definition),
-			description: definition.description,
-			parameters: definition.parameters,
-			outputSchema: definition.outputSchema,
-			supportsManagedBackground: definition.supportsManagedBackground,
-			promptGuidelines: definition.promptGuidelines,
-			reachesTools: definition.reachesTools,
-			sourceInfo,
-		});
+		for (const { definition, sourceInfo } of this._toolDefinitions.values()) {
+			if (this._swarm && (definition.name === "subagent" || definition.name === "subagent_tasks")) continue;
+			tools.push({
+				name: definition.name,
+				available: definition.name !== "powershell" || powerShellAvailable,
+				mcpServer: definition.mcpServer,
+				directControl: DIRECT_CONTROL_NAMES.has(definition.name) || !nestedAllowed(definition),
+				description: definition.description,
+				parameters: definition.parameters,
+				outputSchema: definition.outputSchema,
+				supportsManagedBackground: definition.supportsManagedBackground,
+				promptGuidelines: definition.promptGuidelines,
+				reachesTools: definition.reachesTools,
+				sourceInfo,
+			});
+		}
 		return tools;
 	}
 
 	/** Synchronous, uncached view of the existing definition, activation and availability owners. */
 	getToolCatalog(): ToolCatalogSnapshot {
 		return { tools: this.getAllTools(), activeTools: this.getActiveToolNames(),
-			selectionMode: this._resourceLoader.getExtensions().runtime.executionBoundary.getToolSelectionMode() };
+			selectionMode: this._swarm ? "swarm" : this._resourceLoader.getExtensions().runtime.executionBoundary.getToolSelectionMode() };
 	}
 
 	/** Explicit user recovery; revocation never creates an allow rule. */
@@ -3101,6 +3236,8 @@ export class AgentSession {
 	 */
 	setActiveToolsByName(toolNames: string[]): void {
 		if (this._operationDisposed) return;
+		const swarm = this._swarm;
+		if (swarm) swarm.selection = toolNames.slice();
 		let powerShellWasActive = false;
 		for (const tool of this.agent.state.tools) {
 			if (tool.name !== "powershell") continue;
@@ -3120,11 +3257,16 @@ export class AgentSession {
 		const tools: AgentTool[] = [];
 		const validToolNames: string[] = [];
 		for (const name of toolNames) {
+			if (swarm && (name === "subagent" || name === "subagent_tasks" || name === "swarm")) continue;
 			if (name === "powershell" && process.platform !== "win32") continue;
 			const tool = this._toolRegistry.get(name);
 			if (tool) {
 				tools.push(tool);
 			}
+		}
+		if (swarm && swarm.host.owns(this.getToolDefinition("swarm"))) {
+			const control = this._toolRegistry.get("swarm");
+			if (control) tools.push(control);
 		}
 		const codemode = this._toolRegistry.get(CODEMODE_NAME);
 		if (tools.length > 0 && codemode && !tools.includes(codemode)) {
@@ -3305,6 +3447,7 @@ export class AgentSession {
 
 	private _selectModel(model: Model<any>): void {
 		if (model === this.model) return;
+		if (this._swarm) throw new Error("Stop Swarm before changing the coordinator model.");
 		this.agent.state.model = model;
 		const previous = this._audioDraftModel;
 		this._audioDraftModel = undefined;
@@ -5615,7 +5758,7 @@ export class AgentSession {
 		this._evidenceLeaf = this.sessionManager.getLeafId();
 		}
 		const previousToolRegistry = this._toolRegistry;
-		const previousActiveToolNames = this.getActiveToolNames();
+		const previousActiveToolNames = this._swarm?.selection ?? this.getActiveToolNames();
 		const allowedToolNames = this._allowedToolNames;
 		const excludedToolNames = this._excludedToolNames;
 		const selection = this._toolSelection;
@@ -5626,6 +5769,9 @@ export class AgentSession {
 		const registeredTools = this._extensionRunner.getAllRegisteredTools();
 		const nativePolicy = this._resourceLoader.getExtensions().runtime.nativePermissions;
 		const allCustomTools: RegisteredTool[] = [];
+		const control = this._swarm?.host.definition;
+		if (control && isAllowedTool(control.name)) allCustomTools.push({ definition: control,
+			sourceInfo: createSyntheticSourceInfo("<builtin:swarm>", { source: "builtin" }) });
 		for (const tool of registeredTools) {
 			if (nativePolicy && !nativePolicy.supports(tool.definition)) continue;
 			if (tool.definition.name === CODEMODE_NAME) throw new Error("codemode is a reserved built-in orchestration tool");

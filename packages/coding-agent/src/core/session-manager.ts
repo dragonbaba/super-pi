@@ -69,6 +69,8 @@ export interface SessionEntryBase {
 }
 
 export interface UsageRecord {
+	/** Assigned only by the host for a bound Swarm member. */
+	workerId?: string;
 	kind: "subagent" | "subagent-tool" | "subagent-compaction";
 	provider: string;
 	model: string;
@@ -83,6 +85,8 @@ export interface ExternalUsageEntry extends SessionEntryBase, UsageRecord {
 export interface SessionMessageEntry extends SessionEntryBase {
 	type: "message";
 	message: AgentMessage;
+	/** Host presentation only. Never part of the tool result or provider history. */
+	swarmCallEntryId?: string;
 }
 
 export interface ThinkingLevelChangeEntry extends SessionEntryBase {
@@ -1228,7 +1232,7 @@ export class SessionManager {
 	 * so it is easier to find them.
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
-	appendMessage(message: Message | CustomMessage | BashExecutionMessage): string {
+	appendMessage(message: Message | CustomMessage | BashExecutionMessage, swarmCallEntryId?: string): string {
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.byId),
@@ -1236,6 +1240,7 @@ export class SessionManager {
 			timestamp: new Date().toISOString(),
 			message,
 		};
+		if (swarmCallEntryId && message.role === "toolResult" && !message.isError) entry.swarmCallEntryId = swarmCallEntryId;
 		this._appendEntry(entry);
 		return entry.id;
 	}
@@ -1309,13 +1314,14 @@ export class SessionManager {
 	}
 
 	/** @internal Owned by the managed subagent task registration. */
-	appendSubagentUsage(record: UsageRecord): ExternalUsageEntry {
+	appendSubagentUsage(record: UsageRecord, workerId?: string): ExternalUsageEntry {
 		const { kind, provider, model, note, usage } = record;
 		if ((kind !== "subagent" && kind !== "subagent-tool" && kind !== "subagent-compaction") || typeof provider !== "string" || !provider ||
 			typeof model !== "string" || !model || (note !== undefined && typeof note !== "string") ||
 			!isUsage(usage)) throw new Error("Invalid extension usage record");
 		const entry: ExternalUsageEntry = {
 			type: "usage", id: generateId(this.byId), parentId: this.leafId, timestamp: new Date().toISOString(),
+			...(workerId ? { workerId } : {}),
 			kind, provider, model, note, usage: {
 				input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
 				totalTokens: usage.totalTokens, cacheReadReported: typeof usage.cacheReadReported === "boolean" ? usage.cacheReadReported : undefined,

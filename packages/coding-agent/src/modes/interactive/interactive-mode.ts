@@ -183,6 +183,7 @@ import {
 	ReadToolGroupComponent,
 	replaceToolPlaceholder,
 	ToolExecutionComponent,
+	archivedControlCall,
 	UNDISPATCHED_TOOL_CALL,
 } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
@@ -705,6 +706,7 @@ export class InteractiveMode {
 
 	// Grouped Read calls intentionally map multiple ids to one component.
 	private pendingTools = new Map<string, ToolExecutionComponent | ReadToolGroupComponent>();
+	private deferredControls?: Map<string, string>;
 	private pendingToolResultDiscoveries: Map<string, ToolResultDiscoveryRegistration> | undefined;
 	private attachedToolResultDiscoveries: Map<string, ToolResultDiscoveryRegistration> | undefined;
 	private toolResultBudgetUiGeneration = 0;
@@ -2501,6 +2503,7 @@ export class InteractiveMode {
 		this.streamingItemId = undefined;
 		this.streamingItemVersion = 0;
 		this.pendingTools.clear();
+		this.deferredControls = undefined;
 		this.renderInitialMessages();
 	}
 
@@ -4395,6 +4398,7 @@ export class InteractiveMode {
 			case "agent_start":
 				this.markdownLinks?.refresh();
 				this.finalizeReadToolGroup();
+				this.flushDeferredControls();
 				this.pendingTools.clear();
 				this.clearDeferredReadArtifacts();
 				this.streamedToolIds.clear();
@@ -4505,6 +4509,12 @@ export class InteractiveMode {
 
 			case "message_end":
 				if (event.message.role === "user") break;
+				if (event.message.role === "toolResult" && this.deferredControls?.has(event.message.toolCallId)) {
+					const id = event.message.toolCallId;
+					this.deferredControls.delete(id);
+					if (!this.session.swarmReceipt(event.message)) this.showControlResult(event.message.toolName, id, event.message);
+					break;
+				}
 				// Codex acknowledges successful dispatch after streaming, before done.
 				if (event.message.role === "assistant") this.rediscoverToolResultsAfterBudgetChange();
 				if (event.message.role === "toolResult" && event.toolResultPresentation) {
@@ -4521,6 +4531,7 @@ export class InteractiveMode {
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
 						this.materializeStreamingReadTools(this.streamingMessage);
+						this.flushDeferredControls();
 						for (const [toolCallId, component] of this.pendingTools.entries()) {
 							this.updateTrackedToolResult(component, toolCallId, this.streamingMessage.stopReason === "aborted" ? UNDISPATCHED_TOOL_CALL : {
 								content: [{ type: "text", text: this.streamingMessage.errorMessage || "Error" }],
@@ -4554,6 +4565,10 @@ export class InteractiveMode {
 				break;
 
 			case "tool_execution_start": {
+				if (!event.parentToolCallId && !this.pendingTools.has(event.toolCallId) && this.session.isSwarmControl?.(event.toolName)) {
+					(this.deferredControls ??= new Map()).set(event.toolCallId, event.toolName);
+					break;
+				}
 				if (event.parentToolCallId) {
 					const parent = this.pendingTools.get(event.parentToolCallId);
 					if (parent instanceof ToolExecutionComponent && parent.startNestedTool(event.toolCallId, event.toolName, event.args)) {
@@ -4591,6 +4606,10 @@ export class InteractiveMode {
 
 			case "tool_execution_end": {
 				this.markdownLinks?.refresh();
+				if (event.isError && this.deferredControls?.delete(event.toolCallId)) {
+					this.showControlResult(event.toolName, event.toolCallId, event.result, true);
+					break;
+				}
 				if (event.parentToolCallId) {
 					const parent = this.pendingTools.get(event.parentToolCallId);
 					if (parent instanceof ToolExecutionComponent && parent.updateNestedTool(event.toolCallId, event.result, false, event.isError)) {
@@ -4611,10 +4630,12 @@ export class InteractiveMode {
 			}
 
 			case "turn_end":
+				this.flushDeferredControls();
 				this.clearPendingToolResultDiscoveries();
 				break;
 
 			case "agent_end":
+				this.flushDeferredControls();
 				this.finalizeReadToolGroup();
 				this.clearDeferredReadArtifacts();
 				this.clearPendingToolResultDiscoveries();
@@ -4833,6 +4854,8 @@ export class InteractiveMode {
 
 	private materializeStreamingReadTools(message: AssistantMessage): void {
 		for (const content of message.content) {
+			if (content.type === "toolCall" && !this.pendingTools.has(content.id) && !this.deferredControls?.has(content.id) &&
+				this.session.isSwarmControl?.(content.name)) (this.deferredControls ??= new Map()).set(content.id, content.name);
 			const deferredExecution = content.type === "toolCall" ? this.deferredReadExecutions.get(content.id) : undefined;
 			const disposition = getReadGroupingDisposition(content, deferredExecution?.started === true);
 			if (disposition === "boundary") {
@@ -4924,6 +4947,20 @@ export class InteractiveMode {
 		return changed;
 	}
 
+	private showControlResult(name: string, id: string, result: unknown, isError?: boolean): void {
+		const component = this.createTrackedToolComponent(name, id, {}, undefined, false, false);
+		this.setTrackedToolArgsComplete(component, id);
+		this.updateTrackedToolResult(component, id, result, false, isError);
+		this.pendingTools.delete(id);
+		this.ui.requestRender();
+	}
+
+	private flushDeferredControls(): void {
+		if (!this.deferredControls) return;
+		for (const [id, name] of this.deferredControls) this.showControlResult(name, id, UNDISPATCHED_TOOL_CALL);
+		this.deferredControls = undefined;
+	}
+
 	private updateStreamingToolArgs(
 		contentIndex: number,
 		generation: string | number | undefined,
@@ -4932,6 +4969,12 @@ export class InteractiveMode {
 		const content = this.streamingMessage?.content[contentIndex];
 		if (content?.type !== "toolCall") return;
 		let component = this.pendingTools.get(content.id);
+		if (!component && this.deferredControls?.get(content.id) === content.name) return;
+		if (!component && this.session.isSwarmControl?.(content.name)) {
+			(this.deferredControls ??= new Map()).set(content.id, content.name);
+			return;
+		}
+		if (!component) this.deferredControls?.delete(content.id);
 		const firstStreamingAppearance = !this.streamedToolIds.has(content.id);
 		this.streamedToolIds.add(content.id);
 		if (component && firstStreamingAppearance && content.name !== "read" && !(component instanceof ToolExecutionComponent && component.isTaskControl)) {
@@ -5612,6 +5655,7 @@ export class InteractiveMode {
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
 		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
+		hiddenControls?: Set<object>,
 	): void {
 		this.clearToolResultDiscoveries();
 		const budgetGeneration = this.session.toolResultBudgetGeneration;
@@ -5660,6 +5704,7 @@ export class InteractiveMode {
 					if ((content.type === "text" && content.text.trim()) || (content.type === "thinking" && content.thinking.trim())) {
 						finalizeRebuildReadGroup();
 					} else if (content.type === "toolCall") {
+						if (hiddenControls?.has(content)) continue;
 						let component: ToolExecutionComponent | ReadToolGroupComponent;
 						const renderers = this.getResolvedToolRenderers(content.name);
 						if (content.name === "read" && renderers === this.session.getToolDefinition(content.name) && isGroupableReadCall(content.arguments)) {
@@ -5738,7 +5783,17 @@ export class InteractiveMode {
 		// Coordinates belong to the transcript being replaced, even if its layout stays mounted.
 		this.renderer.resetTextSelection();
 		const items: RenderSessionItem[] = [];
+		let assistant: Extract<SessionEntry, { type: "message" }> | undefined;
+		let hiddenControls: Set<object> | undefined;
 		for (const entry of entries) {
+			if (entry.type === "message") {
+				if (entry.message.role === "assistant") assistant = entry;
+				else if (entry.message.role === "user") assistant = undefined;
+				else if (entry.swarmCallEntryId) {
+					const call = archivedControlCall(assistant, entry);
+					if (call) (hiddenControls ??= new Set()).add(call);
+				}
+			}
 			if (entry.type === "compaction") {
 				// The archived calls/results are already present on this branch. A retained
 				// tail belongs to model context and must not duplicate them in the transcript.
@@ -5749,7 +5804,7 @@ export class InteractiveMode {
 				for (const message of sessionEntryToContextMessages(entry)) items.push(message);
 			}
 		}
-		this.renderSessionItems(items, options);
+		this.renderSessionItems(items, options, hiddenControls);
 	}
 
 	/**

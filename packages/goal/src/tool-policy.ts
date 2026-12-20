@@ -85,6 +85,7 @@ export class GoalToolPolicy {
 	}
 
 	prepareActivation(visibility: GoalToolVisibility, ctx: ToolPolicyContext) {
+		if (this.pi.getToolCatalog?.().selectionMode === "swarm") throw new Error("Stop Swarm before activating a goal.");
 		if (visibility === "after-first-goal") {
 			if (!this.toolsAvailable() && ctx.isIdle?.() !== true) {
 				throw new Error("wait until Pi is idle before revealing the goal tools");

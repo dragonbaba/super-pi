@@ -169,7 +169,7 @@
 
 ## 历史、来源和评估
 
-- [Native Swarm 设计与实施契约 v1](native-swarm-design.md)规定动态团队、异构验证、读写屏障和主界面展示。[评测规程](native-swarm-evaluation.md)列出五个历史案例、后端对照和协作质量门禁。[初始复核](evidence/native-swarm-review.md)记录现有行为。[P0-A 离线后端实测](evidence/native-swarm-p0a-backend-benchmark.md)说明 Windows 首选常驻子进程的依据及代价。产品入口尚未实现。
+- [Native Swarm 设计与实施契约 v1](native-swarm-design.md)规定动态团队、异构验证、读写屏障和主界面展示。[评测规程](native-swarm-evaluation.md)列出五个历史案例、后端对照和协作质量门禁。[初始复核](evidence/native-swarm-review.md)记录现有行为。[P0-A 离线后端实测](evidence/native-swarm-p0a-backend-benchmark.md)说明 Windows 首选常驻子进程的依据及代价。[P0-B 宿主验证](evidence/native-swarm-p0b-host.md)覆盖原生授权、回放、用量和热路径。产品入口尚未发布。
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
 

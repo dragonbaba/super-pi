@@ -20,13 +20,18 @@ async function directory(cwd: string, raw: unknown) {
     need(raw === undefined || typeof raw === "string" && raw.length > 0 && raw.length <= 4096 && !raw.includes("\0"), "Invalid delegated cwd");
     const canonical = canonicalSessionDirectory(resolve(cwd, raw ?? ".")), identity = await lstat(canonical, { bigint: true });
     need(identity.isDirectory() && !identity.isSymbolicLink(), "Delegation requires an ordinary directory");
-    return { canonical, identity };
+    return { canonical, device: identity.dev, inode: identity.ino };
+}
+
+/** Primary root only. The coordinator cannot supply an alternative cwd. */
+export function primaryDelegationRoot(cwd: string) {
+    return directory(cwd, undefined);
 }
 
 /** Cold authorization only. No process starts until the caller has checked all scope rules. */
 export async function prepareNativeDelegation(tool: string, input: Record<string, any>, cwd: string, readOnly: boolean): Promise<NativeDelegationScope | undefined> {
     if (tool !== "subagent") return undefined;
-    const primary = await directory(cwd, undefined);
+    const primary = await primaryDelegationRoot(cwd);
     const single = typeof input.agent === "string" && typeof input.task === "string";
     const parallel = Array.isArray(input.tasks) && input.tasks.length > 0;
     const chain = Array.isArray(input.chain) && input.chain.length > 0;
@@ -37,7 +42,7 @@ export async function prepareNativeDelegation(tool: string, input: Record<string
     for (const task of tasks) {
         need(task && typeof task === "object" && (task.readOnly === undefined || typeof task.readOnly === "boolean"), "Invalid delegated task");
         const target = await directory(primary.canonical, task.cwd), writable = !readOnly && task.readOnly !== true;
-        grants.push({ canonicalCwd: target.canonical, device: target.identity.dev, inode: target.identity.ino,
+        grants.push({ canonicalCwd: target.canonical, device: target.device, inode: target.inode,
             permissionMode: writable ? "full-access" : "read-only", writable,
             source: inside(primary.canonical, target.canonical) ? "primary" : "full-access-exact" });
         paths.push(target.canonical);

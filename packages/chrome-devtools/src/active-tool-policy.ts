@@ -24,9 +24,9 @@ export function reconcileChromeDevtoolsTools(
 	activeToolNames: readonly string[],
 	selectedTools: readonly ChromeDevToolsToolName[],
 	preservePlanModeSelection: boolean,
-	selectionMode?: "default" | "plan",
+	selectionMode?: "default" | "plan" | "swarm",
 ): string[] | undefined {
-	if (preservePlanModeSelection && planModeOwnsActiveTools(activeToolNames, selectionMode)) return undefined;
+	if (selectionMode === "swarm" || preservePlanModeSelection && planModeOwnsActiveTools(activeToolNames, selectionMode)) return undefined;
 
 	const next: string[] = [];
 	for (let index = 0; index < activeToolNames.length; index += 1) {

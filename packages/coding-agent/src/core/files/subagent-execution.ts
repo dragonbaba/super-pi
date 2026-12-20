@@ -154,6 +154,12 @@ export interface SubagentExecutionOptions {
 }
 export type OpenSubagentExecution = (options: SubagentExecutionOptions) => SubagentExecution;
 
+/** Shared upper bound for parent-routed tools. The parent still authorizes every actual invocation. */
+export function allowsDelegatedTool(name: string, mode: SessionPermissionMode, writable: boolean): boolean {
+    if (!WORKSPACE_TOOLS.has(name) || !writable && !READ_TOOLS.has(name) && name !== "file_result") return false;
+    return name !== "bash" || mode !== "read-only" && mode !== "sandbox-write";
+}
+
 function encode(packet: unknown): string {
     assertCheckpointJson(packet, MAX_MESSAGE_BYTES, true);
     const json = JSON.stringify(packet);
@@ -205,8 +211,7 @@ export class SubagentExecution {
         const parentId = options.toolCallId.length <= 128 ? options.toolCallId : createHash("sha256").update(options.toolCallId).digest("hex");
         this.delegationPrefix = `${parentId}:delegated:${randomUUID()}:`;
         for (const name of options.tools) {
-            if (!WORKSPACE_TOOLS.has(name) || !options.profile.writable && !READ_TOOLS.has(name) && name !== "file_result") continue;
-            if (name === "bash" && (options.profile.mode === "read-only" || options.profile.mode === "sandbox-write")) continue;
+            if (!allowsDelegatedTool(name, options.profile.mode, options.profile.writable)) continue;
             const definition = definitions.get(name);
             const tool = tools.get(name);
             if (!definition || !tool) throw new Error(`Parent tool is unavailable: ${name}`);
