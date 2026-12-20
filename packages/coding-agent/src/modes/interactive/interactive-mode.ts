@@ -240,6 +240,8 @@ interface ToolResultDiscoveryRegistration {
 }
 
 const MAX_TOOL_RESULT_DISCOVERIES = 128;
+// An archived native error must not acquire the renderer of a later registration.
+const ARCHIVED_CONTROL_RENDERERS: ToolRenderers = Object.freeze({});
 
 function isExpandable(obj: unknown): obj is Expandable {
 	return typeof obj === "object" && obj !== null && "setExpanded" in obj && typeof obj.setExpanded === "function";
@@ -5661,7 +5663,7 @@ export class InteractiveMode {
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
 		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
-		hiddenControls?: Set<object>,
+		controls?: Map<object, "hide" | "redact">,
 	): void {
 		this.clearToolResultDiscoveries();
 		const budgetGeneration = this.session.toolResultBudgetGeneration;
@@ -5710,9 +5712,10 @@ export class InteractiveMode {
 					if ((content.type === "text" && content.text.trim()) || (content.type === "thinking" && content.thinking.trim())) {
 						finalizeRebuildReadGroup();
 					} else if (content.type === "toolCall") {
-						if (hiddenControls?.has(content)) continue;
+						const decision = controls?.get(content);
+						if (decision === "hide") continue;
 						let component: ToolExecutionComponent | ReadToolGroupComponent;
-						const renderers = this.getResolvedToolRenderers(content.name);
+						const renderers = decision === "redact" ? ARCHIVED_CONTROL_RENDERERS : this.getResolvedToolRenderers(content.name);
 						if (content.name === "read" && renderers === this.session.getToolDefinition(content.name) && isGroupableReadCall(content.arguments)) {
 							if (!rebuildReadGroup?.canAccept(content.arguments)) {
 								finalizeRebuildReadGroup();
@@ -5730,7 +5733,8 @@ export class InteractiveMode {
 							component.setArgsComplete(content.id);
 						} else {
 							finalizeRebuildReadGroup();
-							component = this.createToolExecutionComponent(content.name, content.id, content.arguments, renderers);
+							component = this.createToolExecutionComponent(content.name, content.id,
+								decision === "redact" ? {} : content.arguments, renderers);
 							component.setExpanded(this.toolOutputExpanded);
 							if (!component.isTaskControl) this.retainActiveToolComponent(component, content.id);
 						}
@@ -5790,15 +5794,13 @@ export class InteractiveMode {
 		this.renderer.resetTextSelection();
 		const items: RenderSessionItem[] = [];
 		let assistant: Extract<SessionEntry, { type: "message" }> | undefined;
-		let hiddenControls: Set<object> | undefined;
+		let controls: Map<object, "hide" | "redact"> | undefined;
 		for (const entry of entries) {
 			if (entry.type === "message") {
 				if (entry.message.role === "assistant") assistant = entry;
 				else if (entry.message.role === "user") assistant = undefined;
-				else if (entry.swarmCallEntryId) {
-					const call = archivedControlCall(assistant, entry);
-					if (call) (hiddenControls ??= new Set()).add(call);
-				}
+				if (entry.swarmCallEntryId || entry.swarmRedaction)
+					archivedControlCall(assistant, entry, controls ??= new Map());
 			}
 			if (entry.type === "compaction") {
 				// The archived calls/results are already present on this branch. A retained
@@ -5810,7 +5812,7 @@ export class InteractiveMode {
 				for (const message of sessionEntryToContextMessages(entry)) items.push(message);
 			}
 		}
-		this.renderSessionItems(items, options, hiddenControls);
+		this.renderSessionItems(items, options, controls);
 	}
 
 	/**

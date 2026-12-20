@@ -1909,7 +1909,7 @@ export class AgentSession {
 					// This is the complete post-listener message_end tail for tool results.
 					if (!this._hostOperation) this.sessionManager.appendMessage(event.message.role === "toolResult" && evidenceBlock
 						? durableEvidenceMessage(event.message, toolResultSourceContent, evidenceBlock, evidenceText) : event.message,
-						this._swarm && event.message.role === "toolResult" ? this.swarmReceipt(event.message) : undefined);
+						this._swarm && event.message.role === "toolResult" ? this._archivedControlOwner(event.message) : undefined);
 					if (this._evidenceLedger) this._admitCompletedReadEvidence(event.message, evidenceGeneration);
 					return;
 				}
@@ -1963,7 +1963,10 @@ export class AgentSession {
 				if (!this._hostOperation) {
 					const entryId = this.sessionManager.appendMessage(event.message.role === "toolResult" && evidenceBlock
 						? durableEvidenceMessage(event.message, toolResultSourceContent, evidenceBlock, evidenceText) : event.message,
-						this._swarm && event.message.role === "toolResult" ? this.swarmReceipt(event.message) : undefined);
+						this._swarm && event.message.role === "toolResult" ? this._archivedControlOwner(event.message) : undefined,
+						this._swarm && event.message.role === "assistant" &&
+							(event.message.stopReason === "error" || event.message.stopReason === "aborted") &&
+							this.isSwarmControl(this._swarm.host.definition.name) ? this._swarm.host.definition.name : undefined);
 					if (this._swarm && event.message.role === "assistant") this._swarm.host.observeAssistant(entryId, event.message);
 				}
 				if (this._evidenceLedger && event.message.role === "toolResult") this._admitCompletedReadEvidence(event.message);
@@ -2581,6 +2584,11 @@ export class AgentSession {
 
 	swarmReceipt(message: import("@super-pi/ai").ToolResultMessage): string | undefined {
 		if (this._swarm && this.isSwarmControl(message.toolName)) return this._swarm.host.receipt(message);
+	}
+
+	private _archivedControlOwner(message: import("@super-pi/ai").ToolResultMessage): string | undefined {
+		if (!this._swarm || !this.isSwarmControl(message.toolName)) return;
+		return message.isError ? this._swarm.host.controlOwner(message) : this._swarm.host.receipt(message);
 	}
 
 	/** Names of tools currently set on the agent. */
