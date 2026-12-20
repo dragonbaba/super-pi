@@ -5,7 +5,7 @@ import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { verificationSchema } from "./verification-schema.ts";
 import { assertCheckpointJson, CHECKPOINT_MESSAGES } from "../tasks/checkpoints.ts";
-import { Pending, POST_BYTES, STALLED_WORK, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
+import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
 
 // A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
 async function load(api: Api) {
@@ -34,7 +34,7 @@ function failed(): void {
 let client: SubagentParentClient | undefined;
 let adapter: { streamSimple: StreamFn; dispose?(): Promise<void> } | undefined;
 let agent: Agent | undefined;
-let closing = false, working = false, waiting = false, blocked = false;
+let closing = false, working = false, waiting = false, blocked = false, repairing = false;
 let turn = 0, sequence = 0, usage = 0;
 let auth: Pending<ModelAuth> | undefined;
 let board: Pending<string> | undefined;
@@ -75,17 +75,22 @@ const postParameters = Type.Object({
 }, { additionalProperties: false });
 const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLength: 36 })) }, { additionalProperties: false });
 const postTool: AgentTool<typeof postParameters> = {
-	name: "board_post", label: "Board", description: "Directed note or work. Notes never wake recipients. Set wait:true to stay available. Use coordinator for blockers. A verifier can send verification_request with verification to coordinator, or repair with text and evidence to a waiting author. Then end this turn and read the reply on wake. Escalate rejected repairs instead of retrying.",
+	name: "board_post", label: "Board", description: "Directed note or work. Notes never wake recipients. Set wait:true to stay available. Use coordinator for blockers. A verifier can send verification_request with verification to coordinator, or one repair with text and evidence to a waiting author. Only one team repair at a time. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
 	parameters: postParameters,
 	async execute(_id, args) {
+		// A provider can emit several calls at once. Pair every result, without changing an accepted handoff.
+		if (repairing) return { content: [{ type: "text", text: REPAIR_BUSY }], details: undefined, terminate: true };
 		const post: Post = { to: args.to, kind: args.kind, text: args.text, verification: args.verification, evidence: args.evidence };
 		const response = await exchange({ op: "post", post });
 		if (response.content[0].text === STALLED_WORK) {
 			blocked = true;
 			return { ...response, terminate: true };
 		}
-		if (post.kind === "repair") waiting = true;
-		else if (post.kind !== "note" && post.kind !== "work") {
+		if (post.kind === "repair") {
+			repairing = waiting = true;
+			return { ...response, terminate: true };
+		}
+		if (post.kind !== "note" && post.kind !== "work") {
 			const receipt = response.content[0].text;
 			if (post.kind !== "verification_request" || !receipt.startsWith("{") || !JSON.parse(receipt).status) blocked = true;
 		}
@@ -115,6 +120,10 @@ async function start(packet: Extract<ParentPacket, { op: "start" }>) {
 
 function finish(current: Agent): Result {
 	const last = current.state.messages.at(-1);
+	if (repairing && last?.role === "toolResult" && last.toolName === "board_post") {
+		assertCheckpointJson(current.state.messages, undefined, true);
+		return { status: "waiting", text: "Awaiting repair" };
+	}
 	if (blocked && last?.role === "toolResult" && last.toolName === "board_post" &&
 		last.content[0]?.type === "text" && last.content[0].text === STALLED_WORK) {
 		assertCheckpointJson(current.state.messages, undefined, true);
@@ -140,7 +149,7 @@ async function submit(id: number, prompt: string) {
 	if (!current || working || id !== ++turn || current.state.messages.length >= CHECKPOINT_MESSAGES)
 		throw Error("Invalid worker turn");
 	working = true;
-	waiting = blocked = false;
+	waiting = blocked = repairing = false;
 	await current.prompt(prompt);
 	await current.waitForIdle();
 	working = false;
@@ -175,7 +184,7 @@ function receive(packet: ParentPacket | string) {
 			break;
 		case "board":
 			if (!board || packet.id !== sequence) return failed();
-			if (packet.rejected) board.reject(Error("Board request denied"));
+			if (packet.rejected) board.reject(Error(packet.value === "repair_busy" ? REPAIR_BUSY : "Board request denied"));
 			else board.resolve(packet.value);
 			board = undefined;
 			break;

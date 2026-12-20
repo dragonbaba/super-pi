@@ -144,6 +144,18 @@ export class Board {
 		this.enqueue(author, { id, source: "worker", user_input: false, from: reviewer.name, kind: "repair", text, evidence, epoch });
 		return id;
 	}
+	/** A queued author cannot have read this new letter. Leave any previously issued page intact. */
+	withdrawRepair(author: string, id: string): void {
+		const inbox = this.shared(author);
+		for (let i = inbox.letters.length - 1; i >= (inbox.page?.count ?? 0); i--) {
+			const item = inbox.letters[i];
+			if (item.letter.id !== id || item.letter.kind !== "repair") continue;
+			this.#bytes -= item.bytes;
+			this.#records--;
+			inbox.letters.splice(i, 1);
+			return;
+		}
+	}
 	recheck(sender: string, target: string, replyTo: string, text: string, epoch: number): void {
 		const author = this.shared(sender).member, reviewer = this.shared(target);
 		if (author?.capability !== "implementer" || reviewer.member?.capability !== "verifier")

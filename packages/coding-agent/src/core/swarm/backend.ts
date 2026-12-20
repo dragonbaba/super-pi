@@ -2,7 +2,7 @@ import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import type { Api, Model } from "@super-pi/ai";
 import { SubagentExecutionServer } from "../files/subagent-execution.ts";
 import type { SwarmBatch, WorkerGrant } from "./host.ts";
-import { CLOSE_MS, Pending, POST_BYTES, READY_MS, SLOW_RESPONSE_MS, supportsWorkerApi,
+import { CLOSE_MS, Pending, POST_BYTES, READY_MS, RepairBusy, SLOW_RESPONSE_MS, supportsWorkerApi,
 	type BoardOperation, type ChildPacket, type ParentPacket, type Result } from "./protocol.ts";
 
 export type Member = SwarmBatch["members"][number];
@@ -40,7 +40,7 @@ function instructions(member: Member) {
 		member.capability === "implementer"
 			? "When assigned a reviewer, send a ready note to coordinator with wait:true after implementation. On repair, check the evidence before editing. End with a concise change summary, tests and limitations. The host returns it directly for recheck."
 			: member.capability === "verifier" && member.visibility === "shared"
-				? "For a confirmed defect send repair to your assigned waiting author, with the required change in text and a file:line or reproducible failing case in evidence. End the turn. Recheck the new version independently. Escalate repeated failures or missing evidence to coordinator."
+				? "Only one team repair can be active. Send a single repair to the waiting author with the change in text and file:line or reproduction in evidence. End the turn immediately. Defer other findings until recheck. Never escalate REPAIR_BUSY. Recheck the new version independently."
 				: "Report only what your observations support.",
 		member.capability === "verifier" && member.visibility === "shared"
 			? "For empirical checks send board_post with kind verification_request to coordinator. Include a unique requestId, exact commands, workspace-relative candidate input files, expectedCheck and purpose in verification. End the turn immediately. On wake read the result, judge coverage and uncertainty. Do not repeat side effects."
@@ -178,7 +178,10 @@ export class SubprocessWorker implements WorkerBackend {
 					try {
 						const value = this.events.board(this.grant.workerId, packet.action);
 						this.send({ op: "board", id: packet.id, value, rejected: false });
-					} catch { this.send({ op: "board", id: packet.id, value: "", rejected: true }); }
+					} catch (error) {
+						// Only a fixed protocol code crosses IPC. Other errors can contain private host data.
+						this.send({ op: "board", id: packet.id, value: error instanceof RepairBusy ? "repair_busy" : "", rejected: true });
+					}
 					return;
 				}
 				case "result":

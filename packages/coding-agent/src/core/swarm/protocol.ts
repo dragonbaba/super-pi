@@ -13,6 +13,10 @@ export const MAX_REPAIR_ROUNDS = 3;
 export const MAX_PEER_HANDOFFS = MAX_RESIDENT_WORKERS * MAX_REPAIR_ROUNDS;
 export const SLOW_RESPONSE_MS = 5 * 60_000;
 export const STALLED_WORK = "Peer dispatch paused. No work was sent. End this turn and await a new coordinator assignment.";
+export const REPAIR_BUSY = "[REPAIR_BUSY] Only one repair can run at a time. The first request still stands. Defer other findings until recheck.";
+export class RepairBusy extends Error {
+	constructor() { super(REPAIR_BUSY); }
+}
 
 /** At most one outstanding command and one nested request per child. Never used for progress. */
 export class Pending<T> {

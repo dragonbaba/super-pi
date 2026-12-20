@@ -4,7 +4,7 @@ import type { SubagentLimits } from "../tasks/limits.ts";
 import { Board, coordinator, PeerWorkStalled, type Exit } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
-import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, MAX_REPAIR_ROUNDS, MAX_RESIDENT_WORKERS, Pending, STALLED_WORK,
+import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, MAX_REPAIR_ROUNDS, MAX_RESIDENT_WORKERS, Pending, RepairBusy, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result } from "./protocol.ts";
 import { matchCommands, observation, requestFor, runChecks, type OpenVerification, type VerificationChannel,
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
@@ -232,6 +232,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.#members.set(member.workerId, slot);
 			this.#pending.add(slot);
 		}
+		// A Build handoff is still owed when the coordinator keeps its turn for independent work.
+		if (this.#build) this.#wakeWhenQuiet = true;
 		this.#pendingWork = true;
 		this.schedule();
 	}
@@ -280,6 +282,18 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				continue;
 			}
 			this.#pending.delete(slot);
+			const repair = this.#repair;
+			if (repair?.author === slot && (repair.epoch !== this.#epoch ||
+				repair.reviewer.state !== "waiting" || repair.reviewer.reason !== "normal")) {
+				// No lease or tool was issued. Keep the healthy process and retract only the stale assignment.
+				this.#board.withdrawRepair(slot.member.workerId, repair.id);
+				this.#repair = undefined;
+				slot.state = "waiting";
+				slot.reason = "blocked";
+				this.#waiting++;
+				this.#wakeWhenQuiet = true;
+				continue;
+			}
 			this.#pendingWork = true;
 			if (write) this.#writer = true;
 			else this.#readers++;
@@ -327,10 +341,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			grant!.assertCurrent();
 			slot.state = "working";
 			this.#revision++;
-			const repair = this.#repair;
-			if (repair?.author === slot && (repair.epoch !== this.#epoch ||
-				repair.reviewer.state !== "waiting" || repair.reviewer.reason !== "normal"))
-				throw Error("Repair expired before acquiring the write lease");
 			if (member.capability === "implementer") this.#dirty = true;
 			result = await slot.backend.submit(first ? member.brief : nextAssignment + this.#epoch);
 			this.assertLease(member.workerId);
@@ -442,7 +452,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const reviewer = this.#members.get(sender);
 		if (!reviewer || !author || typeof post.evidence !== "string" || post.evidence.length > POST_BYTES ||
 			post.verification || reviewer.check || reviewer.again ||
-			this.#repair || author.state !== "waiting" || author.reason !== "normal" || author.killed ||
+			author.state !== "waiting" || author.reason !== "normal" || author.killed ||
 			reviewer.epoch !== this.#epoch || this.#dirty) throw Error("Repair needs fresh evidence and an available author");
 		for (const pending of this.#pending)
 			if (pending.member.capability === "implementer") throw Error("Another writer is queued");
@@ -472,6 +482,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private postFrom(sender: string, post: Post): string {
 		if (this.#closed) throw Error("Team closed");
+		if (this.#repair && (post.kind === "repair" || sender === this.#repair.reviewer.member.workerId && post.kind !== "note"))
+			throw new RepairBusy();
 		const target = this.#board.resolve(post.to);
 		const slot = this.#members.get(target);
 		if (post.kind === "repair") return this.requestRepair(sender, slot, post);
@@ -481,7 +493,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			throw Error("Use a verifier repair for a waiting author");
 		if (post.kind === "verification_request") {
 			const requester = this.#members.get(sender);
-			if (this.#repair && this.#repair.reviewer === requester) throw Error("Repair already pending");
 			if (!requester || target !== coordinator || requester.member.blindGroup || requester.member.capability !== "verifier")
 				throw Error("Only shared verifiers can request checks");
 			const request = requestFor(post.verification, sender, this.#team!, requester.epoch);
@@ -508,6 +519,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (!slot) {
 			if (post.kind !== "note") this.wake.raise("escalation", id);
 		} else if (post.kind === "work") {
+			if (sender === coordinator) this.#wakeWhenQuiet = true;
 			if (slot.state === "waiting" && (slot.reason === "normal" || sender === coordinator && slot.reason === "blocked"))
 				this.queue(slot);
 			else if (slot.state === "working" || slot.state === "starting" || slot.state === "created" && !slot.backend)
@@ -593,6 +605,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		item.state = "completed";
 		this.#board.reply(item.result);
 		slot.check = undefined;
+		this.#wakeWhenQuiet = true;
 		this.queue(slot);
 		return item.result;
 	}
