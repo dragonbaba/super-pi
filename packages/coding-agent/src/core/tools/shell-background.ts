@@ -3,6 +3,22 @@ import type { BashToolDetails } from "./bash.ts";
 
 const BACKGROUND_LAUNCH = Symbol.for("super-pi.shell-background-launch");
 const FOREGROUND_LAUNCH = Symbol.for("super-pi.shell-foreground-launch");
+const FAMILY_OWNER = Symbol("shell-family-owner");
+
+/** A non-transferable foreground call. Only the native executor may confirm family cleanup. */
+export interface ShellFamilyOwner { unconfirmed: boolean }
+export function bindShellFamily(input: unknown): ShellFamilyOwner {
+	if (!input || typeof input !== "object") throw Error("Missing shell input");
+	const owner = { unconfirmed: false };
+	Object.defineProperty(input, FAMILY_OWNER, { value: owner, configurable: true, writable: true });
+	return owner;
+}
+export function takeShellFamily(input: object): ShellFamilyOwner | undefined {
+	const args = input as { [FAMILY_OWNER]?: ShellFamilyOwner };
+	const owner = args[FAMILY_OWNER];
+	if (owner) args[FAMILY_OWNER] = undefined;
+	return owner;
+}
 export const DEFAULT_BACKGROUND_SHELL_TIMEOUT = 1800;
 export const MAX_BACKGROUND_SHELL_TIMEOUT = 7200;
 export type BackgroundShellExecution = (signal: AbortSignal) => Promise<AgentToolResult<BashToolDetails | undefined>>;

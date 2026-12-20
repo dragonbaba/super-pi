@@ -11,6 +11,9 @@ import { FILE_RESULT_INLINE_ITEMS } from "../packages/coding-agent/src/core/file
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
 import { Pending } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { createBashTool, type BashOperations } from "../packages/coding-agent/src/core/tools/bash.ts";
+import { registerLocalShellBackend } from "../packages/coding-agent/src/core/tools/shell-cwd.ts";
+import { windowsShellJobDiagnostics } from "../packages/coding-agent/src/utils/windows-shell-job.ts";
 import { bindPool, loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
 import { ALPHA_MODEL, alphaModelRuntime, alphaSession } from "./helpers/alpha-session.ts";
 import { alphaMessage, finalStream } from "./helpers/alpha-stream.ts";
@@ -399,6 +402,35 @@ test("pool saves only explicit policy and binds exact approved endpoints without
 	assert.throws(() => loadSwarmPool(root), /Invalid/);
 });
 
+test("Swarm foreground tools own the process family without requiring a timeout or allowing transfer", async t => {
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
+	t.after(async () => {
+		(f.session as any)._unconfirmedSwarmShell = false;
+		await f.release();
+	});
+	await f.mode.init();
+	const team = await f.session.startSwarm();
+	let unconfirmed = false;
+	const managed: boolean[] = [];
+	const operations = registerLocalShellBackend<BashOperations>({ async exec(_cmd, _cwd, options) {
+		managed.push(!!options.managedBackground);
+		assert.equal(options.foreground, undefined);
+		assert.throws(() => team.enterParent("read", {})(), /busy/);
+		return { exitCode: 0, processCleanup: unconfirmed ? "unconfirmed" : "complete" };
+	} });
+	const shell = createBashTool(f.root, { operations });
+	(f.session as any)._wrapSwarmWorkspace(shell);
+	await shell.execute("first", { command: "echo fixture" });
+	assert.deepEqual(managed, [true]);
+	team.enterParent("read", {})();
+	unconfirmed = true;
+	await assert.rejects(shell.execute("second", { command: "echo fixture", timeout: 1 }), /CLEANUP_UNCONFIRMED/);
+	assert.deepEqual(managed, [true, true]);
+	assert.throws(() => team.enterParent("read", {})(), /busy/);
+	await f.session.stopSwarm();
+	await assert.rejects(f.session.startSwarm(), /idle|cleanup/i);
+});
+
 test("a direct command admitted before Swarm must settle before the team can start", async t => {
 	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
@@ -518,7 +550,8 @@ test("native team reauthorizes every model request, executes in the parent and r
 		const tool = index === 1 ? ["read", { path: "proof.txt" }] :
 			index === 2 ? ["board_post", { kind: "note", text: "proof seen", to: "coordinator", wait: true }] :
 			index === 4 ? ["board_read", {}] :
-			index === 5 ? ["write", { path: "result.txt", content: "recorded" }] : undefined;
+			index === 5 ? ["write", { path: "result.txt", content: "recorded" }] :
+			index === 6 ? ["bash", { command: "echo owned-family" }] : undefined;
 		const delta = tool ? { tool_calls: [{ index: 0, id: "call-" + index, type: "function",
 			function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] } : { content: "worker evidence" };
 		res.writeHead(200, { "content-type": "text/event-stream" });
@@ -557,13 +590,21 @@ test("native team reauthorizes every model request, executes in the parent and r
 	assert.equal(team.active(), 0);
 	assert.match(JSON.stringify(requests[1].messages.at(-1)), /verified in parent/);
 	assert.match(team.read(), /proof seen/);
+	const before = windowsShellJobDiagnostics();
 	team.post({ kind: "work", to: member.name, text: "follow up" });
 	await team.waitForIdle();
 	assert.equal(team.resident, 0);
 	assert.equal(team.outcome(member.name)?.text, "worker evidence");
 	assert.match(JSON.stringify(requests[4].messages.at(-1)), /follow up/);
 	assert.match(JSON.stringify(requests[4].messages), /verified in parent/);
-	assert.equal(count, 6);
+	assert.equal(count, 7);
+	assert.match(requests[6].messages.at(-1).content, /owned-family/);
+	if (process.platform === "win32") {
+		const after = windowsShellJobDiagnostics();
+		assert.ok(after.created > before.created && after.cleanupChecks > before.cleanupChecks);
+		assert.equal(after.handles, before.handles);
+		assert.equal(after.processHandles, before.processHandles);
+	}
 	assert.match(JSON.stringify(requests[5].messages.at(-1)), /write: 1 succeeded/);
 	assert.equal(readFileSync(join(f.root, "result.txt"), "utf8"), "recorded");
 	assert.equal(team.epoch, 2);

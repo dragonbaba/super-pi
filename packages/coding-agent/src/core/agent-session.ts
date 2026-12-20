@@ -100,6 +100,7 @@ import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { readShellExecution, shellProcessResultFromError } from "./tools/shell-execution.ts";
+import { bindShellFamily, type ShellFamilyOwner } from "./tools/shell-background.ts";
 import {
 	type CompactionResult,
 	completeSummarization,
@@ -1009,6 +1010,7 @@ export class AgentSession {
 	// Bash execution state
 	private readonly _bashAbortControllers = new Set<AbortController>();
 	private readonly _unconfirmedBashOwners = new Map<AbortController, BashOperations>();
+	private _unconfirmedSwarmShell = false;
 	private _pendingBashMessages: BashExecutionMessage[] = [];
 
 	// Extension system
@@ -2427,7 +2429,7 @@ export class AgentSession {
 		boundary.assertCurrent(generation);
 		if (runtime !== this._resourceLoader.getExtensions().runtime || primary !== this.model || this._operationDisposed ||
 			this._swarm || !this.isIdle || this.agent.state.isStreaming || this.isCompacting || this.requiresUserInput ||
-			this.isBashRunning || this._unconfirmedBashOwners.size || this._workspaceSandbox?.cleanupUnconfirmed ||
+			this.isBashRunning || this._unconfirmedBashOwners.size || this._unconfirmedSwarmShell || this._workspaceSandbox?.cleanupUnconfirmed ||
 			boundary.getToolSelectionMode() === "plan" || runtime.nativeTasks.hasPending() || this.getToolDefinition("swarm"))
 			throw Error("Swarm requires an idle, unoccupied registration and no active Plan, Goal or managed work");
 		const manager = this.sessionManager, session = manager.getSessionId();
@@ -5923,11 +5925,19 @@ export class AgentSession {
 
 	private _wrapSwarmWorkspace(tool: AgentTool): void {
 		const execute = tool.execute;
+		const localShell = !this._workspaceSandbox && (tool.name === "bash" || tool.name === "powershell");
 		tool.execute = async (id, input, signal, onUpdate, context) => {
-			const release = this._swarm?.host.enterParent(id, tool.name, input);
-			try { return await execute(id, input, signal, onUpdate, context); }
-			finally {
-				if (this._workspaceSandbox?.cleanupUnconfirmed) this._swarm?.host.revoke();
+			const host = this._swarm?.host;
+			const release = host?.enterParent(id, tool.name, input);
+			let family: ShellFamilyOwner | undefined;
+			try {
+				if (host && localShell) family = bindShellFamily(input);
+				const result = await execute(id, input, signal, onUpdate, context);
+				if (family?.unconfirmed) throw Error("[SHELL_CLEANUP_UNCONFIRMED] Swarm shell cleanup failed. Inspect prior effects.");
+				return result;
+			} finally {
+				if (family?.unconfirmed) this._unconfirmedSwarmShell = true;
+				if (this._unconfirmedSwarmShell || this._workspaceSandbox?.cleanupUnconfirmed) host?.revoke();
 				release?.();
 			}
 		};
@@ -6039,7 +6049,7 @@ export class AgentSession {
 				await runner.drainExecution();
 				if (boundary.isDisposed) await this._workspaceSandbox?.close();
 				else await this._workspaceSandbox?.drain();
-				if (this._unconfirmedBashOwners.size) throw new Error("[SHELL_CLEANUP_UNCONFIRMED] A command backend did not confirm process-family cleanup; execution remains closed.");
+				if (this._unconfirmedBashOwners.size || this._unconfirmedSwarmShell) throw new Error("[SHELL_CLEANUP_UNCONFIRMED] A command backend did not confirm process-family cleanup; execution remains closed.");
 				if (this.isCompacting || this.isBashRunning) throw new Error("Independent session work has not stopped; execution remains closed.");
 			},
 		});
