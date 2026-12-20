@@ -30,7 +30,7 @@ export function prepare(repo, task, cwd) {
 		install(path, source + "\n" + extra);
 		suites.push({ path, patterns });
 	}
-	hash.update(local("fixtures.mjs")).update(local("grade.mjs"));
+	hash.update(local("fixtures.mjs")).update(local("grade.mjs")).update(local("trees.mjs"));
 	install("grade-source.mjs", local("source.mjs"));
 	switch (task.id) {
 		case "S1":

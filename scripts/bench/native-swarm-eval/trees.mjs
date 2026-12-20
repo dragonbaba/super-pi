@@ -42,10 +42,22 @@ export function scratch() {
 	} };
 }
 
+// Build the environment before spawning. Git must not inherit another work tree or index.
+export function childEnvironment(dir, omitted = []) {
+	const env = Object.create(null);
+	for (const key of Object.keys(process.env)) {
+		const name = process.platform === "win32" ? key.toUpperCase() : key;
+		if (name.startsWith("GIT_") || name === "TEMP" || name === "TMP" || name === "TMPDIR" || omitted.includes(name)) continue;
+		env[key] = process.env[key];
+	}
+	return Object.assign(env, { TMP: dir, TEMP: dir, TMPDIR: dir });
+}
+
 export function historical(dir) {
 	const gitDir = join(dir, "objects.git");
-	const env = { ...process.env, TMP: dir, TEMP: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null" };
-	for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[key];
+	const env = childEnvironment(dir);
+	env.GIT_CONFIG_NOSYSTEM = "1";
+	env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
 	const git = (args, input) => execFileSync("git", args, { cwd: root, env, input, windowsHide: true, maxBuffer: 32 << 20 });
 	const value = (...args) => git(args).toString().trim();
 	const objects = value("rev-parse", "--path-format=absolute", "--git-path", "objects");

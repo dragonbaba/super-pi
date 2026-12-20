@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 const folder = "scripts/bench/native-swarm-eval";
-const { digest, historical, scenario, scratch } = await import("../" + folder + "/trees.mjs");
+const { childEnvironment, digest, historical, scenario, scratch } = await import("../" + folder + "/trees.mjs");
 const { checkPaintedFrame } = await import("../" + folder + "/grade.mjs");
 
 test("S3 rejects missing, stale and duplicated painted results even when the stored input is correct", () => {
@@ -37,9 +37,12 @@ test("scoring consecutive copies preserves raw blob bytes and survives disposal 
 	const store = scratch();
 	try {
 		const repo = historical(store.dir);
+		const env = childEnvironment(store.dir);
+		assert.equal(env.TEMP, store.dir);
+		assert.ok(Object.keys(env).every(key => !key.startsWith("GIT_")));
 		const git = (input: string, ...args: string[]) => execFileSync("git", [
 			"--git-dir=" + join(store.dir, "objects.git"), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args,
-		], { cwd: store.dir, encoding: "utf8", windowsHide: true, input }).trim();
+		], { cwd: store.dir, env, encoding: "utf8", windowsHide: true, input }).trim();
 		const attrs = git("a.txt text eol=crlf\n", "hash-object", "-w", "--stdin");
 		const blob = git("one\ntwo\n", "hash-object", "-w", "--stdin");
 		const inputTree = git(`100644 blob ${attrs}\t.gitattributes\n100644 blob ${blob}\ta.txt\n`, "mktree");

@@ -3,13 +3,14 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { digest } from "./trees.mjs";
+import { childEnvironment, digest } from "./trees.mjs";
 import { prepare } from "./fixtures.mjs";
 
 function runner(cwd) {
-	const env = { ...process.env, TMP: cwd, TEMP: cwd, TMPDIR: cwd, SP_OFFLINE: "1", GIT_CEILING_DIRECTORIES: dirname(cwd) };
-	for (const key of ["NODE_OPTIONS", "NODE_PATH", "GIT_WORK_TREE", "GIT_DIR", "SP_SOURCE_LAUNCHER", "SP_BUNDLED_AGENTS_DIR",
-		"SP_CODING_AGENT_DIR", "GREP_BASELINE_PATH", "TSX_TSCONFIG_PATH"]) delete env[key];
+	const env = childEnvironment(cwd, ["NODE_OPTIONS", "NODE_PATH", "SP_SOURCE_LAUNCHER", "SP_BUNDLED_AGENTS_DIR",
+		"SP_CODING_AGENT_DIR", "GREP_BASELINE_PATH", "TSX_TSCONFIG_PATH"]);
+	env.SP_OFFLINE = "1";
+	env.GIT_CEILING_DIRECTORIES = dirname(cwd);
 	return function run(...args) {
 		const result = spawnSync(process.execPath, ["--experimental-strip-types", "--expose-gc", "--import", "./grade-source.mjs", ...args],
 			{ cwd, env, encoding: "utf8", windowsHide: true, maxBuffer: 4 << 20, timeout: 180000 });
