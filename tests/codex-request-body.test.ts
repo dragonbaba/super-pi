@@ -156,6 +156,41 @@ for (const transport of ["websocket-cached", "sse"] as const) for (const grammar
   });
 }
 
+test("Swarm yields a paired result before a private wake or user interjection on Codex continuation", async t => {
+  const item = { type: "function_call", name: "swarm", id: "fc_wait", call_id: "call_wait", arguments: '{"action":"wait"}', status: "completed" };
+  const f = sockets(t, n => n === 1 ? [
+    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: { id: "resp_wait", status: "completed", output: [item] } },
+  ] : textEvents());
+  const options = { apiKey: codexToken(), sessionId: "swarm", transport: "websocket-cached" as const, maxRetries: 0 };
+  const ctx: Context = { messages: [{ role: "user", content: "inspect", timestamp: 1 }],
+    tools: [{ name: "swarm", description: "fixture", parameters: Type.Object({ action: Type.String() }) }] };
+  const owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const first = await owner.stream(model, ctx, options).result();
+  const call = first.content[0];
+  assert.ok(call.type === "toolCall");
+  ctx.messages.push(first, { role: "toolResult", toolCallId: call.id, toolName: call.name,
+    content: [{ type: "text", text: '{"waiting":true}' }], isError: false, timestamp: 2 },
+    { role: "user", content: "Private Swarm status", timestamp: 3 });
+  const second = await owner.stream(model, ctx, options).result();
+  assert.equal(second.stopReason, "stop", second.errorMessage);
+  assert.equal(f.bodies[1].previous_response_id, "resp_wait");
+  assert.deepEqual(f.bodies[1].input.map((i: any) => i.call_id ?? i.role), ["call_wait", "user"]);
+  assert.equal(f.bodies[1].input[0].type, "function_call_output");
+  assert.deepEqual(f.bodies[1].input[1].content, [{ type: "input_text", text: "Private Swarm status" }]);
+  const fresh = createOpenAICodexTransportOwner();
+  t.after(() => fresh.dispose());
+  ctx.messages[3] = { role: "user", content: "interjection", timestamp: 4 };
+  const full = await fresh.stream(model, ctx, options).result();
+  assert.equal(full.stopReason, "stop", full.errorMessage);
+  assert.equal(f.bodies[2].previous_response_id, undefined);
+  assert.deepEqual(f.bodies[2].input.filter((i: any) => i.call_id).map((i: any) => [i.type, i.call_id]),
+    [["function_call", "call_wait"], ["function_call_output", "call_wait"]]);
+  assert.deepEqual(f.bodies[2].input.at(-1).content, [{ type: "input_text", text: "interjection" }]);
+});
+
 test("a failed save leaves no orphan boundary, committed SSE replay verifies the artifact after hooks", async t => {
   const f = sockets(t), owner = createOpenAICodexTransportOwner();
   t.after(() => owner.dispose());

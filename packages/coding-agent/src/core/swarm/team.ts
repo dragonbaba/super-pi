@@ -78,6 +78,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	#failure?: Error;
 	#idle?: Pending<void>;
 	#progress = 0;
+	#revision = 0;
+	#wakeWhenQuiet = false;
 	#pendingWork = false;
 	#shutdown?: Promise<void>;
 
@@ -97,6 +99,19 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			failed: this.#failed, stopped: this.#stopped, resident: this.#hot, pending: this.wake.snapshot() };
 	}
 	get queued(): number { return this.#pending.size; }
+	get revision(): number { return this.#revision; }
+	get wakeWatermark(): number { return this.wake.watermark; }
+	/** A handoff, never a blocking wait. A queue stalled behind resident waiters has no future event. */
+	requestWait() {
+		if (this.wake.hasPending) return "wake_ready";
+		if (!this.#running && !this.#draining) {
+			if (!this.#pending.size) return "no_active_work";
+			if (!this.#scheduled && !this.#readers && !this.#writer) return "queue_blocked";
+		}
+		if (this.#closed || !this.wake.canWake) return "wake_unavailable";
+		this.#wakeWhenQuiet = true;
+		return "waiting";
+	}
 	setStatusListener(publish?: PublishStatus): void {
 		this.#publish?.(undefined);
 		this.#publish = this.#closed ? undefined : publish;
@@ -146,7 +161,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	evidence(epoch: number): "stale" | "unverified" {
 		return this.#dirty || epoch !== this.#epoch ? "stale" : "unverified";
 	}
-	invalidate(): void { this.#epoch++; }
+	invalidate(): void { this.#epoch++; this.#revision++; }
 	accept(batch: SwarmBatch, grants: readonly WorkerGrant[]): void {
 		if (this.#root && (batch.root.canonical !== this.#root.canonical || batch.root.device !== this.#root.device ||
 			batch.root.inode !== this.#root.inode)) throw Error("Swarm workspace changed");
@@ -198,6 +213,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.schedule();
 	};
 	private schedule(): void {
+		this.#revision++;
 		if (this.#scheduled) return;
 		this.#scheduled = true;
 		queueMicrotask(this.pump);
@@ -235,8 +251,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			}
 			this.#handoffs.clear();
 		}
-		if (!this.#closed && this.#pendingWork) {
-			if (!this.#waiting || this.#pending.size) this.wake.raise("quiet", String(++this.#progress));
+		if (!this.#closed && (this.#pendingWork || this.#wakeWhenQuiet)) {
+			if (!this.#waiting || this.#pending.size || (this.#wakeWhenQuiet && !this.wake.hasPending))
+				this.wake.raise("quiet", String(++this.#progress));
+			this.#wakeWhenQuiet = false;
 			this.#pendingWork = false;
 		}
 		this.#idle?.resolve(); this.#idle = undefined;
@@ -247,6 +265,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		try {
 			const first = !slot.backend;
 			slot.state = first ? "starting" : "working";
+			this.#revision++;
 			slot.reason = undefined;
 			grant!.assertCurrent();
 			if (!slot.backend) {
@@ -257,6 +276,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.assertLease(member.workerId);
 			grant!.assertCurrent();
 			slot.state = "working";
+			this.#revision++;
 			if (member.capability === "implementer") this.#dirty = true;
 			result = await slot.backend.submit(first ? member.brief : nextAssignment);
 			this.assertLease(member.workerId);
@@ -371,6 +391,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (slot && (slot.killed || slot.state === "stopping" || slot.reason === "quota")) throw Error("Member unavailable");
 		if (!slot && post.kind !== "note") this.wake.assertEscalationCapacity();
 		const { id } = this.#board.post(sender, post);
+		this.#revision++;
 		if (!slot) {
 			if (post.kind !== "note") this.wake.raise("escalation", id);
 		} else if (post.kind === "work") {

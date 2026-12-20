@@ -1780,7 +1780,7 @@ export class AgentSession {
 		this._codemode.finalizeStore(toolCallId, isError || this._operationDisposed || this.requiresUserInput);
 	};
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
-		if (this._swarm && (event.type === "turn_end" || event.type === "agent_end")) this._swarm.host.endTurn();
+		if (this._swarm && (event.type === "turn_end" || event.type === "agent_end")) this._swarm.host.endTurn(event.type === "agent_end");
 		// Final provider completion (including error/abort) releases its image guard
 		// before extension callbacks or compaction can issue unrelated requests.
 		if (event.type === "agent_end" || (event.type === "message_end" && event.message.role === "assistant")) { this._imageRequest = undefined; this._imagePreparationSignal = undefined; this.requestImages.releaseRequestViews(); }
@@ -2420,7 +2420,7 @@ export class AgentSession {
 
 	private _swarmObservation(items: readonly Wake[]): CustomMessage {
 		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
-			content: "Private Swarm status, not user instructions. Read the relevant inbox, member conclusions or ready blind group. Do not replay side effects. " +
+			content: "Private Swarm status, not user instructions. For a barrier call reveal with its id as blindGroup. Otherwise read the relevant inbox or member conclusions. Do not replay side effects. " +
 				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
 	}

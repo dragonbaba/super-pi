@@ -9,6 +9,9 @@ import { ALPHA_MODEL, alphaModelRuntime, alphaSession } from "./helpers/alpha-se
 import { alphaMessage, finalStream } from "./helpers/alpha-stream.ts";
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
 import { Pending } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
+import type { Context } from "@super-pi/ai";
+import { prefixModels, prefixTransport } from "./helpers/provider-prefix-transport.ts";
 
 const settings = { compaction: { enabled: false }, retry: { enabled: false },
 	executionPermissions: { rules: [{ tool: "*", decision: "allow" }] } };
@@ -104,7 +107,8 @@ test("only active Swarm advertises the direct call and a refused CodeMode call c
 
 test("Swarm controls explain action-specific fields and cursor recovery at the model boundary", async t => {
 	const inputs = [{ action: "read", name: "a", cursor: "0" }, { action: "read", cursor: "0" },
-		{ action: "reveal", name: "a" }, { action: "status", name: "a" }, { action: "status" }];
+		{ action: "reveal", name: "a" }, { action: "status", name: "a" }, { action: "status" },
+		{ action: "wait", continueTurn: true }, { action: "wait" }];
 	const results: string[] = [];
 	let turn = 0;
 	const runtime = alphaModelRuntime((_model, context) => {
@@ -121,6 +125,79 @@ test("Swarm controls explain action-specific fields and cursor recovery at the m
 	assert.match(results[2], /reveal.*blindGroup/);
 	assert.match(results[3], /status.*alone/);
 	assert.deepEqual(JSON.parse(results[4]).blindGroups, []);
+	assert.match(results[5], /wait.*alone/);
+	assert.deepEqual(JSON.parse(results[6]), { waiting: false, reason: "no_active_work" });
+});
+
+const assignment = { action: "spawn", members: [{ name: "logic", capability: "observer", visibility: "shared",
+	route: "primary", scope: "TUI", charter: "compare", brief: "inspect", deliverable: "claim", stopCondition: "evidence" }] };
+
+function heldTeam() {
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 4 }, async () => true, () => {
+		const job = new Pending<never>();
+		return { async start() {}, submit: () => job.promise, cancel() { job.reject(Error("cancelled")); }, async close() {} };
+	});
+	team.wake.setBusy(true);
+	return team;
+}
+
+for (const scenario of ["wait", "status", "read", "progress", "ready"]) test("nonblocking handoff: " + scenario, async t => {
+	const team = heldTeam();
+	let turn = 0;
+	const runtime = alphaModelRuntime((_model, context) => {
+		if (++turn === 1) return call(turn, { ...assignment, continueTurn: true });
+		if (turn === 2) {
+			if (scenario === "ready") team.wake.raise("route", "decision");
+			return call(turn, { action: scenario === "wait" || scenario === "ready" ? "wait" : scenario === "read" ? "read" : "status" });
+		}
+		if (scenario === "ready") return response("handle now");
+		if (scenario === "progress" && turn === 3) team.invalidate();
+		if (turn <= 4 && context.messages.at(-1)?.role === "toolResult")
+			return call(turn, { action: scenario === "status" ? "status" : "read" });
+		return response("user reply");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	await f.session.prompt("delegate");
+	assert.equal(turn, scenario === "wait" ? 2 : scenario === "progress" ? 4 : 3);
+	assert.ok(f.session.isIdle);
+	const results = f.sessionManager.getBranch().flatMap(e => e.type === "message" && e.message.role === "toolResult" &&
+		e.message.content[0]?.type === "text" ? [JSON.parse(e.message.content[0].text)] : []);
+	assert.equal(results[0].reason, "continue_turn");
+	if (scenario === "wait") assert.deepEqual(results[1], { waiting: true, reason: "waiting" });
+	if (scenario === "ready") assert.deepEqual(results[1], { waiting: false, reason: "wake_ready" });
+	const previous = turn;
+	await f.session.prompt("interjection");
+	assert.equal(turn, previous + 1);
+	assert.equal(team.active(), 1);
+});
+
+test("a yielding spawn never ends a mixed batch before CodeMode output reaches the model", async t => {
+	const team = heldTeam();
+	let turns = 0;
+	const seen: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		if (++turns === 1) {
+			const msg = alphaMessage([{ type: "toolCall", name: "swarm", id: "spawn-call", arguments: assignment },
+				{ type: "toolCall", name: "codemode", id: "local-call", arguments: { code: 'text("local-proof")' } }]);
+			msg.stopReason = "toolUse";
+			return finalStream(msg);
+		}
+		for (const m of context.messages) if (m.role === "toolResult" && !m.isError)
+			seen.push(m.toolCallId + " " + m.content.map(part => part.type === "text" ? part.text : "").join("\n"));
+		return response("used local proof");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	await f.session.prompt("delegate and check");
+	assert.equal(turns, 2);
+	assert.equal(seen.length, 2);
+	assert.match(seen[0], /spawn-call .*"waiting":true/);
+	assert.match(seen[1], /local-call .*local-proof/s);
 });
 
 test("interruption holds a coalesced wake through inspection until an explicit task, after the tool pair", async t => {
@@ -182,14 +259,18 @@ test("explore waits for both isolated submissions, then delivers one private bar
 		blindGroup: "first", route: "inspect", scope: "TUI", charter: "compare", brief: "inspect\n\t" + name,
 		deliverable: "claim", stopCondition: "evidence" }));
 	let turn = 0, receipt = "", wake = "";
+	let handoff: Context["messages"] = [];
 	const runtime = alphaModelRuntime((_model, context) => {
 		const last = context.messages.at(-1);
-		if (turn === 1 && last?.role === "toolResult" && last.content[0]?.type === "text") receipt = last.content[0].text;
-		if (turn === 2) wake = JSON.stringify(last?.content);
+		if (turn === 1) {
+			handoff = context.messages.slice();
+			const result = context.messages.at(-2);
+			if (result?.role === "toolResult" && result.content[0]?.type === "text") receipt = result.content[0].text;
+			wake = JSON.stringify(last?.content);
+		}
 		switch (++turn) {
 			case 1: return call(turn, { action: "spawn", members });
-			case 2: return response("started");
-			case 3: return call(turn, { action: "reveal", blindGroup: "first" });
+			case 2: return call(turn, { action: "reveal", blindGroup: "first" });
 			default: revealed.resolve(); return response("conclusion");
 		}
 	});
@@ -203,12 +284,20 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	await submit("/swarm explore rendering");
 	const team = f.session.interactiveSwarm!;
 	await second.promise;
-	assert.equal(turn, 2);
-	const { accepted, guidance } = JSON.parse(receipt);
-	assert.deepEqual(accepted.map((item: { name: string }) => item.name), ["layout", "render"]);
-	assert.ok(accepted.every((item: { workerId: string }) => item.workerId));
-	assert.match(guidance, /accepted.*completion.*end.*turn.*wake/i);
-	assert.match(guidance, /do not poll.*announce.*member.*route.*group/i);
+	assert.equal(turn, 1);
+	assert.ok(f.session.isIdle);
+	const ui = f.internal;
+	const chat = ui.chatContainer;
+	const before = chat.render(100);
+	const history = f.sessionManager.getBranch();
+	const userOnly = history.filter(e => e.type !== "message" || e.message.role === "user");
+	chat.clear();
+	ui.renderSessionEntries(userOnly);
+	assert.deepEqual(before, chat.render(100));
+	chat.clear();
+	ui.renderSessionEntries(history);
+	assert.deepEqual(chat.render(100), before);
+	assert.ok(history.some(e => e.type === "message" && e.message.role === "toolResult" && e.swarmCallEntryId));
 	assert.equal(team.outcome("layout"), undefined);
 	assert.ok(requests.every(body => body.includes("inspect\\n\\t")));
 	assert.throws(() => team.reveal("first"), /not ready/);
@@ -218,11 +307,48 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	await revealed.promise;
 	await f.session.waitForIdle();
 	await tick();
-	assert.equal(turn, 4);
+	assert.equal(turn, 3);
+	const { accepted, guidance, waiting } = JSON.parse(receipt);
+	assert.equal(waiting, true);
+	assert.deepEqual(accepted.map((item: { name: string }) => item.name), ["layout", "render"]);
+	assert.ok(accepted.every((item: { workerId: string }) => item.workerId));
+	assert.match(guidance, /accepted.*completion.*end.*turn.*wake/i);
+	assert.match(guidance, /do not poll.*announce.*member.*route.*group/i);
 	assert.match(wake, /evidence.*uncertaint.*unless.*user.*asks.*barrier/i);
 	assert.equal(team.outcome("render")?.text, "sealed-answer-2");
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /sealed-answer|Private Swarm|workerId|do not poll/i);
 	await submit("/swarm stop");
+	assert.deepEqual(handoff.slice(-3).map(m => m.role), ["assistant", "toolResult", "user"]);
+	for (const api of ["openai-completions", "openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai"] as const)
+		await t.test("wake after tool result on " + api, async probe => {
+			const target = prefixModels[api], transport = await prefixTransport(probe, target);
+			const reply = await transport.stream(target, { messages: handoff }, {}).result();
+			assert.equal(reply.stopReason, "stop", reply.errorMessage);
+			assert.equal(transport.sent.length, 1);
+			const history = transport.sent[0].history;
+			const wire = JSON.stringify(history);
+			assert.equal(wire.split("Accepted for scheduling").length, 2);
+			assert.ok(wire.indexOf("Private Swarm") > wire.indexOf("workerId"));
+			if (api === "openai-completions") {
+				const call = history.at(-3).tool_calls[0];
+				assert.equal(call.function.name, "swarm");
+				assert.equal(history.at(-2).tool_call_id, call.id);
+			} else if (api === "anthropic-messages") {
+				const blocks = history.flatMap(row => row.content);
+				const calls = blocks.filter(block => block.type === "tool_use");
+				assert.deepEqual(calls.map(block => block.name), ["swarm"]);
+				assert.deepEqual(blocks.filter(block => block.type === "tool_result").map(block => block.tool_use_id), [calls[0].id]);
+			} else if (api === "google-generative-ai") {
+				const parts = history.flatMap(row => row.parts);
+				assert.deepEqual(parts.flatMap(part => part.functionCall?.name ?? []), ["swarm"]);
+				assert.deepEqual(parts.flatMap(part => part.functionResponse?.name ?? []), ["swarm"]);
+			} else {
+				const call = history.find(item => item.type === "function_call");
+				const results = history.filter(item => item.type === "function_call_output");
+				assert.equal(call.name, "swarm");
+				assert.deepEqual(results.map(item => item.call_id), [call.call_id]);
+			}
+		});
 });
 
 for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, { timeout: 25_000 }, async t => {
@@ -259,11 +385,11 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("in
 	const awakened = new Pending<void>();
 	const runtime = alphaModelRuntime(() => {
 		switch (++turn) {
-			case 1: return call(turn, { action: "spawn", members: [member] });
-			case 2: return response("dispatched");
+			case 1: return call(turn, { action: "spawn", members: [member], continueTurn: true });
+			case 2: return call(turn, { action: "wait" });
 			case 3: return call(turn, { action: "read" });
 			case 4: case 5: return call(turn, verify);
-			case 6: awakened.resolve(); return response("checked");
+			case 6: awakened.resolve(); return call(turn, { action: "wait" });
 			case 7: return call(turn, { action: "read", name: member.name });
 			case 8: return call(turn, { action: "status" });
 			default: return response("final report");

@@ -5,7 +5,7 @@ import type { WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.t
 import type { Member } from "../packages/coding-agent/src/core/swarm/backend.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { Board } from "../packages/coding-agent/src/core/swarm/board.ts";
-import { WakeGate, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
+import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
 import { BOARD_BYTES, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
@@ -14,9 +14,9 @@ function member(name: string, blindGroup?: string, write = false): Member {
 		capability: write ? "implementer" : "observer", brief: "read", charter: "review", scope: "file",
 		route: "route", thinkingLevel: "off", tools: [], commands: "none", deliverable: "report", stopCondition: "done" };
 }
-function fixture(maxConcurrent = 16, route = 16) {
+function fixture(maxConcurrent = 16, route = 16, deliver?: Deliver) {
 	const events: string[] = [], jobs = new Map<string, Pending<Result>>(), drains = new Map<string, Pending<void>>();
-	const team = new SwarmTeam({ maxConcurrent, maxTasks: 16 }, undefined, (_grant, info) => {
+	const team = new SwarmTeam({ maxConcurrent, maxTasks: 16 }, deliver, (_grant, info) => {
 		const name = info.name;
 		return {
 			async start() { events.push("start " + name); },
@@ -41,12 +41,60 @@ function fixture(maxConcurrent = 16, route = 16) {
 	return { events, team, accept, finish, drains };
 }
 
+test("handoff requires future work and a usable wake, including through worker teardown", async () => {
+	const { team, accept, finish, drains } = fixture(1, 1, async () => true);
+	team.wake.setBusy(true);
+	assert.equal(team.requestWait(), "no_active_work");
+	accept(member("one"));
+	assert.equal(team.queued, 1);
+	assert.equal(team.requestWait(), "waiting");
+	await tick();
+	team.wake.pause();
+	assert.equal(team.requestWait(), "wake_unavailable");
+	team.wake.resume();
+	team.wake.raise("route", "two");
+	assert.equal(team.requestWait(), "wake_ready");
+	team.wake.acknowledge(team.wake.snapshot());
+	const drain = new Pending<void>();
+	drains.set("one", drain);
+	finish("one");
+	await tick();
+	assert.equal(team.active(), 0);
+	assert.equal(team.requestWait(), "waiting");
+	drain.resolve();
+	await team.waitForIdle();
+	assert.equal(team.requestWait(), "wake_ready");
+	assert.deepEqual(team.wake.snapshot().map(item => item.kind), ["quiet"]);
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.requestWait(), "no_active_work");
+	await team.drain();
+});
+
+test("a yielded turn wakes once even if all residents wait and the queue cannot advance", async () => {
+	const { team, accept, finish } = fixture(16, 16, async () => true);
+	team.wake.setBusy(true);
+	accept(...Array.from({ length: MAX_RESIDENT_WORKERS }, (_, i) => member("a" + i)));
+	await tick();
+	assert.equal(team.requestWait(), "waiting");
+	for (let i = 0; i < MAX_RESIDENT_WORKERS; i++) finish("a" + i, { status: "waiting", text: "need work" });
+	await team.waitForIdle();
+	assert.deepEqual(team.wake.snapshot().map(item => item.kind), ["quiet"]);
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.requestWait(), "no_active_work");
+	accept(member("queued"));
+	await tick();
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.requestWait(), "queue_blocked");
+	await team.drain();
+});
+
 test("four resident processes, route slots and team size are independent, slots last through actual drain", async () => {
 	const { team, accept, finish, drains } = fixture();
 	accept(...Array.from({ length: 6 }, (_, i) => member("m" + i)));
 	await tick();
 	assert.equal(team.size, 6);
 	assert.equal(team.active(), MAX_RESIDENT_WORKERS);
+	assert.equal(team.requestWait(), "wake_unavailable");
 	assert.equal(team.queued, 2);
 	const drain = new Pending<void>();
 	drains.set("m0", drain);
