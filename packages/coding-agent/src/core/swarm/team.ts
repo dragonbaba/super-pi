@@ -383,6 +383,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	post(post: Post): string { return this.postFrom(coordinator, post); }
 	read(cursor?: string): string { return this.#board.read(coordinator, cursor); }
+	blindGroups() { return this.#board.blindGroups(); }
+	readMember(name: string) {
+		const { workerId, blindGroup } = this.lookup(name).member;
+		const outcome = this.#board.outcome(workerId);
+		if (outcome) return outcome;
+		return blindGroup ? { available: false, blindGroup, guidance: "Use reveal(blindGroup) once the group is ready." }
+			: { available: false };
+	}
 	reveal(group: string) { return this.#board.reveal(group); }
 	outcome(name: string) { return this.#board.outcome(this.#board.resolve(name)); }
 	checkStatus(requestId: string) {

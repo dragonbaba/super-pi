@@ -102,6 +102,27 @@ test("only active Swarm advertises the direct call and a refused CodeMode call c
 	assert.equal(receipts.length, 1);
 });
 
+test("Swarm controls explain action-specific fields and cursor recovery at the model boundary", async t => {
+	const inputs = [{ action: "read", name: "a", cursor: "0" }, { action: "read", cursor: "0" },
+		{ action: "reveal", name: "a" }, { action: "status", name: "a" }, { action: "status" }];
+	const results: string[] = [];
+	let turn = 0;
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && last.content[0]?.type === "text") results.push(last.content[0].text);
+		return turn < inputs.length ? call(turn, inputs[turn++]) : response("ok");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.internal.defaultEditor.onSubmit("/swarm explore fields");
+	assert.match(results[0], /read.*name.*requestId.*cursor/i);
+	assert.match(results[1], /cursor.*without/i);
+	assert.match(results[2], /reveal.*blindGroup/);
+	assert.match(results[3], /status.*alone/);
+	assert.deepEqual(JSON.parse(results[4]).blindGroups, []);
+});
+
 test("interruption holds a coalesced wake through inspection until an explicit task, after the tool pair", async t => {
 	let turn = 0;
 	const runtime = alphaModelRuntime(() => ++turn === 1 ? call(turn, { action: "status" }) : response("summary"));
@@ -158,7 +179,7 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "reader",
 		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
 	const members = ["layout", "render"].map(name => ({ name, capability: "observer", visibility: "blind",
-		blindGroup: "first", route: "inspect", scope: "TUI", charter: "compare", brief: "inspect " + name,
+		blindGroup: "first", route: "inspect", scope: "TUI", charter: "compare", brief: "inspect\n\t" + name,
 		deliverable: "claim", stopCondition: "evidence" }));
 	let turn = 0, receipt = "", wake = "";
 	const runtime = alphaModelRuntime((_model, context) => {
@@ -189,6 +210,7 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	assert.match(guidance, /accepted.*completion.*end.*turn.*wake/i);
 	assert.match(guidance, /do not poll.*announce.*member.*route.*group/i);
 	assert.equal(team.outcome("layout"), undefined);
+	assert.ok(requests.every(body => body.includes("inspect\\n\\t")));
 	assert.throws(() => team.reveal("first"), /not ready/);
 	assert.doesNotMatch(requests[1], /sealed-answer|board_post|board_read/);
 	release.resolve();

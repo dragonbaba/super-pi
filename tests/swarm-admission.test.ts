@@ -129,6 +129,21 @@ test("addresses, descriptions and group keys are bounded before and after normal
 		for (const bad of ["a\0b", "a\u001bb", "x".repeat(MAX_TASK_CHARS + 1)]) await assert.rejects(f.prepare({ ...blind, [field]: bad }));
 });
 
+test("multiline assignments preserve whitespace without relaxing addresses or other control checks", async t => {
+	const f = fixture(t);
+	const body = "范围\r\n\t第一项\n第二项\r完成";
+	const fields = ["charter", "scope", "brief", "deliverable", "stopCondition"] as const;
+	const input = { ...member(), ...Object.fromEntries(fields.map(key => [key, body])) };
+	const batch = await f.gate.consume(f.definition, "call", await f.prepare(input));
+	for (const key of fields) {
+		assert.equal(batch.members[0][key], body);
+		for (const bad of ["\r\n\t", "a\0b", "a\vb", "a\fb", "a\x1bb", "a\x7fb", "a\x85b", "a\ud800", "a\u202eb"])
+			await assert.rejects(f.prepare({ ...input, [key]: bad }), /Invalid member/);
+	}
+	for (const key of ["name", "blindGroup", "route", "capability", "visibility", "thinkingLevel"])
+		await assert.rejects(f.prepare({ ...member(), visibility: "blind", blindGroup: "group", [key]: "x\ny" }), /Invalid member/);
+});
+
 test("dynamic responsibilities never confer tools or a model route and invalid batches are atomic", async t => {
 	const f = fixture(t);
 	for (const invalid of [member("coordinator"), member("name\u202E"), member("a", "owner"),
