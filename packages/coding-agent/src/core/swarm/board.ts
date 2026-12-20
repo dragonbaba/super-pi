@@ -21,8 +21,11 @@ interface Letter {
 	source: "worker" | "coordinator";
 	user_input: false;
 	from: string;
-	kind: Post["kind"] | "verification_result";
+	kind: Post["kind"] | "verification_result" | "recheck";
 	text: string;
+	evidence?: string;
+	epoch?: number;
+	replyTo?: string;
 	verification?: VerificationRequest | VerificationResult;
 }
 interface Inbox {
@@ -112,6 +115,24 @@ export class Board {
 			from: from.member?.name ?? coordinator, kind: post.kind, text: post.text };
 		this.enqueue(to, letter);
 		return { id: letter.id, target };
+	}
+	/** Only the scheduler can stamp a repair or its reply with an observed workspace epoch. */
+	repair(sender: string, target: string, text: string, evidence: string, epoch: number): string {
+		const reviewer = this.shared(sender).member, author = this.shared(target);
+		if (reviewer?.capability !== "verifier" || author.member?.capability !== "implementer")
+			throw Error("Repair requires a shared verifier and implementer");
+		if (measure(text) + measure(evidence) > POST_BYTES) throw Error("Repair exceeds post budget");
+		const id = randomUUID();
+		this.enqueue(author, { id, source: "worker", user_input: false, from: reviewer.name, kind: "repair", text, evidence, epoch });
+		return id;
+	}
+	recheck(sender: string, target: string, replyTo: string, text: string, epoch: number): void {
+		const author = this.shared(sender).member, reviewer = this.shared(target);
+		if (author?.capability !== "implementer" || reviewer.member?.capability !== "verifier")
+			throw Error("Invalid repair handoff");
+		measure(text);
+		this.enqueue(reviewer, { id: randomUUID(), source: "worker", user_input: false, from: author.name,
+			kind: "recheck", replyTo, text, epoch });
 	}
 	private enqueue(to: Inbox, letter: Letter): void {
 		const bytes = Buffer.byteLength(JSON.stringify(letter));

@@ -23,6 +23,67 @@ function call(index: number, args: Record<string, unknown>, name = "swarm") {
 function response(text: string) {
 	return finalStream(alphaMessage([{ type: "text", text }]));
 }
+test("compiled shared workers repair a file and recheck after the writer releases its lease", { timeout: 30_000 }, async t => {
+	const script: (string | [string, object])[] = [
+		["board_post", { kind: "note", to: "coordinator", text: "private-ready", wait: true }], "ready",
+		["board_post", { kind: "repair", to: "author", text: "recover missing row", evidence: "source.txt:1" }], "waiting",
+		["board_read", {}], ["write", { path: "source.txt", content: "restored-row" }], "private-repair-summary",
+		["board_read", {}], ["read", { path: "source.txt" }], "private-recheck",
+	];
+	const requests: any[] = [];
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const data of req) body += data;
+		const index = requests.push(JSON.parse(body)) - 1;
+		const step = script[index] ?? "unexpected";
+		const delta = typeof step === "string" ? { content: step } : { tool_calls: [{ index: 0, id: "step" + index,
+			type: "function", function: { name: step[0], arguments: JSON.stringify(step[1]) } }] };
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "step-" + index, choices: [{ index: 0, delta,
+			finish_reason: typeof step === "string" ? "stop" : "tool_calls" }] }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "pair",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const author = { name: "author", capability: "implementer", visibility: "shared", route: "pair",
+		scope: "source.txt", charter: "implement", brief: "prepare", deliverable: "summary", stopCondition: "one change" };
+	const verifier = { ...author, name: "review", charter: "check", capability: "verifier" };
+	let turn = 0;
+	const runtime = alphaModelRuntime(() => {
+		if (++turn === 1) return call(turn, { action: "spawn", members: [author], continueTurn: true });
+		if (turn === 2) return call(turn, { action: "spawn", members: [verifier] });
+		return response("final report");
+	});
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	saveSwarmPool(join(f.root, "agent"), [{ id: "pair", identity: modelIdentity(model), allowedUses: ["implementer", "verifier"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	const submit = f.internal.defaultEditor.onSubmit;
+	await submit("/swarm fix one missing row");
+	const team = f.session.interactiveSwarm!;
+	await team.waitForIdle();
+	await tick();
+	await f.session.waitForIdle();
+	assert.equal(requests.length, script.length, f.internal.chatContainer.render(150).join("\n") + JSON.stringify(team.summary()));
+	assert.match(JSON.stringify(requests[5].messages.at(-1)), /source.txt:1/);
+	assert.match(JSON.stringify(requests[8].messages.at(-1)), /private-repair-summary/);
+	assert.match(JSON.stringify(requests[9].messages.at(-1)), /restored-row/);
+	assert.doesNotMatch(JSON.stringify(requests[8].tools), /"name":"write"/);
+	assert.equal(readFileSync(join(f.root, "source.txt"), "utf8").trim(), "restored-row");
+	assert.equal(team.outcome("review")?.epoch, 2);
+	assert.equal(team.repairStatus().rounds, 1);
+	assert.equal(turn, 3);
+	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-|source.txt|restored-row/);
+	await submit("/swarm stop");
+	assert.equal(team.resident, 0);
+});
+
 test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices and one status slot", async t => {
 	const second = { ...ALPHA_MODEL, id: "second-private-model" };
 	const descriptions: string[] = [];

@@ -390,6 +390,84 @@ test("directed work wakes one waiting member, merges repeated posts and never re
 	await team.drain();
 });
 
+const repair = { op: "post", post: { kind: "repair", to: "author", text: "preserve empty rows", evidence: "file.ts:4" } } as const;
+const reviewer = { ...member("review"), capability: "verifier" } as const;
+
+test("a shared repair hands off a fresh exclusive lease, then returns to the same reviewer without waking peers", async () => {
+	const { team, accept, finish, events } = fixture();
+	accept(member("author", undefined, true), reviewer, member("peer"));
+	await tick();
+	finish("author", { status: "waiting", text: "ready" });
+	await tick();
+	assert.throws(() => team.board("id-peer", repair), /verifier/);
+	assert.throws(() => team.board("id-peer", { op: "post", post: { kind: "work", to: "author", text: "fix" } }));
+	for (const evidence of ["", " ", "a\0b", "汉".repeat(POST_BYTES / 2)])
+		assert.throws(() => team.board("id-review", { ...repair, post: { ...repair.post, evidence } }));
+	assert.equal(team.repairStatus().rounds, 0);
+	for (let round = 1; round <= 3; round++) {
+		const evidence = "file.ts:" + round;
+		const id = team.board("id-review", { ...repair, post: { ...repair.post, evidence } });
+		assert.equal(team.repairStatus().active?.epoch, round);
+		assert.throws(() => team.board("id-review", repair));
+		assert.throws(() => team.post({ to: "review", kind: "work", text: "jump the handoff" }));
+		finish("review", { status: "waiting", text: "recheck" });
+		if (round === 1) {
+			await tick();
+			assert.equal(team.status("author").state, "created");
+			finish("peer", { status: "waiting", text: "done" });
+		}
+		await tick();
+		assert.equal(team.active(), 1);
+		assert.throws(() => team.enterParent("read", {}));
+		const page = JSON.parse(team.board("id-author", { op: "read" }));
+		assert.deepEqual(page.messages, [{ id, user_input: false, source: "worker", from: "review",
+			kind: "repair", text: repair.post.text, evidence, epoch: round }]);
+		team.board("id-author", { op: "read", cursor: page.cursor });
+		finish("author", { status: "done", text: "check this change" });
+		await tick();
+		const reply = JSON.parse(team.board("id-review", { op: "read" }));
+		assert.equal(reply.messages[0].replyTo, id);
+		assert.equal(reply.messages[0].epoch, round + 1);
+		assert.equal(reply.messages[0].kind, "recheck");
+		assert.equal(reply.messages[0].user_input, false);
+		team.board("id-review", { op: "read", cursor: reply.cursor });
+		assert.throws(() => team.board("id-review", { ...repair, post: { ...repair.post, evidence: " " + evidence } }), /Repeated/);
+	}
+	assert.throws(() => team.board("id-review", repair), /limit/);
+	assert.equal(events.filter(e => e === "turn peer").length, 1);
+	assert.deepEqual(team.wake.snapshot(), []);
+	finish("review");
+	await team.waitForIdle();
+	assert.equal(team.outcome("review")?.epoch, 4);
+	await team.drain();
+	assert.equal(team.repairStatus().rounds, 0);
+	assert.equal(team.resident, 0);
+});
+
+for (const scenario of ["stale", "cancel", "blind", "quota", "changed"]) test("repair fails closed on " + scenario, async () => {
+	const { team, accept, finish, events } = fixture();
+	accept(member("author", undefined, true), scenario === "blind" ? { ...reviewer, visibility: "blind", blindGroup: "x" } : reviewer);
+	await tick();
+	finish("author", { status: "waiting", text: "ready" });
+	await tick();
+	if (scenario === "blind") assert.throws(() => team.board("id-review", repair), /inbox/);
+	else {
+		team.board("id-review", repair);
+		if (scenario === "stale") team.invalidate();
+		if (scenario === "cancel") team.kill("review");
+		else finish("review", { status: "waiting", text: "recheck" });
+		await tick();
+		if (scenario === "quota") finish("author", { status: "quota" });
+		if (scenario === "changed") { team.invalidate(); finish("author"); }
+		await team.waitForIdle();
+		assert.equal(team.repairStatus().active, undefined);
+		assert.ok(team.wake.hasPending);
+		assert.equal(events.filter(e => e === "turn author").length, scenario === "quota" || scenario === "changed" ? 2 : 1);
+		assert.equal(events.filter(e => e === "turn review").length, 1);
+	}
+	await team.drain();
+});
+
 test("board enforces byte budgets, stable redelivery and per-inbox acknowledgement", () => {
 	const b = new Board();
 	b.reserve([member("a"), member("b")]);

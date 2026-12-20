@@ -9,6 +9,7 @@ export const POST_BYTES = 4096;
 export const PAGE_BYTES = 16 * 1024;
 export const BOARD_BYTES = 1024 * 1024;
 export const BOARD_RECORDS = 1024;
+export const MAX_REPAIR_ROUNDS = 3;
 
 /** At most one outstanding command and one nested request per child. Never used for progress. */
 export class Pending<T> {
@@ -23,8 +24,8 @@ export const workerApis = [
 export function supportsWorkerApi(api: Api): boolean {
 	return (workerApis as readonly string[]).includes(api);
 }
-export type PostKind = "note" | "work" | "blocked" | "approval" | "dispute" | "verification_request";
-export interface Post { to: string; kind: PostKind; text: string; verification?: VerificationSpec }
+export type PostKind = "note" | "work" | "repair" | "blocked" | "approval" | "dispute" | "verification_request";
+export interface Post { to: string; kind: PostKind; text: string; evidence?: string; verification?: VerificationSpec }
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
 export type Result = { status: "done" | "waiting" | "blocked"; text: string } | { status: "quota" | "failed" };
 export type ParentPacket =
