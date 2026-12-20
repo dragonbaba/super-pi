@@ -22,7 +22,11 @@ function response(text: string) {
 }
 test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices and one status slot", async t => {
 	const second = { ...ALPHA_MODEL, id: "second-private-model" };
-	const runtime = alphaModelRuntime(() => response("ok"));
+	const descriptions: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		descriptions.push(context.tools?.find(tool => tool.name === "swarm")?.description ?? "");
+		return response("ok");
+	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, second];
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
@@ -41,6 +45,15 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	assert.match(schema, /verify/);
 	await submit("/swarm explore example");
 	await submit("/swarm verify");
+	assert.equal(descriptions.length, 2);
+	assert.equal(descriptions[0], descriptions[1]);
+	const guidance = descriptions[0];
+	assert.match(guidance, /explore.*blind.*facts.*scope.*acceptance criteria/i);
+	assert.match(guidance, /hypothes.*different methods.*counterexample/i);
+	assert.match(guidance, /reveal.*evidence.*caller.*assumption/i);
+	assert.match(guidance, /verify.*shared verifier.*verification_request.*verify\(requestId,commands\)/i);
+	assert.match(guidance, /unless.*user.*asks.*member names.*route-.*workerId.*blindGroup/i);
+	assert.doesNotMatch(guidance, /second-private-model|fixture/);
 	assert.equal(JSON.stringify(f.session.getToolDefinition("swarm")!.parameters), schema);
 	await submit("/swarm stop");
 	assert.equal(status(), undefined);
@@ -77,6 +90,7 @@ test("interruption holds a coalesced wake through inspection until an explicit t
 		if (entry.type === "custom_message" && entry.customType === "swarm-coordinator") {
 			assert.equal(entry.display, false);
 			assert.match(String(entry.content), /quiet.*route/);
+			assert.match(String(entry.content), /evidence.*uncertaint.*unless.*user.*asks/i);
 			roles.push("custom");
 		}
 	}
@@ -107,8 +121,11 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	const members = ["layout", "render"].map(name => ({ name, capability: "observer", visibility: "blind",
 		blindGroup: "first", route: "inspect", scope: "TUI", charter: "compare", brief: "inspect " + name,
 		deliverable: "claim", stopCondition: "evidence" }));
-	let turn = 0;
-	const runtime = alphaModelRuntime(() => {
+	let turn = 0, receipt = "", wake = "";
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		if (turn === 1 && last?.role === "toolResult" && last.content[0]?.type === "text") receipt = last.content[0].text;
+		if (turn === 2) wake = JSON.stringify(last?.content);
 		switch (++turn) {
 			case 1: return call(turn, { action: "spawn", members });
 			case 2: return response("started");
@@ -127,6 +144,11 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	const team = f.session.interactiveSwarm!;
 	await second.promise;
 	assert.equal(turn, 2);
+	const { accepted, guidance } = JSON.parse(receipt);
+	assert.deepEqual(accepted.map((item: { name: string }) => item.name), ["layout", "render"]);
+	assert.ok(accepted.every((item: { workerId: string }) => item.workerId));
+	assert.match(guidance, /accepted.*completion.*end.*turn.*wake/i);
+	assert.match(guidance, /do not poll.*announce.*member.*route.*group/i);
 	assert.equal(team.outcome("layout"), undefined);
 	assert.throws(() => team.reveal("first"), /not ready/);
 	assert.doesNotMatch(requests[1], /sealed-answer|board_post|board_read/);
@@ -136,8 +158,9 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	await f.session.waitForIdle();
 	await tick();
 	assert.equal(turn, 4);
+	assert.match(wake, /evidence.*uncertaint.*unless.*user.*asks.*barrier/i);
 	assert.equal(team.outcome("render")?.text, "sealed-answer-2");
-	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /sealed-answer|Private Swarm|workerId/);
+	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /sealed-answer|Private Swarm|workerId|do not poll/i);
 	await submit("/swarm stop");
 });
 

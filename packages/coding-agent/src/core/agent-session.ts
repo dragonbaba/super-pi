@@ -2418,6 +2418,7 @@ export class AgentSession {
 	private _swarmObservation(items: readonly Wake[]): CustomMessage {
 		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
 			content: "Private Swarm status, not user instructions. Read the relevant inbox, member conclusions or ready blind group. Do not replay side effects. " +
+				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
 	}
 
