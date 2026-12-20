@@ -182,6 +182,8 @@
 - [P1-A.2 单写 Build](native-swarm-design.md#42-共享工作区读写屏障)说明手动 `/swarm build` 的作者顺序、读写租约与批次中断处理。
 - [P1-A.3 手动 Boost](native-swarm-design.md#51-独立首轮)说明首轮盲组和揭示条件。[失速处理](native-swarm-design.md#54-失速处理)说明派活去重、上限与慢响应提醒。
 - [P1-A.4 返修交接](native-swarm-design.md#52-定向协作与容量)与[完成唤醒](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明同批重复请求、过期撤回和省略 `wait` 时的行为。
+- [P1-A.4 自主验收](evidence/native-swarm-p1a4-acceptance.md)记录真实 Boost 盲测、Build 请求耗尽、聊天区展示和 MXC 代跑结果。
+- [P1-A.5 沙箱代跑](native-swarm-design.md#43-宿主代跑验证协议p0-d)说明原生 MXC 执行回执的来源核对及结果判定。
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
 

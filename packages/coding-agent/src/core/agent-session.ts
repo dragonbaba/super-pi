@@ -1021,7 +1021,8 @@ export class AgentSession {
 	private _customTools: ToolDefinition[];
 	private _baseToolDefinitions: Map<string, ToolDefinition> = new Map();
 	private readonly _openSubagentExecution: OpenSubagentExecution = options =>
-		new SubagentExecution(this.agent, this._baseToolDefinitions, this._toolRegistry, { ...options, agentDir: this._agentDir }, this.sessionManager);
+		new SubagentExecution(this.agent, this._baseToolDefinitions, this._toolRegistry, { ...options, agentDir: this._agentDir },
+			this.sessionManager, options.verification ? this._workspaceSandbox : undefined);
 	private readonly _agentDir: string;
 	private _cwd: string;
 	private _extensionRunnerRef?: { current?: ExtensionRunner };

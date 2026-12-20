@@ -496,11 +496,48 @@ for (const strategy of ["explore", "boost"]) test(strategy + " waits for both is
 		});
 });
 
-for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build without wait"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, { timeout: 25_000 }, async t => {
+test("MXC verification receipts are single-use and bound to the original native result", async t => {
+	const f = await alphaSession({ settings, permissionMode: "sandbox-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const sandbox = (f.session as any)._workspaceSandbox;
+	const definition = sandbox.definition("powershell");
+	const cwd = sandbox.backend.workspace();
+	let closed = true;
+	t.mock.method(sandbox.backend, "invoke", async () => ({ ok: true, text: "observed",
+		execution: { exitCode: 0, stdout: "observed", stderr: "", closed, timedOut: false } }));
+	const command = "Write-Output observed";
+	async function dispatch(id: string, expected = command) {
+		sandbox.beginVerification(id, expected, cwd);
+		const result = await definition.execute(id, { command }, undefined, undefined, { hasUI: false });
+		return { ...result, toolCallId: id };
+	}
+	const first = await dispatch("first");
+	assert.equal(sandbox.endVerification("first", structuredClone(first)), false);
+	const next = await dispatch("next");
+	assert.equal(sandbox.endVerification("next", { ...first, toolCallId: "next" }), false);
+	assert.equal(sandbox.endVerification("next", next), false);
+	const altered = await dispatch("altered");
+	altered.content[0].text = "not the native output";
+	assert.equal(sandbox.endVerification("altered", altered), false);
+	assert.equal(sandbox.endVerification("other", await dispatch("other", "different")), false);
+	closed = false;
+	assert.equal(sandbox.endVerification("open", await dispatch("open")), false);
+	closed = true;
+	const last = await dispatch("last");
+	assert.equal(sandbox.endVerification("last", last), true);
+	assert.equal(sandbox.endVerification("last", last), false);
+});
+
+for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build without wait", "live MXC"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, {
+	timeout: 30_000, skip: scenario === "live MXC" && (process.platform !== "win32" || process.env.SUPERPI_MXC_LIVE !== "1"),
+}, async t => {
+	const mxc = scenario === "live MXC";
 	const build = scenario === "build without wait";
 	const changed = scenario === "changed";
 	const nested = scenario === "subdirectory";
-	const commands = [{ tool: "bash", cwd: nested ? "agent" : ".", command: (changed ? "echo changed > candidate.txt && " : "") +
+	const commands = [{ tool: mxc ? "powershell" : "bash", cwd: nested ? "agent" : ".", command: mxc ?
+		"node check.cjs; exit $LASTEXITCODE" : (changed ? "echo changed > candidate.txt && " : "") +
 		"echo checked >> executions.txt && echo proof-from-parent" }];
 	const spec = { requestId: "unit-check", commands, inputs: ["candidate.txt"], purpose: "measure", expectedCheck: "completion" };
 	const requests: any[] = [];
@@ -545,8 +582,12 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	const config = scenario === "prefix" || nested ? { ...settings, shellCommandPrefix: "echo prefix-applied" } : settings;
-	const f = await alphaSession({ settings: config, runtime, permissionMode: "host-write", mediaReader: true });
+	const f = await alphaSession({ settings: config, runtime, permissionMode: mxc ? "sandbox-write" : "host-write", mediaReader: true });
 	t.after(() => f.release());
+	if (mxc) {
+		writeFileSync(join(f.root, "package.json"), '{"private":true,"type":"commonjs"}');
+		writeFileSync(join(f.root, "check.cjs"), 'require("node:fs").appendFileSync("executions.txt","checked");console.log("proof-from-parent")');
+	}
 	writeFileSync(join(f.root, "candidate.txt"), "candidate");
 	saveSwarmPool(join(f.root, "agent"), [{ id: "reviewer", identity: modelIdentity(model), allowedUses: build ? ["implementer", "verifier"] : ["verifier"],
 		allowedThinking: ["off"], maxConcurrent: 1 }]);

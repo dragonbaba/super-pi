@@ -328,7 +328,7 @@ export class SwarmHost {
 					guard();
 					if (root.canonical !== team.root?.canonical || root.device !== team.root.device || root.inode !== team.root.inode)
 						throw Error("Swarm workspace changed");
-					return grant.open({ profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: [],
+					return grant.open({ verification: true, profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: [],
 						writable: mode !== "read-only", generation: boundary.generation }, tools, delegated: this.#delegated,
 						signal: lease, assertCurrent: guard, toolCallId: grant.id });
 				}, signal, this.#options.hasShellPrefix);
