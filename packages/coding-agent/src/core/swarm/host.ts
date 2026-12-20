@@ -224,10 +224,10 @@ export class SwarmHost {
 		});
 	}
 
-	enterParent(id: string, name: string, input: unknown): (() => void) | undefined {
+	enterParent(id: string | undefined, name: string, input: unknown): (() => void) | undefined {
 		if (!WORKSPACE_TOOLS.has(name)) return;
 		this.assertActive();
-		if (this.#delegated.has(id)) return;
+		if (id !== undefined && this.#delegated.has(id)) return;
 		return this.#options.scheduler.enterParent?.(name, input);
 	}
 

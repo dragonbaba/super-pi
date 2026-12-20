@@ -10,6 +10,7 @@ import { Type } from "typebox";
 import { FILE_RESULT_INLINE_ITEMS } from "../packages/coding-agent/src/core/files/file-operation-limits.mjs";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
+import { Pending } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { bindPool, loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
 import { ALPHA_MODEL, alphaModelRuntime, alphaSession } from "./helpers/alpha-session.ts";
 import { alphaMessage, finalStream } from "./helpers/alpha-stream.ts";
@@ -397,6 +398,56 @@ test("pool saves only explicit policy and binds exact approved endpoints without
 	writeFileSync(file, "{}");
 	assert.throws(() => loadSwarmPool(root), /Invalid/);
 });
+
+test("a direct command admitted before Swarm must settle before the team can start", async t => {
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const started = new Pending<void>(), finish = new Pending<void>();
+	const command = f.session.executeBash("echo fixture", undefined, { operations: { async exec() {
+		started.resolve();
+		await finish.promise;
+		return { exitCode: 0, processCleanup: "complete" };
+	} } });
+	try {
+		await Promise.race([started.promise, command]);
+		await assert.rejects(f.session.startSwarm(), /idle/);
+	} finally { finish.resolve(); await command; }
+	await f.session.startSwarm();
+	await f.session.stopSwarm();
+});
+
+for (const permissionMode of ["host-write", "sandbox-write"] as const) {
+	test("interactive shell observes Swarm readers and invalidates evidence in " + permissionMode, async t => {
+		const f = await alphaSession({ settings, permissionMode, mediaReader: true });
+		t.after(() => f.release());
+		await f.mode.init();
+		const team = await f.session.startSwarm();
+		let calls = 0;
+		const command = permissionMode === "host-write" ? "echo fixture" : "Write-Output fixture";
+		const options = permissionMode === "host-write" ? { operations: { async exec() {
+			calls++;
+			assert.equal(team.evidence(0), "stale");
+			return { exitCode: 0, processCleanup: "complete" as const };
+		} } } : undefined;
+		if (!options) t.mock.method((f.session as any)._workspaceSandbox.backend, "invoke", async () => {
+			calls++;
+			assert.equal(team.evidence(0), "stale");
+			return { ok: true, text: "fixture", execution: { exitCode: 0, stdout: "fixture", stderr: "", closed: true, timedOut: false } };
+		});
+		const release = team.enterParent("read", {});
+		try {
+			await assert.rejects(f.session.executeShellCommand(command, undefined, options), /workspace is busy/);
+			assert.equal(calls, 0);
+			assert.equal(team.epoch, 0);
+		} finally { release(); }
+		await f.session.executeShellCommand(command, undefined, options);
+		assert.equal(calls, 1);
+		assert.equal(team.epoch, 1);
+		assert.equal(team.evidence(0), "stale");
+		await f.session.stopSwarm();
+	});
+}
 
 test("credential changes during authorization retire the worker before dispatch", { timeout: 30_000 }, async t => {
 	const rotation = new AbortController();

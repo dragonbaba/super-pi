@@ -2427,6 +2427,7 @@ export class AgentSession {
 		boundary.assertCurrent(generation);
 		if (runtime !== this._resourceLoader.getExtensions().runtime || primary !== this.model || this._operationDisposed ||
 			this._swarm || !this.isIdle || this.agent.state.isStreaming || this.isCompacting || this.requiresUserInput ||
+			this.isBashRunning || this._unconfirmedBashOwners.size ||
 			boundary.getToolSelectionMode() === "plan" || runtime.nativeTasks.hasPending() || this.getToolDefinition("swarm"))
 			throw Error("Swarm requires an idle, unoccupied registration and no active Plan, Goal or managed work");
 		const manager = this.sessionManager, session = manager.getSessionId();
@@ -6273,11 +6274,15 @@ export class AgentSession {
 		boundary.beginPreparation();
 		const abortController = new AbortController();
 		this._bashAbortControllers.add(abortController);
-
+		const swarm = this._swarm?.host;
+		let release: (() => void) | undefined;
+		let dispatched = false;
 		try {
+			release = swarm?.enterParent(undefined, "bash", undefined);
 			if (this._evidenceLedger) this._invalidateEvidenceWorkspace();
 			const prefix = this.settingsManager.getShellCommandPrefix();
 			const resolvedCommand = prefix ? `${prefix}\n${command}` : command;
+			dispatched = true;
 			const result = await executeBashWithOperations(
 				resolvedCommand,
 				this.sessionManager.getCwd(),
@@ -6296,9 +6301,12 @@ export class AgentSession {
 			this.recordBashResult(command, result, options);
 			return result;
 		} catch (error) {
-			if (shellProcessResultFromError(error)?.processCleanup !== "complete") this._unconfirmedBashOwners.set(abortController, operations);
+			if (dispatched && shellProcessResultFromError(error)?.processCleanup !== "complete")
+				this._unconfirmedBashOwners.set(abortController, operations);
 			throw error;
 		} finally {
+			if (this._unconfirmedBashOwners.has(abortController)) swarm?.revoke();
+			release?.();
 			this._bashAbortControllers.delete(abortController);
 			boundary.endPreparation();
 		}
@@ -6316,10 +6324,12 @@ export class AgentSession {
 		const definition = this._workspaceSandbox!.definition("powershell")!, input = { command }, id = options?.id ?? "direct-user-command";
 		const ctx = this._extensionRunner.createContext(), controller = new AbortController();
 		boundary.assertCurrent(); boundary.beginPreparation(); this._bashAbortControllers.add(controller);
+		let release: (() => void) | undefined;
 		try {
 			const permission = await runtime.nativePermissions!.authorize({ type: "tool_call", toolName: "powershell", toolCallId: id, input }, ctx, definition, true);
 			try {
 				permission.consume(input, id, "powershell", controller.signal);
+				release = this._swarm?.host.enterParent(undefined, "powershell", input);
 				const toolResult = await definition.execute(id, input, controller.signal, undefined, ctx);
 				const facts = readShellExecution(toolResult.details); let output = "";
 				for (const block of toolResult.content) if (block.type === "text") output += block.text;
@@ -6330,7 +6340,7 @@ export class AgentSession {
 				onChunk?.(output); this._emit({ type: "bash_execution_update", id: options?.id, delta: output });
 				this.recordBashResult(command, result, options); return result;
 			} finally { permission.release(); }
-		} finally { this._bashAbortControllers.delete(controller); boundary.endPreparation(); }
+		} finally { release?.(); this._bashAbortControllers.delete(controller); boundary.endPreparation(); }
 	}
 
 	/**
