@@ -23,13 +23,18 @@ function call(index: number, args: Record<string, unknown>, name = "swarm") {
 function response(text: string) {
 	return finalStream(alphaMessage([{ type: "text", text }]));
 }
-test("compiled shared workers repair a file and recheck after the writer releases its lease", { timeout: 30_000 }, async t => {
+for (const strategy of ["shared", "build"]) test("compiled shared workers repair and recheck under " + strategy, { timeout: 30_000 }, async t => {
+	const build = strategy === "build";
 	const script: (string | [string, object])[] = [
 		["board_post", { kind: "note", to: "coordinator", text: "private-ready", wait: true }], "ready",
 		["board_post", { kind: "repair", to: "author", text: "recover missing row", evidence: "source.txt:1" }], "waiting",
 		["board_read", {}], ["write", { path: "source.txt", content: "restored-row" }], "private-repair-summary",
 		["board_read", {}], ["read", { path: "source.txt" }], "private-recheck",
 	];
+	if (build) script.unshift(
+		["write", { path: "formats.ts", content: "export const row = 'initial-row';" }], "interface supplied",
+		["read", { path: "formats.ts" }], ["write", { path: "source.txt", content: "initial-row" }],
+	);
 	const requests: any[] = [];
 	const server = createServer(async (req, res) => {
 		let body = "";
@@ -53,8 +58,15 @@ test("compiled shared workers repair a file and recheck after the writer release
 		scope: "source.txt", charter: "implement", brief: "prepare", deliverable: "summary", stopCondition: "one change" };
 	const verifier = { ...author, name: "review", charter: "check", capability: "verifier" };
 	let turn = 0;
-	const runtime = alphaModelRuntime(() => {
-		if (++turn === 1) return call(turn, { action: "spawn", members: [author], continueTurn: true });
+	let routes = "";
+	const runtime = alphaModelRuntime((_model, context) => {
+		turn++;
+		if (build && turn === 1) return call(turn, { action: "models" });
+		if (build && turn === 2) {
+			routes = JSON.stringify(context.messages.at(-1));
+			return call(turn, { action: "spawn", members: [{ ...author, name: "provider", scope: "formats.ts" }, author, verifier] });
+		}
+		if (turn === 1) return call(turn, { action: "spawn", members: [author], continueTurn: true });
 		if (turn === 2) return call(turn, { action: "spawn", members: [verifier] });
 		return response("final report");
 	});
@@ -65,18 +77,24 @@ test("compiled shared workers repair a file and recheck after the writer release
 		allowedThinking: ["off"], maxConcurrent: 1 }]);
 	await f.mode.init();
 	const submit = f.internal.defaultEditor.onSubmit;
-	await submit("/swarm fix one missing row");
+	await submit(build ? "/swarm build produce and consume a row" : "/swarm fix one missing row");
 	const team = f.session.interactiveSwarm!;
 	await team.waitForIdle();
 	await tick();
 	await f.session.waitForIdle();
 	assert.equal(requests.length, script.length, f.internal.chatContainer.render(150).join("\n") + JSON.stringify(team.summary()));
-	assert.match(JSON.stringify(requests[5].messages.at(-1)), /source.txt:1/);
-	assert.match(JSON.stringify(requests[8].messages.at(-1)), /private-repair-summary/);
-	assert.match(JSON.stringify(requests[9].messages.at(-1)), /restored-row/);
-	assert.doesNotMatch(JSON.stringify(requests[8].tools), /"name":"write"/);
+	if (build) {
+		assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
+		assert.equal(team.outcome("provider")?.exit, "completed");
+		assert.match(JSON.stringify(requests[3].messages.at(-1)), /initial-row/);
+	}
+	assert.match(JSON.stringify(requests.at(-5).messages.at(-1)), /source.txt:1/);
+	assert.match(JSON.stringify(requests.at(-2).messages.at(-1)), /private-repair-summary/);
+	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /restored-row/);
+	assert.doesNotMatch(JSON.stringify(requests.at(-2).tools), /"name":"write"/);
 	assert.equal(readFileSync(join(f.root, "source.txt"), "utf8").trim(), "restored-row");
-	assert.equal(team.outcome("review")?.epoch, 2);
+	assert.equal(team.outcome("review")?.epoch, build ? 3 : 2);
+	assert.equal(team.outcome("review")?.epoch, team.epoch);
 	assert.equal(team.repairStatus().rounds, 1);
 	assert.equal(turn, 3);
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-|source.txt|restored-row/);
@@ -98,6 +116,9 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	const ui = f.internal, submit = ui.defaultEditor.onSubmit;
 	const status = () => ui.footerDataProvider.getExtensionStatuses().get("swarm");
 	const pool = await f.session.swarmModelSelection();
+	await submit("/swarm build");
+	assert.equal(status(), undefined);
+	assert.equal(descriptions.length, 0);
 	assert.deepEqual(pool.enabledModelIds, ["fixture/alpha-fixture"]);
 	pool.save(["fixture/second-private-model"]);
 	assert.equal(loadSwarmPool(join(f.root, "agent"))?.[0].identity, modelIdentity(second));
@@ -107,9 +128,12 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	const schema = JSON.stringify(f.session.getToolDefinition("swarm")!.parameters);
 	assert.doesNotMatch(schema, /second-private-model|fixture|route-/);
 	assert.match(schema, /verify/);
+	await submit("/swarm build example");
+	assert.equal(f.session.interactiveSwarm?.build, true);
 	await submit("/swarm explore example");
+	assert.equal(f.session.interactiveSwarm?.build, false);
 	await submit("/swarm verify");
-	assert.equal(descriptions.length, 2);
+	assert.equal(descriptions.length, 3);
 	assert.equal(descriptions[0], descriptions[1]);
 	const guidance = descriptions[0];
 	assert.match(guidance, /^Top-level.*invoke swarm directly outside CodeMode.*tools.*ALL_TOOLS/i);

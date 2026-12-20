@@ -24,6 +24,7 @@ interface Check {
 }
 export type PublishStatus = (value: string | undefined) => void;
 interface Slot {
+	build?: { interrupted: boolean };
 	member: Member;
 	grant?: WorkerGrant;
 	backend?: WorkerBackend;
@@ -54,6 +55,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #factory: Factory;
 	readonly wake: WakeGate;
 	#team?: string;
+	#build = false;
 	#root?: SwarmBatch["root"];
 	#epoch = 0;
 	#running = 0;
@@ -94,6 +96,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	get epoch(): number { return this.#epoch; }
 	get size(): number { return this.#members.size; }
 	get controls() { return this; }
+	get build() { return this.#build; }
+	/** Set only on explicit interactive task submission. Accepted phases keep their own fences. */
+	selectTask(task: string): void {
+		this.#build = /^build\s+\S/u.test(task);
+	}
 	get root() { return this.#root; }
 	summary() {
 		return { epoch: this.#epoch, members: this.size, working: this.#running - this.#verifying,
@@ -180,12 +187,20 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (grant.workerId !== batch.members[i].workerId || grant.signal.aborted || !supportsWorkerApi(grant.model.api))
 				throw Error("Unavailable worker route");
 		}
+		const ordered = this.#build && batch.members.length > 1 && batch.members[0].capability === "implementer";
+		if (ordered) {
+			let reserved = this.#hot;
+			for (const slot of this.#pending) if (!slot.backend) reserved++;
+			if (reserved + grants.length > MAX_RESIDENT_WORKERS)
+				throw Error("Build phase exceeds available resident slots. Split the batch or release waiting members.");
+		}
 		this.#board.reserve(batch.members);
 		this.#team = batch.teamId;
 		this.#root = batch.root;
+		const build = ordered ? { interrupted: false } : undefined;
 		for (let i = 0; i < grants.length; i++) {
 			const member = batch.members[i];
-			const slot: Slot = { member, grant: grants[i], state: "created", epoch: this.#epoch, held: false,
+			const slot: Slot = { member, grant: grants[i], build, state: "created", epoch: this.#epoch, held: false,
 				killed: false, lost: false };
 			this.#members.set(member.workerId, slot);
 			this.#pending.add(slot);
@@ -228,6 +243,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private readonly pump = (): void => {
 		this.#scheduled = false;
 		if (!this.#closed && !this.#writer) for (const slot of this.#pending) {
+			if (slot.build?.interrupted) { this.stop(slot); continue; }
 			if (this.#running >= this.#limits.maxConcurrent) break;
 			const write = slot.member.capability === "implementer";
 			if (write && this.#readers) break;
@@ -293,6 +309,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.assertLease(member.workerId);
 			grant!.assertCurrent();
 		} catch { result = { status: "failed" }; }
+		if (slot.build && member.capability === "implementer" && (slot.killed || slot.lost ||
+			result.status !== "waiting" && result.status !== "done")) slot.build.interrupted = true;
+		slot.build = undefined;
 		this.#running--;
 		if (member.capability === "verifier") this.#verifying--;
 		const count = this.active(member.route) - 1;
@@ -318,6 +337,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private async finish(slot: Slot, result: Result): Promise<void> {
 		if (slot.state === "stopping") return;
+		if (slot.build && slot.member.capability === "implementer") slot.build.interrupted = true;
+		slot.build = undefined;
 		if (this.#repair?.author === slot) {
 			this.#repair = undefined;
 			this.#wakeWhenQuiet = true;

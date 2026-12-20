@@ -141,6 +141,45 @@ test("status uses disjoint counters, coalesces transitions and never publishes o
 	assert.equal(frames.at(-1), undefined);
 });
 
+for (const reason of ["blocked", "failed", "killed", "quota"] as const)
+	test("Build skips dependent authors and review on " + reason, async () => {
+		const { team, accept, finish, events } = fixture();
+		team.selectTask("build two modules");
+		accept(member("a", undefined, true), member("b", undefined, true), reviewer);
+		await tick();
+		team.selectTask("verify");
+		if (reason === "killed") team.kill("a");
+		else if (reason === "blocked") finish("a", { status: reason, text: "missing source" });
+		else finish("a", { status: reason });
+		await team.waitForIdle();
+		assert.equal(team.status("b").state, "killed");
+		assert.equal(team.status("review").state, "killed");
+		assert.deepEqual(events.filter(e => e.startsWith("turn")), ["turn a"]);
+		assert.equal(team.epoch, 1);
+		if (reason === "blocked") {
+			team.post({ to: "a", kind: "work", text: "resume only the blocked author" });
+			await tick();
+			assert.equal(team.status("a").state, "working");
+			assert.equal(team.status("b").state, "killed");
+		}
+		await team.drain();
+	});
+
+test("Build admission leaves no partial reservations if the ordered phase cannot stay resident", async () => {
+	const { team, accept, finish } = fixture();
+	team.selectTask("buildings");
+	assert.equal(team.build, false);
+	team.selectTask("build\n two modules");
+	accept(member("existing"));
+	await tick();
+	finish("existing", { status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	assert.throws(() => accept(member("a", undefined, true), member("b"), member("c"), reviewer), /resident/);
+	assert.equal(team.size, 1);
+	accept(member("a", undefined, true), reviewer);
+	await team.drain();
+});
+
 test("writer owns the entire phase through cancellation, new readers cannot jump it", async () => {
 	const { team, accept, finish, drains } = fixture();
 	accept(member("reader"));
