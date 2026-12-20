@@ -242,6 +242,7 @@ interface ToolResultDiscoveryRegistration {
 const MAX_TOOL_RESULT_DISCOVERIES = 128;
 // An archived native error must not acquire the renderer of a later registration.
 const ARCHIVED_CONTROL_RENDERERS: ToolRenderers = Object.freeze({});
+const EMPTY_CONTROL_ARGS = Object.freeze({});
 
 function isExpandable(obj: unknown): obj is Expandable {
 	return typeof obj === "object" && obj !== null && "setExpanded" in obj && typeof obj.setExpanded === "function";
@@ -4956,7 +4957,7 @@ export class InteractiveMode {
 	}
 
 	private showControlResult(name: string, id: string, result: unknown, isError?: boolean): void {
-		const component = this.createTrackedToolComponent(name, id, {}, undefined, false, false);
+		const component = this.createTrackedToolComponent(name, id, EMPTY_CONTROL_ARGS, undefined, false, false);
 		this.setTrackedToolArgsComplete(component, id);
 		this.updateTrackedToolResult(component, id, result, false, isError);
 		this.pendingTools.delete(id);
@@ -5734,7 +5735,7 @@ export class InteractiveMode {
 						} else {
 							finalizeRebuildReadGroup();
 							component = this.createToolExecutionComponent(content.name, content.id,
-								decision === "redact" ? {} : content.arguments, renderers);
+								decision === "redact" ? EMPTY_CONTROL_ARGS : content.arguments, renderers);
 							component.setExpanded(this.toolOutputExpanded);
 							if (!component.isTaskControl) this.retainActiveToolComponent(component, content.id);
 						}
