@@ -1,6 +1,6 @@
 # Super Pi Native Swarm 设计与实施契约 v1
 
-**状态**　已完成 [P0-A 离线后端对照](evidence/native-swarm-p0a-backend-benchmark.md)和 [P0-B 宿主接入](evidence/native-swarm-p0b-host.md)。下文的 `/swarm` 和团队功能仍是目标接口。当前可用能力见[后台任务](background-tasks.md)与[子代理扩展](../packages/extensions/subagent/README.md)。[初始复核](evidence/native-swarm-review.md)区分已有行为和拟议保证，[评测规程](native-swarm-evaluation.md)冻结历史题、观测口径与决策方法。
+**状态**　已完成 [P0-A 离线后端对照](evidence/native-swarm-p0a-backend-benchmark.md)、[P0-B 宿主接入](evidence/native-swarm-p0b-host.md)和 [P0-C 常驻运行时](evidence/native-swarm-p0c-runtime.md)。本阶段由原生会话内部按需启动。下文的 `/swarm` 等用户入口仍是目标接口。当前可用命令见[后台任务](background-tasks.md)与[子代理扩展](../packages/extensions/subagent/README.md)。[初始复核](evidence/native-swarm-review.md)记录设计时的现状，[评测规程](native-swarm-evaluation.md)冻结历史题、观测口径与决策方法。
 
 ## 1. 产品决策
 
@@ -288,9 +288,25 @@ P0-A 选择 B 的依据是突发流吞吐、父线程可响应性和大结果回
 
 ### P0-B 已实现的边界
 
-[宿主](../packages/coding-agent/src/core/swarm/host.ts)由空闲原生会话按需加载。只有宿主能提供调度器。当前没有注册 `/swarm`，也没有启动生产 Worker。预检和宿主分别有[输入与路由测试](../tests/swarm-admission.test.ts)和[会话测试](../tests/swarm-host.test.ts)。
+[宿主](../packages/coding-agent/src/core/swarm/host.ts)由空闲原生会话按需加载。只有宿主能提供调度器。预检和宿主分别有[输入与路由测试](../tests/swarm-admission.test.ts)和[会话测试](../tests/swarm-host.test.ts)。
 
 - [成员预检](../packages/coding-agent/src/core/swarm/admission.ts)只接受共享工作区的全新成员。名称与盲组按 NFKC 和小写键比较，成员地址保留 `coordinator / host / system / all`。按 UTF-16 计数，地址与路由最多 64，单项职责最多 1,024，含 brief 的五项任务资料合计最多 16,384。拒绝控制字符、双向控制符和未配对的代理码元。Worker 只用标准推理等级。
 - [模型池](../packages/coding-agent/src/core/swarm/pool.ts)使用用户配置目录的 `swarm-models.json`，版本 1。未配置时动态任务限主模型。显式空池拒绝所有路由。旧预设的专用授权不进入动态池。配置仅保存接入身份摘要、别名与策略。当前在激活时读取，更新授权时须先停用再重开。接纳时校验可用模型快照、接入身份及凭据代次，宿主消费不可枚举的精确模型绑定，成员数据不含传输对象。
 - 工具授权绑定执行代次、工作区身份、工具定义、调用及最终参数。未经隔离的调查与验证成员没有直接 Shell。成员用量按宿主签发的 workerId、提供方和模型记入同一用量账本。纯成功回执在模型历史中保留，另存对应的助手条目 ID 供当前分支核对。错误、未执行和前台混合内容可见。
-- P0-C 调度器必须先原子预留容量与读写租约，再启动成员。接入 `file_result` 时只开放当前成员在本次任务生成的结果，复用父通道的归属核验，禁止查询父会话或其他成员的结果。P0-B 暂不下发该工具。退出时同步撤销、排空后重算工具集。每次重新唤醒都要重新获得授权。
+- 退出时同步撤销、排空后重算工具集。每次重新唤醒都要重新获得授权。
+
+### P0-C 运行时与交接边界
+
+[调度器](../packages/coding-agent/src/core/swarm/team.ts)在启动前同步预留容量与工作区租约。三个上限分别计算。
+
+| 资源 | 上限 | 释放条件 |
+| --- | --- | --- |
+| 团队身份 | `subagent-limits.json` 的 `maxTasks` | 团队排空时一起释放。已终止成员的地址和初判仍归原团队 |
+| 推理并发 | `maxConcurrent` 与每路由限额 | 只计算 starting、working。等待与清理不占推理槽 |
+| 热驻留进程 | [协议常量](../packages/coding-agent/src/core/swarm/protocol.ts)固定为 4 | 从创建到进程和父端工具排空，含热等待。满额时排队，只有等待者且冷任务无法启动时上报一次失速。清理不确定时关闭接纳 |
+
+[专用入口](../packages/coding-agent/src/core/swarm/worker.ts)只加载 Agent、所选适配器及父端代理。支持的 API 见协议表，禁止退回完整 CLI。模型每次请求前由父进程按当前执行代次、租约、精确路由及凭据代次复核并解析鉴权，包含一次工具结果之后的下一请求。解析前后都检查撤销。请求凭据仅通过本进程专属 IPC 传给本次适配器调用。显式凭据替换会撤销该提供方的旧通道。拒绝自定义传输和鉴权指定的异址端点。
+
+父会话已启用 `file_result` 且成员获准变更文件时，才向该成员提供分页工具。每一页都由[父通道](../packages/coding-agent/src/core/files/subagent-execution.ts)核对本次委派的调用归属。重用同一个成员名不能继承旧引用。只读成员没有可查询的文件变更记录。共享工作区允许多读或独写，写阶段包括工具排空。释放可能写入的租约时推进版本。当前仅覆盖本会话受管原生工具，已知失效标为 stale，缺少稳定快照时保持 unverified。
+
+[协作板](../packages/coding-agent/src/core/swarm/board.ts)为每名成员预留终态。盲组一次冻结，所有成员提交或退出后才能揭示。共享成员用显式收件人通信。普通正文最多 4 KiB，页最多 16 KiB，板面预算为 1 MiB 或 1,024 条，满额时拒绝新消息。确认游标只对原收件箱有效。[合并门控](../packages/coding-agent/src/core/swarm/wake.ts)保留唤醒原因和水位，支持忙、暂停、显式恢复与撤销。P0-D 负责在父会话边界消费摘要、绑定用户中断并接入结构化代跑协议。当前 `verification_request` 只上报请求，不能执行命令。热等待保留原始上下文，不写入磁盘。休眠与切模仍属 P1。

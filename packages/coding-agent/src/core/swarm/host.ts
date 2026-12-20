@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getConfigDir } from "../../config.ts";
-import type { Api, AssistantMessage, Model, ToolResultMessage, Usage } from "@super-pi/ai";
+import type { Api, AssistantMessage, Model, ModelAuth, ToolResultMessage, Usage } from "@super-pi/ai";
 import { Type } from "typebox";
 import type { SessionExecutionBoundary } from "../execution-boundary.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
 import type { OpenSubagentExecution, SubagentExecution } from "../files/subagent-execution.ts";
+import { WORKSPACE_TOOLS } from "../files/subagent-parent-client.ts";
 import { primaryDelegationRoot } from "../files/native-delegation.ts";
 import type { ModelRuntime } from "../model-runtime.ts";
 import type { SessionPermissionMode } from "../permission-mode.ts";
@@ -36,10 +37,17 @@ export type SwarmBatch = Awaited<ReturnType<SwarmAdmission["consume"]>>;
 export interface WorkerGrant {
 	readonly workerId: string;
 	readonly model: Model<Api>;
+	readonly signal: AbortSignal;
+	readonly maxConcurrent: number;
+	assertCurrent(): void;
+	requestAuth(signal: AbortSignal): Promise<ModelAuth>;
 	open(): Promise<SubagentExecution>;
 	recordUsage(sequence: number, usage: Usage): void;
 }
 export interface SwarmScheduler {
+	readonly queues?: boolean;
+	assertLease?(workerId: string): void;
+	enterParent?(tool: string, input: unknown): () => void;
 	/** Commit all reservations synchronously, before any worker starts. Throw on capacity/lease conflict. */
 	accept(batch: SwarmBatch, grants: readonly WorkerGrant[]): void;
 	names(): readonly string[];
@@ -81,6 +89,7 @@ export class SwarmHost {
 	#grants = new WeakMap<object, Grant>();
 	readonly #success = new Map<string, string>();
 	readonly #calls = new Set<string>();
+	readonly #delegated = new Set<string>();
 	readonly #identities = new Map<Model<Api>, { key: string; generation: number }>();
 	#assistant?: string;
 	#draining?: Promise<void>;
@@ -101,7 +110,7 @@ export class SwarmHost {
 			this.assertActive();
 			for (const { model } of this.#routes) this.#checkBinding(model);
 			const names = options.scheduler.names();
-			return { definition: this.definition, policy: this, teamId: this.#team, cwd: options.cwd, mode: options.mode,
+			return { definition: this.definition, policy: this, teamId: this.#team, cwd: options.cwd, mode: options.mode, queues: options.scheduler.queues,
 				signal: this.#controller.signal, runtime: options.runtime, names, remaining: options.limits.maxTasks - names.length, tools: options.tools(),
 				routes: this.#routes.map(route => ({ ...route, active: options.scheduler.active(route.id) })) };
 		});
@@ -151,7 +160,7 @@ export class SwarmHost {
 			signal?.throwIfAborted();
 			this.assertActive();
 			const { scheduler, limits } = this.#options;
-			if (scheduler.active() + batch.members.length > limits.maxConcurrent) throw Error("Swarm concurrency exceeded");
+			if (!scheduler.queues && scheduler.active() + batch.members.length > limits.maxConcurrent) throw Error("Swarm concurrency exceeded");
 			const grants = [];
 			for (let i = 0; i < batch.members.length; i++) grants.push(this.#worker(batch, i, grant));
 			scheduler.accept(batch, Object.freeze(grants));
@@ -165,13 +174,17 @@ export class SwarmHost {
 		const member = batch.members[index], binding = batch.bindings[index];
 		const { workerId, tools } = member;
 		const { model } = binding;
-		const { runtime, mode, record } = this.#options;
+		const { runtime, mode, record, scheduler } = this.#options;
+		const delegated = this.#delegated;
 		const { open, check, id } = grant;
 		const { root, generation } = batch;
 		const provider = model.provider, modelId = model.id;
-		const signal = this.#controller.signal;
+		const credentials = runtime.credentialSignal?.(provider);
+		const signal = credentials ? AbortSignal.any([this.#controller.signal, credentials]) : this.#controller.signal;
 		let opened = false, recorded = 0;
 		const assertCurrent = () => {
+			signal.throwIfAborted();
+			scheduler.assertLease?.(workerId);
 			this.assertActive();
 			check();
 			this.#checkBinding(model);
@@ -179,7 +192,20 @@ export class SwarmHost {
 			const active = this.#options.tools();
 			for (const name of tools) if (!active.includes(name)) throw Error("Swarm tool no longer available");
 		};
-		return Object.freeze({ workerId, model,
+		return Object.freeze({ workerId, model, signal, assertCurrent, maxConcurrent: binding.maxConcurrent,
+			async requestAuth(request: AbortSignal) {
+				request.throwIfAborted();
+				assertCurrent();
+				if (runtime.getRegisteredNativeProvider?.(provider) || runtime.getRegisteredProviderConfig?.(provider)?.streamSimple)
+					throw Error("Custom provider transports cannot be delegated");
+				const result = await runtime.getAuth(model, { signal: AbortSignal.any([signal, request]) });
+				request.throwIfAborted();
+				assertCurrent();
+				const auth = result?.auth;
+				if (!auth || (!auth.apiKey && !auth.headers) || (auth.baseUrl && auth.baseUrl !== model.baseUrl))
+					throw Error("Swarm request needs a matching authorized endpoint");
+				return { apiKey: auth.apiKey, headers: auth.headers };
+			},
 			async open() {
 				if (opened) throw Error("Swarm workspace grant already used");
 				opened = true;
@@ -188,7 +214,7 @@ export class SwarmHost {
 				if (root.canonical !== actual.canonical || root.device !== actual.device || root.inode !== actual.inode)
 					throw Error("Swarm workspace changed");
 				return open({ profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: [],
-					writable: member.capability === "implementer", generation }, signal, assertCurrent, toolCallId: id, tools });
+					writable: member.capability === "implementer", generation }, signal, assertCurrent, toolCallId: id, tools, delegated });
 			},
 			recordUsage(sequence: number, usage: Usage) {
 				if (sequence !== recorded + 1) throw Error("Duplicate or out-of-order Swarm usage");
@@ -196,6 +222,13 @@ export class SwarmHost {
 				recorded = sequence;
 			},
 		});
+	}
+
+	enterParent(id: string, name: string, input: unknown): (() => void) | undefined {
+		if (!WORKSPACE_TOOLS.has(name)) return;
+		this.assertActive();
+		if (this.#delegated.has(id)) return;
+		return this.#options.scheduler.enterParent?.(name, input);
 	}
 
 	observeAssistant(entryId: string, message: AssistantMessage): void {

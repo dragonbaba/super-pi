@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { getEventListeners } from "node:events";
+import { getEventListeners, once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { Type } from "typebox";
+import { FILE_RESULT_INLINE_ITEMS } from "../packages/coding-agent/src/core/files/file-operation-limits.mjs";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
 import { bindPool, loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
@@ -110,6 +112,67 @@ function tool(name: string) {
 	return { name, label: name, description: name, parameters: Type.Object({ action: Type.String() }),
 		async execute() { return { content: [{ type: "text", text: "ordinary result" }], details: { swarmCallEntryId: "fake" } }; } };
 }
+
+test("an implementer pages only its own omitted file outcomes, even after another grant reuses the address", async t => {
+	const writer = { ...member, name: "renderer", capability: "implementer", visibility: "shared", blindGroup: undefined };
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true,
+		runtime: provider({ action: "spawn", members: [writer] }) });
+	t.after(() => f.release());
+	await f.mode.init();
+	const scheduler = new Scheduler();
+	const session = f.session;
+	if (!session.getActiveToolNames().includes("file_result"))
+		session.setActiveToolsByName([...session.getActiveToolNames(), "file_result"]);
+	await session.startSwarm(scheduler);
+	await session.prompt("write");
+	const grant = scheduler.grants![0];
+	const owner = await grant.open();
+	let ref: string;
+	try {
+		assert.equal(owner.descriptors.filter(d => d.name === "file_result").length, 1);
+		const operations = [];
+		for (let i = 0; i <= FILE_RESULT_INLINE_ITEMS; i++)
+			operations.push({ operation: "write", path: "output/" + i, mode: "create", content: "ok" });
+		const batch = await owner.execute("file_batch", { operations });
+		assert.equal(batch.isError, false, JSON.stringify(batch.content).slice(0, 280));
+		const details = batch.details as { itemsOmitted: boolean; resultRef: string };
+		assert.ok(details.itemsOmitted);
+		ref = details.resultRef;
+		let cursor: string | undefined;
+		const indices = new Set<number>(), seen = new Set<string>();
+		do {
+			const page = await owner.execute("file_result", { ref, cursor, limit: FILE_RESULT_INLINE_ITEMS });
+			assert.equal(page.isError, false);
+			const data = page.details as { records: { record: { phase: string; status: string; index: number } }[]; nextCursor?: string };
+			for (const { record } of data.records) {
+				if (record.phase !== "result") continue;
+				assert.equal(record.status, "succeeded");
+				assert.ok(!indices.has(record.index));
+				indices.add(record.index);
+			}
+			cursor = data.nextCursor;
+			if (cursor) {
+				assert.ok(!seen.has(cursor));
+				seen.add(cursor);
+			}
+		} while (cursor);
+		assert.ok(seen.size > 0);
+		assert.equal(indices.size, operations.length);
+		session.setActiveToolsByName(session.getActiveToolNames().filter(name => name !== "file_result"));
+		assert.throws(() => owner.execute("file_result", { ref }), /no longer available/);
+	} finally { await owner.dispose(); }
+	await session.stopSwarm();
+	session.setActiveToolsByName([...session.getActiveToolNames(), "file_result"]);
+	const next = new Scheduler();
+	await session.startSwarm(next);
+	await session.prompt("another owner");
+	const replacement = next.grants![0];
+	assert.notEqual(replacement.workerId, grant.workerId);
+	const other = await replacement.open();
+	try {
+		assert.throws(() => other.execute("file_result", { ref }), /FILE_RESULT_BRANCH/);
+	} finally { await other.dispose(); }
+});
 
 test("a same-name extension stays visible and cannot be adopted by native registration", async t => {
 	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true,
@@ -249,8 +312,7 @@ test("a live boundary retains no stopped team, registration or scheduler across 
 	const before = getEventListeners(boundary.signal, "abort").length;
 	const refs: WeakRef<object>[] = [];
 	async function cycle() {
-		const scheduler = new Scheduler();
-		await f.session.startSwarm(scheduler);
+		const scheduler = await f.session.startSwarm();
 		refs.push(new WeakRef(f.session.getToolDefinition("swarm")!), new WeakRef(scheduler),
 			new WeakRef((f.session as any)._swarm.host));
 		await f.session.stopSwarm();
@@ -334,4 +396,109 @@ test("pool saves only explicit policy and binds exact approved endpoints without
 	assert.deepEqual(bindPool(ALPHA_MODEL, [ALPHA_MODEL], loadSwarmPool(root), 2), []);
 	writeFileSync(file, "{}");
 	assert.throws(() => loadSwarmPool(root), /Invalid/);
+});
+
+test("credential changes during authorization retire the worker before dispatch", { timeout: 30_000 }, async t => {
+	const rotation = new AbortController();
+	const model = { ...ALPHA_MODEL, api: "openai-completions" as const, id: "worker", provider: "openai",
+		baseUrl: "http://127.0.0.1:1/v1" };
+	const runtime = provider({ action: "spawn", members: [{ ...member, route: "second" }] });
+	const parentAuth = runtime.getAuth.bind(runtime);
+	let authorizations = 0, cancelled = false;
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	runtime.credentialSignal = () => rotation.signal;
+	runtime.getAuth = async (value: any, options: any) => {
+		if (value !== model) return parentAuth(value, options);
+		authorizations++;
+		await nextTask();
+		rotation.abort();
+		cancelled = options.signal.aborted;
+		return { source: "api_key", auth: { apiKey: "stale-fixture" } };
+	};
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	saveSwarmPool(join(f.root, "agent"), [{ id: "second", identity: modelIdentity(model), allowedUses: ["observer"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	const team = await f.session.startSwarm();
+	await f.session.prompt("inspect");
+	await team.waitForIdle();
+	assert.equal(authorizations, 1);
+	assert.ok(cancelled);
+	assert.equal(team.reveal("first")[0].exit, "failed");
+	assert.equal(team.resident + team.active(), 0);
+	assert.equal(f.sessionManager.getBranch().filter(e => e.type === "usage").length, 0);
+	assert.doesNotMatch(JSON.stringify(f.sessionManager.getBranch()), /stale-fixture/);
+	await f.session.stopSwarm();
+});
+
+test("native team reauthorizes every model request, executes in the parent and reuses a sleeping member", { timeout: 30_000 }, async t => {
+	const requests: any[] = [], auth: string[] = [];
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		auth.push(req.headers.authorization ?? "");
+		requests.push(JSON.parse(body));
+		const index = requests.length;
+		const tool = index === 1 ? ["read", { path: "proof.txt" }] :
+			index === 2 ? ["board_post", { kind: "note", text: "proof seen", to: "coordinator", wait: true }] :
+			index === 4 ? ["board_read", {}] :
+			index === 5 ? ["write", { path: "result.txt", content: "recorded" }] : undefined;
+		const delta = tool ? { tool_calls: [{ index: 0, id: "call-" + index, type: "function",
+			function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] } : { content: "worker evidence" };
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "turn-" + index, choices: [{ index: 0, delta,
+			finish_reason: tool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 17, completion_tokens: 5, total_tokens: 22 } }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, api: "openai-completions" as const, id: "worker", provider: "openai",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const runtime = provider({ action: "spawn", members: [{ ...member, capability: "implementer", route: "second",
+		visibility: "shared", blindGroup: undefined }] });
+	const parentAuth = runtime.getAuth.bind(runtime);
+	const rotation = new AbortController();
+	let count = 0;
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	runtime.credentialSignal = () => rotation.signal;
+	runtime.getAuth = async (value: any, options: any) => value === model
+		? { source: "api_key", auth: { apiKey: "offline-request-" + ++count } }
+		: parentAuth(value, options);
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	writeFileSync(join(f.root, "proof.txt"), "verified in parent");
+	saveSwarmPool(join(f.root, "agent"), [{ id: "second", identity: modelIdentity(model), allowedUses: ["implementer"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	const team = await f.session.startSwarm();
+	await f.session.prompt("inspect");
+	await team.waitForIdle();
+	assert.equal(team.size, 1);
+	assert.equal(team.status(member.name).reason, "normal");
+	assert.equal(team.resident, 1);
+	assert.equal(team.active(), 0);
+	assert.match(JSON.stringify(requests[1].messages.at(-1)), /verified in parent/);
+	assert.match(team.read(), /proof seen/);
+	team.post({ kind: "work", to: member.name, text: "follow up" });
+	await team.waitForIdle();
+	assert.equal(team.resident, 0);
+	assert.equal(team.outcome(member.name)?.text, "worker evidence");
+	assert.match(JSON.stringify(requests[4].messages.at(-1)), /follow up/);
+	assert.match(JSON.stringify(requests[4].messages), /verified in parent/);
+	assert.equal(count, 6);
+	assert.match(JSON.stringify(requests[5].messages.at(-1)), /write: 1 succeeded/);
+	assert.equal(readFileSync(join(f.root, "result.txt"), "utf8"), "recorded");
+	assert.equal(team.epoch, 2);
+	assert.deepEqual(auth, Array.from({ length: count }, (_, i) => "Bearer offline-request-" + (i + 1)));
+	const entries = f.sessionManager.getBranch();
+	const usage = entries.filter(e => e.type === "usage");
+	assert.equal(usage.length, count);
+	assert.ok(usage.every(e => e.workerId === team.outcome(member.name)?.workerId && e.usage.totalTokens === 22));
+	assert.doesNotMatch(JSON.stringify(entries), /offline-request-|worker evidence|proof seen/);
+	assert.doesNotMatch(f.internal.chatContainer.render(120).join("\n"), /worker evidence|proof seen|render-audit/);
+	await f.session.stopSwarm();
+	assert.equal(team.size, 0);
 });

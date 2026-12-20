@@ -2839,19 +2839,27 @@ for (const operation of ["compact", "branch"] as const) for (const phase of ["au
 test("T09 credential generations track committed mutations and survive synchronization failure", async t => {
   const f = await fixture(false, undefined, "gpt-5.1", { compactionExtension: () => {} });
   try {
+    const before = f.runtime.credentialSignal("openai"), other = f.runtime.credentialSignal("openai-codex");
+    assert.equal(before, f.runtime.credentialSignal("openai"));
     assert.equal(f.runtime.getCredentialGeneration("openai"), 0);
     await f.runtime.login("openai", "api_key", { prompt: async () => "synthetic-login-key", notify() {} });
+    assert.equal(before.aborted, true);
     assert.equal(f.runtime.getCredentialGeneration("openai"), 1);
     await f.runtime.setRuntimeApiKey("openai", "synthetic-runtime-key");
     assert.equal(f.runtime.getCredentialGeneration("openai"), 2);
     await f.runtime.removeRuntimeApiKey("openai");
     assert.equal(f.runtime.getCredentialGeneration("openai"), 3);
+    const active = f.runtime.credentialSignal("openai");
     const remove = t.mock.method(f.credentials, "delete", async () => { throw Error("fixture write failed"); });
     await assert.rejects(f.runtime.logout("openai"), /fixture write failed/);
+    assert.equal(active.aborted, false);
     assert.equal(f.runtime.getCredentialGeneration("openai"), 3); remove.mock.restore();
     const refresh = t.mock.method((f.runtime as any).models, "refresh", async () => { throw Error("fixture sync failed"); });
     await assert.rejects(f.runtime.logout("openai"), /Credential logout committed/);
     assert.equal(f.runtime.getCredentialGeneration("openai"), 4);
+    assert.equal(active.aborted, true);
+    assert.equal(f.runtime.credentialSignal("openai").aborted, false);
+    assert.equal(other.aborted, false);
     assert.equal(await f.credentials.read("openai"), undefined); refresh.mock.restore();
     assert.equal(f.runtime.getCredentialGeneration("openai-codex"), 0);
   } finally { await f.release(); }

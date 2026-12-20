@@ -1,0 +1,171 @@
+import type { AgentEvent, AgentTool, StreamFn } from "@super-pi/agent-core";
+import { Agent } from "@super-pi/agent-core/agent";
+import { Type, type Api, type Model, type ModelAuth } from "@super-pi/ai";
+import { SubagentParentClient } from "../files/subagent-parent-client.ts";
+import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
+import { assertCheckpointJson, CHECKPOINT_MESSAGES } from "../tasks/checkpoints.ts";
+import { Pending, POST_BYTES, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
+
+// A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
+async function load(api: Api) {
+	switch (api) {
+		case "openai-completions": return import("@super-pi/ai/api/openai-completions");
+		case "openai-responses": return import("@super-pi/ai/api/openai-responses");
+		case "openai-codex-responses": return (await import("@super-pi/ai/api/openai-codex-responses"))
+			.createOpenAICodexTransportOwner();
+		case "anthropic-messages": return import("@super-pi/ai/api/anthropic-messages");
+		case "google-generative-ai": return import("@super-pi/ai/api/google-generative-ai");
+		default: throw Error("Unsupported worker provider");
+	}
+}
+
+function assistantEnd(event: AgentEvent): boolean {
+	return event.type === "message_end" && event.message.role === "assistant";
+}
+function send(packet: ChildPacket): void {
+	if (process.connected) process.send!(packet, sent);
+}
+function sent(error: Error | null): void { if (error) void close(); }
+function failed(): void {
+	if (!closing) send({ op: "error" });
+	void close();
+}
+let client: SubagentParentClient | undefined;
+let adapter: { streamSimple: StreamFn; dispose?(): Promise<void> } | undefined;
+let agent: Agent | undefined;
+let closing = false, working = false, waiting = false, blocked = false;
+let turn = 0, sequence = 0, usage = 0;
+let auth: Pending<ModelAuth> | undefined;
+let board: Pending<string> | undefined;
+let unsubscribe: (() => void) | undefined;
+
+function report(event: AgentEvent): void {
+	if (event.type === "message_end" && event.message.role === "assistant" && event.message.usage)
+		send({ op: "usage", id: ++usage, usage: event.message.usage });
+}
+
+const stream: StreamFn = async (model: Model<Api>, context, options) => {
+	if (closing || auth || !working || !adapter) throw Error("No active Swarm turn");
+	if (context.messages.length >= CHECKPOINT_MESSAGES) throw Error("Worker context requires a fresh handoff");
+	options?.signal?.throwIfAborted();
+	const pending = auth = new Pending<ModelAuth>();
+	send({ op: "auth", id: ++sequence });
+	const grant = await pending.promise;
+	options?.signal?.throwIfAborted();
+	if (closing) throw Error("Worker stopped");
+	// No retries, global environment mutation or credential stored in the Agent's model/history.
+	return adapter.streamSimple(model, context, { ...options, apiKey: grant.apiKey, headers: grant.headers,
+		maxRetries: 0, transport: "sse" });
+};
+
+async function exchange(action: BoardOperation) {
+	if (closing || board || !working) throw Error("No active board");
+	const pending = board = new Pending<string>();
+	send({ op: "board", id: ++sequence, action });
+	const text = await pending.promise;
+	return { content: [{ type: "text" as const, text }], details: undefined };
+}
+const postParameters = Type.Object({
+	to: Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS }), kind: Type.Union([Type.Literal("work"), Type.Literal("note"), Type.Literal("blocked"),
+		Type.Literal("approval"), Type.Literal("dispute"), Type.Literal("verification_request")]),
+	text: Type.String({ minLength: 1, maxLength: POST_BYTES }), wait: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLength: 36 })) }, { additionalProperties: false });
+const postTool: AgentTool<typeof postParameters> = {
+	name: "board_post", label: "Board", description: "Send a short directed note or work request. Use coordinator for blockers. Set wait to keep this session for replies after this turn.",
+	parameters: postParameters,
+	async execute(_id, args) {
+		const post: Post = { to: args.to, kind: args.kind, text: args.text };
+		const response = await exchange({ op: "post", post });
+		if (post.kind !== "note" && post.kind !== "work") blocked = true;
+		if (args.wait) waiting = true;
+		return response;
+	},
+};
+const readTool: AgentTool<typeof readParameters> = {
+	name: "board_read", label: "Inbox", description: "Read only your own inbox. Pass the returned cursor to acknowledge a page.",
+	parameters: readParameters, execute: (_id, args) => exchange({ op: "read", cursor: args.cursor }),
+};
+
+async function start(packet: Extract<ParentPacket, { op: "start" }>) {
+	if (client) throw Error("Duplicate start");
+	const proxy = client = new SubagentParentClient();
+	const [provider] = await Promise.all([load(packet.model.api), proxy.initialize()]);
+	if (closing) { if ("dispose" in provider) await provider.dispose(); return; }
+	// This process cannot switch models. The adapter was selected by this exact model's api.
+	adapter = provider as typeof adapter;
+	const tools: AgentTool[] = Object.values(proxy.definitions());
+	if (packet.shared) tools.push(postTool, readTool);
+	agent = new Agent({ initialState: { model: packet.model, tools, systemPrompt: packet.systemPrompt, thinkingLevel: packet.thinking },
+		sessionId: packet.workerId, streamFn: stream, toolExecution: "sequential" });
+	unsubscribe = agent.subscribe(report, { filter: assistantEnd });
+	send({ op: "ready" });
+}
+
+function finish(current: Agent): Result {
+	const last = current.state.messages.at(-1);
+	if (last?.role !== "assistant") return { status: "failed" };
+	if (last.stopReason !== "stop")
+		return { status: last.errorMessage?.includes("429") ? "quota" : "failed" };
+	let text = "";
+	for (const part of last.content) {
+		if (part.type !== "text") continue;
+		if (text.length + part.text.length > POST_BYTES) return { status: "failed" };
+		text += part.text;
+	}
+	if (!text.trim() || Buffer.byteLength(text) > POST_BYTES) return { status: "failed" };
+	// Keep the original signed messages in memory, never a second serialized copy or a lossy checkpoint.
+	if (waiting || blocked) assertCheckpointJson(current.state.messages, undefined, true);
+	return { status: blocked ? "blocked" : waiting ? "waiting" : "done", text };
+}
+
+async function submit(id: number, prompt: string) {
+	const current = agent;
+	if (!current || working || id !== ++turn || current.state.messages.length >= CHECKPOINT_MESSAGES)
+		throw Error("Invalid worker turn");
+	working = true;
+	waiting = blocked = false;
+	await current.prompt(prompt);
+	await current.waitForIdle();
+	working = false;
+	if (!closing) send({ op: "result", id, result: finish(current) });
+}
+
+async function close() {
+	if (closing) return;
+	closing = true;
+	agent?.abort();
+	auth?.reject(Error("Stopped")); auth = undefined;
+	board?.reject(Error("Stopped")); board = undefined;
+	client?.dispose();
+	try {
+		await agent?.waitForIdle();
+		await adapter?.dispose?.();
+	} finally {
+		unsubscribe?.();
+		agent = adapter = client = unsubscribe = undefined;
+		if (process.connected) process.disconnect();
+	}
+}
+
+function receive(packet: ParentPacket | string) {
+	if (typeof packet === "string" || closing) return;
+	switch (packet.op) {
+		case "start": void start(packet).catch(failed); break;
+		case "turn": void submit(packet.id, packet.prompt).catch(failed); break;
+		case "auth":
+			if (!auth || packet.id !== sequence) return failed();
+			auth.resolve(packet.value); auth = undefined;
+			break;
+		case "board":
+			if (!board || packet.id !== sequence) return failed();
+			if (packet.rejected) board.reject(Error("Board request denied"));
+			else board.resolve(packet.value);
+			board = undefined;
+			break;
+		case "stop": void close(); break;
+		default: failed();
+	}
+}
+process.on("message", receive);
+process.once("disconnect", close);

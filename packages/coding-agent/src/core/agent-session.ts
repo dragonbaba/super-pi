@@ -16,6 +16,8 @@ import { NATIVE_FILE_REVISION } from "./files/file-host.ts";
 import { FILE_RESULT_ENTRY, FILE_MUTATION_CALL_ENTRY } from "./files/file-result-protocol.ts";
 import { SubagentExecution, type OpenSubagentExecution } from "./files/subagent-execution.ts";
 import type { SwarmHost, SwarmScheduler } from "./swarm/host.ts";
+import type { SwarmTeam } from "./swarm/team.ts";
+import type { Deliver } from "./swarm/wake.ts";
 import type { ToolSelection } from "./tool-selection.ts";
 import { CODEMODE_NAME, CODEMODE_DESCRIPTION, CODEMODE_STORE_ENTRY, CODEMODE_CALL_ENTRY, CODEMODE_RESULT_ENTRY, DIRECT_CONTROL_NAMES, CODEMODE_MUTATION_NAMES } from "./codemode-constants.ts";
 import type { CodemodeReadEvent } from "./extensions/types.ts";
@@ -2411,13 +2413,17 @@ export class AgentSession {
 	}
 
 	/** Internal mode boundary. No slash command or backend is installed at startup. */
-	async startSwarm(scheduler: SwarmScheduler): Promise<void> {
+	async startSwarm(scheduler?: undefined, deliver?: Deliver): Promise<SwarmTeam>;
+	async startSwarm(scheduler: SwarmScheduler): Promise<SwarmScheduler>;
+	async startSwarm(scheduler?: SwarmScheduler, deliver?: Deliver): Promise<SwarmScheduler> {
 		const runtime = this._resourceLoader.getExtensions().runtime;
 		const boundary = runtime.executionBoundary, generation = boundary.generation;
 		const policy = runtime.nativePermissions, primary = this.model;
 		if (!primary || !policy?.mode || runtime.parentExecution || this._baseToolsOverride || !runtime.nativeTasks)
 			throw Error("Swarm requires a native session and a selected model");
 		const { SwarmHost, swarmLimits } = await import("./swarm/host.ts");
+		const limits = swarmLimits(this._agentDir);
+		const owner = scheduler ?? new (await import("./swarm/team.ts")).SwarmTeam(limits, deliver);
 		boundary.assertCurrent(generation);
 		if (runtime !== this._resourceLoader.getExtensions().runtime || primary !== this.model || this._operationDisposed ||
 			this._swarm || !this.isIdle || this.agent.state.isStreaming || this.isCompacting || this.requiresUserInput ||
@@ -2425,8 +2431,8 @@ export class AgentSession {
 			throw Error("Swarm requires an idle, unoccupied registration and no active Plan, Goal or managed work");
 		const manager = this.sessionManager, session = manager.getSessionId();
 		const host = new SwarmHost({
-			scheduler, primary, boundary, mode: policy.mode, runtime: this._modelRuntime, cwd: this._cwd,
-			agentDir: this._agentDir, limits: swarmLimits(this._agentDir),
+			scheduler: owner, primary, boundary, mode: policy.mode, runtime: this._modelRuntime, cwd: this._cwd,
+			agentDir: this._agentDir, limits,
 			definition: () => this.getToolDefinition("swarm"),
 			assertCurrent: () => {
 				if (this._swarm?.host !== host || this._operationDisposed || manager.getSessionId() !== session ||
@@ -2463,6 +2469,7 @@ export class AgentSession {
 			this._refreshToolRegistry({ activeToolNames: selection });
 			if (!host.owns(this.getToolDefinition("swarm")) || !this.getActiveToolNames().includes("swarm"))
 				throw Error("Swarm is excluded by the session tool selection");
+			return owner;
 		} catch (error) {
 			if (this._swarm?.host === host) await this._closeSwarm();
 			else host.revoke();
@@ -5862,6 +5869,7 @@ export class AgentSession {
 					: this._executeEvidenceTool(execute, trustedRead, callId, args, signal, onUpdate);
 			}
 		}
+		if (control) for (const tool of wrappedBuiltInTools) this._wrapSwarmWorkspace(tool);
 		this._toolRegistry = toolRegistry;
 
 		const nextActiveToolNames: string[] = [];
@@ -5910,6 +5918,15 @@ export class AgentSession {
 			STRING_SET_POOL.release(seenActiveToolNames);
 		}
 		this.setActiveToolsByName(uniqueActiveToolNames);
+	}
+
+	private _wrapSwarmWorkspace(tool: AgentTool): void {
+		const execute = tool.execute;
+		tool.execute = async (id, input, signal, onUpdate, context) => {
+			const release = this._swarm?.host.enterParent(id, tool.name, input);
+			try { return await execute(id, input, signal, onUpdate, context); }
+			finally { release?.(); }
+		};
 	}
 
 	private _buildRuntime(options: {

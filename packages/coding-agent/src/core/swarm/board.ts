@@ -1,0 +1,172 @@
+import { randomUUID } from "node:crypto";
+import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
+import { addressKey } from "./members.ts";
+import { BOARD_BYTES, BOARD_RECORDS, PAGE_BYTES, POST_BYTES, type Post } from "./protocol.ts";
+import type { Member } from "./backend.ts";
+
+export type Exit = "completed" | "failed" | "killed";
+export interface Submission {
+	readonly workerId: string;
+	readonly name: string;
+	readonly epoch: number;
+	readonly route: string;
+	readonly exit: Exit;
+	readonly text: string;
+	readonly seq: number;
+	readonly at: number;
+}
+interface Letter {
+	id: string;
+	source: "worker" | "coordinator";
+	user_input: false;
+	from: string;
+	kind: Post["kind"];
+	text: string;
+}
+interface Inbox {
+	member?: Member;
+	letters: { letter: Letter; bytes: number }[];
+	page?: { cursor: string; count: number };
+	ack?: string;
+	final?: Submission;
+}
+interface Group {
+	ids: string[];
+	remaining: number;
+	revealed?: readonly Submission[];
+}
+
+function measure(text: string): number {
+	if (typeof text !== "string" || text.length > POST_BYTES || !text.trim() || text.includes("\0"))
+		throw Error("Invalid Swarm board text");
+	const bytes = Buffer.byteLength(text);
+	if (bytes > POST_BYTES) throw Error("Swarm board post exceeds byte budget");
+	return bytes;
+}
+
+export const coordinator = "coordinator";
+
+/** One team. Global sequence and blind slots never appear in an unrevealed inbox. */
+export class Board {
+	readonly #inboxes = new Map<string, Inbox>([[coordinator, { letters: [] }]]);
+	readonly #addresses = new Map<string, string>([[coordinator, coordinator]]);
+	readonly #groups = new Map<string, Group>();
+	#sequence = 0;
+	#bytes = 0;
+	#records = 0;
+	get bytes(): number { return this.#bytes; }
+	get records(): number { return this.#records; }
+
+	reserve(members: readonly Member[]): void {
+		if (this.#records + members.length > BOARD_RECORDS || this.#bytes + members.length * POST_BYTES > BOARD_BYTES)
+			throw Error("No Swarm board capacity for final submissions");
+		const names = new Set<string>(), ids = new Set<string>();
+		for (const member of members) {
+			const key = addressKey(member.name);
+			if (this.#addresses.has(key) || names.has(key) || ids.has(member.workerId) || this.#inboxes.has(member.workerId))
+				throw Error("Duplicate Swarm address");
+			if (member.blindGroup && this.#groups.has(member.blindGroup)) throw Error("Blind group already frozen");
+			names.add(key); ids.add(member.workerId);
+		}
+		for (const member of members) {
+			this.#records++;
+			this.#bytes += POST_BYTES;
+			this.#inboxes.set(member.workerId, { member, letters: [] });
+			this.#addresses.set(addressKey(member.name), member.workerId);
+			if (member.blindGroup) {
+				let group = this.#groups.get(member.blindGroup);
+				if (!group) this.#groups.set(member.blindGroup, group = { ids: [], remaining: 0 });
+				group.ids.push(member.workerId); group.remaining++;
+			}
+		}
+	}
+	private shared(id: string): Inbox {
+		const inbox = this.#inboxes.get(id);
+		if (!inbox || inbox.member?.blindGroup || inbox.final) throw Error("Unavailable Swarm inbox");
+		return inbox;
+	}
+	resolve(name: string): string {
+		if (typeof name !== "string" || name.length > MAX_ADDRESS_CHARS) throw Error("Invalid Swarm address");
+		const id = this.#addresses.get(addressKey(name));
+		if (!id) throw Error("Unknown Swarm address");
+		return id;
+	}
+	post(sender: string, post: Post): { id: string; target: string } {
+		const from = this.shared(sender);
+		const target = this.resolve(post.to), to = this.shared(target);
+		if (sender === target) throw Error("Self-addressed work is not allowed");
+		switch (post.kind) {
+			case "work": if (target === coordinator) throw Error("Invalid work target"); break;
+			case "note": break;
+			case "blocked": case "approval": case "dispute": case "verification_request":
+				if (target !== coordinator) throw Error("Requires coordinator");
+				break;
+			default: throw Error("Unsupported board event");
+		}
+		measure(post.text);
+		const letter: Letter = { id: randomUUID(), source: from.member ? "worker" : "coordinator", user_input: false,
+			from: from.member?.name ?? coordinator, kind: post.kind, text: post.text };
+		const bytes = Buffer.byteLength(JSON.stringify(letter));
+		if (this.#records >= BOARD_RECORDS || this.#bytes + bytes > BOARD_BYTES || bytes > PAGE_BYTES - 128)
+			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
+		this.#bytes += bytes; this.#records++;
+		to.letters.push({ letter, bytes });
+		return { id: letter.id, target };
+	}
+
+	/** No cursor replays the current page. Only this inbox's issued token acknowledges its records. */
+	read(id: string, cursor?: string): string {
+		const inbox = this.shared(id);
+		if (cursor !== undefined && cursor !== inbox.ack) {
+			if (!inbox.page || cursor !== inbox.page.cursor) throw Error("Stale or foreign Swarm cursor");
+			const count = inbox.page.count;
+			for (let i = 0; i < count; i++) this.#bytes -= inbox.letters[i].bytes;
+			this.#records -= count;
+			inbox.letters.splice(0, count);
+			inbox.ack = cursor;
+			inbox.page = undefined;
+		}
+		if (!inbox.letters.length) return '{"messages":[]}';
+		const messages: Letter[] = [];
+		let bytes = 128;
+		for (const item of inbox.letters) {
+			bytes += item.bytes + 1;
+			if (bytes > PAGE_BYTES) break;
+			messages.push(item.letter);
+			if (messages.length === inbox.page?.count) break;
+		}
+		const page = inbox.page ??= { cursor: randomUUID(), count: messages.length };
+		return JSON.stringify({ messages, cursor: page.cursor });
+	}
+	/** A terminal condition or a frozen initial submission, exactly once. */
+	finish(id: string, epoch: number, exit: Exit, text: string): string | undefined {
+		const inbox = this.#inboxes.get(id), member = inbox?.member;
+		if (!inbox || !member || inbox.final) throw Error("Missing or sealed Swarm submission");
+		const bytes = exit === "completed" ? measure(text) : 0;
+		this.#bytes -= POST_BYTES - bytes;
+		inbox.final = Object.freeze({ workerId: id, name: member.name, epoch, route: member.route, exit,
+			text: bytes ? text : "", seq: ++this.#sequence, at: Date.now() });
+		if (member.blindGroup && --this.#groups.get(member.blindGroup)!.remaining === 0) return member.blindGroup;
+		return undefined;
+	}
+	reveal(name: string): readonly Submission[] {
+		if (typeof name !== "string" || name.length > MAX_ADDRESS_CHARS) throw Error("Invalid Swarm blind group");
+		const group = this.#groups.get(addressKey(name));
+		if (!group || group.remaining) throw Error("Swarm blind barrier not ready");
+		if (!group.revealed) {
+			const initial: Submission[] = [];
+			for (const id of group.ids) initial.push(this.#inboxes.get(id)!.final!);
+			group.revealed = Object.freeze(initial);
+		}
+		return group.revealed;
+	}
+	outcome(id: string): Submission | undefined {
+		const inbox = this.#inboxes.get(id);
+		if (inbox?.member?.blindGroup && !this.#groups.get(inbox.member.blindGroup)?.revealed) return;
+		return inbox?.final;
+	}
+	dispose(): void {
+		this.#groups.clear(); this.#addresses.clear(); this.#inboxes.clear();
+		this.#records = this.#bytes = 0;
+	}
+}
