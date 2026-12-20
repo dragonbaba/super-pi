@@ -14,6 +14,7 @@ import type { SessionPermissionMode } from "../permission-mode.ts";
 import { MAX_ADDRESS_CHARS, MAX_FIELD_CHARS, MAX_TASK_CHARS } from "../tasks/assignment-limits.ts";
 import { HARD_MAX_TASKS, loadSubagentLimits, type SubagentLimits } from "../tasks/limits.ts";
 import { SwarmAdmission } from "./admission.ts";
+import { EMPTY_INBOX } from "./board.ts";
 import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts";
 import { routeKey, type SwarmRoute } from "./routes.ts";
 import { commandsSchema, requestIdSchema } from "./verification-schema.ts";
@@ -33,23 +34,24 @@ const memberSchema = Type.Object({
 	workspace: Type.Optional(Type.Literal("inherit")), context: Type.Optional(Type.Literal("fresh")),
 }, { additionalProperties: false });
 const parameters = Type.Object({
-	action: Type.Union([Type.Literal("models"), Type.Literal("spawn"), Type.Literal("status"), Type.Literal("read"),
+	action: Type.Union([Type.Literal("models"), Type.Literal("spawn"), Type.Literal("wait"), Type.Literal("status"), Type.Literal("read"),
 		Type.Literal("post"), Type.Literal("reveal"), Type.Literal("kill"), Type.Literal("verify")]),
 	members: Type.Optional(Type.Array(memberSchema, { minItems: 1, maxItems: HARD_MAX_TASKS })),
+	continueTurn: Type.Optional(Type.Boolean()),
 	name: Type.Optional(address), blindGroup: Type.Optional(address),
 	cursor: Type.Optional(Type.String({ maxLength: 36 })), requestId: Type.Optional(requestIdSchema),
 	kind: Type.Optional(Type.Union([Type.Literal("work"), Type.Literal("note")])),
 	text: Type.Optional(Type.String({ minLength: 1, maxLength: POST_BYTES })), commands: Type.Optional(commandsSchema),
 }, { additionalProperties: false });
 
-type Action = { action: "status" } | { action: "read"; name?: string; requestId?: string; cursor?: string }
+type Action = { action: "status" } | { action: "wait" } | { action: "read"; name?: string; requestId?: string; cursor?: string }
 	| { action: "post"; name: string; text: string; kind: "note" | "work"; requestId: string }
 	| { action: "kill"; name: string } | { action: "reveal"; blindGroup: string }
 	| { action: "verify"; requestId: string; commands: unknown };
 
 function invalidFields(action: unknown): never {
 	switch (action) {
-		case "status": case "models": throw Error("Use action " + action + " alone.");
+		case "status": case "models": case "wait": throw Error("Use action " + action + " alone.");
 		case "read": throw Error("Use read alone for inbox, or with exactly one of name, requestId or a returned cursor.");
 		case "reveal": throw Error("Use reveal with blindGroup only.");
 		case "kill": throw Error("Use kill with name only.");
@@ -64,6 +66,7 @@ function control(input: Record<string, unknown>): Action {
 	const keys = Object.keys(input).length;
 	switch (input.action) {
 		case "status": if (keys === 1) return { action: "status" }; break;
+		case "wait": if (keys === 1) return { action: "wait" }; break;
 		case "kill": if (keys === 2 && input.name) return { action: "kill", name: input.name }; break;
 		case "reveal": if (keys === 2 && input.blindGroup) return { action: "reveal", blindGroup: input.blindGroup }; break;
 		case "read":
@@ -93,7 +96,8 @@ export interface WorkerGrant {
 	recordUsage(sequence: number, usage: Usage): void;
 }
 export interface SwarmScheduler {
-	readonly controls?: Pick<SwarmTeam, "summary" | "status" | "blindGroups" | "read" | "readMember" | "post" | "reveal" | "kill" | "checkStatus" | "verify" | "root">;
+	readonly controls?: Pick<SwarmTeam, "summary" | "status" | "blindGroups" | "read" | "readMember" | "post" | "reveal" | "kill" |
+		"checkStatus" | "verify" | "root" | "requestWait" | "revision" | "wakeWatermark">;
 	readonly queues?: boolean;
 	assertLease?(workerId: string): void;
 	enterParent?(tool: string, input: unknown, exclusive?: boolean): () => void;
@@ -121,6 +125,7 @@ export interface SwarmOptions {
 }
 interface Grant {
 	id: string;
+	continueTurn: boolean;
 	control?: Action;
 	ticket?: object;
 	signal: AbortSignal;
@@ -131,6 +136,7 @@ interface Grant {
 const DIRECT_CALL = "Top-level tool only. Invoke swarm directly outside CodeMode. It is intentionally absent from CodeMode's tools and ALL_TOOLS.";
 const COORDINATOR_GUIDANCE = DIRECT_CALL +
 	' Start with {"action":"models"}, then spawn(members) with explicit routes, task-specific names, charters and testable stop conditions. Prefer different model families when available. ' +
+	"Spawn yields until a private wake. Set continueTurn:true only for independent work. After post(work) or verify use wait alone to yield. For wake_ready handle the pending event now. On a barrier, reveal the group directly. " +
 	"For explore, use fresh blind observers in one group. Give them only the original facts, scope and acceptance criteria. Keep your hypotheses and hints out of every assignment. Use different methods such as source tracing, counterexamples and caller analysis. " +
 	"After reveal(blindGroup), resolve disagreements with evidence and falsifiable examples. Label claims without caller evidence as assumptions. " +
 	"For verify, assign a shared verifier. Ask it to submit a verification_request for empirical checks. Review purpose, inputs and commands before authorizing the exact batch with verify(requestId,commands) under parent policy. Check observed results against the acceptance criteria. " +
@@ -158,6 +164,8 @@ export class SwarmHost {
 		cacheRead: number; cacheWrite: number; totalTokens: number; cost: number | null }>();
 	readonly #identities = new Map<Model<Api>, { key: string; generation: number }>();
 	#assistant?: string;
+	#pollRevision = -1;
+	#pollWatermark = 0;
 	#draining?: Promise<void>;
 
 	constructor(options: SwarmOptions) {
@@ -203,11 +211,12 @@ export class SwarmHost {
 		this.assertActive();
 		let ticket: object | undefined;
 		let command: Action | undefined;
+		const continueTurn = args.action === "spawn" && Object.hasOwn(args, "continueTurn") && args.continueTurn === true;
 		if (args.action === "spawn") ticket = await this.#admission.prepare(this.definition, id, args, signal);
 		else if (args.action !== "models" || Object.keys(args).length !== 1) command = control(args);
 		check();
 		const key = Object.freeze({});
-		this.#grants.set(key, { id, ticket, signal, check, open, control: command });
+		this.#grants.set(key, { id, ticket, signal, check, open, control: command, continueTurn });
 		return key;
 	}
 
@@ -221,6 +230,10 @@ export class SwarmHost {
 		grant.signal.throwIfAborted();
 		signal?.throwIfAborted();
 		let text: string;
+		let terminate = false;
+		const team = this.#options.scheduler.controls;
+		const lastPoll = this.#pollRevision;
+		this.#pollRevision = -1;
 		if (grant.ticket) {
 			const batch = await this.#admission.consume(this.definition, id, grant.ticket);
 			grant.check();
@@ -232,19 +245,36 @@ export class SwarmHost {
 			const grants = [];
 			for (let i = 0; i < batch.members.length; i++) grants.push(this.#worker(batch, i, grant));
 			scheduler.accept(batch, Object.freeze(grants));
-			text = JSON.stringify({ accepted: batch.members.map(m => ({ name: m.name, workerId: m.workerId })), guidance: SPAWN_GUIDANCE });
+			const reason = grant.continueTurn ? "continue_turn" : team?.requestWait() ?? "wake_unavailable";
+			terminate = reason === "waiting";
+			text = JSON.stringify({ accepted: batch.members.map(m => ({ name: m.name, workerId: m.workerId })),
+				guidance: SPAWN_GUIDANCE, waiting: terminate, reason });
+		} else if (grant.control?.action === "wait") {
+			const reason = team?.requestWait() ?? "wake_unavailable";
+			terminate = reason === "waiting";
+			text = JSON.stringify({ waiting: terminate, reason });
 		} else if (grant.control) {
+			const version = team?.revision;
+			const watermark = team?.wakeWatermark;
 			text = await this.#control(grant.control, grant, signal);
 			this.assertActive();
 			grant.check();
 			grant.signal.throwIfAborted();
 			signal?.throwIfAborted();
+			if (team && version === team.revision && watermark === team.wakeWatermark &&
+				(grant.control.action === "status" || (grant.control.action === "read" && text === EMPTY_INBOX))) {
+				if (lastPoll === version && this.#pollWatermark === watermark) terminate = team.requestWait() === "waiting";
+				else {
+					this.#pollRevision = version;
+					this.#pollWatermark = watermark;
+				}
+			}
 		} else text = JSON.stringify({ routes: this.#admission.models(this.definition) });
 		this.#success.set(id, text);
-		return { content: [{ type: "text", text }], details: undefined };
+		return { content: [{ type: "text", text }], details: undefined, terminate };
 	};
 
-	async #control(cmd: Action, grant: Grant, execution?: AbortSignal): Promise<string> {
+	async #control(cmd: Exclude<Action, { action: "wait" }>, grant: Grant, execution?: AbortSignal): Promise<string> {
 		const { scheduler, mode, boundary, cwd } = this.#options;
 		const team = scheduler.controls;
 		if (!team) throw Error("No Swarm runtime");
@@ -342,11 +372,12 @@ export class SwarmHost {
 				return open({ profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: [],
 					writable: member.capability === "implementer", generation }, signal, assertCurrent, toolCallId: id, tools, delegated });
 			},
-			recordUsage(sequence: number, usage: Usage) {
+			recordUsage: (sequence: number, usage: Usage) => {
 				if (sequence !== recorded + 1) throw Error("Duplicate or out-of-order Swarm usage");
 				record(workerId, provider, modelId, usage);
 				recorded = sequence;
 				if (!signal.aborted) {
+					this.#pollRevision = -1;
 					let total = totals.get(route);
 					if (!total) totals.set(route, total = { route, provider, model: modelId, input: 0, output: 0,
 						cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: model.costKnown === false ? null : 0 });
@@ -373,7 +404,8 @@ export class SwarmHost {
 		if (message.stopReason === "aborted" || message.stopReason === "error") return;
 		this.#assistant = entryId;
 		for (const part of message.content) {
-			if (part.type !== "toolCall" || part.name !== this.definition.name) continue;
+			if (part.type !== "toolCall") continue;
+			if (part.name !== this.definition.name) { this.#pollRevision = -1; continue; }
 			if (this.#calls.has(part.id)) { this.endTurn(); return; }
 			this.#calls.add(part.id);
 		}
@@ -386,7 +418,10 @@ export class SwarmHost {
 			message.content.length !== 1 || message.content[0].type !== "text") return;
 		if (this.#success.get(message.toolCallId) === message.content[0].text) return this.controlOwner(message);
 	}
-	endTurn(): void { this.#assistant = undefined; this.#calls.clear(); this.#success.clear(); }
+	endTurn(final = false): void {
+		if (final) this.#pollRevision = -1;
+		this.#assistant = undefined; this.#calls.clear(); this.#success.clear();
+	}
 
 	assertPayload(payload: unknown): void {
 		this.assertActive();

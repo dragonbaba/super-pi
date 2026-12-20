@@ -48,6 +48,7 @@ function measure(text: string): number {
 }
 
 export const coordinator = "coordinator";
+export const EMPTY_INBOX = '{"messages":[]}';
 
 /** One team. Global sequence and blind slots never appear in an unrevealed inbox. */
 export class Board {
@@ -156,7 +157,7 @@ export class Board {
 			inbox.ack = cursor;
 			inbox.page = undefined;
 		}
-		if (!inbox.letters.length) return '{"messages":[]}';
+		if (!inbox.letters.length) return EMPTY_INBOX;
 		const messages: Letter[] = [];
 		let bytes = 128;
 		for (const item of inbox.letters) {

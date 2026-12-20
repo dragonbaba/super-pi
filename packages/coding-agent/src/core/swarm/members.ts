@@ -74,7 +74,9 @@ function member(input: unknown): SwarmMember {
 /** Copy only task data before any asynchronous lookup. Never accept an authority or model from the prompt. */
 export function parseSpawn(input: unknown): readonly SwarmMember[] {
 	const request = record(input);
-	if (request.action !== "spawn" || !Array.isArray(request.members) || Object.keys(request).length !== 2 ||
+	const continued = Object.hasOwn(request, "continueTurn");
+	if (request.action !== "spawn" || !Array.isArray(request.members) || Object.keys(request).length !== (continued ? 3 : 2) ||
+		(continued && typeof request.continueTurn !== "boolean") ||
 		!Object.hasOwn(request, "members") || !Object.hasOwn(request, "action"))
 		throw Error("Expected a Swarm spawn request");
 	if (!request.members.length || request.members.length > HARD_MAX_TASKS) throw Error("Invalid Swarm batch capacity");

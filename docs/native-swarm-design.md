@@ -105,14 +105,14 @@
 
 | 调用方 | 动作 | 可观察结果 |
 | --- | --- | --- |
-| Coordinator | `models / spawn / status / read` | 授权路由、启动回执、增量状态和可见证据。只读查询不唤醒、不记重复费用 |
+| Coordinator | `models / spawn / wait / status / read` | 授权路由、启动回执、交还回合、增量状态和可见证据。只读查询不唤醒、不记重复费用 |
 | Coordinator | `post / reveal / kill` | 定向消息、首次揭示或停止指定成员。盲组和生命周期约束优先 |
 | Coordinator | `switch_model / land` | 分别从 P1-B、P2-A 开放。必须满足安全边界和现有用户授权 |
 | Worker | `board_read / board_post` | 只访问本人有权读取的增量记录。可发布进展、问题、阻塞、验证请求和初判，不授予新能力 |
 
 **协调提示**　[工具说明](../packages/coding-agent/src/core/swarm/host.ts)要求盲测首轮只共享原始事实、范围和验收标准。用源码推导、反例或调用链等不同方法分工，避免在职责与任务书中引入主模型猜测。揭示后用证据和可证伪样例裁决，缺少调用方依据的推断标为假设。Verify 由共享验证者提出检查，主模型核对请求和实测结果。
 
-`spawn` 回执保留 `accepted` 名单和成员 ID，另附 `guidance` 提醒接纳后继续独立工作或结束回合等待宿主唤醒，避免轮询、重复派发和播报启动过程。[唤醒摘要](../packages/coding-agent/src/core/agent-session.ts)提醒汇报已核实的结论、证据、修复与不确定性。默认省略内部成员和路由标识，用户明确询问协作过程时可以说明。上述提示只引导模型行为，界面不裁剪助手正文。
+`spawn` 回执保留 `accepted` 名单和成员 ID，另附 `guidance`、`waiting` 和 `reason`。接纳后默认交还回合，有独立工作时可显式传 `continueTurn: true`。完成 `post(work)` 或 `verify` 后可单独调用 `{"action":"wait"}`。[唤醒摘要](../packages/coding-agent/src/core/agent-session.ts)提醒按屏障 ID 揭示盲组，汇报已核实的结论、证据、修复与不确定性。默认省略内部成员和路由标识，用户明确询问协作过程时可以说明。界面不裁剪助手正文。
 
 任务书的 `charter / scope / brief / deliverable / stopCondition` 保留制表符、换行和回车，标识符仍须单行。字段长度和任务总长度上限保持不变。
 
@@ -182,6 +182,13 @@ Windows 的 `host-restricted / host-auto / host-write` 等环境中，只要验�
 - 接纳前为初判、终态和未确认工作预留空间。优先合并旧进度并淘汰已确认且不再引用的普通记录。不能安全淘汰时背压，明确返回容量或游标缺口，不能静默丢任务。游标失效时取本人有权查看的有界快照与新游标。团队结束时清空内存队列、索引、正文和订阅。默认不额外持久化板面全文。
 
 ### 5.3 Coordinator 唤醒与合并（P0-C 内核，P0-D 接入父会话）
+
+交还回合遵循同一套规则。
+
+- 仅当成员正在运行、可继续排队或排空中，且唤醒通道可用、没有待处理事件时，宿主才返回 `terminate: true`。不阻塞工具，不增加计时器。若最后一批只剩等待者且没有其他待办，宿主补发一次静默通知。
+- 已有待办返回 `wake_ready`，无在途工作返回 `no_active_work`，队列无法推进返回 `queue_blocked`，暂停或缺少投递通道返回 `wake_unavailable`。这些情况都保留当前回合。
+- 同一轮推理期间，团队进度和已交付事件水位未变时，连续第二次查询 `status` 或读到空收件箱也尝试交还。有效消息、其他操作及本轮结束会打断连续计数。无需保存或重建上次状态快照。
+- 工具结果先按调用 ID 入历史。同批工具全部要求结束时才结束回合，混合批次继续处理其余结果。用户插话或私有唤醒紧随完整工具对，复用现有供应商续传校验。
 
 团队服务只在以下四类状态**首次成立**时申请自动唤醒。用户直接输入仍由原会话处理。
 
@@ -330,6 +337,6 @@ P0-A 选择 B 的依据是突发流吞吐、父线程可响应性和大结果回
 
 ### P0-D 预览实现
 
-[宿主控制面](../packages/coding-agent/src/core/swarm/host.ts)只注册一份静态 Schema。`models / spawn / status / read / post / reveal / kill / verify` 的成员名、路由、盲组和请求 ID 均作为数据传递。只有主模型经 `verify(requestId, commands)` 原样复述已审核命令并通过现有策略才能执行。每团队预留至多 64 份代跑回执，执行前为定向回填保留一页。请求者终止时取消在途命令并等待清理。
+[宿主控制面](../packages/coding-agent/src/core/swarm/host.ts)只注册一份静态 Schema。`models / spawn / wait / status / read / post / reveal / kill / verify` 的成员名、路由、盲组和请求 ID 均作为数据传递。只有主模型经 `verify(requestId, commands)` 原样复述已审核命令并通过现有策略才能执行。每团队预留至多 64 份代跑回执，执行前为定向回填保留一页。请求者终止时取消在途命令并等待清理。
 
 [团队](../packages/coding-agent/src/core/swarm/team.ts)在状态跳变时维护互斥计数，并在调度结束时按变化刷新一个底栏槽位。`status` 按需汇总成员、待办与各路由已上报的用量，正式账本仍按 workerId 单次记账。[父会话](../packages/coding-agent/src/core/agent-session.ts)在完整工具结果之后或空闲接纳时消费隐藏摘要。成员流事件不触发父端重绘。

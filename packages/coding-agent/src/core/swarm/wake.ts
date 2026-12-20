@@ -20,6 +20,8 @@ export class WakeGate {
 	private reserved = 0;
 	constructor(deliver?: Deliver) { this.deliver = deliver; }
 	get watermark(): number { return this.delivered; }
+	get hasPending(): boolean { return this.pending.size > 0; }
+	get canWake(): boolean { return !!this.deliver && !this.paused && !this.stopped; }
 	get readyForTurn(): boolean { return this.busy && !this.paused && !this.stopped && !this.inFlight && this.pending.size > 0; }
 	snapshot(): readonly Wake[] { return Array.from(this.pending.values()); }
 	assertEscalationCapacity(): void {
