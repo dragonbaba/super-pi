@@ -7,7 +7,8 @@ import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { Board } from "../packages/coding-agent/src/core/swarm/board.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
-import { BOARD_BYTES, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { BOARD_BYTES, MAX_PEER_HANDOFFS, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
+	type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 function member(name: string, blindGroup?: string, write = false): Member {
 	return { name, workerId: ("id-" + name) as Member["workerId"], visibility: blindGroup ? "blind" : "shared", blindGroup,
@@ -622,6 +623,87 @@ test("a failed cleanup pins the resident slot and dirty writer, with no further 
 	assert.throws(() => accept(member("c")));
 });
 
+test("Boost gates the next stage on the current sealed group, including across failed reservations and old reveals", async () => {
+	const { team, accept, finish } = fixture();
+	accept(member("prior", "old"));
+	await tick();
+	finish("prior");
+	await team.waitForIdle();
+	team.selectTask("boost\n compare paths");
+	assert.throws(() => accept(member("a")), /fresh blind/);
+	assert.throws(() => accept(member("a", "first"), member("b", "other")), /fresh blind/);
+	assert.throws(() => accept(member("prior", "first")), /Duplicate/);
+	accept(member("a", "first"), member("b", "first"));
+	await tick();
+	finish("a");
+	await tick();
+	assert.throws(() => team.reveal("first"), /not ready/);
+	team.reveal("old");
+	assert.throws(() => accept(member("writer", undefined, true)), /Reveal/);
+	team.kill("b");
+	await team.waitForIdle();
+	assert.throws(() => accept(member("critic")), /Reveal/);
+	assert.equal(team.reveal("FIRST")[1].exit, "killed");
+	accept(member("critic"));
+	assert.equal(team.summary().boost?.revealed, true);
+	team.selectTask("verify again");
+	assert.equal(team.boost, false);
+	await team.drain();
+});
+
+for (const repeat of [true, false]) test("peer dispatch stops once on " + (repeat ? "duplicate work" : "an unbounded relay"), async () => {
+	const { team, accept, finish } = fixture();
+	accept(member("a"), member("b"), member("blind", "hidden"));
+	await tick();
+	finish("b", { status: "waiting", text: "ready" });
+	await tick();
+	const work = (text: string, sender = "id-a") => team.board(sender,
+		{ op: "post", post: { to: "b", kind: "work", text } });
+	const count = repeat ? 1 : MAX_PEER_HANDOFFS;
+	for (let i = 0; i < count; i++) assert.notEqual(work("item " + i), STALLED_WORK);
+	await tick();
+	const page = JSON.parse(team.board("id-b", { op: "read" }));
+	assert.equal(page.messages.length, count);
+	team.board("id-b", { op: "read", cursor: page.cursor });
+	const reason = repeat ? "repeated_work" : "peer_limit";
+	assert.equal(work(repeat ? " item 0 " : "overflow"), STALLED_WORK);
+	assert.equal(team.summary().stall, reason);
+	assert.throws(() => work("item 0", "id-blind"), /inbox/);
+	assert.deepEqual(team.wake.snapshot().map(item => item.id), ["stall/" + reason]);
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(work("still stalled"), STALLED_WORK);
+	assert.equal(team.wake.hasPending, false);
+	assert.deepEqual(JSON.parse(team.board("id-b", { op: "read" })).messages, []);
+	team.post({ kind: "note", to: "a", text: "note" });
+	assert.equal(team.summary().stall, reason);
+	team.post({ kind: "work", to: "a", text: "new assignment" });
+	assert.equal(team.summary().stall, undefined);
+	assert.notEqual(work("item 0"), STALLED_WORK);
+	await team.drain();
+});
+
+test("a slow response reports once without replay, including through pause and shutdown", async () => {
+	const { team, accept, finish, events } = fixture();
+	accept(member("reader"));
+	await tick();
+	team.wake.pause();
+	team.slow("id-reader");
+	assert.equal(team.status("reader").slow, true);
+	assert.deepEqual(team.wake.snapshot().map(item => item.id), ["slow/id-reader"]);
+	team.wake.acknowledge(team.wake.snapshot());
+	team.slow("id-reader");
+	assert.equal(team.wake.hasPending, false);
+	finish("reader", { status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	team.slow("id-reader");
+	assert.equal(team.status("reader").slow, undefined);
+	assert.equal(team.wake.hasPending, false);
+	await team.drain();
+	team.slow("id-reader");
+	assert.equal(team.wake.hasPending, false);
+	assert.equal(events.filter(e => e === "turn reader").length, 1);
+});
+
 test("a full set of sleepers reports a stall once, a disconnect frees capacity", async () => {
 	const { team, accept, finish } = fixture();
 	accept(...Array.from({ length: MAX_RESIDENT_WORKERS + 1 }, (_, i) => member("reader" + i)));
@@ -630,6 +712,7 @@ test("a full set of sleepers reports a stall once, a disconnect frees capacity",
 	await team.waitForIdle();
 	assert.equal(team.queued, 1);
 	assert.equal(team.active(), 0);
+	assert.equal(team.summary().stall, "resident_limit");
 	assert.deepEqual(team.wake.snapshot().map(x => x.kind), ["quiet"]);
 	team.lost("id-reader0");
 	await tick();

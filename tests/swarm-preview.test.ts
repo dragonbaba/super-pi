@@ -8,7 +8,7 @@ import { setImmediate as tick } from "node:timers/promises";
 import { ALPHA_MODEL, alphaModelRuntime, alphaSession } from "./helpers/alpha-session.ts";
 import { alphaMessage, finalStream } from "./helpers/alpha-stream.ts";
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
-import { Pending } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { Pending, SLOW_RESPONSE_MS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import type { Context } from "@super-pi/ai";
 import { prefixModels, prefixTransport } from "./helpers/provider-prefix-transport.ts";
@@ -23,8 +23,9 @@ function call(index: number, args: Record<string, unknown>, name = "swarm") {
 function response(text: string) {
 	return finalStream(alphaMessage([{ type: "text", text }]));
 }
-for (const strategy of ["shared", "build"]) test("compiled shared workers repair and recheck under " + strategy, { timeout: 30_000 }, async t => {
+for (const strategy of ["shared", "build", "relay"]) test("compiled shared workers hand off under " + strategy, { timeout: 30_000 }, async t => {
 	const build = strategy === "build";
+	const relay = strategy === "relay";
 	const script: (string | [string, object])[] = [
 		["board_post", { kind: "note", to: "coordinator", text: "private-ready", wait: true }], "ready",
 		["board_post", { kind: "repair", to: "author", text: "recover missing row", evidence: "source.txt:1" }], "waiting",
@@ -35,6 +36,10 @@ for (const strategy of ["shared", "build"]) test("compiled shared workers repair
 		["write", { path: "formats.ts", content: "export const row = 'initial-row';" }], "interface supplied",
 		["read", { path: "formats.ts" }], ["write", { path: "source.txt", content: "initial-row" }],
 	);
+	if (relay) {
+		const repeat: [string, object] = ["board_post", { kind: "work", to: "author", text: "check rows" }];
+		script.splice(2, script.length - 2, repeat, repeat, "one peer reply");
+	}
 	const requests: any[] = [];
 	const server = createServer(async (req, res) => {
 		let body = "";
@@ -54,7 +59,7 @@ for (const strategy of ["shared", "build"]) test("compiled shared workers repair
 	assert.ok(address && typeof address === "object");
 	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "pair",
 		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
-	const author = { name: "author", capability: "implementer", visibility: "shared", route: "pair",
+	const author = { name: "author", capability: relay ? "verifier" : "implementer", visibility: "shared", route: "pair",
 		scope: "source.txt", charter: "implement", brief: "prepare", deliverable: "summary", stopCondition: "one change" };
 	const verifier = { ...author, name: "review", charter: "check", capability: "verifier" };
 	let turn = 0;
@@ -83,6 +88,15 @@ for (const strategy of ["shared", "build"]) test("compiled shared workers repair
 	await tick();
 	await f.session.waitForIdle();
 	assert.equal(requests.length, script.length, f.internal.chatContainer.render(150).join("\n") + JSON.stringify(team.summary()));
+	if (relay) {
+		assert.equal(team.summary().stall, "repeated_work");
+		assert.equal(team.status("review").reason, "blocked");
+		assert.equal(team.outcome("author")?.text, "one peer reply");
+		assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /repeated_work|Peer dispatch/);
+		await submit("/swarm stop");
+		assert.equal(team.resident, 0);
+		return;
+	}
 	if (build) {
 		assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
 		assert.equal(team.outcome("provider")?.exit, "completed");
@@ -117,6 +131,7 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	const status = () => ui.footerDataProvider.getExtensionStatuses().get("swarm");
 	const pool = await f.session.swarmModelSelection();
 	await submit("/swarm build");
+	await submit("/swarm boost");
 	assert.equal(status(), undefined);
 	assert.equal(descriptions.length, 0);
 	assert.deepEqual(pool.enabledModelIds, ["fixture/alpha-fixture"]);
@@ -321,7 +336,22 @@ test("interruption holds a coalesced wake through inspection until an explicit t
 	await submit("/swarm stop");
 });
 
-test("explore waits for both isolated submissions, then delivers one private barrier and reveal", { timeout: 25_000 }, async t => {
+for (const strategy of ["explore", "boost"]) test(strategy + " waits for both isolated submissions, then delivers one private barrier and reveal", { timeout: 25_000 }, async t => {
+	const boost = strategy === "boost";
+	const liveTimers = new Set<NodeJS.Timeout>();
+	let deadlines = 0;
+	if (boost) {
+		const arm = globalThis.setTimeout, disarm = globalThis.clearTimeout;
+		t.mock.method(globalThis, "setTimeout", (callback: (...args: any[]) => void, ms: number, ...args: any[]) => {
+			const timer = arm(callback, ms, ...args);
+			if (ms === SLOW_RESPONSE_MS) { liveTimers.add(timer); deadlines++; }
+			return timer;
+		});
+		t.mock.method(globalThis, "clearTimeout", (timer: NodeJS.Timeout) => {
+			liveTimers.delete(timer);
+			return disarm(timer);
+		});
+	}
 	const second = new Pending<void>(), release = new Pending<void>(), revealed = new Pending<void>();
 	const requests: string[] = [];
 	const server = createServer(async (req, res) => {
@@ -343,10 +373,11 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	const members = ["layout", "render"].map(name => ({ name, capability: "observer", visibility: "blind",
 		blindGroup: "first", route: "inspect", scope: "TUI", charter: "compare", brief: "inspect\n\t" + name,
 		deliverable: "claim", stopCondition: "evidence" }));
-	let turn = 0, receipt = "", wake = "";
+	let turn = boost ? -1 : 0, receipt = "", wake = "", guidanceText = "";
 	let handoff: Context["messages"] = [];
 	const runtime = alphaModelRuntime((_model, context) => {
 		const last = context.messages.at(-1);
+		if (boost && turn === 0) guidanceText = JSON.stringify(last?.content);
 		if (turn === 1) {
 			handoff = context.messages.slice();
 			const result = context.messages.at(-2);
@@ -354,10 +385,15 @@ test("explore waits for both isolated submissions, then delivers one private bar
 			wake = JSON.stringify(last?.content);
 		}
 		switch (++turn) {
+			case 0: return call(turn, { action: "models" });
 			case 1: return call(turn, { action: "spawn", members });
 			case 2: return call(turn, { action: "reveal", blindGroup: "first" });
-			default: revealed.resolve(); return response("conclusion");
+			case 3:
+				if (boost) return call(turn, { action: "spawn", members: [{ ...members[0], visibility: "shared",
+					blindGroup: undefined, name: "critic", brief: "challenge with a counterexample" }] });
 		}
+		revealed.resolve();
+		return response("conclusion");
 	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
@@ -366,9 +402,14 @@ test("explore waits for both isolated submissions, then delivers one private bar
 		allowedThinking: ["off"], maxConcurrent: 1 }]);
 	await f.mode.init();
 	const submit = f.internal.defaultEditor.onSubmit;
-	await submit("/swarm explore rendering");
+	await submit("/swarm " + strategy + " rendering");
 	const team = f.session.interactiveSwarm!;
 	await second.promise;
+	if (boost) {
+		assert.equal(liveTimers.size, 1);
+		assert.equal(liveTimers.values().next().value?.hasRef(), false);
+		assert.match(guidanceText, /Boost:.*blind.*counterexample.*never by vote.*recheck/i);
+	}
 	assert.equal(turn, 1);
 	assert.ok(f.session.isIdle);
 	const ui = f.internal;
@@ -392,7 +433,7 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	await revealed.promise;
 	await f.session.waitForIdle();
 	await tick();
-	assert.equal(turn, 3);
+	assert.equal(turn, boost ? 4 : 3);
 	const { accepted, guidance, waiting } = JSON.parse(receipt);
 	assert.equal(waiting, true);
 	assert.deepEqual(accepted.map((item: { name: string }) => item.name), ["layout", "render"]);
@@ -401,8 +442,15 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	assert.match(guidance, /do not poll.*announce.*member.*route.*group/i);
 	assert.match(wake, /evidence.*uncertaint.*unless.*user.*asks.*barrier/i);
 	assert.equal(team.outcome("render")?.text, "sealed-answer-2");
+	if (boost) {
+		assert.equal(team.outcome("critic")?.text, "sealed-answer-3");
+		assert.equal(team.summary().boost?.revealed, true);
+		assert.equal(deadlines, 3);
+		assert.equal(liveTimers.size, 0);
+	}
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /sealed-answer|Private Swarm|workerId|do not poll/i);
 	await submit("/swarm stop");
+	if (boost) return;
 	assert.deepEqual(handoff.slice(-3).map(m => m.role), ["assistant", "toolResult", "user"]);
 	for (const api of ["openai-completions", "openai-responses", "openai-codex-responses", "anthropic-messages", "google-generative-ai"] as const)
 		await t.test("wake after tool result on " + api, async probe => {

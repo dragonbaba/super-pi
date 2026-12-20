@@ -7122,6 +7122,7 @@ export class InteractiveMode {
 			}
 			if (args === "explore") throw Error("请使用 /swarm explore <问题>");
 			if (args === "build") throw Error("请使用 /swarm build <任务>");
+			if (args === "boost") throw Error("请使用 /swarm boost <难题>");
 			if (!this.session.isIdle || this.session.isCompacting || this.session.requiresUserInput) throw Error("请等待当前回合或交互结束。");
 			const team = await this.session.enableInteractiveSwarm(value => {
 				if (generation === this.tuiLifecycleGeneration) this.setExtensionStatus("swarm", value);
