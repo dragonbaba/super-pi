@@ -1,12 +1,80 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 const folder = "scripts/bench/native-swarm-eval";
 const { childEnvironment, digest, historical, scenario, scratch } = await import("../" + folder + "/trees.mjs");
 const { checkPaintedFrame } = await import("../" + folder + "/grade.mjs");
+const { verdict, evaluate, failureStatus, probe } = await import("../" + folder + "/candidate.mjs");
+const { checkLiveRows } = await import("../" + folder + "/checks.mjs");
+
+test("S4 separates in-flight payload from retention, ignoring an isolated live outlier", () => {
+	const MiB = 1024 * 1024;
+	const small = { size: 8, live: 4096, retained: 0 };
+	const long = { size: 262144, live: 8192, retained: 1024 };
+	const held = { ...long, live: 12 * MiB };
+	assert.equal(checkLiveRows([small, held, long, long]), 4096);
+	assert.throws(() => checkLiveRows([small, long, held, held]), /remains live/);
+	assert.throws(() => checkLiveRows([small, long, long, { ...long, retained: 8 * MiB }]), /retained heap/);
+	assert.throws(() => checkLiveRows([small, long]));
+});
+
+test("candidate scoring requires all layers, ignores historical diagnostics and never credits missing evidence", () => {
+	const ok = ["L0", "L1", "L2"].map(layer => ({ layer, status: "pass" }));
+	assert.equal(verdict(ok.slice(0, 2)), "invalid");
+	assert.equal(verdict([...ok, { layer: "L3", status: "fail" }]), "pass");
+	for (const status of ["fail", "unmeasurable", "invalid", "incomplete"]) {
+		assert.equal(verdict([...ok, { layer: "L2", status }]), status);
+	}
+	const undecided = { layer: "L2", status: "unmeasurable" };
+	const regression = { layer: "L1", status: "fail" };
+	assert.equal(verdict([...ok, undecided, regression]), "fail");
+	assert.equal(verdict([...ok, regression, { layer: "L0", status: "invalid" }]), "invalid");
+	assert.equal(verdict([...ok, { layer: "L2", status: "unknown" }]), "invalid");
+	assert.equal(evaluate("S4", Buffer.alloc(0)).status, "incomplete");
+	assert.equal(evaluate("S4", Buffer.from(" \t\r\n ")).status, "incomplete");
+	assert.equal(failureStatus({ code: "ETIMEDOUT" }), "incomplete");
+});
+
+test("direct and TAP probes count broken candidate code as failure and keep scorer faults invalid", () => {
+	const temp = scratch();
+	try {
+		const cwd = join(temp.dir, "source with spaces");
+		mkdirSync(join(cwd, "packages"), { recursive: true });
+		writeFileSync(join(cwd, "grade-source.mjs"), "");
+		const candidate = join(cwd, "packages", "task.mjs");
+		const fixture = join(cwd, "fixture.mjs");
+		function expect(status: string, ...args: string[]) {
+			assert.throws(() => probe(cwd, ...args, "fixture.mjs"), (error: Error) => {
+				assert.equal(failureStatus(error), status, error.message);
+				return true;
+			});
+		}
+		const tap = ["--test", "--test-reporter=tap"];
+		writeFileSync(fixture, 'import "./packages/task.mjs";');
+		for (const code of ['export const bad = ;', 'throw new TypeError("bad input");', 'import "./missing.mjs";']) {
+			writeFileSync(candidate, code);
+			expect("fail");
+			expect("fail", ...tap);
+		}
+		writeFileSync(candidate, 'export function run() { throw new ReferenceError("bad candidate"); }');
+		writeFileSync(fixture, 'import test from "node:test"; import { run } from "./packages/task.mjs"; test("case", run);');
+		expect("fail", ...tap);
+		for (const [body, status] of [
+			['throw Error("wrong result")', "fail"],
+			['throw Error("missing external tool rg")', "invalid"],
+			['throw new TypeError("fixture bug")', "invalid"],
+		] as const) {
+			writeFileSync(fixture, 'import test from "node:test"; test("case", () => { ' + body + ' });');
+			expect(status, ...tap);
+		}
+		writeFileSync(fixture, 'import "./missing-helper.mjs";');
+		expect("invalid");
+		expect("invalid", ...tap);
+	} finally { temp.dispose(); }
+});
 
 test("S3 rejects missing, stale and duplicated painted results even when the stored input is correct", () => {
 	for (const kind of ["built-in", "generic", "custom", "image"]) {
@@ -47,12 +115,26 @@ test("scoring consecutive copies preserves raw blob bytes and survives disposal 
 		const blob = git("one\ntwo\n", "hash-object", "-w", "--stdin");
 		const inputTree = git(`100644 blob ${attrs}\t.gitattributes\n100644 blob ${blob}\ta.txt\n`, "mktree");
 		const input = git("fixture\n", "commit-tree", inputTree);
+		const outside = Buffer.from("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one\n+changed\n two\n");
+		assert.throws(() => repo.checkout({ input, inputTree, fix: input }, join(store.dir, "outside"), false, { patch: outside }), /only production/);
+		const addition = Buffer.from("diff --git a/packages/a.ts b/packages/a.ts\nnew file mode 100644\n--- /dev/null\n+++ b/packages/a.ts\n@@ -0,0 +1 @@\n+export const answer = 1;\n");
+		const manifest = Buffer.from(addition.toString().replaceAll("packages/a.ts", "packages/x/package.json"));
+		assert.throws(() => repo.checkout({ input, inputTree, fix: input }, join(store.dir, "manifest"), false, { patch: manifest }), /only production/);
+		const link = Buffer.from(addition.toString().replace("100644", "120000"));
+		assert.throws(() => repo.checkout({ input, inputTree, fix: input }, join(store.dir, "link"), false, { patch: link }), /120000/);
+		assert.ok(!existsSync(join(store.dir, "link", "packages")));
+		const patched = join(store.dir, "patched");
+		const submission = { patch: addition, files: [] };
+		assert.notEqual(repo.checkout({ input, inputTree, fix: input }, patched, false, submission), inputTree);
+		assert.deepEqual(submission.files, ["packages/a.ts"]);
+		assert.equal(readFileSync(join(patched, "packages/a.ts"), "utf8"), "export const answer = 1;\n");
 		for (let i = 0; i < 2; i++) {
 			const copy = scratch();
 			try {
 				const source = join(copy.dir, "source");
 				repo.checkout({ input, inputTree, fix: input }, source, false);
 				assert.equal(existsSync(join(source, ".git")), false);
+				assert.equal(existsSync(join(source, "packages/a.ts")), false);
 				assert.equal(readFileSync(join(source, "a.txt"), "utf8"), "one\ntwo\n");
 			} finally { copy.dispose(); }
 			assert.equal(existsSync(copy.dir), false);

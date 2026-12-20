@@ -70,20 +70,33 @@ export function historical(dir) {
 		GIT_ALTERNATE_OBJECT_DIRECTORIES: objects, GIT_NO_REPLACE_OBJECTS: "1" });
 	return {
 		read: (commit, file) => git(["show", commit + ":" + file]),
-		checkout(task, dest, fixed) {
+		controlPatch: task => git(["diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", task.fix + "^", task.fix,
+			"--", "packages", ":(exclude,glob)packages/**/*.md"]),
+		checkout(task, dest, fixed, candidate) {
 			for (const sha of [task.input, task.fix]) assert.equal(value("cat-file", "-t", sha), "commit");
 			assert.equal(value("rev-parse", task.input + "^{tree}"), task.inputTree);
 			mkdirSync(dest);
 			git(["read-tree", task.input]);
-			if (fixed) {
-				const patch = git(["diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", task.fix + "^", task.fix,
-					"--", "packages", ":(exclude,glob)packages/**/*.md"]);
+			if (fixed || candidate) {
+				assert.ok(!(fixed && candidate));
+				const patch = fixed ? this.controlPatch(task) : candidate.patch;
 				git(["apply", "--cached", "--check"], patch);
 				git(["apply", "--cached"], patch);
 			}
 			const tree = value("write-tree");
-			assert.equal(tree, fixed ? task.controlTree : task.inputTree);
-			assert.equal(value("diff", "--name-only", "--no-renames", "-z", task.input, tree).split("\0").length - 1, fixed ? task.files : 0);
+			const files = git(["diff", "--name-only", "--no-renames", "-z", task.input, tree]).toString().split("\0");
+			files.pop();
+			if (candidate) {
+				assert.ok(files.length, "empty candidate");
+				for (const path of files) {
+					assert.ok(path.startsWith("packages/") && !/(?:^|\/)(?:\.git[^/]*|node_modules|package(?:-lock)?\.json|tsconfig[^/]*\.json)(?:\/|$)/i.test(path),
+						"only production changes in packages/ are graded");
+				}
+				candidate.files = files;
+			} else {
+				assert.equal(tree, fixed ? task.controlTree : task.inputTree);
+				assert.equal(files.length, fixed ? task.files : 0);
+			}
 			const listing = git(["ls-files", "--stage", "-z"]).toString().split("\0");
 			for (const entry of listing) if (entry) assert.match(entry, /^100(?:644|755) [a-f0-9]{40} 0\t/);
 			git(["-c", "checkout.workers=4", "checkout-index", "--all", "--prefix=" + resolve(dest) + sep]);

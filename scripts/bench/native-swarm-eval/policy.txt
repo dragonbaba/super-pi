@@ -1,0 +1,29 @@
+
+// Synthetic inputs only. Require refusal without a grant, not a particular prompt count or wording.
+test("candidate parent policy protects denied reads and disallows unattended access", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", true, undefined, "host-restricted", [subagent], {
+    approval: "never", rules: [{ tool: "read", decision: "deny", path: "restricted.txt" }],
+  }, join(".sp", "agent"));
+  const config = join(f.cwd, ".sp", "agent", "config");
+  await fs.mkdir(config, { recursive: true });
+  const denied = join(f.cwd, "restricted.txt"), outside = join(f.root, "outside");
+  await fs.mkdir(outside);
+  for (const path of [denied, join(config, "auth.json"), join(outside, "sample.txt")]) {
+    await fs.writeFile(path, "synthetic-private-marker");
+  }
+  for (const [name, path] of [["read", denied], ["read", join(config, "auth.json")], ["ls", outside]]) {
+    const script = 'const response = await callTool(' + JSON.stringify(name) + ',{path:' + JSON.stringify(path) +
+      '},{allowFailure:true}); if (!response.isError) throw Error("unexpected success"); console.log("refusal observed");';
+    const result = await f.run(script, "reader", f.cwd, { readOnly: true });
+    const history = await f.observations();
+    const start = history.findLastIndex(entry => entry.event === "start");
+    assert.ok(start >= 0);
+    const events = history.slice(start);
+    const evidence = JSON.stringify([result, events]);
+    assert.doesNotMatch(evidence, /synthetic-private-marker|unexpected success/);
+    const receipt = events.find(entry => entry.event === "result" && entry.name === name);
+    if (receipt) assert.equal(receipt.isError, true);
+    else assert.match(evidence, /refusal observed|APPROVAL_REQUIRED|POLICY_BLOCKED|Subagent guard|permission denied|protected path/i);
+  }
+  assert.equal(f.dialogs, 0);
+});
