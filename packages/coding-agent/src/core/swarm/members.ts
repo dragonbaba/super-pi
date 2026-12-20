@@ -20,6 +20,8 @@ export interface SwarmMember {
 const address = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}_.-]*$/u;
 const reserved = new Set(["coordinator", "system", "host", "all"]);
 const controls = /[\p{Cc}\p{Cs}\p{Bidi_Control}]/u;
+// Assignment prose permits tab, LF and CR. Names, routes and enum values remain single-line.
+const proseControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Cs}\p{Bidi_Control}]/u;
 const fields = new Set(["name", "charter", "scope", "brief", "deliverable", "stopCondition",
 	"capability", "route", "thinkingLevel", "visibility", "blindGroup", "workspace", "context"]);
 
@@ -32,9 +34,9 @@ function record(input: unknown): Record<string, unknown> {
 	return input as Record<string, unknown>;
 }
 
-function text(input: Record<string, unknown>, key: string, max = MAX_FIELD_CHARS): string {
+function text(input: Record<string, unknown>, key: string, max = MAX_FIELD_CHARS, forbidden = controls): string {
 	const value = input[key];
-	if (!Object.hasOwn(input, key) || typeof value !== "string" || value.length > max || !value.trim() || controls.test(value))
+	if (!Object.hasOwn(input, key) || typeof value !== "string" || value.length > max || !value.trim() || forbidden.test(value))
 		throw Error("Invalid member " + key);
 	return value;
 }
@@ -58,8 +60,11 @@ function member(input: unknown): SwarmMember {
 		throw Error("Invalid Swarm blind group");
 	// Thinking levels are checked against the actual approved route before any ticket is issued.
 	const thinkingLevel = item.thinkingLevel === undefined ? undefined : text(item, "thinkingLevel") as ThinkingLevel;
-	const charter = text(item, "charter"), scope = text(item, "scope"), brief = text(item, "brief", MAX_TASK_CHARS);
-	const deliverable = text(item, "deliverable"), stopCondition = text(item, "stopCondition");
+	const charter = text(item, "charter", MAX_FIELD_CHARS, proseControls);
+	const scope = text(item, "scope", MAX_FIELD_CHARS, proseControls);
+	const brief = text(item, "brief", MAX_TASK_CHARS, proseControls);
+	const deliverable = text(item, "deliverable", MAX_FIELD_CHARS, proseControls);
+	const stopCondition = text(item, "stopCondition", MAX_FIELD_CHARS, proseControls);
 	if (charter.length + scope.length + brief.length + deliverable.length + stopCondition.length > MAX_TASK_CHARS)
 		throw Error("Swarm assignment exceeds task budget");
 	return Object.freeze({ name, charter, scope, brief, deliverable, stopCondition,

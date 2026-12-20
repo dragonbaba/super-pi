@@ -147,7 +147,8 @@ export class Board {
 	read(id: string, cursor?: string): string {
 		const inbox = this.shared(id);
 		if (cursor !== undefined && cursor !== inbox.ack) {
-			if (!inbox.page || cursor !== inbox.page.cursor) throw Error("Stale or foreign Swarm cursor");
+			if (!inbox.page || cursor !== inbox.page.cursor)
+				throw Error("Stale or foreign Swarm cursor. Read without a cursor to get the current page. Only acknowledge a returned cursor.");
 			const count = inbox.page.count;
 			for (let i = 0; i < count; i++) this.#bytes -= inbox.letters[i].bytes;
 			this.#records -= count;
@@ -183,6 +184,14 @@ export class Board {
 			text: bytes ? text : "", seq: ++this.#sequence, at: Date.now() });
 		if (member.blindGroup && --this.#groups.get(member.blindGroup)!.remaining === 0) return member.blindGroup;
 		return undefined;
+	}
+	blindGroups() {
+		const groups = [];
+		for (const [blindGroup, group] of this.#groups) {
+			const revealed = group.revealed !== undefined;
+			groups.push({ blindGroup, remaining: group.remaining, readyForReveal: !revealed && group.remaining === 0, revealed });
+		}
+		return groups;
 	}
 	reveal(name: string): readonly Submission[] {
 		if (typeof name !== "string" || name.length > MAX_ADDRESS_CHARS) throw Error("Invalid Swarm blind group");
