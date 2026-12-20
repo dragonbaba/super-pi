@@ -1118,7 +1118,8 @@ async function runNestedToolCall(
 	let notExecuted = false;
 	if (signal.aborted || tool?.orchestration || tool?.interactionBoundary || tool?.modelOnly) {
 		finalized = { toolCall: call, isError: true, result: createPreExecutionError(call.name,
-			signal.aborted ? "Operation aborted before nested tool execution" : "This tool requires a direct model call; nested control or orchestration calls are not allowed") };
+			signal.aborted ? "Operation aborted before nested tool execution" :
+				"[TOOL_DIRECT_ONLY] This tool requires a direct model call. Exit CodeMode or the enclosing script and use the tool's top-level schema.") };
 		notExecuted = preExecutionResults.has(finalized.result);
 	} else {
 		const context: AgentContext = { ...scope.context, tools: tool ? [tool] : [] };

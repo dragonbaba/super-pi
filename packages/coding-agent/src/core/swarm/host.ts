@@ -116,8 +116,9 @@ interface Grant {
 	open: OpenSubagentExecution;
 }
 
-const COORDINATOR_GUIDANCE =
-	"Coordinate /swarm tasks. Use models first, then spawn(members) with explicit routes, task-specific names, charters and testable stop conditions. Prefer different model families when available. " +
+const DIRECT_CALL = "Top-level tool only. Invoke swarm directly outside CodeMode. It is intentionally absent from CodeMode's tools and ALL_TOOLS.";
+const COORDINATOR_GUIDANCE = DIRECT_CALL +
+	' Start with {"action":"models"}, then spawn(members) with explicit routes, task-specific names, charters and testable stop conditions. Prefer different model families when available. ' +
 	"For explore, use fresh blind observers in one group. Give them only the original facts, scope and acceptance criteria. Keep your hypotheses and hints out of every assignment. Use different methods such as source tracing, counterexamples and caller analysis. " +
 	"After reveal(blindGroup), resolve disagreements with evidence and falsifiable examples. Label claims without caller evidence as assumptions. " +
 	"For verify, assign a shared verifier. Ask it to submit a verification_request for empirical checks. Review purpose, inputs and commands before authorizing the exact batch with verify(requestId,commands) under parent policy. Check observed results against the acceptance criteria. " +
@@ -156,7 +157,7 @@ export class SwarmHost {
 			key: routeKey(model), generation: options.runtime.getCredentialGeneration(model.provider),
 		});
 		this.definition = Object.freeze({
-			name: "swarm", label: "Swarm", description: COORDINATOR_GUIDANCE,
+			name: "swarm", label: "Swarm", promptSnippet: DIRECT_CALL, description: COORDINATOR_GUIDANCE,
 			parameters, modelOnly: true, executionMode: "sequential", execute: this.#execute,
 		} satisfies ToolDefinition);
 		this.#identity.set(this.definition, this.definition.execute);

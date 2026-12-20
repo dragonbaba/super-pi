@@ -12,8 +12,8 @@ import { Pending } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 const settings = { compaction: { enabled: false }, retry: { enabled: false },
 	executionPermissions: { rules: [{ tool: "*", decision: "allow" }] } };
-function call(index: number, args: Record<string, unknown>) {
-	const msg = alphaMessage([{ type: "toolCall", name: "swarm", id: "control-" + index, arguments: args }]);
+function call(index: number, args: Record<string, unknown>, name = "swarm") {
+	const msg = alphaMessage([{ type: "toolCall", name, id: "control-" + index, arguments: args }]);
 	msg.stopReason = "toolUse";
 	return finalStream(msg);
 }
@@ -48,6 +48,7 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	assert.equal(descriptions.length, 2);
 	assert.equal(descriptions[0], descriptions[1]);
 	const guidance = descriptions[0];
+	assert.match(guidance, /^Top-level.*invoke swarm directly outside CodeMode.*tools.*ALL_TOOLS/i);
 	assert.match(guidance, /explore.*blind.*facts.*scope.*acceptance criteria/i);
 	assert.match(guidance, /hypothes.*different methods.*counterexample/i);
 	assert.match(guidance, /reveal.*evidence.*caller.*assumption/i);
@@ -61,6 +62,44 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	await submit("/swarm models");
 	assert.equal(f.session.interactiveSwarm, undefined);
 	assert.match(ui.editorContainer.render(140).join("\n"), /Swarm 模型池/);
+});
+
+test("only active Swarm advertises the direct call and a refused CodeMode call can recover at top level", async t => {
+	const prompts: string[] = [], gateways: string[] = [], results: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		prompts.push(context.systemPrompt ?? "");
+		gateways.push(context.tools?.find(tool => tool.name === "codemode")?.description ?? "");
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult") results.push(JSON.stringify(last.content));
+		switch (prompts.length) {
+			case 2: return call(2, { code: `
+				text("nested=" + ("swarm" in tools) + ";listed=" + ALL_TOOLS.some(x => x.toolName === "swarm"));
+				text(await describeTools(["swarm"]));
+			` }, "codemode");
+			case 3: return call(3, { code: 'await callTool("swarm", {action:"models"})' }, "codemode");
+			case 4: return call(4, { action: "models" });
+			default: return response("ok");
+		}
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const submit = f.internal.defaultEditor.onSubmit;
+	await f.session.prompt("before");
+	await submit("/swarm explore example");
+	await submit("/swarm stop");
+	await f.session.prompt("after");
+	assert.equal(prompts.length, 6);
+	assert.ok(gateways[0] && gateways.every(text => text === gateways[0]));
+	assert.doesNotMatch(gateways[0], /\bswarm\b/i);
+	assert.doesNotMatch(prompts[0], /invoke swarm/i);
+	assert.equal(prompts[5], prompts[0]);
+	assert.match(results[0], /nested=false;listed=false.*TOOL_DIRECT_ONLY.*swarm/);
+	assert.match(results[1], /not_executed.*TOOL_DIRECT_ONLY.*exit CodeMode.*top-level schema/i);
+	assert.match(results[2], /routes/);
+	assert.match(prompts[1], /invoke swarm directly outside CodeMode.*tools.*ALL_TOOLS/i);
+	const receipts = f.sessionManager.getBranch().filter(entry => entry.type === "message" && entry.swarmCallEntryId);
+	assert.equal(receipts.length, 1);
 });
 
 test("interruption holds a coalesced wake through inspection until an explicit task, after the tool pair", async t => {
