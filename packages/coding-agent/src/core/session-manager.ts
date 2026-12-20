@@ -87,6 +87,8 @@ export interface SessionMessageEntry extends SessionEntryBase {
 	message: AgentMessage;
 	/** Host presentation only. Never part of the tool result or provider history. */
 	swarmCallEntryId?: string;
+	/** Keep the error visible. Interrupted assistants can have several calls and no result. */
+	swarmRedaction?: { assistantId: string; toolName: string; callIds: string[] };
 }
 
 export interface ThinkingLevelChangeEntry extends SessionEntryBase {
@@ -1232,7 +1234,8 @@ export class SessionManager {
 	 * so it is easier to find them.
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
-	appendMessage(message: Message | CustomMessage | BashExecutionMessage, swarmCallEntryId?: string): string {
+	appendMessage(message: Message | CustomMessage | BashExecutionMessage, swarmCallEntryId?: string,
+		undispatchedControl?: string): string {
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.byId),
@@ -1240,7 +1243,19 @@ export class SessionManager {
 			timestamp: new Date().toISOString(),
 			message,
 		};
-		if (swarmCallEntryId && message.role === "toolResult" && !message.isError) entry.swarmCallEntryId = swarmCallEntryId;
+		if (swarmCallEntryId && message.role === "toolResult") {
+			if (message.isError) entry.swarmRedaction = {
+				assistantId: swarmCallEntryId, toolName: message.toolName, callIds: [message.toolCallId],
+			};
+			else entry.swarmCallEntryId = swarmCallEntryId;
+		} else if (undispatchedControl && message.role === "assistant" &&
+			(message.stopReason === "aborted" || message.stopReason === "error")) {
+			for (const part of message.content) {
+				if (part.type !== "toolCall" || part.name !== undispatchedControl) continue;
+				const mark = entry.swarmRedaction ??= { assistantId: entry.id, toolName: undispatchedControl, callIds: [] };
+				mark.callIds.push(part.id);
+			}
+		}
 		this._appendEntry(entry);
 		return entry.id;
 	}

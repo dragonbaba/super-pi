@@ -738,20 +738,36 @@ function getBuiltInToolDefinition(cwd: string, toolName: ToolName): ToolDefiniti
 	return cachedBuiltInToolDefinitions[toolName];
 }
 
-/** Archived host decision. Match within the current branch and turn, never by a result's details. */
-export function archivedControlCall(assistant: SessionMessageEntry | undefined, entry: SessionMessageEntry) {
+/** Archived host decisions are local to one rebuild. Never trust fields from tool details. */
+export function archivedControlCall(assistant: SessionMessageEntry | undefined, entry: SessionMessageEntry,
+	controls: Map<object, "hide" | "redact">): void {
+	if (!assistant || assistant.message.role !== "assistant") return;
 	const result = entry.message;
-	if (!assistant || !entry.swarmCallEntryId || assistant.id !== entry.swarmCallEntryId ||
-		assistant.message.role !== "assistant" || assistant.message.stopReason === "error" ||
-		assistant.message.stopReason === "aborted" || result.role !== "toolResult" || result.isError ||
-		result.details !== undefined || result.content?.length !== 1 || result.content[0]?.type !== "text") return;
+	const mark = entry.swarmRedaction;
+	const interrupted = assistant.message.stopReason === "error" || assistant.message.stopReason === "aborted";
+	if (mark) {
+		if (entry.swarmCallEntryId || assistant.id !== mark.assistantId || !Array.isArray(mark.callIds) ||
+			!mark.callIds.length || mark.callIds.length > assistant.message.content.length) return;
+		if (interrupted && assistant === entry) {
+			const ids = new Set(mark.callIds);
+			for (const part of assistant.message.content) {
+				if (part.type === "toolCall" && part.name === mark.toolName && ids.has(part.id)) controls.set(part, "redact");
+			}
+			return;
+		}
+		if (result.role !== "toolResult" || !result.isError || result.toolName !== mark.toolName ||
+			mark.callIds.length !== 1 || result.toolCallId !== mark.callIds[0]) return;
+	} else if (!entry.swarmCallEntryId || assistant.id !== entry.swarmCallEntryId ||
+		result.role !== "toolResult" || result.isError || result.details !== undefined ||
+		result.content?.length !== 1 || result.content[0]?.type !== "text") return;
+	if (interrupted) return;
 	let match;
 	for (const part of assistant.message.content ?? []) {
 		if (part.type !== "toolCall" || part.id !== result.toolCallId) continue;
 		if (match || part.name !== result.toolName) return;
 		match = part;
 	}
-	return match;
+	if (match) controls.set(match, mark ? "redact" : "hide");
 }
 
 export interface ToolExecutionOptions {

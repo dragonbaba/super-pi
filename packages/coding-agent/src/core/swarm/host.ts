@@ -378,11 +378,13 @@ export class SwarmHost {
 			this.#calls.add(part.id);
 		}
 	}
+	controlOwner(message: ToolResultMessage): string | undefined {
+		if (message.toolName === this.definition.name && this.#calls.has(message.toolCallId)) return this.#assistant;
+	}
 	receipt(message: ToolResultMessage): string | undefined {
-		if (message.isError || message.toolName !== this.definition.name || message.details !== undefined ||
+		if (message.isError || message.details !== undefined ||
 			message.content.length !== 1 || message.content[0].type !== "text") return;
-		if (this.#calls.has(message.toolCallId) && this.#success.get(message.toolCallId) === message.content[0].text)
-			return this.#assistant;
+		if (this.#success.get(message.toolCallId) === message.content[0].text) return this.controlOwner(message);
 	}
 	endTurn(): void { this.#assistant = undefined; this.#calls.clear(); this.#success.clear(); }
 
