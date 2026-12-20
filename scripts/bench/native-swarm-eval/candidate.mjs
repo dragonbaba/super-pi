@@ -36,9 +36,11 @@ function candidateFailure(log, tap) {
 	if (/missing external tool |(?:spawn|spawnSync) \S+ ENOENT|(?:EACCES|ENOSPC|EMFILE|ENOMEM):/.test(log)) return false;
 	if (/\bERR_ASSERTION\b/.test(log)) return true;
 	const source = log.replace(/^[ \t]*location: .*$/gm, "").match(/<source>\/([^\r\n:'")]+):\d+/)?.[1];
-	if (/ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED/.test(log)) {
-		return /(?:imported from |Require stack:\s*- )<source>\/packages\/|Cannot find module ['"]<source>\/packages\//.test(log);
-	}
+	// ESM reports the importer even for loader errors with no file:line stack frame.
+	const importer = log.match(/(?:imported from |Require stack:\s*- )<source>\/([^\r\n]+)/)?.[1];
+	if (importer) return importer.startsWith("packages/") || /Cannot find module ['"]<source>\/packages\//.test(log);
+	if (/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED|ERR_UNSUPPORTED_DIR_IMPORT)\b/.test(log))
+		return source?.startsWith("packages/") ?? false;
 	if (/SyntaxError|TypeError|ReferenceError|RangeError/.test(log)) {
 		if (/requested module ['"](?:\.\.\/)+packages\//.test(log)) return true;
 		if (source) return source.startsWith("packages/");

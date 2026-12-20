@@ -114,6 +114,8 @@ export function checkLiveRows(rounds) {
 	for (const row of long) assert.equal(row.size, 262144);
 	const deltas = long.map(row => row.live - short.live).sort((a, b) => a - b);
 	assert.ok(deltas[1] < 6 * MiB, "over half the 12 MiB of match text remains live");
+	// A cache populated on the first long read contaminates every later pre-read heap.
+	for (const row of long) assert.ok(row.retained - short.retained < 4 * MiB, "retained heap above short-read baseline");
 	assert.ok(long[2].retained - long[0].retained < 4 * MiB, "retained heap growth");
 	return deltas[1];
 }

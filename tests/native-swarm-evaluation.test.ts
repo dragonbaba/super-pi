@@ -18,6 +18,8 @@ test("S4 separates in-flight payload from retention, ignoring an isolated live o
 	assert.equal(checkLiveRows([small, held, long, long]), 4096);
 	assert.throws(() => checkLiveRows([small, long, held, held]), /remains live/);
 	assert.throws(() => checkLiveRows([small, long, long, { ...long, retained: 8 * MiB }]), /retained heap/);
+	const cached = { ...long, retained: 12 * MiB };
+	assert.throws(() => checkLiveRows([small, { ...cached, live: 12 * MiB }, cached, cached]), /short-read baseline/);
 	assert.throws(() => checkLiveRows([small, long]));
 });
 
@@ -42,7 +44,7 @@ test("direct and TAP probes count broken candidate code as failure and keep scor
 	const temp = scratch();
 	try {
 		const cwd = join(temp.dir, "source with spaces");
-		mkdirSync(join(cwd, "packages"), { recursive: true });
+		mkdirSync(join(cwd, "packages", "dir"), { recursive: true });
 		writeFileSync(join(cwd, "grade-source.mjs"), "");
 		const candidate = join(cwd, "packages", "task.mjs");
 		const fixture = join(cwd, "fixture.mjs");
@@ -54,7 +56,7 @@ test("direct and TAP probes count broken candidate code as failure and keep scor
 		}
 		const tap = ["--test", "--test-reporter=tap"];
 		writeFileSync(fixture, 'import "./packages/task.mjs";');
-		for (const code of ['export const bad = ;', 'throw new TypeError("bad input");', 'import "./missing.mjs";']) {
+		for (const code of ['export const bad = ;', 'throw new TypeError("bad input");', 'import "./missing.mjs";', 'import "./dir";']) {
 			writeFileSync(candidate, code);
 			expect("fail");
 			expect("fail", ...tap);
@@ -70,9 +72,11 @@ test("direct and TAP probes count broken candidate code as failure and keep scor
 			writeFileSync(fixture, 'import test from "node:test"; test("case", () => { ' + body + ' });');
 			expect(status, ...tap);
 		}
-		writeFileSync(fixture, 'import "./missing-helper.mjs";');
-		expect("invalid");
-		expect("invalid", ...tap);
+		for (const code of ['import "./missing-helper.mjs";', 'import "./packages/dir";']) {
+			writeFileSync(fixture, code);
+			expect("invalid");
+			expect("invalid", ...tap);
+		}
 	} finally { temp.dispose(); }
 });
 
