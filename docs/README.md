@@ -179,6 +179,7 @@
 - [P0-D.5 候选补丁评分](evidence/native-swarm-p0d5.md)记录五题等价变体、S3 适配补测和 S4 执行中长行存活量的离线验收。
 - [P0-D.6 单模型 S4 校准](evidence/native-swarm-p0d6-s4.md)记录真实工具调用、预算中断、续做交付、独立评分和历史回归差异。
 - [P1-A.1 共享返修](native-swarm-design.md#52-定向协作与容量)说明如何定向请求作者修复、按版本回填并交给原验证者复查。
+- [P1-A.2 单写 Build](native-swarm-design.md#42-共享工作区读写屏障)说明手动 `/swarm build` 的作者顺序、读写租约与批次中断处理。
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
 

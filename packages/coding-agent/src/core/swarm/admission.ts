@@ -11,6 +11,7 @@ import { checkRoutes, type SwarmRoutes, visibleModels } from "./routes.ts";
 /** Supplied by the host, never deserialized from a tool call. Replace policy on any change
  * to branch, permission, approved routes, provider configuration or registration. */
 export interface SwarmHostView extends SwarmRoutes {
+	readonly build?: boolean;
 	readonly definition: ToolDefinition;
 	readonly policy: object;
 	readonly signal?: AbortSignal;
@@ -53,6 +54,7 @@ function planMembers(view: SwarmHostView, members: readonly SwarmMember[]) {
 
 type Root = Awaited<ReturnType<typeof primaryDelegationRoot>>;
 interface Prepared {
+	build?: boolean;
 	callId: string;
 	signal: AbortSignal;
 	teamId: string;
@@ -115,17 +117,18 @@ export class SwarmAdmission {
 
 	async prepare(definition: ToolDefinition, callId: string, input: unknown, signal: AbortSignal): Promise<object> {
 		signal.throwIfAborted();
-		const { cwd, mode, policy, teamId } = this.#view(definition);
+		const { cwd, mode, policy, teamId, build, queues } = this.#view(definition);
 		if (!callId) throw Error("Missing Swarm invocation");
-		const members = parseSpawn(input);
+		const members = parseSpawn(input, build && queues === true);
 		const root = await this.#inspect(cwd);
 		const view = this.#view(definition);
 		signal.throwIfAborted();
-		if (view.policy !== policy || view.teamId !== teamId || view.mode !== mode || view.cwd !== cwd)
+		if (view.policy !== policy || view.teamId !== teamId || view.mode !== mode || view.cwd !== cwd ||
+			view.build !== build || build && !view.queues)
 			throw Error("Swarm policy changed");
 		const plan = planMembers(view, members);
 		const ticket = Object.freeze({});
-		this.#registration!.tickets.set(ticket, { callId, signal, teamId, policy, mode, root, plan });
+		this.#registration!.tickets.set(ticket, { callId, signal, teamId, policy, mode, root, plan, build });
 		return ticket;
 	}
 
@@ -139,7 +142,8 @@ export class SwarmAdmission {
 		const root = await this.#inspect(cwd);
 		const view = this.#view(definition);
 		prepared.signal.throwIfAborted();
-		if (view.policy !== prepared.policy || view.mode !== prepared.mode || view.teamId !== prepared.teamId || view.cwd !== cwd)
+		if (view.policy !== prepared.policy || view.mode !== prepared.mode || view.teamId !== prepared.teamId || view.cwd !== cwd ||
+			view.build !== prepared.build || prepared.build && !view.queues)
 			throw Error("Swarm policy changed");
 		if (root.canonical !== prepared.root.canonical || root.device !== prepared.root.device || root.inode !== prepared.root.inode)
 			throw Error("Swarm workspace changed");

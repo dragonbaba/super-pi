@@ -160,6 +160,22 @@ test("dynamic responsibilities never confer tools or a model route and invalid b
 	assert.equal(f.route.active, 0);
 });
 
+test("only host-selected queued Build admits ordered authors followed by shared readers", async t => {
+	const f = fixture(t);
+	const a = member("first", "implementer"), b = member("second", "implementer"), v = member("check", "verifier");
+	await assert.rejects(f.prepare(a, b, v), /exclusive/);
+	await assert.rejects(f.prepare({ ...a, build: true }, b), /Unknown/);
+	f.change({ queues: true, build: true });
+	await assert.rejects(f.prepare(v, a), /authors first/);
+	await assert.rejects(f.prepare(a, v, b), /authors first/);
+	await assert.rejects(f.prepare(a, { ...v, visibility: "blind", blindGroup: "x" }), /shared/);
+	const plan = await f.prepare(a, b, v);
+	f.change({ build: false });
+	await assert.rejects(f.gate.consume(f.definition, "call", plan), /policy changed/);
+	f.change({ build: true, mode: "read-only" });
+	await assert.rejects(f.prepare(a, b, v), /write access denied/);
+});
+
 test("readers cannot run unisolated shell or take a writer lease by role name", async t => {
 	const f = fixture(t);
 	const ticket = await f.prepare(member("worker", "observer-shell"), member("judge", "verifier"));

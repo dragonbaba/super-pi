@@ -7121,11 +7121,13 @@ export class InteractiveMode {
 				return;
 			}
 			if (args === "explore") throw Error("请使用 /swarm explore <问题>");
+			if (args === "build") throw Error("请使用 /swarm build <任务>");
 			if (!this.session.isIdle || this.session.isCompacting || this.session.requiresUserInput) throw Error("请等待当前回合或交互结束。");
 			const team = await this.session.enableInteractiveSwarm(value => {
 				if (generation === this.tuiLifecycleGeneration) this.setExtensionStatus("swarm", value);
 			}, !!args);
 			if (args && generation === this.tuiLifecycleGeneration && team === this.session.interactiveSwarm) {
+				team.selectTask(args);
 				try { await this.session.prompt(text, { expandPromptTemplates: false }); }
 				finally { if (this.session.isIdle) team.wake.setBusy(false); }
 			}

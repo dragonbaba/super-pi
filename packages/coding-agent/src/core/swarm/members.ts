@@ -72,7 +72,7 @@ function member(input: unknown): SwarmMember {
 }
 
 /** Copy only task data before any asynchronous lookup. Never accept an authority or model from the prompt. */
-export function parseSpawn(input: unknown): readonly SwarmMember[] {
+export function parseSpawn(input: unknown, build = false): readonly SwarmMember[] {
 	const request = record(input);
 	const continued = Object.hasOwn(request, "continueTurn");
 	if (request.action !== "spawn" || !Array.isArray(request.members) || Object.keys(request).length !== (continued ? 3 : 2) ||
@@ -83,7 +83,13 @@ export function parseSpawn(input: unknown): readonly SwarmMember[] {
 	const members: SwarmMember[] = [];
 	for (const raw of request.members) {
 		const spec = member(raw);
-		if (spec.capability === "implementer" && request.members.length !== 1) throw Error("A writer requires an exclusive phase");
+		if (spec.capability === "implementer" && request.members.length !== 1) {
+			if (!build) throw Error("A writer requires an exclusive phase");
+			if (members.length && members[members.length - 1].capability !== "implementer")
+				throw Error("Place all Build authors first, in dependency order");
+		}
+		if (members[0]?.capability === "implementer" && spec.visibility !== "shared")
+			throw Error("Build authors and their reviewers must be shared");
 		members.push(spec);
 	}
 	return Object.freeze(members);
