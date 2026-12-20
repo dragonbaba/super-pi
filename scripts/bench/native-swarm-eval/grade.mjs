@@ -20,6 +20,18 @@ function runner(cwd) {
 	};
 }
 
+const sentinelRow = /^(?:generic|built-in|custom|image)-\d+$/;
+// The stored result may be correct even if a renderer drops or repeats its last visible row.
+export function checkPaintedFrame(kind, rows, expectedHash) {
+	const sentinels = [];
+	for (const row of rows) {
+		const text = stripVTControlCharacters(row).trim();
+		if (sentinelRow.test(text)) sentinels.push(text);
+	}
+	assert.equal(sentinels.length, 1, kind + " must paint exactly one result");
+	assert.equal(digest(sentinels[0]), expectedHash, kind + " painted the wrong result");
+}
+
 function render(run, paced) {
 	const output = run("scripts/bench/oracle-leaf.ts", "--borrow-custom", "--warmup", "5000", "--updates", "20000", ...(paced ? ["--paced"] : []));
 	const { results } = JSON.parse(output);
@@ -34,6 +46,7 @@ function render(run, paced) {
 		assert.equal(row.dispatcherDeliveries, deliveries);
 		assert.equal(m.finalSentinelCorrect, 1);
 		assert.equal(m.finalHash, digest(kind + "-24999"));
+		checkPaintedFrame(kind, m.painted, m.finalHash);
 		assert.equal(m.builtInPromises, 0);
 		assert.equal(m.schedulerPendingTasks, 0);
 		wrappers.push(m.internalWrapperObjects);

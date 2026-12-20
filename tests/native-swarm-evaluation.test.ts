@@ -6,6 +6,18 @@ import test from "node:test";
 
 const folder = "scripts/bench/native-swarm-eval";
 const { digest, historical, scenario, scratch } = await import("../" + folder + "/trees.mjs");
+const { checkPaintedFrame } = await import("../" + folder + "/grade.mjs");
+
+test("S3 rejects missing, stale and duplicated painted results even when the stored input is correct", () => {
+	for (const kind of ["built-in", "generic", "custom", "image"]) {
+		const current = kind + "-24999", stale = kind + "-24998";
+		const check = (...rows: string[]) => checkPaintedFrame(kind, ["history-99", ...rows], digest(current));
+		check("  \x1b[32m" + current + "\x1b[0m  ");
+		assert.throws(() => check(""), /exactly one/);
+		assert.throws(() => check(stale), /wrong result/);
+		assert.throws(() => check(stale, current), /exactly one/);
+	}
+});
 
 test("the five blind inputs pin both tree identities, the prompt and a single independent patch", () => {
 	const cases = ["S1", "S2", "S3", "S4", "S5"].map(id => scenario(id));

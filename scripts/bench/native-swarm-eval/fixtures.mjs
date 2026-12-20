@@ -49,9 +49,16 @@ export function prepare(repo, task, cwd) {
 		case "S3": {
 			const bench = archived("scripts/bench/tui-tool-leaf-allocations.ts");
 			// H1 has no opt-in API. Leave the original custom callback untouched on that side.
-			const adapted = replaceOnce(bench, "import { borrowResultInputs } from", "import * as lifecycle from");
-			install("scripts/bench/oracle-leaf.ts", replaceOnce(adapted, "if (borrowCustom) borrowResultInputs(",
-				'if (borrowCustom && "borrowResultInputs" in lifecycle) lifecycle.borrowResultInputs('));
+			let adapted = replaceOnce(bench, "import { borrowResultInputs } from", "import * as lifecycle from");
+			adapted = replaceOnce(adapted, "if (borrowCustom) borrowResultInputs(",
+				'if (borrowCustom && "borrowResultInputs" in lifecycle) lifecycle.borrowResultInputs(');
+			// Compact read intentionally hides the result. Expand before warmup, never after the last update.
+			adapted = replaceOnce(adapted, "transcript.addRetainedChild(component,",
+				"component.setExpanded(true);\n\ttranscript.addRetainedChild(component,");
+			// Paced delivery already paints each flush. Drain the synchronous burst once outside profiling.
+			adapted = replaceOnce(adapted, "let finalText =",
+				"if (!paced) fixture.renderer.renderNow();\n\tconst painted = fixture.renderer.previousScreen.slice();\n\tlet finalText =");
+			install("scripts/bench/oracle-leaf.ts", replaceOnce(adapted, "finalSentinelCorrect:", "painted, finalSentinelCorrect:"));
 			suite("tui-tool-leaf-closeout", ["sync result inputs", "built-in result updates", "oracle renderer replacement",
 				"custom renderCall remains", "slow observers retain"], local("replacement.txt"));
 			suite("tool-reliability-recovery", ["browser extension preserves failure"]);
