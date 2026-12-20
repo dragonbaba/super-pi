@@ -68,18 +68,20 @@ async function exchange(action: BoardOperation) {
 }
 const postParameters = Type.Object({
 	to: Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS }), kind: Type.Union([Type.Literal("work"), Type.Literal("note"), Type.Literal("blocked"),
-		Type.Literal("approval"), Type.Literal("dispute"), Type.Literal("verification_request")]),
+		Type.Literal("approval"), Type.Literal("dispute"), Type.Literal("verification_request"), Type.Literal("repair")]),
 	text: Type.String({ minLength: 1, maxLength: POST_BYTES }), wait: Type.Optional(Type.Boolean()),
+	evidence: Type.Optional(Type.String({ minLength: 1, maxLength: POST_BYTES })),
 	verification: Type.Optional(verificationSchema),
 }, { additionalProperties: false });
 const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLength: 36 })) }, { additionalProperties: false });
 const postTool: AgentTool<typeof postParameters> = {
-	name: "board_post", label: "Board", description: "Send a short directed note or work request. Use coordinator for blockers. Only a shared verifier can request host checks: kind verification_request, to coordinator, include verification, then end this turn. Read the result on wake. Set wait for other replies.",
+	name: "board_post", label: "Board", description: "Directed note or work. Notes never wake recipients. Set wait:true to stay available. Use coordinator for blockers. A verifier can send verification_request with verification to coordinator, or repair with text and evidence to a waiting author. Then end this turn and read the reply on wake. Escalate rejected repairs instead of retrying.",
 	parameters: postParameters,
 	async execute(_id, args) {
-		const post: Post = { to: args.to, kind: args.kind, text: args.text, verification: args.verification };
+		const post: Post = { to: args.to, kind: args.kind, text: args.text, verification: args.verification, evidence: args.evidence };
 		const response = await exchange({ op: "post", post });
-		if (post.kind !== "note" && post.kind !== "work") {
+		if (post.kind === "repair") waiting = true;
+		else if (post.kind !== "note" && post.kind !== "work") {
 			const receipt = response.content[0].text;
 			if (post.kind !== "verification_request" || !receipt.startsWith("{") || !JSON.parse(receipt).status) blocked = true;
 		}
