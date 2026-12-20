@@ -181,6 +181,7 @@
 - [P1-A.1 共享返修](native-swarm-design.md#52-定向协作与容量)说明如何定向请求作者修复、按版本回填并交给原验证者复查。
 - [P1-A.2 单写 Build](native-swarm-design.md#42-共享工作区读写屏障)说明手动 `/swarm build` 的作者顺序、读写租约与批次中断处理。
 - [P1-A.3 手动 Boost](native-swarm-design.md#51-独立首轮)说明首轮盲组和揭示条件。[失速处理](native-swarm-design.md#54-失速处理)说明派活去重、上限与慢响应提醒。
+- [P1-A.4 返修交接](native-swarm-design.md#52-定向协作与容量)与[完成唤醒](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明同批重复请求、过期撤回和省略 `wait` 时的行为。
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
 

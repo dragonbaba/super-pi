@@ -28,7 +28,7 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 	const relay = strategy === "relay";
 	const script: (string | [string, object])[] = [
 		["board_post", { kind: "note", to: "coordinator", text: "private-ready", wait: true }], "ready",
-		["board_post", { kind: "repair", to: "author", text: "recover missing row", evidence: "source.txt:1" }], "waiting",
+		["board_post", { kind: "repair", to: "author", text: "recover missing row", evidence: "source.txt:1" }],
 		["board_read", {}], ["write", { path: "source.txt", content: "restored-row" }], "private-repair-summary",
 		["board_read", {}], ["read", { path: "source.txt" }], "private-recheck",
 	];
@@ -48,6 +48,15 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		const step = script[index] ?? "unexpected";
 		const delta = typeof step === "string" ? { content: step } : { tool_calls: [{ index: 0, id: "step" + index,
 			type: "function", function: { name: step[0], arguments: JSON.stringify(step[1]) } }] };
+		if (build && delta.tool_calls && index === 6) {
+			// A single assistant message tries to assign two authors and then escalate.
+			for (const args of [{ kind: "repair", to: "provider", text: "later", evidence: "formats.ts:1" },
+				{ kind: "blocked", to: "coordinator", text: "second repair denied" }]) {
+				const next = delta.tool_calls.length;
+				delta.tool_calls.push({ index: next, id: "extra" + next, type: "function",
+					function: { name: "board_post", arguments: JSON.stringify(args) } });
+			}
+		}
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		res.end("data: " + JSON.stringify({ id: "step-" + index, choices: [{ index: 0, delta,
 			finish_reason: typeof step === "string" ? "stop" : "tool_calls" }] }) + "\n\ndata: [DONE]\n\n");
@@ -101,6 +110,9 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
 		assert.equal(team.outcome("provider")?.exit, "completed");
 		assert.match(JSON.stringify(requests[3].messages.at(-1)), /initial-row/);
+		const replies = requests.at(-3).messages.filter((m: any) => m.tool_call_id?.startsWith("extra"));
+		assert.deepEqual(replies.map((m: any) => m.tool_call_id), ["extra1", "extra2"]);
+		for (const reply of replies) assert.match(JSON.stringify(reply), /REPAIR_BUSY/);
 	}
 	assert.match(JSON.stringify(requests.at(-5).messages.at(-1)), /source.txt:1/);
 	assert.match(JSON.stringify(requests.at(-2).messages.at(-1)), /private-repair-summary/);
@@ -484,7 +496,8 @@ for (const strategy of ["explore", "boost"]) test(strategy + " waits for both is
 		});
 });
 
-for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, { timeout: 25_000 }, async t => {
+for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build without wait"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, { timeout: 25_000 }, async t => {
+	const build = scenario === "build without wait";
 	const changed = scenario === "changed";
 	const nested = scenario === "subdirectory";
 	const commands = [{ tool: "bash", cwd: nested ? "agent" : ".", command: (changed ? "echo changed > candidate.txt && " : "") +
@@ -495,8 +508,9 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("in
 		let body = "";
 		for await (const data of req) body += data;
 		requests.push(JSON.parse(body));
-		const n = requests.length;
-		const tool = n === 1 ? ["board_post", { kind: "verification_request", to: "coordinator", text: "pending", verification: spec }] :
+		const n = requests.length - (build ? 2 : 0);
+		const tool = n === -1 ? ["board_post", { kind: "note", to: "coordinator", text: "author-ready", wait: true }] :
+			n === 1 ? ["board_post", { kind: "verification_request", to: "coordinator", text: "pending", verification: spec }] :
 			n === 3 ? ["board_read", {}] : undefined;
 		const delta = tool ? { tool_calls: [{ index: 0, id: "control" + n, type: "function",
 			function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] } : { content: n === 2 ? "waiting" : "private-conclusion" };
@@ -514,15 +528,16 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("in
 	const member = { name: "fact-check", capability: "verifier", visibility: "shared", route: "reviewer",
 		scope: "candidate.txt", charter: "verify", brief: "inspect", deliverable: "report", stopCondition: "one check" };
 	const verify = { action: "verify", requestId: spec.requestId, commands };
+	const author = { ...member, name: "writer", capability: "implementer" };
 	let turn = 0;
 	const awakened = new Pending<void>();
 	const runtime = alphaModelRuntime(() => {
 		switch (++turn) {
-			case 1: return call(turn, { action: "spawn", members: [member], continueTurn: true });
+			case 1: return call(turn, { action: "spawn", members: build ? [author, member] : [member], continueTurn: true });
 			case 2: return call(turn, { action: "wait" });
 			case 3: return call(turn, { action: "read" });
 			case 4: case 5: return call(turn, verify);
-			case 6: awakened.resolve(); return call(turn, { action: "wait" });
+			case 6: awakened.resolve(); return build ? response("") : call(turn, { action: "wait" });
 			case 7: return call(turn, { action: "read", name: member.name });
 			case 8: return call(turn, { action: "status" });
 			default: return response("final report");
@@ -533,11 +548,11 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("in
 	const f = await alphaSession({ settings: config, runtime, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
 	writeFileSync(join(f.root, "candidate.txt"), "candidate");
-	saveSwarmPool(join(f.root, "agent"), [{ id: "reviewer", identity: modelIdentity(model), allowedUses: ["verifier"],
+	saveSwarmPool(join(f.root, "agent"), [{ id: "reviewer", identity: modelIdentity(model), allowedUses: build ? ["implementer", "verifier"] : ["verifier"],
 		allowedThinking: ["off"], maxConcurrent: 1 }]);
 	await f.mode.init();
 	const submit = f.internal.defaultEditor.onSubmit;
-	await submit("/swarm verify candidate");
+	await submit(build ? "/swarm build candidate" : "/swarm verify candidate");
 	const team = f.session.interactiveSwarm!;
 	await team.waitForIdle();
 	await tick();
@@ -547,6 +562,10 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("in
 	await team.waitForIdle();
 	await tick();
 	await f.session.waitForIdle();
+	if (build) {
+		assert.equal(team.status("writer").reason, "normal");
+		assert.equal(team.status(member.name).state, "completed");
+	}
 	assert.equal(turn, 9);
 	const history = f.sessionManager.getBranch();
 	const status = history.find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolCallId === "control-8");
@@ -554,8 +573,8 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("in
 	const totals = JSON.parse(status.message.content[0].text).usage;
 	assert.equal(totals.length, 1);
 	assert.equal(totals[0].route, "reviewer");
-	assert.equal(totals[0].totalTokens, 44);
-	assert.equal(history.filter(e => e.type === "usage").length, 4);
+	assert.equal(totals[0].totalTokens, build ? 66 : 44);
+	assert.equal(history.filter(e => e.type === "usage").length, build ? 6 : 4);
 	const { result } = team.checkStatus(spec.requestId);
 	if (nested) {
 		assert.equal(result?.status, "blocked");
@@ -571,11 +590,11 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("in
 	assert.equal(result?.inputDigest === result?.endDigest, !changed);
 	assert.equal(result?.checks[0].exitCode, 0);
 	if (scenario === "prefix") assert.match(result.checks[0].output, /prefix-applied/);
-	assert.equal(result?.endEpoch, 1);
+	assert.equal(result?.endEpoch, build ? 2 : 1);
 	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim(), "checked");
-	assert.equal(requests.length, 4);
-	assert.doesNotMatch(JSON.stringify(requests[0].tools), /"name":"bash"|"name":"powershell"/);
-	assert.match(JSON.stringify(requests[3].messages.at(-1)), /proof-from-parent/);
+	assert.equal(requests.length, build ? 6 : 4);
+	assert.doesNotMatch(JSON.stringify(requests.at(-4).tools), /"name":"bash"|"name":"powershell"/);
+	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /proof-from-parent/);
 	assert.equal(team.outcome(member.name)?.text, "private-conclusion");
 	assert.match(f.internal.footerDataProvider.getExtensionStatuses().get("swarm"), /1 done/);
 	const rows = f.internal.chatContainer.render(150).join("\n");

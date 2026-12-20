@@ -255,7 +255,9 @@ export class SwarmHost {
 			const grants = [];
 			for (let i = 0; i < batch.members.length; i++) grants.push(this.#worker(batch, i, grant));
 			scheduler.accept(batch, Object.freeze(grants));
-			const reason = grant.continueTurn ? "continue_turn" : team?.requestWait() ?? "wake_unavailable";
+			// Keep the completion wake even when the coordinator continues independent work.
+			const handoff = team?.requestWait();
+			const reason = grant.continueTurn ? "continue_turn" : handoff ?? "wake_unavailable";
 			terminate = reason === "waiting";
 			text = JSON.stringify({ accepted: batch.members.map(m => ({ name: m.name, workerId: m.workerId })),
 				guidance: SPAWN_GUIDANCE, waiting: terminate, reason });

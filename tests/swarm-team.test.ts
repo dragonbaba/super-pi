@@ -484,7 +484,55 @@ test("a shared repair hands off a fresh exclusive lease, then returns to the sam
 	assert.equal(team.resident, 0);
 });
 
-for (const scenario of ["stale", "cancel", "blind", "quota", "changed"]) test("repair fails closed on " + scenario, async () => {
+test("Build wakes once for a coordinator assignment without wait, not for ordinary notes or reads", async () => {
+	const { team, accept, finish } = fixture();
+	team.selectTask("build fixes");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	finish("author", { status: "waiting", text: "ready" });
+	await tick();
+	finish("review", { status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	assert.deepEqual(team.wake.snapshot().map(item => item.kind), ["quiet"]);
+	team.wake.acknowledge(team.wake.snapshot());
+	team.post({ to: "review", kind: "work", text: "inspect" });
+	await tick();
+	finish("review");
+	await team.waitForIdle();
+	assert.deepEqual(team.wake.snapshot().map(item => item.kind), ["quiet"]);
+	team.wake.acknowledge(team.wake.snapshot());
+	team.post({ to: "author", kind: "note", text: "thanks" });
+	team.enterParent("read", {})();
+	await team.waitForIdle();
+	assert.equal(team.wake.hasPending, false);
+	await team.drain();
+});
+
+test("a rejected second repair and escalation cannot fail the first author", async () => {
+	const { team, accept, finish } = fixture();
+	accept(member("author", undefined, true), member("second", undefined, true), reviewer);
+	for (const name of ["author", "second"]) {
+		await tick();
+		finish(name, { status: "waiting", text: "ready" });
+	}
+	await tick();
+	const id = team.board("id-review", repair);
+	assert.throws(() => team.board("id-review", { op: "post", post: { ...repair.post, to: "second", evidence: "b:2" } }), /REPAIR_BUSY/);
+	assert.throws(() => team.board("id-review", { op: "post", post: {
+		kind: "blocked", to: "coordinator", text: "second repair denied" } }), /REPAIR_BUSY/);
+	assert.equal(team.wake.hasPending, false);
+	finish("review", { status: "waiting", text: "awaiting recheck" });
+	await tick();
+	assert.equal(team.status("author").state, "working");
+	assert.equal(team.status("second").state, "waiting");
+	finish("author");
+	await tick();
+	assert.equal(JSON.parse(team.board("id-review", { op: "read" })).messages[0].replyTo, id);
+	assert.equal(team.repairStatus().rounds, 1);
+	await team.drain();
+});
+
+for (const scenario of ["stale", "cancel", "blind", "quota", "changed", "blocked"]) test("repair fails closed on " + scenario, async () => {
 	const { team, accept, finish, events } = fixture();
 	accept(member("author", undefined, true), scenario === "blind" ? { ...reviewer, visibility: "blind", blindGroup: "x" } : reviewer);
 	await tick();
@@ -495,7 +543,7 @@ for (const scenario of ["stale", "cancel", "blind", "quota", "changed"]) test("r
 		team.board("id-review", repair);
 		if (scenario === "stale") team.invalidate();
 		if (scenario === "cancel") team.kill("review");
-		else finish("review", { status: "waiting", text: "recheck" });
+		else finish("review", { status: scenario === "blocked" ? "blocked" : "waiting", text: "recheck" });
 		await tick();
 		if (scenario === "quota") finish("author", { status: "quota" });
 		if (scenario === "changed") { team.invalidate(); finish("author"); }
@@ -504,8 +552,35 @@ for (const scenario of ["stale", "cancel", "blind", "quota", "changed"]) test("r
 		assert.ok(team.wake.hasPending);
 		assert.equal(events.filter(e => e === "turn author").length, scenario === "quota" || scenario === "changed" ? 2 : 1);
 		assert.equal(events.filter(e => e === "turn review").length, 1);
+		if (scenario === "stale" || scenario === "cancel" || scenario === "blocked") {
+			assert.equal(team.status("author").state, "waiting");
+			assert.equal(team.summary().failed, 0);
+			assert.equal(team.epoch, scenario === "stale" ? 2 : 1);
+			team.post({ to: "author", kind: "work", text: "fresh" });
+			await tick();
+			const inbox = JSON.parse(team.board("id-author", { op: "read" }));
+			assert.deepEqual(inbox.messages.map((item: { text: string }) => item.text), ["fresh"]);
+			assert.equal(events.filter(e => e === "start author").length, 1);
+		}
 	}
 	await team.drain();
+});
+
+test("withdrawal leaves the issued page and later notes intact and returns the exact board budget", () => {
+	const board = new Board();
+	board.reserve([member("author", undefined, true), reviewer]);
+	board.post("coordinator", { to: "author", kind: "note", text: "before" });
+	const page = board.read("id-author");
+	const id = board.repair("id-review", "id-author", "fix", "case:1", 1);
+	board.post("coordinator", { to: "author", kind: "note", text: "after" });
+	board.withdrawRepair("id-author", id);
+	assert.equal(board.read("id-author"), page);
+	assert.equal(board.records, 4);
+	const next = JSON.parse(board.read("id-author", JSON.parse(page).cursor));
+	assert.deepEqual(next.messages.map((m: { text: string }) => m.text), ["after"]);
+	board.read("id-author", next.cursor);
+	assert.equal(board.records, 2);
+	assert.equal(board.bytes, 2 * POST_BYTES);
 });
 
 test("board enforces byte budgets, stable redelivery and per-inbox acknowledgement", () => {
