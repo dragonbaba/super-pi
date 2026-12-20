@@ -1,0 +1,22 @@
+{
+	"version": 2,
+	"coordinator": { "provider": "openai-codex", "id": "gpt-6.3-astra", "api": "openai-codex-responses", "thinking": "xhigh",
+		"usdPerMillion": { "input": 8, "output": 40, "cacheRead": 0.4, "cacheWrite": 10 } },
+	"partner": { "provider": "deepseek", "id": "deepseek-flash", "api": "openai-completions", "thinking": "max",
+		"usdPerMillion": { "input": 0.3, "output": 1.2, "cacheRead": 0.006, "cacheWrite": 0 },
+		"estimatedUsd": 2, "requests": 8, "maxTokens": 32768, "initialCostSampleMaxTokens": 8192 },
+	"retired": { "provider": "opencode-go", "id": "deepseek-v4.1-flash", "thinking": "max",
+		"samples": ["cost-S4-E", "cost-S4-D", "cost-S3-D"], "allowReplacements": false },
+	"perSample": { "estimatedUsd": 1, "requests": 12, "retries": 0, "inputTokensPerRequest": 32768 },
+	"arms": {
+		"cost": { "deadlineSeconds": 180, "S3": "ABCDE", "S4": "EDCBA" },
+		"time": { "deadlineSeconds": 120, "S3": "EDCBA", "S4": "ABCDE" }
+	},
+	"groups": {
+		"A": { "mode": "single" },
+		"B": { "mode": "ultra", "delegates": ["coordinator"] },
+		"C": { "mode": "blind", "workers": ["coordinator", "coordinator"] },
+		"D": { "mode": "blind", "workers": ["coordinator", "partner"] },
+		"E": { "mode": "blind", "workers": ["coordinator", "partner"], "crossReviewRounds": 1 }
+	}
+}

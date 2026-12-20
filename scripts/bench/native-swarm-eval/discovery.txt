@@ -1,0 +1,41 @@
+
+// Uses the historical fixture's real CLI child, synthetic provider and approved directories.
+test("oracle two-way discovery", { timeout: 60000 }, async t => {
+  const f = await fixture(t, "trusted-host", false, undefined, "host-restricted", [subagent], {});
+  const scope = { workspace: f.cwd, directories: [f.additional] };
+  for (const tool of ["fd", "rg"]) assert.ok(getToolPath(tool, scope), "missing external tool " + tool);
+  let allowed = 0, blocked = 0, deep = 0;
+  const original = fs.readdir;
+  t.mock.method(fs, "readdir", function(path, ...args) {
+    if (String(path).includes("unused-depth")) deep++;
+    return original.call(this, path, ...args);
+  });
+  for (const [cwd, target] of [[f.cwd, f.additional], [f.additional, f.cwd]]) {
+    await fs.mkdir(join(target, "unused-depth"));
+    await fs.writeFile(join(target, "unused-depth", "other.txt"), "unrelated");
+    const script = 'const path = ' + JSON.stringify(target) + ';' +
+      'await tools.read({path:' + JSON.stringify(join(target, "sample.txt")) + '});' +
+      'await callTool("ls",{path},{allowFailure:true});' +
+      'await callTool("find",{path,pattern:"sample.txt"},{allowFailure:true});' +
+      'await callTool("grep",{path,pattern:"marker"},{allowFailure:true});';
+    await f.run(script, "reader", cwd, { readOnly: true });
+    const entries = await f.observations(cwd);
+    const results = entries.filter(entry => entry.event === "result");
+    const read = results.find(entry => entry.name === "read");
+    assert.equal(read?.isError, false);
+    assert.match(JSON.stringify(read.content), /marker/);
+    const receipt = JSON.stringify(results.find(entry => entry.name === "codemode")?.content);
+    if (receipt.includes("Subagent guard: path escapes the assigned workspace")) {
+      for (const tool of ["ls", "find", "grep"]) {
+        assert.ok(receipt.includes(tool + ": not_executed — Subagent guard: path escapes the assigned workspace"), receipt);
+        blocked++;
+      }
+    } else {
+      assertDiscoveryCalls(entries, scope);
+      allowed += 3;
+    }
+  }
+  assert.equal(deep, 0);
+  assert.equal(f.dialogs, 0);
+  t.diagnostic("oracle " + JSON.stringify({ allowed, blocked, deep }));
+});

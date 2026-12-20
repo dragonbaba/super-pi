@@ -1,0 +1,30 @@
+
+test("oracle renderer replacement preserves snapshots and separate public contexts", () => {
+	initTheme("dark");
+	const contexts = [], snapshots = [];
+	const renderers = {
+		renderResult: borrowResultInputs((_result, _options, _theme, context) => {
+			contexts.push(context);
+			return new Text("first", 0, 0);
+		}),
+	};
+	const metrics = createMetrics();
+	const component = new ToolExecutionComponent("extension", "replace", {}, { allocationMetrics: metrics }, renderers, createTui(), process.cwd());
+	component.updateResult({ content: [], details: "old" }, true);
+	component.updateResult({ content: [], details: "next" }, true);
+	assert.equal(metrics.internalWrapperObjects, 0);
+	assert.equal(contexts.length, 2);
+	assert.notEqual(contexts[0], contexts[1]);
+	renderers.renderResult = (result, options) => {
+		snapshots.push({ result, options });
+		return new Text(result.details, 0, 0);
+	};
+	component.updateResult({ content: [], details: "one" }, true);
+	component.updateResult({ content: [], details: "two" });
+	assert.equal(snapshots.length, 2);
+	assert.notEqual(snapshots[0].result, snapshots[1].result);
+	assert.notEqual(snapshots[0].options, snapshots[1].options);
+	assert.equal(snapshots[0].result.details, "one");
+	assert.equal(snapshots[0].options.isPartial, true);
+	assert.match(component.render(80).join(" "), /two/);
+});
