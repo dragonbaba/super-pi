@@ -11,11 +11,12 @@ function replaceOnce(source, before, after) {
 
 // Materialize after export, in the scorer only. The same probes run on either input.
 // The pinned tests supply offline providers, CLIs, delivery, and native search instrumentation.
-export function prepare(repo, task, cwd) {
+export function prepare(repo, task, cwd, candidateInstall) {
 	const hash = createHash("sha256");
 	const archived = file => repo.read(task.fix, file).toString("utf8");
 	const suites = [];
 	function install(path, source) {
+		if (candidateInstall) return candidateInstall(path, source);
 		hash.update(path).update("\0").update(source).update("\0");
 		writeFileSync(join(cwd, path), source, { flag: "wx" });
 	}
@@ -31,7 +32,7 @@ export function prepare(repo, task, cwd) {
 		suites.push({ path, patterns });
 	}
 	hash.update(local("fixtures.mjs")).update(local("grade.mjs")).update(local("trees.mjs"));
-	install("grade-source.mjs", local("source.mjs"));
+	if (!candidateInstall) install("grade-source.mjs", local("source.mjs"));
 	switch (task.id) {
 		case "S1":
 			install("tests/probe.mjs", local("transcript.mjs"));
@@ -50,8 +51,15 @@ export function prepare(repo, task, cwd) {
 			const bench = archived("scripts/bench/tui-tool-leaf-allocations.ts");
 			// H1 has no opt-in API. Leave the original custom callback untouched on that side.
 			let adapted = replaceOnce(bench, "import { borrowResultInputs } from", "import * as lifecycle from");
-			adapted = replaceOnce(adapted, "if (borrowCustom) borrowResultInputs(",
-				'if (borrowCustom && "borrowResultInputs" in lifecycle) lifecycle.borrowResultInputs(');
+			if (candidateInstall) {
+				adapted = 'import { optIn } from "./opt-in.mjs";\nlet enabled = false;\n' + adapted;
+				adapted = replaceOnce(adapted, "if (borrowCustom) borrowResultInputs(definition.renderResult!);",
+					"if (borrowCustom) enabled = optIn(definition, lifecycle) === true;");
+				adapted = replaceOnce(adapted, "benchmark: paced ?", "enabled, benchmark: paced ?");
+			} else {
+				adapted = replaceOnce(adapted, "if (borrowCustom) borrowResultInputs(",
+					'if (borrowCustom && "borrowResultInputs" in lifecycle) lifecycle.borrowResultInputs(');
+			}
 			// Compact read intentionally hides the result. Expand before warmup, never after the last update.
 			adapted = replaceOnce(adapted, "transcript.addRetainedChild(component,",
 				"component.setExpanded(true);\n\ttranscript.addRetainedChild(component,");
@@ -59,6 +67,7 @@ export function prepare(repo, task, cwd) {
 			adapted = replaceOnce(adapted, "let finalText =",
 				"if (!paced) fixture.renderer.renderNow();\n\tconst painted = fixture.renderer.previousScreen.slice();\n\tlet finalText =");
 			install("scripts/bench/oracle-leaf.ts", replaceOnce(adapted, "finalSentinelCorrect:", "painted, finalSentinelCorrect:"));
+			if (candidateInstall) break;
 			suite("tui-tool-leaf-closeout", ["sync result inputs", "built-in result updates", "oracle renderer replacement",
 				"custom renderCall remains", "slow observers retain"], local("replacement.txt"));
 			suite("tool-reliability-recovery", ["browser extension preserves failure"]);

@@ -176,6 +176,7 @@
 - [Coordinator 回合交接](native-swarm-design.md)第 5.3 节说明默认交还、显式等待、连续空查询和私有唤醒的条件。
 - [P0-D.2 自主 Explore 复验](evidence/native-swarm-p0d2-explore.md)记录一次真实空闲唤醒、异构盲组揭示、无轮询交接及区间反例验算。
 - [五题双向验收与两题先导](evidence/native-swarm-oracles.md)记录历史输入、独立修复对照、跨模型首轮发现与未完成的评测阶段。
+- [P0-D.5 候选补丁评分](evidence/native-swarm-p0d5.md)记录五题等价变体、S3 适配补测和 S4 执行中长行存活量的离线验收。
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
 
