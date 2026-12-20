@@ -149,7 +149,8 @@ test("read-only parent commands share reader leases without invalidating the can
 const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck: "unit suite", purpose: "verify",
 	commands: [{ tool: "bash" as const, cwd: ".", command: "npm test" }] };
 const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
-for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero", "readonly", "prefix", "partial"]) {
+for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero", "readonly", "prefix", "partial",
+	"incomplete", "toolError", "observerError"]) {
 	test("host verification preserves real observations without replay: " + scenario, async () => {
 		const { team, accept, finish } = fixture();
 		accept({ ...member("v"), capability: "verifier" });
@@ -178,13 +179,16 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 					if (scenario === "drift") team.invalidate();
 					if (scenario === "denied") throw Error("denied");
 				}
-				return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1, isError: false,
-					content: [{ type: "text", text: read ? scenario === "changed" && calls ? "b" : "a" : "x".repeat(10000) }],
+				return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1,
+					isError: !read && ["incomplete", "toolError", "observerError"].includes(scenario),
+					content: [{ type: "text", text: read ? scenario === "changed" && calls ? "b" : "a" :
+						scenario === "incomplete" ? "[SHELL_OUTPUT_INCOMPLETE]" : "x".repeat(10000) }],
 					details: read ? scenario === "partial" ? { window: { cursor: "next" } } : {} :
 						{ shellExecution: { version: 1, producer: "local-shell", started: true,
 						executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
-						cwd: null, exitCode: scenario === "nonzero" ? 3 : 0, signal: null, termination: "exit",
-						output: { complete: true, log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } } as any;
+						cwd: "fixture", exitCode: scenario === "nonzero" ? 3 : 0, signal: null, termination: "exit",
+						observationError: scenario === "observerError" ? "failed" : undefined,
+						output: { complete: scenario !== "incomplete", log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } } as any;
 			},
 			async dispose() { disposed++; },
 		};
@@ -193,13 +197,19 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 		const run = () => team.verify("build-1", commands, async () => channel, signal, () => scenario === "prefix");
 		const result = await run();
 		assert.equal(result.status, ["stable", "readonly", "prefix"].includes(scenario) ? "unverified" :
-			scenario === "denied" || scenario === "partial" ? "blocked" :
+			["denied", "partial", "incomplete", "toolError", "observerError"].includes(scenario) ? "blocked" :
 			scenario === "nonzero" ? "failed" : "stale");
 		assert.equal(result.startEpoch, scenario === "late" ? 1 : 0);
 		assert.equal(result.endEpoch, ["readonly", "partial"].includes(scenario) ? 0 : scenario === "drift" ? 2 : 1);
 		assert.equal(await run(), result);
 		assert.equal(calls, scenario === "late" || scenario === "partial" ? 0 : 1);
 		assert.equal(disposed, scenario === "late" ? 0 : 1);
+		if (["incomplete", "toolError", "observerError"].includes(scenario)) {
+			assert.equal(result.checks[0].exitCode, 0);
+			assert.equal(result.checks[0].toolError, true);
+			assert.equal(result.checks[0].outputComplete, scenario !== "incomplete");
+			assert.equal(result.checks[0].truncated, true);
+		}
 		if (scenario === "stable") {
 			assert.equal(result.checks[0].exitCode, 0);
 			assert.equal(result.checks[0].truncated, true);

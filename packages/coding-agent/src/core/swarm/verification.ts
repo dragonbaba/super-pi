@@ -3,7 +3,7 @@ import { isAbsolute, normalize, sep, win32 } from "node:path";
 import { Value } from "typebox/value";
 import type { SubagentExecution } from "../files/subagent-execution.ts";
 import type { ReadToolDetails } from "../tools/read.ts";
-import { readShellExecution } from "../tools/shell-execution.ts";
+import { readShellExecution, shellExecutionSucceeded } from "../tools/shell-execution.ts";
 import { POST_BYTES } from "./protocol.ts";
 import { commandsSchema, verificationSchema, type CheckCommand, type VerificationSpec } from "./verification-schema.ts";
 
@@ -17,6 +17,8 @@ export interface CheckObservation {
 	exitCode: number | null;
 	signal: string | null;
 	status: "exited" | "blocked" | "unknown" | "cancelled";
+	toolError: boolean;
+	outputComplete: boolean | "unknown";
 	output: string;
 	truncated: boolean;
 }
@@ -102,9 +104,11 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 	check: () => void, markDirty: (tool: CheckCommand["tool"], command: string) => void, signal: AbortSignal): Promise<void> {
 	result.inputDigest = await digest(channel, request.inputs, check);
 	if (!result.inputDigest) return;
+	let complete = true;
 	for (let i = 0; i < request.commands.length; i++) {
 		const { tool, command, cwd } = request.commands[i];
-		const entry: CheckObservation = { index: i, exitCode: null, signal: null, status: "unknown", output: "", truncated: false };
+		const entry: CheckObservation = { index: i, exitCode: null, signal: null, status: "unknown",
+			toolError: true, outputComplete: "unknown", output: "", truncated: false };
 		result.checks.push(entry);
 		check();
 		markDirty(tool, command);
@@ -114,8 +118,10 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 		const reply = await channel.execute(tool, directory === "." || directory === "." + sep ? { command } : { command, cwd });
 		const facts = readShellExecution(reply.details);
 		entry.signal = facts?.signal ?? null;
-		if (facts?.executionStatus === "exited" && facts.started === true && !facts.observationError &&
-			!facts.inputError && facts.exitCode !== null) {
+		entry.toolError = reply.isError;
+		entry.outputComplete = facts?.output.complete ?? "unknown";
+		if (facts?.output.tailTruncated || entry.outputComplete === false) entry.truncated = true;
+		if (facts?.executionStatus === "exited" && facts.started === true && facts.exitCode !== null) {
 			entry.status = "exited";
 			entry.exitCode = facts.exitCode;
 		} else if (signal.aborted || facts?.termination === "cancelled") entry.status = "cancelled";
@@ -128,11 +134,13 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 			entry.output += block.text.slice(0, remaining);
 		}
 		if ((reply.details as { truncation?: { truncated?: boolean } })?.truncation?.truncated) entry.truncated = true;
-		if (entry.status !== "exited" || reply.isError || entry.exitCode !== 0) break;
+		if (!facts || !shellExecutionSucceeded(facts) || facts.output.cleanup === "failed" || reply.isError) {
+			complete = false;
+			break;
+		}
 	}
 	result.endDigest = await digest(channel, request.inputs, check);
 	if (result.endDigest && result.endDigest !== result.inputDigest) result.status = "stale";
 	else if (result.checks.some(entry => entry.status === "exited" && entry.exitCode !== 0)) result.status = "failed";
-	else if (result.checks.length === request.commands.length && result.checks.every(entry => entry.exitCode === 0))
-		result.status = "unverified";
+	else if (complete && result.endDigest) result.status = "unverified";
 }
