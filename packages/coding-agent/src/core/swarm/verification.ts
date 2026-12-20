@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isAbsolute, win32 } from "node:path";
+import { isAbsolute, normalize, sep, win32 } from "node:path";
 import { Value } from "typebox/value";
 import type { SubagentExecution } from "../files/subagent-execution.ts";
 import type { ReadToolDetails } from "../tools/read.ts";
@@ -108,7 +108,10 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 		result.checks.push(entry);
 		check();
 		markDirty(tool, command);
-		const reply = await channel.execute(tool, { command, cwd });
+		// The verified parent profile already defaults to the workspace root. Explicit cwd is
+		// unsupported with shell prefixes. Never fall back to that root for a subdirectory.
+		const directory = normalize(cwd);
+		const reply = await channel.execute(tool, directory === "." || directory === "." + sep ? { command } : { command, cwd });
 		const facts = readShellExecution(reply.details);
 		entry.signal = facts?.signal ?? null;
 		if (facts?.executionStatus === "exited" && facts.started === true && !facts.observationError &&

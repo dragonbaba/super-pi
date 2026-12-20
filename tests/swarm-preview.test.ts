@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
@@ -141,8 +141,10 @@ test("explore waits for both isolated submissions, then delivers one private bar
 	await submit("/swarm stop");
 });
 
-for (const changed of [false, true]) test("interactive verifier hands off once and keeps chat clean, candidate changed=" + changed, { timeout: 25_000 }, async t => {
-	const commands = [{ tool: "bash", cwd: ".", command: (changed ? "echo changed > candidate.txt && " : "") +
+for (const scenario of ["stable", "changed", "prefix", "subdirectory"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, { timeout: 25_000 }, async t => {
+	const changed = scenario === "changed";
+	const nested = scenario === "subdirectory";
+	const commands = [{ tool: "bash", cwd: nested ? "agent" : ".", command: (changed ? "echo changed > candidate.txt && " : "") +
 		"echo checked >> executions.txt && echo proof-from-parent" }];
 	const spec = { requestId: "unit-check", commands, inputs: ["candidate.txt"], purpose: "measure", expectedCheck: "completion" };
 	const requests: any[] = [];
@@ -184,7 +186,8 @@ for (const changed of [false, true]) test("interactive verifier hands off once a
 		}
 	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
-	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	const config = scenario === "prefix" || nested ? { ...settings, shellCommandPrefix: "echo prefix-applied" } : settings;
+	const f = await alphaSession({ settings: config, runtime, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
 	writeFileSync(join(f.root, "candidate.txt"), "candidate");
 	saveSwarmPool(join(f.root, "agent"), [{ id: "reviewer", identity: modelIdentity(model), allowedUses: ["verifier"],
@@ -211,9 +214,20 @@ for (const changed of [false, true]) test("interactive verifier hands off once a
 	assert.equal(totals[0].totalTokens, 44);
 	assert.equal(history.filter(e => e.type === "usage").length, 4);
 	const { result } = team.checkStatus(spec.requestId);
+	if (nested) {
+		assert.equal(result?.status, "blocked");
+		assert.equal(result.checks[0].exitCode, null);
+		assert.match(result.checks[0].output, /SHELL_CWD_UNSUPPORTED/);
+		assert.equal(existsSync(join(f.root, "executions.txt")), false);
+		assert.equal(existsSync(join(f.root, "agent", "executions.txt")), false);
+		assert.match(f.internal.chatContainer.render(150).join("\n"), /Verification was blocked/);
+		await submit("/swarm stop");
+		return;
+	}
 	assert.equal(result?.status, changed ? "stale" : "unverified", JSON.stringify(result));
 	assert.equal(result?.inputDigest === result?.endDigest, !changed);
 	assert.equal(result?.checks[0].exitCode, 0);
+	if (scenario === "prefix") assert.match(result.checks[0].output, /prefix-applied/);
 	assert.equal(result?.endEpoch, 1);
 	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim(), "checked");
 	assert.equal(requests.length, 4);
