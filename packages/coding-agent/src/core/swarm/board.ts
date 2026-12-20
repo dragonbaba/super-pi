@@ -143,6 +143,11 @@ export class Board {
 		const inbox = this.#inboxes.get(id), member = inbox?.member;
 		if (!inbox || !member || inbox.final) throw Error("Missing or sealed Swarm submission");
 		const bytes = exit === "completed" ? measure(text) : 0;
+		// A sealed inbox cannot acknowledge another page. Only its final reservation survives.
+		for (const item of inbox.letters) this.#bytes -= item.bytes;
+		this.#records -= inbox.letters.length;
+		inbox.letters = [];
+		inbox.page = inbox.ack = undefined;
 		this.#bytes -= POST_BYTES - bytes;
 		inbox.final = Object.freeze({ workerId: id, name: member.name, epoch, route: member.route, exit,
 			text: bytes ? text : "", seq: ++this.#sequence, at: Date.now() });

@@ -2427,7 +2427,7 @@ export class AgentSession {
 		boundary.assertCurrent(generation);
 		if (runtime !== this._resourceLoader.getExtensions().runtime || primary !== this.model || this._operationDisposed ||
 			this._swarm || !this.isIdle || this.agent.state.isStreaming || this.isCompacting || this.requiresUserInput ||
-			this.isBashRunning || this._unconfirmedBashOwners.size ||
+			this.isBashRunning || this._unconfirmedBashOwners.size || this._workspaceSandbox?.cleanupUnconfirmed ||
 			boundary.getToolSelectionMode() === "plan" || runtime.nativeTasks.hasPending() || this.getToolDefinition("swarm"))
 			throw Error("Swarm requires an idle, unoccupied registration and no active Plan, Goal or managed work");
 		const manager = this.sessionManager, session = manager.getSessionId();
@@ -5926,7 +5926,10 @@ export class AgentSession {
 		tool.execute = async (id, input, signal, onUpdate, context) => {
 			const release = this._swarm?.host.enterParent(id, tool.name, input);
 			try { return await execute(id, input, signal, onUpdate, context); }
-			finally { release?.(); }
+			finally {
+				if (this._workspaceSandbox?.cleanupUnconfirmed) this._swarm?.host.revoke();
+				release?.();
+			}
 		};
 	}
 
@@ -6340,7 +6343,13 @@ export class AgentSession {
 				onChunk?.(output); this._emit({ type: "bash_execution_update", id: options?.id, delta: output });
 				this.recordBashResult(command, result, options); return result;
 			} finally { permission.release(); }
-		} finally { release?.(); this._bashAbortControllers.delete(controller); boundary.endPreparation(); }
+		} finally {
+			// The sandbox retains its failed process owner. Retire before any queued worker can take this lease.
+			if (this._workspaceSandbox?.cleanupUnconfirmed) this._swarm?.host.revoke();
+			release?.();
+			this._bashAbortControllers.delete(controller);
+			boundary.endPreparation();
+		}
 	}
 
 	/**

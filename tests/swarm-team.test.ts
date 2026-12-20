@@ -187,6 +187,26 @@ test("board enforces byte budgets, stable redelivery and per-inbox acknowledgeme
 	assert.equal(b.records + b.bytes, 0);
 });
 
+test("sealing a recipient releases unacknowledged pages and queued letters without evicting its submission", () => {
+	const b = new Board();
+	b.reserve([member("a"), member("b")]);
+	const post = { to: "b", kind: "note", text: "x".repeat(POST_BYTES) } as const;
+	while (b.bytes < BOARD_BYTES - 2 * POST_BYTES) b.post("id-a", post);
+	const issued = JSON.parse(b.read("id-b")).cursor;
+	b.read("id-b", issued);
+	b.post("id-a", { ...post, text: "queued behind current page" });
+	b.finish("id-b", 0, "completed", "end");
+	assert.equal(b.records, 2);
+	assert.equal(b.bytes, POST_BYTES + 3);
+	assert.equal(b.outcome("id-b")?.text, "end");
+	assert.throws(() => b.read("id-b", issued), /inbox/);
+	b.reserve([member("c")]);
+	b.post("id-a", { ...post, to: "c" });
+	b.finish("id-c", 0, "killed", "");
+	assert.equal(b.records, 3);
+	assert.equal(b.bytes, POST_BYTES + 3);
+});
+
 test("a request received before startup or while handing off a blocker gets one follow-up", async () => {
 	const { team, accept, finish, events } = fixture();
 	accept(member("a"));

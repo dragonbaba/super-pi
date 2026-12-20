@@ -17,6 +17,7 @@ export class MxcProcess {
   private active = false;
   private timedOut = false;
   private cleanupFailure?: string;
+  get cleanupUnconfirmed(): boolean { return this.cleanupFailure !== undefined; }
   private readonly onStdout = (chunk: Buffer): void => { this.stdout!.append(chunk); };
   private readonly onStderr = (chunk: Buffer): void => { this.stderr!.append(chunk); };
   private readonly stop = (): Promise<string | undefined> | undefined => {

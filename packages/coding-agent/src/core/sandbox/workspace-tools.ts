@@ -250,6 +250,7 @@ export class WorkspaceSandboxTools {
     await this.operations.waitForIdle(); await this.backend.close();
   }
   async drain(): Promise<void> { await this.operations.waitForIdle(); await this.backend.drain(); }
+  get cleanupUnconfirmed(): boolean { return this.backend.cleanupUnconfirmed; }
   get diagnostics() { return { ...this.backend.diagnostics, active: this.operations.active, queued: this.operations.queued,
     reservations: this.operations.reservationCount, highWaterMark: this.operations.highWaterMark, queueHighWaterMark: this.operations.queueHighWaterMark }; }
 }

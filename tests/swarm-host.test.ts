@@ -449,6 +449,30 @@ for (const permissionMode of ["host-write", "sandbox-write"] as const) {
 	});
 }
 
+test("unconfirmed sandbox cleanup retires the team before releasing a direct command and prevents restart", async t => {
+	const f = await alphaSession({ settings, permissionMode: "sandbox-write", mediaReader: true });
+	const sandbox = (f.session as any)._workspaceSandbox, runner = sandbox.backend.runner;
+	t.after(async () => { runner.cleanupFailure = undefined; await f.release(); });
+	await f.mode.init();
+	const team = await f.session.startSwarm();
+	let failed = false;
+	t.mock.method(sandbox.backend, "invoke", async () => {
+		if (!failed) {
+			failed = true;
+			throw Error("ordinary command failure");
+		}
+		runner.cleanupFailure = "fixture cleanup failure";
+		throw Error(runner.cleanupFailure);
+	});
+	await assert.rejects(f.session.executeShellCommand("Write-Output first"), /ordinary command failure/);
+	team.enterParent("read", {})();
+	await assert.rejects(f.session.executeShellCommand("Write-Output second"), /fixture cleanup failure/);
+	assert.throws(() => team.enterParent("read", {})(), /busy/);
+	await f.session.stopSwarm();
+	await assert.rejects(f.session.startSwarm(), /cleanup|idle/i);
+	await assert.rejects(sandbox.drain(), /fixture cleanup failure/);
+});
+
 test("credential changes during authorization retire the worker before dispatch", { timeout: 30_000 }, async t => {
 	const rotation = new AbortController();
 	const model = { ...ALPHA_MODEL, api: "openai-completions" as const, id: "worker", provider: "openai",
