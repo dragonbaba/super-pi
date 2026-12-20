@@ -174,6 +174,7 @@
 - [P0-D 自然调度小测](evidence/native-swarm-p0d-natural-smoke.md)记录 Explore 未组队、Verify 的自主选模与忙时交付，以及停止后真实 Ultra 请求的恢复情况。
 - [P0-D.1 自主 Explore 复验](evidence/native-swarm-p0d1-explore.md)记录顶层调用、异构盲组、连续查询耗尽预算与控制错误回放差异。
 - [Coordinator 回合交接](native-swarm-design.md)第 5.3 节说明默认交还、显式等待、连续空查询和私有唤醒的条件。
+- [P0-D.2 自主 Explore 复验](evidence/native-swarm-p0d2-explore.md)记录一次真实空闲唤醒、异构盲组揭示、无轮询交接及区间反例验算。
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
 
