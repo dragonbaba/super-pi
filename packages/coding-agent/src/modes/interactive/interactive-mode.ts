@@ -4187,6 +4187,12 @@ export class InteractiveMode {
 				await this.showModelsSelector();
 				return;
 			}
+			if (text === "/swarm" || text.startsWith("/swarm ")) {
+				this.editor.setText("");
+				this.editor.addToHistory?.(text);
+				await this.handleSwarmCommand(text);
+				return;
+			}
 			if (text === "/model" || text.startsWith("/model ")) {
 				const searchTerm = text.startsWith("/model ") ? text.slice(7).trim() : undefined;
 				this.editor.setText("");
@@ -7083,6 +7089,46 @@ export class InteractiveMode {
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
+	}
+
+	private async handleSwarmCommand(text: string): Promise<void> {
+		const args = text.slice(6).trim();
+		const generation = this.tuiLifecycleGeneration;
+		try {
+			if (args === "stop") {
+				if (this.session.interactiveSwarm && !this.session.isIdle) await this.session.abort();
+				await this.session.stopSwarm();
+				return;
+			}
+			if (args === "models") {
+				const pool = await this.session.swarmModelSelection();
+				if (generation !== this.tuiLifecycleGeneration) return;
+				this.showSelector(done => {
+					const selector = new ScopedModelsSelectorComponent({ ...pool, swarm: true }, {
+						onChange() {},
+						onPersist: ids => {
+							if (generation !== this.tuiLifecycleGeneration) return;
+							try { pool.save(ids); done(); this.ui.requestRender(); }
+							catch (error) { this.showError(error instanceof Error ? error.message : String(error)); }
+						},
+						onCancel: () => { done(); this.ui.requestRender(); },
+					});
+					return { component: selector, focus: selector };
+				});
+				return;
+			}
+			if (args === "explore") throw Error("请使用 /swarm explore <问题>");
+			if (!this.session.isIdle || this.session.isCompacting || this.session.requiresUserInput) throw Error("请等待当前回合或交互结束。");
+			const team = await this.session.enableInteractiveSwarm(value => {
+				if (generation === this.tuiLifecycleGeneration) this.setExtensionStatus("swarm", value);
+			}, !!args);
+			if (args && generation === this.tuiLifecycleGeneration && team === this.session.interactiveSwarm) {
+				try { await this.session.prompt(text, { expandPromptTemplates: false }); }
+				finally { if (this.session.isIdle) team.wake.setBusy(false); }
+			}
+		} catch (error) {
+			if (generation === this.tuiLifecycleGeneration) this.showError(error instanceof Error ? error.message : String(error));
+		}
 	}
 
 	private showModelsSelector(): void {

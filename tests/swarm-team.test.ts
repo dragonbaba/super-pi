@@ -6,6 +6,7 @@ import type { Member } from "../packages/coding-agent/src/core/swarm/backend.ts"
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { Board } from "../packages/coding-agent/src/core/swarm/board.ts";
 import { WakeGate, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
+import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
 import { BOARD_BYTES, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 function member(name: string, blindGroup?: string, write = false): Member {
@@ -68,6 +69,30 @@ test("four resident processes, route slots and team size are independent, slots 
 	assert.equal(team.size + team.resident + team.active(), 0);
 });
 
+test("status uses disjoint counters, coalesces transitions and never publishes on pure reads", async () => {
+	const { team, accept, finish } = fixture();
+	const frames: (string | undefined)[] = [];
+	team.setStatusListener(text => frames.push(text));
+	accept(member("a"), { ...member("v"), capability: "verifier" });
+	await tick();
+	assert.deepEqual(frames, ["Swarm · ready", "Swarm · 1 working · 1 verifying"]);
+	for (let i = 0; i < 1000; i++) team.enterParent("read", {})();
+	await tick();
+	assert.equal(frames.length, 2);
+	finish("a", { status: "waiting", text: "wait" });
+	finish("v");
+	await team.waitForIdle();
+	assert.equal(frames.at(-1), "Swarm · 1 waiting · 1 done");
+	team.post({ to: "a", kind: "work", text: "resume" });
+	await tick();
+	assert.equal(frames.at(-1), "Swarm · 1 working · 1 done");
+	finish("a");
+	await team.waitForIdle();
+	assert.equal(frames.at(-1), "Swarm · 2 done");
+	await team.drain();
+	assert.equal(frames.at(-1), undefined);
+});
+
 test("writer owns the entire phase through cancellation, new readers cannot jump it", async () => {
 	const { team, accept, finish, drains } = fixture();
 	accept(member("reader"));
@@ -103,6 +128,105 @@ test("writer owns the entire phase through cancellation, new readers cannot jump
 	await team.drain();
 });
 
+test("read-only parent commands share reader leases without invalidating the candidate", async () => {
+	const { team } = fixture();
+	const reader = team.enterParent("read", {});
+	try {
+		for (const name of ["bash", "powershell"]) {
+			const done = team.enterParent(name, { command: "git diff --stat" });
+			done();
+			assert.equal(team.epoch, 0);
+			assert.throws(() => team.enterParent(name, { command: "npm test" }), /busy/);
+		}
+	} finally { reader(); }
+	team.enterParent("bash", { command: "git log -1" })();
+	assert.equal(team.epoch, 0);
+	team.enterParent("bash", { command: "npm test" })();
+	assert.equal(team.epoch, 1);
+	await team.drain();
+});
+
+const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck: "unit suite", purpose: "verify",
+	commands: [{ tool: "bash" as const, cwd: ".", command: "npm test" }] };
+const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
+for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero", "readonly", "prefix", "partial",
+	"incomplete", "toolError", "observerError"]) {
+	test("host verification preserves real observations without replay: " + scenario, async () => {
+		const { team, accept, finish } = fixture();
+		accept({ ...member("v"), capability: "verifier" });
+		await tick();
+		const commands = scenario === "readonly" || scenario === "prefix" ?
+			[{ ...verification.commands[0], command: "git diff --stat" }] : verification.commands;
+		const operation = { ...request, post: { ...request.post, verification: { ...verification, commands } } };
+		team.board("id-v", operation);
+		assert.match(team.board("id-v", operation), /pending/);
+		assert.throws(() => team.board("id-v", { op: "post", post: { ...request.post,
+			verification: { ...verification, purpose: "different" } } }), /already in use/);
+		assert.equal(team.wake.snapshot().length, 0);
+		finish("v", { status: "blocked", text: "check" });
+		await team.waitForIdle();
+		assert.equal(team.active(), 0);
+		assert.equal(team.wake.snapshot()[0].kind, "escalation");
+		assert.equal(JSON.parse(team.read()).messages[0].verification.targetEpoch, 0);
+		if (scenario === "late") team.invalidate();
+		let calls = 0, disposed = 0;
+		const channel: VerificationChannel = {
+			async execute(name) {
+				assert.throws(() => team.enterParent("write", {})(), /busy/);
+				const read = name === "read";
+				if (!read) {
+					calls++;
+					if (scenario === "drift") team.invalidate();
+					if (scenario === "denied") throw Error("denied");
+				}
+				return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1,
+					isError: !read && ["incomplete", "toolError", "observerError"].includes(scenario),
+					content: [{ type: "text", text: read ? scenario === "changed" && calls ? "b" : "a" :
+						scenario === "incomplete" ? "[SHELL_OUTPUT_INCOMPLETE]" : "x".repeat(10000) }],
+					details: read ? scenario === "partial" ? { window: { cursor: "next" } } : {} :
+						{ shellExecution: { version: 1, producer: "local-shell", started: true,
+						executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
+						cwd: "fixture", exitCode: scenario === "nonzero" ? 3 : 0, signal: null, termination: "exit",
+						observationError: scenario === "observerError" ? "failed" : undefined,
+						output: { complete: scenario !== "incomplete", log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } } as any;
+			},
+			async dispose() { disposed++; },
+		};
+		const signal = new AbortController().signal;
+		await assert.rejects(team.verify("build-1", [], async () => channel, signal), /exact/);
+		const run = () => team.verify("build-1", commands, async () => channel, signal, () => scenario === "prefix");
+		const result = await run();
+		assert.equal(result.status, ["stable", "readonly", "prefix"].includes(scenario) ? "unverified" :
+			["denied", "partial", "incomplete", "toolError", "observerError"].includes(scenario) ? "blocked" :
+			scenario === "nonzero" ? "failed" : "stale");
+		assert.equal(result.startEpoch, scenario === "late" ? 1 : 0);
+		assert.equal(result.endEpoch, ["readonly", "partial"].includes(scenario) ? 0 : scenario === "drift" ? 2 : 1);
+		assert.equal(await run(), result);
+		assert.equal(calls, scenario === "late" || scenario === "partial" ? 0 : 1);
+		assert.equal(disposed, scenario === "late" ? 0 : 1);
+		if (["incomplete", "toolError", "observerError"].includes(scenario)) {
+			assert.equal(result.checks[0].exitCode, 0);
+			assert.equal(result.checks[0].toolError, true);
+			assert.equal(result.checks[0].outputComplete, scenario !== "incomplete");
+			assert.equal(result.checks[0].truncated, true);
+		}
+		if (scenario === "stable") {
+			assert.equal(result.checks[0].exitCode, 0);
+			assert.equal(result.checks[0].truncated, true);
+			assert.equal(result.inputDigest, result.endDigest);
+			team.invalidate();
+			assert.equal(team.checkStatus("build-1").result?.status, "stale");
+			assert.equal((await run()).status, "stale");
+			assert.equal(calls, 1);
+		}
+		await tick();
+		const inbox = JSON.parse(team.board("id-v", { op: "read" }));
+		assert.equal(inbox.messages[0].kind, "verification_result");
+		assert.deepEqual(inbox.messages[0].verification, result);
+		await team.drain();
+	});
+}
+
 test("blind submissions are sealed and stay private until everyone submits or exits", async () => {
 	const { team, accept, finish } = fixture(12, 2);
 	accept(member("one", "first"), member("two", "first"), member("three", "first"));
@@ -111,6 +235,7 @@ test("blind submissions are sealed and stay private until everyone submits or ex
 	assert.throws(() => accept(member("four"), member("late", "first")), /frozen/);
 	assert.equal(team.size, 3);
 	assert.throws(() => team.board("id-one", { op: "read" }), /inbox/);
+	assert.throws(() => team.board("id-one", request), /shared verifier/);
 	assert.throws(() => team.post({ to: "one", kind: "work", text: "look at this" }), /inbox/);
 	finish("two");
 	await tick();
@@ -126,6 +251,49 @@ test("blind submissions are sealed and stay private until everyone submits or ex
 	assert.deepEqual(initial.map(x => x.exit), ["killed", "completed", "completed"]);
 	assert.equal(initial[1].text, "two");
 	assert.equal(team.wake.snapshot().filter(x => x.kind === "barrier").length, 1);
+	await team.drain();
+});
+
+test("verification escalates only when the last competing reader has released its lease", async () => {
+	const { team, accept, finish } = fixture();
+	accept({ ...member("v"), capability: "verifier" }, member("reader"));
+	await tick();
+	team.board("id-v", request);
+	finish("v", { status: "blocked", text: "" });
+	await tick();
+	assert.equal(team.wake.snapshot().length, 0);
+	finish("reader");
+	await team.waitForIdle();
+	assert.deepEqual(team.wake.snapshot().map(item => item.kind), ["escalation"]);
+	await team.drain();
+});
+
+test("killing the requester aborts the parent channel and keeps the write fence through cleanup", async () => {
+	const { team, accept, finish } = fixture();
+	accept({ ...member("v"), capability: "verifier" });
+	await tick();
+	team.board("id-v", request);
+	finish("v", { status: "blocked", text: "" });
+	await team.waitForIdle();
+	const disposed = new Pending<void>();
+	let lease: AbortSignal | undefined;
+	const running = team.verify("build-1", verification.commands, async (_request, _check, signal) => {
+		lease = signal;
+		return {
+			async execute() { return new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(Error("stopped")))); },
+			dispose() { return disposed.promise; },
+		};
+	}, new AbortController().signal);
+	await tick();
+	team.kill("v");
+	assert.ok(lease?.aborted);
+	assert.throws(() => team.enterParent("write", {}), /busy/);
+	disposed.resolve();
+	await assert.rejects(running, /stopped/);
+	await team.waitForIdle();
+	assert.equal(team.checkStatus("build-1").state, "cancelled");
+	assert.equal(team.epoch, 0);
+	team.enterParent("read", {})();
 	await team.drain();
 });
 

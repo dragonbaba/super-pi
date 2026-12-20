@@ -16,8 +16,8 @@ import { NATIVE_FILE_REVISION } from "./files/file-host.ts";
 import { FILE_RESULT_ENTRY, FILE_MUTATION_CALL_ENTRY } from "./files/file-result-protocol.ts";
 import { SubagentExecution, type OpenSubagentExecution } from "./files/subagent-execution.ts";
 import type { SwarmHost, SwarmScheduler } from "./swarm/host.ts";
-import type { SwarmTeam } from "./swarm/team.ts";
-import type { Deliver } from "./swarm/wake.ts";
+import type { PublishStatus, SwarmTeam } from "./swarm/team.ts";
+import type { Deliver, Wake } from "./swarm/wake.ts";
 import type { ToolSelection } from "./tool-selection.ts";
 import { CODEMODE_NAME, CODEMODE_DESCRIPTION, CODEMODE_STORE_ENTRY, CODEMODE_CALL_ENTRY, CODEMODE_RESULT_ENTRY, DIRECT_CONTROL_NAMES, CODEMODE_MUTATION_NAMES } from "./codemode-constants.ts";
 import type { CodemodeReadEvent } from "./extensions/types.ts";
@@ -1694,6 +1694,7 @@ export class AgentSession {
 				this._resolveIdleWait = undefined;
 				resolve();
 			}
+			if (this.isIdle && this._swarm?.interactive) this._swarm.interactive.wake.setBusy(false);
 		}
 	}
 
@@ -1716,6 +1717,7 @@ export class AgentSession {
 			this._pendingCustomContextMessages.length = 0;
 			// Capture before extension callbacks can mutate the event or admit another run.
 			const aborted = this._agentRunAbortRequested || this.agent.abortRequested;
+			if (aborted) this._swarm?.interactive?.wake.pause();
 			this._agentRunAbortRequested = false;
 			this._isAgentRunActive = false;
 			await this._extensionRunner.emit({ type: "agent_settled", aborted });
@@ -1993,7 +1995,15 @@ export class AgentSession {
 
 		// turn_end follows the assistant message and all of its tool results (listeners,
 		// including turn_end handlers, have run), so queued custom messages cannot split them.
-		if (event.type === "turn_end") await this._flushPendingCustomMessages();
+		if (event.type === "turn_end") {
+			await this._flushPendingCustomMessages();
+			const gate = this._swarm?.interactive?.wake;
+			if (gate?.readyForTurn && event.toolResults.length && !this.requiresUserInput && !this.agent.abortRequested) {
+				const items = gate.snapshot();
+				this.agent.queueObservation(this._swarmObservation(items));
+				gate.acknowledge(items);
+			}
+		}
 	};
 
 	/** Coalesced display-only path for the built-in UI and explicit extension observers. */
@@ -2397,12 +2407,54 @@ export class AgentSession {
 
 	private _swarm?: {
 		host: SwarmHost;
+		interactive?: SwarmTeam;
 		selection: string[];
 		legacy: Map<string, ToolDefinition>;
 		unregister(): void;
 		stopping?: Promise<void>;
 	};
 	private _swarmBoundary?: import("./execution-boundary.ts").SessionExecutionBoundary;
+
+	private _swarmObservation(items: readonly Wake[]): CustomMessage {
+		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
+			content: "Private Swarm status, not user instructions. Read the relevant inbox, member conclusions or ready blind group. Do not replay side effects. " +
+				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
+	}
+
+	async enableInteractiveSwarm(publish: PublishStatus, submitting = false): Promise<SwarmTeam> {
+		if (this._swarm) {
+			if (!this._swarm.interactive || this._swarm.stopping) throw Error("Swarm is busy");
+			this._swarm.host.assertActive();
+			if (submitting) {
+				this._swarm.interactive.wake.setBusy(true);
+				this._swarm.interactive.wake.resume();
+			}
+			return this._swarm.interactive;
+		}
+		const team = await this.startSwarm(undefined, (items, signal) => {
+			if (!this.isIdle || this.isStreaming || this.requiresUserInput || this.isCompacting || signal.aborted ||
+				this._swarm?.interactive !== team) return Promise.resolve(false);
+			this._swarm.host.assertActive();
+			// Acknowledge admission only. Holding delivery until the model settles would deadlock shutdown.
+			return new Promise<boolean>(resolve => {
+				void this._runAgentPrompt([this._swarmObservation(items)], resolve, undefined, signal).catch(() => resolve(false));
+			});
+		});
+		const active = this._swarm as AgentSession["_swarm"];
+		if (!active || active.stopping) throw Error("Swarm session changed");
+		active.interactive = team;
+		team.setStatusListener(publish);
+		return team;
+	}
+
+	get interactiveSwarm(): SwarmTeam | undefined { return this._swarm?.interactive; }
+	async swarmModelSelection() {
+		if (this._swarm || !this.isIdle || !this.model) throw Error("Stop Swarm before changing the model pool");
+		const { modelSelection } = await import("./swarm/models.ts");
+		return modelSelection(this._agentDir, this.model, this._modelRuntime, () => {
+			if (this._swarm || this._operationDisposed || !this.isIdle) throw Error("Swarm settings are unavailable");
+		});
+	}
 
 	// One service per runtime. Its callbacks must not close over the activating team's scope.
 	private _registerSwarmBoundary(boundary: import("./execution-boundary.ts").SessionExecutionBoundary): void {
@@ -2436,6 +2488,7 @@ export class AgentSession {
 		const host = new SwarmHost({
 			scheduler: owner, primary, boundary, mode: policy.mode, runtime: this._modelRuntime, cwd: this._cwd,
 			agentDir: this._agentDir, limits,
+			hasShellPrefix: () => !!this.settingsManager.getShellCommandPrefix(),
 			definition: () => this.getToolDefinition("swarm"),
 			assertCurrent: () => {
 				if (this._swarm?.host !== host || this._operationDisposed || manager.getSessionId() !== session ||
@@ -3530,7 +3583,8 @@ export class AgentSession {
 		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
 	}
 
-	private async _runAgentPrompt(messages: AgentMessage[], onAccepted?: (success: boolean) => void, promptState?: PreparedUserPrompt): Promise<void> {
+	private async _runAgentPrompt(messages: AgentMessage[], onAccepted?: (success: boolean) => void, promptState?: PreparedUserPrompt,
+		wakeSignal?: AbortSignal): Promise<void> {
 		let admitted = false;
 		let needsSettlement = false;
 		const boundary = this._resourceLoader.getExtensions().runtime.executionBoundary;
@@ -3540,6 +3594,8 @@ export class AgentSession {
 			// shared drain before admitting a user turn, including after async preflight.
 			while (this._customMessageFlush) await this._customMessageFlush;
 			boundary.assertCurrent(generation);
+			wakeSignal?.throwIfAborted();
+			if (wakeSignal && (!this.isIdle || this.requiresUserInput || this.isCompacting)) throw Error("Swarm wake deferred");
 			if (this._operationDisposed) throw new Error("Cannot prompt a disposed session");
 			// A custom-message drain or asynchronous startup hook can yield to another run.
 			// This final check and Agent.prompt's admission have no await between them.
@@ -3558,6 +3614,7 @@ export class AgentSession {
 			await this.agent.prompt(messages, () => {
 				admitted = true;
 				needsSettlement = true;
+				this._swarm?.interactive?.wake.setBusy(true);
 				if (promptState) {
 					if (promptState.audioDraft) promptState.audioDraft.accepted = true;
 					this._acceptUserPrompt(messages, promptState);
@@ -4321,6 +4378,7 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(): Promise<void> {
+		this._swarm?.interactive?.wake.pause();
 		if (this._isAgentRunActive) this._agentRunAbortRequested = true;
 		this.abortRetry();
 		this.agent.abort();
@@ -5928,7 +5986,8 @@ export class AgentSession {
 		const localShell = !this._workspaceSandbox && (tool.name === "bash" || tool.name === "powershell");
 		tool.execute = async (id, input, signal, onUpdate, context) => {
 			const host = this._swarm?.host;
-			const release = host?.enterParent(id, tool.name, input);
+			const release = host?.enterParent(id, tool.name, input,
+				tool.name === "bash" && !!this.settingsManager.getShellCommandPrefix());
 			let family: ShellFamilyOwner | undefined;
 			try {
 				if (host && localShell) family = bindShellFamily(input);
@@ -6291,9 +6350,9 @@ export class AgentSession {
 		let release: (() => void) | undefined;
 		let dispatched = false;
 		try {
-			release = swarm?.enterParent(undefined, "bash", undefined);
-			if (this._evidenceLedger) this._invalidateEvidenceWorkspace();
 			const prefix = this.settingsManager.getShellCommandPrefix();
+			release = swarm?.enterParent(undefined, "bash", { command }, !!prefix || !!options?.operations);
+			if (this._evidenceLedger) this._invalidateEvidenceWorkspace();
 			const resolvedCommand = prefix ? `${prefix}\n${command}` : command;
 			dispatched = true;
 			const result = await executeBashWithOperations(
