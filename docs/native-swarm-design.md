@@ -1,6 +1,12 @@
 # Super Pi Native Swarm 设计与实施契约 v1
 
-**状态**　已完成 [P0-A 离线后端对照](evidence/native-swarm-p0a-backend-benchmark.md)、[P0-B 宿主接入](evidence/native-swarm-p0b-host.md)和 [P0-C 常驻运行时](evidence/native-swarm-p0c-runtime.md)。本阶段由原生会话内部按需启动。下文的 `/swarm` 等用户入口仍是目标接口。当前可用命令见[后台任务](background-tasks.md)与[子代理扩展](../packages/extensions/subagent/README.md)。[初始复核](evidence/native-swarm-review.md)记录设计时的现状，[评测规程](native-swarm-evaluation.md)冻结历史题、观测口径与决策方法。
+**状态**　交互式 TUI 已开放 [P0-D 离线预览](evidence/native-swarm-p0d-preview.md)。已完成 [P0-A 离线后端对照](evidence/native-swarm-p0a-backend-benchmark.md)、[P0-B 宿主接入](evidence/native-swarm-p0b-host.md)和 [P0-C 常驻运行时](evidence/native-swarm-p0c-runtime.md)。[初始复核](evidence/native-swarm-review.md)记录设计时的现状，[评测规程](native-swarm-evaluation.md)冻结历史题、观测口径与决策方法。尚未进行真实模型 A–E 质量评测。
+
+### 在交互式会话中使用
+
+1. 空闲时用 `/swarm models` 选择成员模型，按面板提示保存。首次默认只有当前主模型。新增选择允许其承担四种成员职责。已有配置保留用途限制。清空并保存可禁用全部成员路由。停止团队后才能修改。实际发出任务会使用所选供应商的额度。
+2. 输入 `/swarm explore 分析长会话滚动变慢的原因` 做首轮盲测，或 `/swarm verify 核对当前改动及回归用例` 发起审查。也可用 `/swarm <任务>` 由主模型编排。策略通过主模型指引实现，实际成员数和模型取决于可用路由与任务。单路由盲测没有异构性。团队与主会话共享权限上限。只有明确获准的写成员能通过文件工具修改源码。
+3. `/swarm` 开启或查看底栏，不发起模型请求。成员报告、协作消息与成功回执只交给模型。审批和工具错误仍可见。用户中断后保留待办，明确提交新 Swarm 任务才恢复自动汇报。用 `/swarm stop` 停止并排空团队，恢复当前允许的工具。当前不提供 Build、Boost、管理面板、热切模和工作树隔离。
 
 ## 1. 产品决策
 
@@ -142,10 +148,11 @@
 
 Windows 的 `host-restricted / host-auto / host-write` 等环境中，只要验证者没有能落实只读约束的独立命令环境，就采用下列协议。验证者不得自行取得父端 Shell，板消息也不是执行许可。
 
-1. Verifier 定向提交 `kind=verification_request`。请求携带 `requestId、scopeId、targetEpoch、inputDigest、commands[]、expectedCheck、purpose`。每项命令保留原始命令文本、目标工具及相对工作目录。宿主补齐成员、代次和验收条件身份，按请求 ID 和内容去重。同键不同内容拒绝，重复送达只返回已有状态，不重跑。
+1. 共享 Verifier 定向提交 `kind=verification_request`，携带 `requestId、inputs[]、commands[]、expectedCheck、purpose`。盲组首轮不可发送请求。宿主绑定成员、团队范围及读租约的 `targetEpoch`，按请求 ID 和内容去重。同键不同内容拒绝，重复送达只返回已有状态。执行时由宿主对声明的相对路径输入取摘要。每项命令保留原始命令文本、目标工具及相对工作目录。
 2. Coordinator 核对目的、范围和预期，分别经父会话现有工具及权限流程执行。运行前和取得必要审批、租约后重验代次与输入。请求方等待时释放可能阻塞代跑的读租约。影响未知的命令独占，写产物按实际路径加锁。严格调度模式无法执行时明确阻塞。盲组只传递必要检查，不暴露初判或其他成员材料。
 3. 按原请求定向回填 `kind=verification_result`，包含真实执行者、起止 epoch 和输入标识、每项命令的执行状态、实际退出码或信号、有界输出、截断标志及可访问的证据引用。未启动、被拒、取消或结果未知的退出码记空，不能记 0。内容按板面预算和现有输出策略裁剪，禁止注入整份日志。
-4. Verifier 按 `expectedCheck` 核对输出与覆盖范围。开始或结束时版本不符、候选受写入影响或发布前输入发生漂移，一律标 `stale` 并重新取证。不能证明稳定时标 `unverified`。确认表明未触及候选的隔离产物写入不推进源码版本。断线后按请求 ID 查已有结果，效果未知时先核实，禁止自动重发命令。
+4. Verifier 按 `expectedCheck` 复核输出。普通父端 Shell 只有在现有只读策略确认且没有额外命令前缀或自定义执行器时才可共享读租约。代跑批次从首次读取到清理结束均独占。可能写入的命令在释放时推进一次 epoch。记录实际的 `startEpoch、endEpoch`，在释放前检查其他版本变化，发布后按 `endEpoch` 复查。过期请求、外部失效和已观察到的输入差异标为 `stale`。本次租约自身推进版本不会单独导致结果过期。
+5. [代跑执行器](../packages/coding-agent/src/core/swarm/verification.ts)通过父通道读取授权文本并排除快照句柄。首次读取不全则阻塞。退出码非零标为 `failed`。退出码为零且没有观察到变化也只标为 `unverified`。两次文本投影无法排除先改后还原、未列出的输入变化和进程外写入。禁止据此发布 Verified。仅可在同一活跃团队内按 ID 查结果，未知效果禁止重放。
 
 ## 5. 双轨协作板
 
@@ -309,4 +316,10 @@ P0-A 选择 B 的依据是突发流吞吐、父线程可响应性和大结果回
 
 父会话已启用 `file_result` 且成员获准变更文件时，才向该成员提供分页工具。每一页都由[父通道](../packages/coding-agent/src/core/files/subagent-execution.ts)核对本次委派的调用归属。重用同一个成员名不能继承旧引用。只读成员没有可查询的文件变更记录。共享工作区允许多读或独写，写阶段包括工具排空。释放可能写入的租约时推进版本。当前仅覆盖本会话受管原生工具，已知失效标为 stale，缺少稳定快照时保持 unverified。
 
-[协作板](../packages/coding-agent/src/core/swarm/board.ts)为每名成员预留终态。盲组一次冻结，所有成员提交或退出后才能揭示。共享成员用显式收件人通信。普通正文最多 4 KiB，页最多 16 KiB，板面预算为 1 MiB 或 1,024 条，满额时拒绝新消息。确认游标只对原收件箱有效。[合并门控](../packages/coding-agent/src/core/swarm/wake.ts)保留唤醒原因和水位，支持忙、暂停、显式恢复与撤销。P0-D 负责在父会话边界消费摘要、绑定用户中断并接入结构化代跑协议。当前 `verification_request` 只上报请求，不能执行命令。热等待保留原始上下文，不写入磁盘。休眠与切模仍属 P1。
+[协作板](../packages/coding-agent/src/core/swarm/board.ts)为每名成员预留终态。盲组一次冻结，所有成员提交或退出后才能揭示。共享成员用显式收件人通信。普通正文最多 4 KiB，页最多 16 KiB，板面预算为 1 MiB 或 1,024 条，满额时拒绝新消息。确认游标只对原收件箱有效。[合并门控](../packages/coding-agent/src/core/swarm/wake.ts)保留唤醒原因和水位，支持忙、暂停、显式恢复与撤销。热等待保留原始上下文，不写入磁盘。休眠与切模仍属 P1。
+
+### P0-D 预览实现
+
+[宿主控制面](../packages/coding-agent/src/core/swarm/host.ts)只注册一份静态 Schema。`models / spawn / status / read / post / reveal / kill / verify` 的成员名、路由、盲组和请求 ID 均作为数据传递。只有主模型经 `verify(requestId, commands)` 原样复述已审核命令并通过现有策略才能执行。每团队预留至多 64 份代跑回执，执行前为定向回填保留一页。请求者终止时取消在途命令并等待清理。
+
+[团队](../packages/coding-agent/src/core/swarm/team.ts)在状态跳变时维护互斥计数，并在调度结束时按变化刷新一个底栏槽位。`status` 按需汇总成员、待办与各路由已上报的用量，正式账本仍按 workerId 单次记账。[父会话](../packages/coding-agent/src/core/agent-session.ts)在完整工具结果之后或空闲接纳时消费隐藏摘要。成员流事件不触发父端重绘。

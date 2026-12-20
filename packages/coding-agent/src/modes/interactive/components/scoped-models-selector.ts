@@ -83,6 +83,7 @@ function getItemIds(items: ModelItem[]): string[] {
 }
 
 export interface ModelsConfig {
+	swarm?: boolean;
 	allModels: Model<any>[];
 	enabledModelIds: string[] | null;
 	refreshStatus?: string;
@@ -101,6 +102,7 @@ export interface ModelsCallbacks {
  * Changes are session-only until explicitly persisted with Ctrl+S.
  */
 export class ScopedModelsSelectorComponent extends SearchPicker {
+	private readonly swarm: boolean;
 	private modelsById: Map<string, Model<any>> = new Map();
 	private allIds: string[] = [];
 	private enabledIds: EnabledIds = null;
@@ -111,6 +113,7 @@ export class ScopedModelsSelectorComponent extends SearchPicker {
 
 	constructor(config: ModelsConfig, callbacks: ModelsCallbacks) {
 		super();
+		this.swarm = !!config.swarm;
 		this.callbacks = callbacks;
 
 		for (const model of config.allModels) {
@@ -184,7 +187,7 @@ export class ScopedModelsSelectorComponent extends SearchPicker {
 		this.callbacks.onChange(this.enabledIds === null ? null : [...this.enabledIds]);
 	}
 
-	protected title(): string { return "模型范围 · " + this.summary + " · 仅本次会话"; }
+	protected title(): string { return this.swarm ? "Swarm 模型池 · " + this.summary : "模型范围 · " + this.summary + " · 仅本次会话"; }
 	protected count(): number { return this.filteredItems.length; }
 
 	protected row(index: number, active: boolean, width: number): string {

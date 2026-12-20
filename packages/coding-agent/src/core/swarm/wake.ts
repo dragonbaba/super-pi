@@ -17,13 +17,17 @@ export class WakeGate {
 	private seq = 0;
 	private delivered = 0;
 	private escalations = 0;
+	private reserved = 0;
 	constructor(deliver?: Deliver) { this.deliver = deliver; }
 	get watermark(): number { return this.delivered; }
+	get readyForTurn(): boolean { return this.busy && !this.paused && !this.stopped && !this.inFlight && this.pending.size > 0; }
 	snapshot(): readonly Wake[] { return Array.from(this.pending.values()); }
 	assertEscalationCapacity(): void {
 		// Barriers, route failures and quiet have separate, team-bounded keys.
-		if (this.escalations >= BOARD_RECORDS) throw Error("Coordinator inbox is full");
+		if (this.escalations + this.reserved >= BOARD_RECORDS) throw Error("Coordinator inbox is full");
 	}
+	reserveEscalation(): void { this.assertEscalationCapacity(); this.reserved++; }
+	releaseEscalation(): void { if (!this.stopped) this.reserved--; }
 	raise(kind: WakeKind, id: string): void {
 		if (this.stopped) return;
 		const key = kind === "quiet" ? kind : kind + "/" + id;
@@ -78,6 +82,7 @@ export class WakeGate {
 		this.pause();
 		this.pending.clear();
 		this.escalations = 0;
+		this.reserved = 0;
 	}
 	async drain(): Promise<void> { await this.inFlight; }
 }

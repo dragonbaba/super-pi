@@ -420,11 +420,11 @@ test("Swarm foreground tools own the process family without requiring a timeout 
 	} });
 	const shell = createBashTool(f.root, { operations });
 	(f.session as any)._wrapSwarmWorkspace(shell);
-	await shell.execute("first", { command: "echo fixture" });
+	await shell.execute("first", { command: "npm test" });
 	assert.deepEqual(managed, [true]);
 	team.enterParent("read", {})();
 	unconfirmed = true;
-	await assert.rejects(shell.execute("second", { command: "echo fixture", timeout: 1 }), /CLEANUP_UNCONFIRMED/);
+	await assert.rejects(shell.execute("second", { command: "npm test", timeout: 1 }), /CLEANUP_UNCONFIRMED/);
 	assert.deepEqual(managed, [true, true]);
 	assert.throws(() => team.enterParent("read", {})(), /busy/);
 	await f.session.stopSwarm();
@@ -456,7 +456,7 @@ for (const permissionMode of ["host-write", "sandbox-write"] as const) {
 		await f.mode.init();
 		const team = await f.session.startSwarm();
 		let calls = 0;
-		const command = permissionMode === "host-write" ? "echo fixture" : "Write-Output fixture";
+		const command = "npm test";
 		const options = permissionMode === "host-write" ? { operations: { async exec() {
 			calls++;
 			assert.equal(team.evidence(0), "stale");

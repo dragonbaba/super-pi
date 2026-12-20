@@ -3,6 +3,7 @@ import { Agent } from "@super-pi/agent-core/agent";
 import { Type, type Api, type Model, type ModelAuth } from "@super-pi/ai";
 import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
+import { verificationSchema } from "./verification-schema.ts";
 import { assertCheckpointJson, CHECKPOINT_MESSAGES } from "../tasks/checkpoints.ts";
 import { Pending, POST_BYTES, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
 
@@ -69,15 +70,19 @@ const postParameters = Type.Object({
 	to: Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS }), kind: Type.Union([Type.Literal("work"), Type.Literal("note"), Type.Literal("blocked"),
 		Type.Literal("approval"), Type.Literal("dispute"), Type.Literal("verification_request")]),
 	text: Type.String({ minLength: 1, maxLength: POST_BYTES }), wait: Type.Optional(Type.Boolean()),
+	verification: Type.Optional(verificationSchema),
 }, { additionalProperties: false });
 const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLength: 36 })) }, { additionalProperties: false });
 const postTool: AgentTool<typeof postParameters> = {
-	name: "board_post", label: "Board", description: "Send a short directed note or work request. Use coordinator for blockers. Set wait to keep this session for replies after this turn.",
+	name: "board_post", label: "Board", description: "Send a short directed note or work request. Use coordinator for blockers. Only a shared verifier can request host checks: kind verification_request, to coordinator, include verification, then end this turn. Read the result on wake. Set wait for other replies.",
 	parameters: postParameters,
 	async execute(_id, args) {
-		const post: Post = { to: args.to, kind: args.kind, text: args.text };
+		const post: Post = { to: args.to, kind: args.kind, text: args.text, verification: args.verification };
 		const response = await exchange({ op: "post", post });
-		if (post.kind !== "note" && post.kind !== "work") blocked = true;
+		if (post.kind !== "note" && post.kind !== "work") {
+			const receipt = response.content[0].text;
+			if (post.kind !== "verification_request" || !receipt.startsWith("{") || !JSON.parse(receipt).status) blocked = true;
+		}
 		if (args.wait) waiting = true;
 		return response;
 	},

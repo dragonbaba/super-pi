@@ -1,4 +1,5 @@
 import type { Api, Model, ModelAuth, ModelThinkingLevel, Usage } from "@super-pi/ai";
+import type { VerificationSpec } from "./verification-schema.ts";
 
 // Separate from maxConcurrent (model calls) and maxTasks (stable team identities).
 export const MAX_RESIDENT_WORKERS = 4;
@@ -23,7 +24,7 @@ export function supportsWorkerApi(api: Api): boolean {
 	return (workerApis as readonly string[]).includes(api);
 }
 export type PostKind = "note" | "work" | "blocked" | "approval" | "dispute" | "verification_request";
-export interface Post { to: string; kind: PostKind; text: string }
+export interface Post { to: string; kind: PostKind; text: string; verification?: VerificationSpec }
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
 export type Result = { status: "done" | "waiting" | "blocked"; text: string } | { status: "quota" | "failed" };
 export type ParentPacket =

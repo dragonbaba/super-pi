@@ -3,6 +3,7 @@ import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
 import { BOARD_BYTES, BOARD_RECORDS, PAGE_BYTES, POST_BYTES, type Post } from "./protocol.ts";
 import type { Member } from "./backend.ts";
+import type { VerificationRequest, VerificationResult } from "./verification.ts";
 
 export type Exit = "completed" | "failed" | "killed";
 export interface Submission {
@@ -20,8 +21,9 @@ interface Letter {
 	source: "worker" | "coordinator";
 	user_input: false;
 	from: string;
-	kind: Post["kind"];
+	kind: Post["kind"] | "verification_result";
 	text: string;
+	verification?: VerificationRequest | VerificationResult;
 }
 interface Inbox {
 	member?: Member;
@@ -29,6 +31,7 @@ interface Inbox {
 	page?: { cursor: string; count: number };
 	ack?: string;
 	final?: Submission;
+	reserved?: boolean;
 }
 interface Group {
 	ids: string[];
@@ -98,7 +101,7 @@ export class Board {
 		switch (post.kind) {
 			case "work": if (target === coordinator) throw Error("Invalid work target"); break;
 			case "note": break;
-			case "blocked": case "approval": case "dispute": case "verification_request":
+			case "blocked": case "approval": case "dispute":
 				if (target !== coordinator) throw Error("Requires coordinator");
 				break;
 			default: throw Error("Unsupported board event");
@@ -106,12 +109,38 @@ export class Board {
 		measure(post.text);
 		const letter: Letter = { id: randomUUID(), source: from.member ? "worker" : "coordinator", user_input: false,
 			from: from.member?.name ?? coordinator, kind: post.kind, text: post.text };
+		this.enqueue(to, letter);
+		return { id: letter.id, target };
+	}
+	private enqueue(to: Inbox, letter: Letter): void {
 		const bytes = Buffer.byteLength(JSON.stringify(letter));
 		if (this.#records >= BOARD_RECORDS || this.#bytes + bytes > BOARD_BYTES || bytes > PAGE_BYTES - 128)
 			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
 		this.#bytes += bytes; this.#records++;
 		to.letters.push({ letter, bytes });
-		return { id: letter.id, target };
+	}
+	request(request: VerificationRequest): string {
+		const from = this.shared(request.workerId);
+		if (from.member?.capability !== "verifier" || from.reserved) throw Error("Unavailable verification inbox");
+		const id = randomUUID();
+		// Reserve the reply before exposing a request. A full board must never force an execution retry.
+		this.#records++;
+		this.#bytes += PAGE_BYTES;
+		try {
+			this.enqueue(this.shared(coordinator), { id, source: "worker", user_input: false, from: from.member.name,
+				kind: "verification_request", text: "Review requested checks", verification: request });
+			from.reserved = true;
+		} catch (error) { this.#records--; this.#bytes -= PAGE_BYTES; throw error; }
+		return id;
+	}
+	reply(result: VerificationResult): void {
+		const to = this.shared(result.workerId);
+		if (!to.reserved) throw Error("No pending verification");
+		to.reserved = false;
+		this.#records--;
+		this.#bytes -= PAGE_BYTES;
+		this.enqueue(to, { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator,
+			kind: "verification_result", text: "Review observed results against expectedCheck", verification: result });
 	}
 
 	/** No cursor replays the current page. Only this inbox's issued token acknowledges its records. */
@@ -143,6 +172,7 @@ export class Board {
 		const inbox = this.#inboxes.get(id), member = inbox?.member;
 		if (!inbox || !member || inbox.final) throw Error("Missing or sealed Swarm submission");
 		const bytes = exit === "completed" ? measure(text) : 0;
+		if (inbox.reserved) { this.#records--; this.#bytes -= PAGE_BYTES; inbox.reserved = false; }
 		// A sealed inbox cannot acknowledge another page. Only its final reservation survives.
 		for (const item of inbox.letters) this.#bytes -= item.bytes;
 		this.#records -= inbox.letters.length;
