@@ -4,7 +4,7 @@ import type { SubagentLimits } from "../tasks/limits.ts";
 import { Board, coordinator, PeerWorkStalled, type Exit } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
-import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, MAX_REPAIR_ROUNDS, MAX_RESIDENT_WORKERS, Pending, RepairBusy, STALLED_WORK,
+import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, MAX_REPAIR_ROUNDS, MAX_RESIDENT_WORKERS, Pending, BoardRejection, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result } from "./protocol.ts";
 import { matchCommands, observation, requestFor, runChecks, type OpenVerification, type VerificationChannel,
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
@@ -33,7 +33,6 @@ interface Slot {
 	state: State;
 	epoch: number;
 	held: boolean;
-	again?: "work" | "coordinator";
 	killed: boolean;
 	lost: boolean;
 	slow?: boolean;
@@ -325,6 +324,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	};
 	private async run(slot: Slot): Promise<void> {
 		const { member, grant } = slot;
+		let coveredWork = 0;
 		let result: Result = { status: "failed" };
 		try {
 			const first = !slot.backend;
@@ -342,6 +342,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			slot.state = "working";
 			this.#revision++;
 			if (member.capability === "implementer") this.#dirty = true;
+			// A follow-up already covers all work queued before it starts, even if the
+			// worker forgets to acknowledge it. The initial brief covers no board work.
+			if (!first) coveredWork = this.#board.workSequence(member.workerId);
 			result = await slot.backend.submit(first ? member.brief : nextAssignment + this.#epoch);
 			this.assertLease(member.workerId);
 			grant!.assertCurrent();
@@ -355,16 +358,17 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const count = this.active(member.route) - 1;
 		if (count) this.#routes.set(member.route, count);
 		else this.#routes.delete(member.route);
+		const again = !member.blindGroup && this.#board.pendingWork(member.workerId, coveredWork);
 		if (!this.#closed && !slot.lost && !slot.killed && !member.blindGroup &&
 			(result.status === "waiting" || result.status === "blocked" || result.status === "done" &&
-				(slot.again || slot.check || this.#repair?.reviewer === slot || this.#repair?.author === slot))) {
+				(again || slot.check || this.#repair?.reviewer === slot || this.#repair?.author === slot))) {
 			slot.state = "waiting";
 			this.#waiting++;
 			slot.reason = slot.check || result.status === "blocked" ? "blocked" : "normal";
 			this.unlock(slot);
 			if (this.#repair?.author === slot) this.returnRepair(slot, result);
 			else if (slot.check) this.#handoffs.add(slot.check);
-			else if (slot.again && (slot.reason === "normal" || slot.again === coordinator)) this.queue(slot);
+			else if (again && (slot.reason === "normal" || again === coordinator)) this.queue(slot);
 		} else await this.finish(slot, result);
 	}
 	private unlock(slot: Slot): void {
@@ -429,7 +433,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (slot.state === "waiting") this.#waiting--;
 		slot.state = "created";
 		slot.reason = undefined;
-		slot.again = undefined;
 		this.#pending.add(slot);
 		this.#pendingWork = true;
 		this.schedule();
@@ -451,7 +454,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private requestRepair(sender: string, author: Slot | undefined, post: Post): string {
 		const reviewer = this.#members.get(sender);
 		if (!reviewer || !author || typeof post.evidence !== "string" || post.evidence.length > POST_BYTES ||
-			post.verification || reviewer.check || reviewer.again ||
+			post.verification || reviewer.check ||
 			author.state !== "waiting" || author.reason !== "normal" || author.killed ||
 			reviewer.epoch !== this.#epoch || this.#dirty) throw Error("Repair needs fresh evidence and an available author");
 		for (const pending of this.#pending)
@@ -483,13 +486,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private postFrom(sender: string, post: Post): string {
 		if (this.#closed) throw Error("Team closed");
 		if (this.#repair && (post.kind === "repair" || sender === this.#repair.reviewer.member.workerId && post.kind !== "note"))
-			throw new RepairBusy();
+			throw new BoardRejection("repair_busy");
+		// Sender-only corrections must not reveal whether a private address exists.
+		if (post.kind === "repair") {
+			if (this.#board.pendingWork(sender)) throw new BoardRejection("ack_work");
+		} else if (post.evidence !== undefined) throw new BoardRejection("repair_evidence");
 		const target = this.#board.resolve(post.to);
 		const slot = this.#members.get(target);
 		if (post.kind === "repair") return this.requestRepair(sender, slot, post);
-		if (post.evidence !== undefined) throw Error("Evidence is only valid for repair");
-		if (post.kind === "work" && slot && (slot === this.#repair?.author || slot === this.#repair?.reviewer ||
-			sender !== coordinator && slot.member.capability === "implementer"))
+		if (post.kind === "work" && slot && (slot === this.#repair?.author || slot === this.#repair?.reviewer))
 			throw Error("Use a verifier repair for a waiting author");
 		if (post.kind === "verification_request") {
 			const requester = this.#members.get(sender);
@@ -522,8 +527,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (sender === coordinator) this.#wakeWhenQuiet = true;
 			if (slot.state === "waiting" && (slot.reason === "normal" || sender === coordinator && slot.reason === "blocked"))
 				this.queue(slot);
-			else if (slot.state === "working" || slot.state === "starting" || slot.state === "created" && !slot.backend)
-				slot.again = sender === coordinator ? coordinator : slot.again ?? "work";
 		}
 		return id;
 	}

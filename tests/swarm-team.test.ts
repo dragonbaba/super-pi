@@ -8,7 +8,7 @@ import { Board } from "../packages/coding-agent/src/core/swarm/board.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
 import { BOARD_BYTES, MAX_PEER_HANDOFFS, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
-	type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 function member(name: string, blindGroup?: string, write = false): Member {
 	return { name, workerId: ("id-" + name) as Member["workerId"], visibility: blindGroup ? "blind" : "shared", blindGroup,
@@ -433,6 +433,139 @@ test("directed work wakes one waiting member, merges repeated posts and never re
 
 const repair = { op: "post", post: { kind: "repair", to: "author", text: "preserve empty rows", evidence: "file.ts:4" } } as const;
 const reviewer = { ...member("review"), capability: "verifier" } as const;
+
+for (const action of ["finish", "repair"]) test("first Build review can " + action + " after acknowledging pre-start work", async t => {
+	const { team, accept, finish, events } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build module");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	for (const text of ["api", "boundary"]) team.board("id-author", {
+		op: "post", post: { kind: "work", to: "review", text },
+	});
+	finish("author", { status: "waiting", text: "ready" });
+	await tick();
+	const page = JSON.parse(team.board("id-review", { op: "read" }));
+	assert.equal(page.messages.length, 2);
+	assert.throws(() => team.board("id-review", repair), /ACK_WORK/);
+	assert.throws(() => team.board("id-review", { op: "read", cursor: "foreign" }), /foreign/);
+	assert.equal(team.repairStatus().rounds, 0);
+	assert.equal(JSON.parse(team.board("id-review", { op: "read", cursor: page.cursor })).messages.length, 0);
+	if (action === "repair") {
+		const id = team.board("id-review", repair);
+		finish("review", { status: "waiting", text: "recheck" });
+		await tick();
+		assert.equal(team.status("author").state, "working");
+		finish("author");
+		await tick();
+		const reply = JSON.parse(team.board("id-review", { op: "read" }));
+		assert.equal(reply.messages[0].replyTo, id);
+		assert.equal(reply.messages[0].kind, "recheck");
+	}
+	finish("review");
+	await tick();
+	assert.equal(team.status("review").state, "completed");
+	assert.equal(events.filter(e => e === "turn review").length, action === "repair" ? 2 : 1);
+});
+
+for (const timing of ["unconfirmed", "before ack", "after ack"]) test("one follow-up for work " + timing, async t => {
+	const { team, accept, finish, events } = fixture();
+	t.after(() => team.drain());
+	accept(reviewer);
+	team.post({ kind: "work", to: "review", text: "first" });
+	await tick();
+	const first = JSON.parse(team.board("id-review", { op: "read" }));
+	const next = { kind: "work", to: "review", text: "next" } as const;
+	if (timing === "before ack") team.post(next);
+	if (timing !== "unconfirmed") team.board("id-review", { op: "read", cursor: first.cursor });
+	if (timing === "after ack") team.post(next);
+	if (timing !== "unconfirmed") team.board("id-review", { op: "read", cursor: first.cursor });
+	finish("review", { status: "waiting", text: "read" });
+	await tick();
+	assert.equal(team.status("review").state, "working");
+	const pending = JSON.parse(team.board("id-review", { op: "read" }));
+	assert.equal(pending.messages.length, 1);
+	assert.equal(pending.messages[0].text, timing === "unconfirmed" ? "first" : "next");
+	// Deliberately omit the cursor again. Redelivery must never turn into unlimited inference.
+	finish("review");
+	await tick();
+	assert.equal(team.status("review").state, "completed");
+	assert.equal(events.filter(e => e === "turn review").length, 2);
+});
+
+for (const source of ["worker", "coordinator"]) test("only unacknowledged coordinator work resumes a blocked member: " + source, async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(reviewer, member("peer"));
+	await tick();
+	team.post({ kind: "work", to: "review", text: "old" });
+	const old = JSON.parse(team.board("id-review", { op: "read" }));
+	const post = { kind: "work", to: "review", text: "new" } as const;
+	if (source === "worker") team.board("id-peer", { op: "post", post });
+	else team.post(post);
+	const tail = JSON.parse(team.board("id-review", { op: "read", cursor: old.cursor }));
+	assert.equal(tail.messages[0].source, source);
+	finish("review", { status: "blocked", text: "need help" });
+	await tick();
+	assert.equal(team.status("review").state, source === "coordinator" ? "working" : "waiting");
+});
+
+test("work acknowledgements respect page boundaries, note-only pages, replay and sealing", () => {
+	const b = new Board();
+	b.reserve([member("a"), reviewer]);
+	for (let i = 0; i < 4; i++) b.post("id-a", { to: "review", kind: "note", text: "n".repeat(POST_BYTES) });
+	b.post("coordinator", { to: "review", kind: "work", text: "first" });
+	const notes = JSON.parse(b.read("id-review"));
+	assert.ok(notes.messages.every((m: any) => m.kind === "note"));
+	const mixed = JSON.parse(b.read("id-review", notes.cursor));
+	assert.equal(mixed.messages.at(-1).text, "first");
+	assert.equal(b.pendingWork("id-review"), "coordinator");
+	const covered = b.workSequence("id-review");
+	b.post("id-a", { to: "review", kind: "work", text: "second" });
+	assert.equal(b.pendingWork("id-review", covered), "work");
+	assert.equal(b.pendingWork("id-review"), "coordinator");
+	const last = b.read("id-review", mixed.cursor);
+	assert.equal(b.pendingWork("id-review"), "work");
+	assert.equal(b.read("id-review", mixed.cursor), last);
+	assert.throws(() => b.read("id-review", notes.cursor), /foreign/);
+	assert.equal(b.pendingWork("id-review"), "work");
+	b.read("id-review", JSON.parse(last).cursor);
+	assert.equal(b.pendingWork("id-review"), undefined);
+	assert.equal(b.records, 2);
+	b.finish("id-review", 1, "completed", "done");
+	assert.throws(() => b.pendingWork("id-review"), /inbox/);
+	b.dispose();
+	assert.equal(b.bytes + b.records, 0);
+});
+
+test("only fixed board rejection codes can cross the process boundary", () => {
+	const error = new BoardRejection("repair_busy");
+	error.message = "private failure";
+	assert.equal(boardRejectionCode(error), "repair_busy");
+	assert.doesNotMatch(boardRejectionMessage(boardRejectionCode(error)), /private/);
+	assert.equal(boardRejectionCode(Object.assign(Error("private failure"), { code: "repair_busy" })), "");
+	for (const code of ["private failure", "__proto__", "constructor", "toString", ""]) {
+		assert.equal(boardRejectionMessage(code), "Board request denied");
+		assert.equal(boardRejectionCode(Object.assign(error, { code })), "");
+	}
+});
+
+test("correction codes do not distinguish blind, sealed and unknown recipients", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(member("author", undefined, true), reviewer, member("blind", "first"));
+	await tick();
+	finish("author");
+	await tick();
+	team.post({ kind: "work", to: "review", text: "pending" });
+	for (const [kind, evidence, code] of [["work", undefined, ""], ["work", "file:1", "repair_evidence"],
+		["repair", "file:1", "ack_work"]] as const) {
+		for (const to of ["author", "blind", "unknown"]) {
+			assert.throws(() => team.board("id-review", { op: "post", post: { kind, evidence, to, text: "task" } }),
+				error => boardRejectionCode(error) === code);
+		}
+	}
+});
 
 test("a shared repair hands off a fresh exclusive lease, then returns to the same reviewer without waking peers", async () => {
 	const { team, accept, finish, events } = fixture();

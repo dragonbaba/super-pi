@@ -37,8 +37,13 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		["board_read", {}], ["read", { path: "source.txt" }], "private-recheck",
 	];
 	if (build) script.unshift(
-		["write", { path: "formats.ts", content: "export const row = 'initial-row';" }], "interface supplied",
+		["write", { path: "formats.ts", content: "export const row = 'initial-row';" }],
+		["board_post", { kind: "note", to: "coordinator", text: "interface supplied", wait: true }], "interface supplied",
 		["read", { path: "formats.ts" }], ["write", { path: "source.txt", content: "initial-row" }],
+		["board_post", { kind: "work", to: "coordinator", text: "ready" }],
+		["board_post", { kind: "work", to: "review", text: "ready", evidence: "formats.ts:1" }],
+		["board_post", { kind: "work", to: "provider", text: "ready" }],
+		["board_post", { kind: "note", to: "missing-private-address", text: "ready" }],
 	);
 	if (relay) {
 		const repeat: [string, object] = ["board_post", { kind: "work", to: "author", text: "check rows" }];
@@ -52,7 +57,7 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		const step = script[index] ?? "unexpected";
 		const delta = typeof step === "string" ? { content: step } : { tool_calls: [{ index: 0, id: "step" + index,
 			type: "function", function: { name: step[0], arguments: JSON.stringify(step[1]) } }] };
-		if (build && delta.tool_calls && index === 6) {
+		if (build && delta.tool_calls && typeof step !== "string" && "kind" in step[1] && step[1].kind === "repair") {
 			// A single assistant message tries to assign two authors and then escalate.
 			for (const args of [{ kind: "repair", to: "provider", text: "later", evidence: "formats.ts:1" },
 				{ kind: "blocked", to: "coordinator", text: "second repair denied" }]) {
@@ -116,8 +121,20 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
 		assert.match(routes, /one initial spawn.*all shared implementers.*shared verifier.*host.*one at a time/i);
 		assert.match(handoff, /quiet.*read.*inbox.*status once.*wait only.*in flight.*quiet/i);
-		assert.equal(team.outcome("provider")?.exit, "completed");
-		assert.match(JSON.stringify(requests[3].messages.at(-1)), /initial-row/);
+		assert.match(routes, /board_post.*coordinator.*note.*wait:true/);
+		assert.equal(team.status("provider").state, "waiting");
+		assert.match(JSON.stringify(requests[4].messages.at(-1)), /initial-row/);
+		const corrections = requests[9].messages;
+		for (const [index, pattern] of [[5, /WORK_TO_COORDINATOR.*note.*wait/], [6, /REPAIR_EVIDENCE/],
+			[7, /AUTHOR_WORK.*repair/], [8, /Board request denied/]] as const) {
+			const value = JSON.stringify(corrections.find((m: any) => m.tool_call_id === "step" + index)?.content);
+			assert.match(value, pattern);
+			assert.doesNotMatch(value, /missing-private-address|Unknown Swarm address/);
+		}
+		const system = JSON.stringify(requests[3].messages[0]);
+		assert.match(system, /auto.*board_post.*coordinator.*note.*wait.*true/i);
+		const postTool = requests[3].tools.find((tool: any) => tool.function?.name === "board_post");
+		assert.match(postTool.function.description, /ready.*note.*coordinator.*wait:true/i);
 		const replies = requests.at(-3).messages.filter((m: any) => m.tool_call_id?.startsWith("extra"));
 		assert.deepEqual(replies.map((m: any) => m.tool_call_id), ["extra1", "extra2"]);
 		for (const reply of replies) assert.match(JSON.stringify(reply), /REPAIR_BUSY/);

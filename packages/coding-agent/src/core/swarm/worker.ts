@@ -5,7 +5,7 @@ import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { verificationSchema } from "./verification-schema.ts";
 import { assertCheckpointJson, CHECKPOINT_MESSAGES } from "../tasks/checkpoints.ts";
-import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
+import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, boardRejectionMessage, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
 
 // A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
 async function load(api: Api) {
@@ -75,7 +75,7 @@ const postParameters = Type.Object({
 }, { additionalProperties: false });
 const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLength: 36 })) }, { additionalProperties: false });
 const postTool: AgentTool<typeof postParameters> = {
-	name: "board_post", label: "Board", description: "Directed note or work. Notes never wake recipients. Set wait:true to stay available. Use coordinator for blockers. A verifier can send verification_request with verification to coordinator, or one repair with text and evidence to a waiting author. Only one team repair at a time. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
+	name: "board_post", label: "Board", description: "Authors ready for review send a note to coordinator with wait:true, then end the turn. Notes inform without waking. Use work only for a new peer task. Send blockers to coordinator. A verifier can send verification_request with verification to coordinator, or one repair with text and evidence to a waiting author. Only one team repair at a time. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
 	parameters: postParameters,
 	async execute(_id, args) {
 		// A provider can emit several calls at once. Pair every result, without changing an accepted handoff.
@@ -184,7 +184,7 @@ function receive(packet: ParentPacket | string) {
 			break;
 		case "board":
 			if (!board || packet.id !== sequence) return failed();
-			if (packet.rejected) board.reject(Error(packet.value === "repair_busy" ? REPAIR_BUSY : "Board request denied"));
+			if (packet.rejected) board.reject(Error(boardRejectionMessage(packet.value)));
 			else board.resolve(packet.value);
 			board = undefined;
 			break;
