@@ -1,6 +1,8 @@
 # Super Pi Native Swarm 设计与实施契约 v1
 
-**状态**　交互式 TUI 在 [P0-D 预览](evidence/native-swarm-p0d-preview.md)基础上开放手动共享返修、Build 和 Boost。已完成 [P0-A 离线后端对照](evidence/native-swarm-p0a-backend-benchmark.md)、[P0-B 宿主接入](evidence/native-swarm-p0b-host.md)和 [P0-C 常驻运行时](evidence/native-swarm-p0c-runtime.md)。[初始复核](evidence/native-swarm-review.md)记录设计时的现状，[评测规程](native-swarm-evaluation.md)冻结历史题、观测口径与决策方法。[两题先导](evidence/native-swarm-oracles.md)和[单样本续做](evidence/native-swarm-p0d6-s4.md)不足以判定异构净收益。P1-A 的自动化测试使用本地模拟模型响应，真实模型多模块验收仍待完成。
+**状态**　交互式 TUI 在 [P0-D 预览](evidence/native-swarm-p0d-preview.md)基础上开放手动共享返修、Build 和 Boost。已完成 [P0-A 离线后端对照](evidence/native-swarm-p0a-backend-benchmark.md)、[P0-B 宿主接入](evidence/native-swarm-p0b-host.md)和 [P0-C 常驻运行时](evidence/native-swarm-p0c-runtime.md)。[初始复核](evidence/native-swarm-review.md)记录设计时的现状，[评测规程](native-swarm-evaluation.md)冻结历史题、观测口径与决策方法。[两题先导](evidence/native-swarm-oracles.md)和[单样本续做](evidence/native-swarm-p0d6-s4.md)不足以判定异构净收益。
+
+P1-A 已通过[真实模型双模块 Build 验收](evidence/native-swarm-p1a8-build.md)。[真实返修专项](evidence/native-swarm-p1a-repair.md)未通过。验证者提出有效反例，团队未完成返修与复验，完整返修流程目前只有离线回归证据。
 
 ### 在交互式会话中使用
 

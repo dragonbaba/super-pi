@@ -187,6 +187,8 @@
 - [Build 首批组队](native-swarm-design.md#42-共享工作区读写屏障)与[静默后的处理](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明一次提交团队、宿主串行调度和等待条件。
 - [P1-A.7 自主 Build 复验](evidence/native-swarm-p1a7-build.md)记录串行交付、异构验证、MXC 代跑、默认折叠及请求上限截断的收尾。
 - [P1-A.8 成员交接](native-swarm-design.md#52-定向协作与容量)说明作者就绪便笺、按页确认工作、补跑及返修条件。
+- [P1-A.8 Build 同题复验](evidence/native-swarm-p1a8-build.md)记录首场费用预留拦截，以及修正驱动后用 34 次请求完成双作者交付、MXC 代跑、异构复核和最终汇总。
+- [P1-A 真实返修专项](evidence/native-swarm-p1a-repair.md)记录未通过的交接、未确认收件页的复现及对验证者反例的独立实测。
 - [P1-A.5 沙箱代跑](native-swarm-design.md#43-宿主代跑验证协议p0-d)说明原生 MXC 执行回执的来源核对及结果判定。
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
