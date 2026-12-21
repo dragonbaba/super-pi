@@ -1781,6 +1781,8 @@ export class AgentSession {
 		this._codemode.finalizeStore(toolCallId, isError || this._operationDisposed || this.requiresUserInput);
 	};
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		if (event.type === "message_start" && event.message.role === "assistant") this._swarmAssistant = !!this.interactiveSwarm;
+		else if (event.type === "agent_end") this._swarmAssistant = false;
 		if (this._swarm && (event.type === "turn_end" || event.type === "agent_end")) this._swarm.host.endTurn(event.type === "agent_end");
 		// Final provider completion (including error/abort) releases its image guard
 		// before extension callbacks or compaction can issue unrelated requests.
@@ -1967,7 +1969,8 @@ export class AgentSession {
 						this._swarm && event.message.role === "toolResult" ? this._archivedControlOwner(event.message) : undefined,
 						this._swarm && event.message.role === "assistant" &&
 							(event.message.stopReason === "error" || event.message.stopReason === "aborted") &&
-							this.isSwarmControl(this._swarm.host.definition.name) ? this._swarm.host.definition.name : undefined);
+							this.isSwarmControl(this._swarm.host.definition.name) ? this._swarm.host.definition.name : undefined,
+						this._swarmAssistant);
 					if (this._swarm && event.message.role === "assistant") this._swarm.host.observeAssistant(entryId, event.message);
 				}
 				if (this._evidenceLedger && event.message.role === "toolResult") this._admitCompletedReadEvidence(event.message);
@@ -1976,6 +1979,7 @@ export class AgentSession {
 
 			// Track assistant message for auto-compaction (checked on agent_end)
 			if (event.message.role === "assistant") {
+				this._swarmAssistant = false;
 				this._lastAssistantMessage = event.message;
 
 				const assistantMsg = event.message as AssistantMessage;
@@ -2454,6 +2458,10 @@ export class AgentSession {
 	}
 
 	get interactiveSwarm(): SwarmTeam | undefined { return this._swarm?.interactive; }
+
+	// Latch at message start so a stop during streaming cannot change the replay decision.
+	private _swarmAssistant = false;
+	get swarmAssistant(): boolean { return this._swarmAssistant; }
 	async swarmModelSelection() {
 		if (this._swarm || !this.isIdle || !this.model) throw Error("Stop Swarm before changing the model pool");
 		const { modelSelection } = await import("./swarm/models.ts");

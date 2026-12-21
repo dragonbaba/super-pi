@@ -87,6 +87,8 @@ export interface SessionMessageEntry extends SessionEntryBase {
 	message: AgentMessage;
 	/** Host presentation only. Never part of the tool result or provider history. */
 	swarmCallEntryId?: string;
+	/** Fold only this assistant's thinking in the transcript, including after restart. */
+	swarmThinking?: true;
 	/** Keep the error visible. Interrupted assistants can have several calls and no result. */
 	swarmRedaction?: { assistantId: string; toolName: string; callIds: string[] };
 }
@@ -1235,7 +1237,7 @@ export class SessionManager {
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
 	appendMessage(message: Message | CustomMessage | BashExecutionMessage, swarmCallEntryId?: string,
-		undispatchedControl?: string): string {
+		undispatchedControl?: string, swarmThinking = false): string {
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.byId),
@@ -1243,6 +1245,7 @@ export class SessionManager {
 			timestamp: new Date().toISOString(),
 			message,
 		};
+		if (swarmThinking && message.role === "assistant") entry.swarmThinking = true;
 		if (swarmCallEntryId && message.role === "toolResult") {
 			if (message.isError) entry.swarmRedaction = {
 				assistantId: swarmCallEntryId, toolName: message.toolName, callIds: [message.toolCallId],

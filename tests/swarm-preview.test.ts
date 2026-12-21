@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { ALPHA_MODEL, alphaModelRuntime, alphaSession } from "./helpers/alpha-session.ts";
 import { alphaMessage, finalStream } from "./helpers/alpha-stream.ts";
+import { AssistantMessageEventStream } from "../packages/ai/src/utils/event-stream.ts";
+import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
+import { AssistantMessageComponent } from "../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
 import { Pending, SLOW_RESPONSE_MS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
@@ -126,6 +130,77 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-|source.txt|restored-row/);
 	await submit("/swarm stop");
 	assert.equal(team.resident, 0);
+});
+
+test("Swarm thinking folds before the first delta and survives stop and disk replay without editing messages", async t => {
+	const root = mkdtempSync(join(tmpdir(), "swarm-thinking-"));
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	const stream = new AssistantMessageEventStream();
+	const runtime = alphaModelRuntime(() => stream);
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true,
+		fixtureRoot: root, sessionManager: manager });
+	t.after(async () => { await f.release(); rmSync(root, { recursive: true, force: true }); });
+	await f.mode.init();
+	const ui = f.internal, submit = ui.defaultEditor.onSubmit;
+	const rendered = () => ui.chatContainer.render(120).join("\n");
+	await submit("/swarm");
+	const thinking = { type: "thinking" as const, thinking: "private-route-abc", thinkingSignature: "signed" };
+	const partial = alphaMessage([thinking]);
+	const seen = new Pending<void>();
+	const unsubscribe = f.session.subscribe(event => { if (event.type === "message_update") seen.resolve(); });
+	const run = f.session.prompt("example");
+	stream.push({ type: "start", partial });
+	stream.push({ type: "thinking_delta", contentIndex: 0, delta: thinking.thinking, partial });
+	await seen.promise;
+	unsubscribe();
+	await tick();
+	assert.deepEqual(ui.streamingComponent.render(120), []);
+	assert.doesNotMatch(rendered(), /private-route|Thinking\.\.\./);
+	ui.toggleThinkingBlockVisibility();
+	assert.match(rendered(), /private-route/);
+	ui.toggleThinkingBlockVisibility();
+	assert.deepEqual(ui.streamingComponent.render(120), []);
+	const message = alphaMessage([thinking, { type: "text", text: "public route-abc" }]);
+	stream.push({ type: "done", reason: "stop", message });
+	await run;
+	await submit("/swarm stop");
+	assert.match(rendered(), /public route-abc/);
+	assert.doesNotMatch(rendered(), /private-route/);
+	const entries = SessionManager.open(manager.getSessionFile()!).getBranch();
+	const entry = entries.find(e => e.type === "message" && e.message.role === "assistant");
+	assert.ok(entry?.type === "message" && entry.swarmThinking && entry.message.role === "assistant");
+	assert.deepEqual(entry.message.content, message.content);
+	assert.ok(!("swarmThinking" in entry.message));
+	ui.chatContainer.clear();
+	ui.renderSessionEntries(entries);
+	ui.toggleToolOutputExpansion();
+	assert.doesNotMatch(rendered(), /private-route/);
+	ui.toggleThinkingBlockVisibility();
+	assert.match(rendered(), /private-route/);
+	ui.toggleThinkingBlockVisibility();
+	assert.equal(ui.hideThinkingBlock, false);
+	manager.appendMessage(Object.assign(alphaMessage([{ type: "thinking", thinking: "ordinary" }]), { swarmThinking: true }));
+	ui.chatContainer.clear();
+	ui.rebuildChatFromMessages();
+	assert.match(rendered(), /ordinary/);
+	assert.doesNotMatch(rendered(), /private-route/);
+	ui.toggleThinkingBlockVisibility();
+	assert.doesNotMatch(rendered(), /ordinary|private-route/);
+	ui.toggleThinkingBlockVisibility();
+	assert.match(rendered(), /ordinary/);
+	assert.match(rendered(), /private-route/);
+});
+
+test("folded Swarm thinking has no label, spacer, markdown or slot per delta", () => {
+	const metrics = { updateContentCalls: 0, contentScans: 0, slotRecordObjects: 0, markdownInstances: 0,
+		spacerInstances: 0, textInstances: 0, currentSpacers: 0, spacerHwm: 0 };
+	const component = new AssistantMessageComponent(undefined, true, undefined, undefined, 1, [], metrics, true);
+	const message = alphaMessage([{ type: "thinking", thinking: "private" },
+		{ type: "toolCall", name: "swarm", id: "a", arguments: {} }]);
+	for (let i = 0; i < 20_000; i++) component.updateContent(message, true);
+	assert.deepEqual(component.render(120), []);
+	assert.deepEqual(metrics, { updateContentCalls: 20_000, contentScans: 20_000, slotRecordObjects: 0,
+		markdownInstances: 0, spacerInstances: 0, textInstances: 0, currentSpacers: 0, spacerHwm: 0 });
 });
 
 test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices and one status slot", async t => {
@@ -405,7 +480,7 @@ for (const strategy of ["explore", "boost"]) test(strategy + " waits for both is
 					blindGroup: undefined, name: "critic", brief: "challenge with a counterexample" }] });
 		}
 		revealed.resolve();
-		return response("conclusion");
+		return finalStream(alphaMessage([{ type: "thinking", thinking: "private-wake" }, { type: "text", text: "conclusion" }]));
 	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
@@ -460,7 +535,8 @@ for (const strategy of ["explore", "boost"]) test(strategy + " waits for both is
 		assert.equal(deadlines, 3);
 		assert.equal(liveTimers.size, 0);
 	}
-	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /sealed-answer|Private Swarm|workerId|do not poll/i);
+	assert.match(f.internal.chatContainer.render(150).join("\n"), /conclusion/);
+	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-wake|sealed-answer|Private Swarm|workerId|do not poll/i);
 	await submit("/swarm stop");
 	if (boost) return;
 	assert.deepEqual(handoff.slice(-3).map(m => m.role), ["assistant", "toolResult", "user"]);

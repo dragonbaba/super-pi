@@ -62,6 +62,7 @@ export class AssistantMessageComponent extends Container {
 	private readonly streamingSpacers: Spacer[] = [];
 	private nextStreamingSpacer = 0;
 	private readonly allocationMetrics: AssistantMessageAllocationMetrics | undefined;
+	readonly swarmThinking: boolean;
 
 	constructor(
 		message?: AssistantMessage,
@@ -71,6 +72,7 @@ export class AssistantMessageComponent extends Container {
 		outputPad = 1,
 		markdownTransformers: readonly MarkdownTransformer[] = [],
 		allocationMetrics?: AssistantMessageAllocationMetrics,
+		swarmThinking = false,
 	) {
 		super();
 
@@ -80,6 +82,7 @@ export class AssistantMessageComponent extends Container {
 		this.outputPad = outputPad;
 		this.markdownTransformers = markdownTransformers;
 		this.allocationMetrics = allocationMetrics;
+		this.swarmThinking = swarmThinking;
 
 		// Container for text/thinking content
 		this.contentContainer = new Container();
@@ -196,10 +199,11 @@ export class AssistantMessageComponent extends Container {
 
 		let hasVisibleContent = false;
 		let hasToolCalls = false;
+		const suppressThinking = this.swarmThinking && this.hideThinkingBlock;
 		if (this.allocationMetrics) this.allocationMetrics.contentScans++;
 		for (let contentIndex = 0; contentIndex < message.content.length; contentIndex++) {
 			const content = message.content[contentIndex];
-			if ((content.type === "text" && content.text.trim()) || (content.type === "thinking" && content.thinking.trim())) {
+			if ((content.type === "text" && content.text.trim()) || (!suppressThinking && content.type === "thinking" && content.thinking.trim())) {
 				hasVisibleContent = true;
 			}
 			if (content.type === "toolCall") hasToolCalls = true;
@@ -243,7 +247,7 @@ export class AssistantMessageComponent extends Container {
 					}
 				}
 				this.contentContainer.addChild(markdown);
-			} else if (content.type === "thinking") {
+			} else if (!suppressThinking && content.type === "thinking") {
 				let thinkingText = "";
 				for (; i < message.content.length; i++) {
 					const thinkingContent = message.content[i];
