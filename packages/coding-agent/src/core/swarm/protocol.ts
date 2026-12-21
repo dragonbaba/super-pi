@@ -7,6 +7,7 @@ export const IDLE_WORKER_MS = 5 * 60_000;
 export const READY_MS = 30_000;
 export const CLOSE_MS = 5_000;
 export const POST_BYTES = 4096;
+export const REPORT_BYTES = 16 * 1024;
 export const PAGE_BYTES = 16 * 1024;
 export const BOARD_BYTES = 1024 * 1024;
 export const BOARD_RECORDS = 1024;
@@ -57,7 +58,8 @@ export function supportsWorkerApi(api: Api): boolean {
 export type PostKind = "note" | "work" | "repair" | "blocked" | "approval" | "dispute" | "verification_request";
 export interface Post { to: string; kind: PostKind; text: string; evidence?: string; verification?: VerificationSpec }
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
-export type Result = { status: "done" | "waiting" | "blocked"; text: string } | { status: "quota" | "failed" };
+export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true }
+	| { status: "quota" | "failed" };
 export type ParentPacket =
 	| { op: "start"; model: Model<Api>; workerId: string; systemPrompt: string; shared: boolean; thinking: ModelThinkingLevel }
 	| { op: "turn"; id: number; prompt: string }

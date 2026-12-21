@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
-import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, MAX_PEER_HANDOFFS, PAGE_BYTES, POST_BYTES, type Post } from "./protocol.ts";
+import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, MAX_PEER_HANDOFFS, PAGE_BYTES, POST_BYTES, REPORT_BYTES, type Post } from "./protocol.ts";
+import { excerpt } from "./reports.ts";
 import type { Member } from "./backend.ts";
 import type { VerificationRequest, VerificationResult } from "./verification.ts";
 
@@ -13,6 +14,7 @@ export interface Submission {
 	readonly route: string;
 	readonly exit: Exit;
 	readonly text: string;
+	readonly originalBytes?: number;
 	readonly seq: number;
 	readonly at: number;
 }
@@ -49,11 +51,11 @@ interface Group {
 	revealed?: readonly Submission[];
 }
 
-function measure(text: string): number {
-	if (typeof text !== "string" || text.length > POST_BYTES || !text.trim() || text.includes("\0"))
+function measure(text: string, limit = POST_BYTES): number {
+	if (typeof text !== "string" || text.length > limit || !text.trim() || text.includes("\0"))
 		throw Error("Invalid Swarm board text");
 	const bytes = Buffer.byteLength(text);
-	if (bytes > POST_BYTES) throw Error("Swarm board post exceeds byte budget");
+	if (bytes > limit) throw Error("Swarm board post exceeds byte budget");
 	return bytes;
 }
 
@@ -275,19 +277,27 @@ export class Board {
 			ack: "Pass cursor even if remaining=0" });
 	}
 	/** A terminal condition or a frozen initial submission, exactly once. */
-	finish(id: string, epoch: number, exit: Exit, text: string): string | undefined {
+	finish(id: string, epoch: number, exit: Exit, text: string, originalBytes?: number): string | undefined {
 		const inbox = this.#inboxes.get(id), member = inbox?.member;
 		if (!inbox || !member || inbox.final) throw Error("Missing or sealed Swarm submission");
-		const bytes = exit === "completed" ? measure(text) : 0;
+		let bytes = exit === "completed" ? measure(text, REPORT_BYTES) : 0;
 		if (inbox.reserved) { this.#records--; this.#bytes -= PAGE_BYTES; inbox.reserved = false; }
 		// A sealed inbox cannot acknowledge another page. Only its final reservation survives.
 		for (const item of inbox.letters) this.#bytes -= item.bytes;
 		this.#records -= inbox.letters.length;
 		inbox.letters = [];
 		inbox.page = inbox.ack = undefined;
+		// Keep the guaranteed short slot even on a saturated board. Extra report space is
+		// opportunistic and must leave space for a verification request and its reply.
+		const limit = Math.max(POST_BYTES, BOARD_BYTES - this.#bytes + POST_BYTES - 2 * PAGE_BYTES);
+		if (bytes > limit) {
+			originalBytes ??= bytes;
+			text = excerpt(text, limit);
+			bytes = Buffer.byteLength(text);
+		}
 		this.#bytes -= POST_BYTES - bytes;
 		inbox.final = Object.freeze({ workerId: id, name: member.name, epoch, route: member.route, exit,
-			text: bytes ? text : "", seq: ++this.#sequence, at: Date.now() });
+			text: bytes ? text : "", ...(bytes && originalBytes ? { originalBytes } : {}), seq: ++this.#sequence, at: Date.now() });
 		if (member.blindGroup && --this.#groups.get(member.blindGroup)!.remaining === 0) return member.blindGroup;
 		return undefined;
 	}

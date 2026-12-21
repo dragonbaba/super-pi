@@ -295,10 +295,18 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	await submit("/swarm explore first");
 	await submit("/swarm build example");
 	assert.equal(f.session.interactiveSwarm?.build, true);
+	await submit("/swarm boost challenge");
+	assert.equal(f.session.interactiveSwarm?.boost, true);
 	await submit("/swarm explore example");
 	assert.equal(f.session.interactiveSwarm?.build, false);
 	await submit("/swarm verify");
-	assert.equal(descriptions.length, 4);
+	assert.equal(descriptions.length, 5);
+	const hints = f.session.state.messages.filter(m => m.role === "custom" && m.customType === "swarm-strategy");
+	assert.equal(hints.length, 2);
+	assert.match(JSON.stringify(hints[0]), /Build:.*final workspace/);
+	assert.match(JSON.stringify(hints[1]), /Boost:.*counterexample/);
+	assert.ok(hints.every(m => m.role === "custom" && !m.display));
+	assert.doesNotMatch(ui.chatContainer.render(100).join("\n"), /Build: agree|Boost: open/);
 	for (const description of descriptions) assert.equal(description, descriptions[0]);
 	// No models action after switching strategies. The active tool must still explain batching.
 	assert.match(descriptions[1], /swarm build.*one initial spawn.*dependency order.*shared verifier.*host.*one at a time.*cross-family/i);

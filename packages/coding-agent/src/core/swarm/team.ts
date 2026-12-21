@@ -9,6 +9,7 @@ import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, MAX_REPAIR_ROUNDS, MAX_RESIDENT_WO
 	supportsWorkerApi, type BoardOperation, type Post, type Result } from "./protocol.ts";
 import { matchCommands, observation, requestFor, runChecks, type OpenVerification, type VerificationChannel,
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
+import { excerpt } from "./reports.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
 import { addressKey } from "./members.ts";
 
@@ -251,7 +252,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#deadline = setTimeout(this.expireIdle, Math.max(1, Math.ceil(delay))).unref();
 	}
 	private armIdle(slot: Slot, text: string): void {
-		if (this.#closed || slot.state !== "waiting" || slot.reason !== "normal" || this.#repair?.reviewer === slot ||
+		if (this.#closed || !slot.backend || slot.releasing || slot.state !== "waiting" || slot.reason !== "normal" || this.#repair?.reviewer === slot ||
 			!text || Buffer.byteLength(text) > POST_BYTES) return;
 		this.#idleWorkers.set(slot, { at: performance.now() + IDLE_WORKER_MS, epoch: this.#epoch, text });
 		if (!this.#deadline) this.armDeadline(IDLE_WORKER_MS);
@@ -370,13 +371,22 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			: isFileMutationOperation(name);
 		if (shell && (input as { background?: boolean } | undefined)?.background)
 			throw Error("Background commands cannot share a Swarm workspace");
-		if (this.#closed || this.#writer || (write && (this.#readers || this.#pending.size)))
-			throw Error("Swarm workspace is busy");
+		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
+		if (this.#writer || (write && (this.#readers || this.#pending.size))) throw this.busy();
 		if (write) { this.#writer = this.#dirty = true; return this.releaseWrite; }
 		for (const slot of this.#pending)
-			if (slot.member.capability === "implementer") throw Error("Swarm writer is queued");
+			if (slot.member.capability === "implementer") throw this.busy();
 		this.#readers++;
 		return this.releaseRead;
+	}
+	private busy(): Error {
+		const prefix = "Swarm workspace is busy. ";
+		const wait = "Handle ready events or use swarm wait for active work. Do not repeat the command.";
+		if (this.#writer) return Error(prefix + "An exclusive write or verification holds the workspace. " + wait);
+		for (const slot of this.#pending)
+			if (slot.member.capability === "implementer") return Error(prefix + "A Swarm writer is queued. " + wait);
+		return Error(prefix + this.#readers + " active read leases, " + this.#pending.size +
+			" queued. Use available read-only file tools for independent investigation. " + wait);
 	}
 	private readonly releaseRead = (): void => { this.#readers--; this.schedule(); };
 	private readonly releaseWrite = (): void => {
@@ -497,10 +507,17 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.#waiting++;
 			slot.reason = slot.check || result.status === "blocked" ? "blocked" : "normal";
 			this.unlock(slot);
-			if (this.#repair?.author === slot) this.returnRepair(slot, result);
+			const summary = excerpt(result.text);
+			// Set releasing synchronously, before any directed work can enqueue this member again.
+			// Keep checks and repair ownership on the host while the process drains.
+			if (result.cold) {
+				void this.hibernate(slot, { at: 0, epoch: this.#epoch, text: summary });
+				if (slot.reason === "blocked" && !slot.check) this.#wakeWhenQuiet = true;
+			}
+			if (this.#repair?.author === slot) this.returnRepair(slot, summary);
 			else if (slot.check) this.#handoffs.add(slot.check);
 			else if (again && (slot.reason === "normal" || again === coordinator)) this.queue(slot);
-			this.armIdle(slot, result.text);
+			if (!result.cold) this.armIdle(slot, summary);
 			this.#view?.changed(member.name);
 		} else await this.finish(slot, result);
 	}
@@ -552,7 +569,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		let exit: Exit = this.#closed || slot.killed ? "killed" : result.status === "done" && !slot.lost ? "completed" : "failed";
 		let group: string | undefined;
-		try { group = this.#board.finish(id, slot.epoch, exit, result.status === "done" ? result.text : ""); }
+		try {
+			group = this.#board.finish(id, slot.epoch, exit, result.status === "done" ? result.text : "",
+				result.status === "done" ? result.originalBytes : undefined);
+		}
 		catch { exit = "failed"; group = this.#board.finish(id, slot.epoch, exit, ""); }
 		slot.state = exit;
 		if (exit === "completed") this.#done++;
@@ -612,12 +632,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#wakeWhenQuiet = true;
 		this.armIdle(reviewer, "Repair interrupted. Recheck the workspace before drawing conclusions.");
 	}
-	private returnRepair(author: Slot, result: Extract<Result, { text: string }>): void {
+	private returnRepair(author: Slot, summary: string): void {
 		const { reviewer, id, epoch } = this.#repair!;
 		try {
 			if (author.reason !== "normal" || reviewer.state !== "waiting" || reviewer.reason !== "normal" ||
 				this.#epoch !== epoch + 1) throw Error("Repair interrupted");
-			this.#board.recheck(author.member.workerId, reviewer.member.workerId, id, result.text, this.#epoch);
+			this.#board.recheck(author.member.workerId, reviewer.member.workerId, id, summary, this.#epoch);
 		} catch {
 			// A failed handoff must not replay the writer or leave a sleeping team with no wake.
 			author.reason = "blocked";
@@ -726,7 +746,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (this.#handoffs.has(item)) throw Error("Verification handoff is still pending");
 		if (result.status !== "stale") {
 			// A verification batch is a single exclusive transaction, including all approvals and output cleanup.
-			if (this.#readers || this.#writer) throw Error("Swarm workspace is busy. Retry when the other members settle.");
+			if (this.#readers || this.#writer) throw this.busy();
 			this.#writer = true;
 			item.state = "running";
 			item.controller = new AbortController();

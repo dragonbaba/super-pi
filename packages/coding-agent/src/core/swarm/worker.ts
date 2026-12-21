@@ -4,7 +4,8 @@ import { Type, type Api, type Model, type ModelAuth } from "@super-pi/ai";
 import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { verificationSchema } from "./verification-schema.ts";
-import { assertCheckpointJson, CHECKPOINT_MESSAGES } from "../tasks/checkpoints.ts";
+import { conclusion } from "./reports.ts";
+import { assertCheckpointJson, CHECKPOINT_MESSAGES, CheckpointCapacityError } from "../tasks/checkpoints.ts";
 import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, boardRejectionMessage, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
 
 // A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
@@ -45,9 +46,14 @@ function report(event: AgentEvent): void {
 		send({ op: "usage", id: ++usage, usage: event.message.usage });
 }
 
+let shared = false, contextFull = false;
+let readyNote: string | undefined;
 const stream: StreamFn = async (model: Model<Api>, context, options) => {
 	if (closing || auth || !working || !adapter) throw Error("No active Swarm turn");
-	if (context.messages.length >= CHECKPOINT_MESSAGES) throw Error("Worker context requires a fresh handoff");
+	if (context.messages.length >= CHECKPOINT_MESSAGES) {
+		contextFull = true;
+		throw Error("Worker context requires a fresh handoff");
+	}
 	options?.signal?.throwIfAborted();
 	const pending = auth = new Pending<ModelAuth>();
 	send({ op: "auth", id: ++sequence });
@@ -94,7 +100,10 @@ const postTool: AgentTool<typeof postParameters> = {
 			const receipt = response.content[0].text;
 			if (post.kind !== "verification_request" || !receipt.startsWith("{") || !JSON.parse(receipt).status) blocked = true;
 		}
-		if (args.wait) waiting = true;
+		if (args.wait) {
+			waiting = true;
+			if (post.kind === "note" && post.to === "coordinator") readyNote = post.text;
+		}
 		return response;
 	},
 };
@@ -111,37 +120,47 @@ async function start(packet: Extract<ParentPacket, { op: "start" }>) {
 	// This process cannot switch models. The adapter was selected by this exact model's api.
 	adapter = provider as typeof adapter;
 	const tools: AgentTool[] = Object.values(proxy.definitions());
-	if (packet.shared) tools.push(postTool, readTool);
+	shared = packet.shared;
+	if (shared) tools.push(postTool, readTool);
 	agent = new Agent({ initialState: { model: packet.model, tools, systemPrompt: packet.systemPrompt, thinkingLevel: packet.thinking },
 		sessionId: packet.workerId, streamFn: stream, toolExecution: "sequential" });
 	unsubscribe = agent.subscribe(report, { filter: assistantEnd });
 	send({ op: "ready" });
 }
 
+// A successful handoff can outlive this process. Invalid protocol data must still fail closed.
+function handoff(current: Agent, result: Extract<Result, { text: string }>): Result {
+	if (!shared) return result;
+	try {
+		assertCheckpointJson(current.state.messages, undefined, true);
+	} catch (error) {
+		if (!(error instanceof CheckpointCapacityError)) throw error;
+		result.cold = true;
+	}
+	// A subsequent prompt itself adds a message before the stream guard.
+	if (current.state.messages.length + 1 >= CHECKPOINT_MESSAGES) result.cold = true;
+	return result;
+}
+
 function finish(current: Agent): Result {
+	if (contextFull && shared) {
+		return { status: waiting && !blocked ? "waiting" : "blocked", cold: true,
+			text: readyNote ?? "Context full before a final answer. Inspect the workspace and pending checks before continuing." };
+	}
 	const last = current.state.messages.at(-1);
 	if (repairing && last?.role === "toolResult" && last.toolName === "board_post") {
-		assertCheckpointJson(current.state.messages, undefined, true);
-		return { status: "waiting", text: "Awaiting repair" };
+		return handoff(current, { status: "waiting", text: "Awaiting repair" });
 	}
 	if (blocked && last?.role === "toolResult" && last.toolName === "board_post" &&
 		last.content[0]?.type === "text" && last.content[0].text === STALLED_WORK) {
-		assertCheckpointJson(current.state.messages, undefined, true);
-		return { status: "blocked", text: STALLED_WORK };
+		return handoff(current, { status: "blocked", text: STALLED_WORK });
 	}
 	if (last?.role !== "assistant") return { status: "failed" };
 	if (last.stopReason !== "stop")
 		return { status: last.errorMessage?.includes("429") ? "quota" : "failed" };
-	let text = "";
-	for (const part of last.content) {
-		if (part.type !== "text") continue;
-		if (text.length + part.text.length > POST_BYTES) return { status: "failed" };
-		text += part.text;
-	}
-	if (!text.trim() || Buffer.byteLength(text) > POST_BYTES) return { status: "failed" };
-	// Keep the original signed messages in memory, never a second serialized copy or a lossy checkpoint.
-	if (waiting || blocked) assertCheckpointJson(current.state.messages, undefined, true);
-	return { status: blocked ? "blocked" : waiting ? "waiting" : "done", text };
+	const report = conclusion(last.content);
+	if (!report.text.trim()) return { status: "failed" };
+	return handoff(current, { status: blocked ? "blocked" : waiting ? "waiting" : "done", ...report });
 }
 
 async function submit(id: number, prompt: string) {
@@ -149,7 +168,8 @@ async function submit(id: number, prompt: string) {
 	if (!current || working || id !== ++turn || current.state.messages.length >= CHECKPOINT_MESSAGES)
 		throw Error("Invalid worker turn");
 	working = true;
-	waiting = blocked = repairing = false;
+	readyNote = undefined;
+	contextFull = waiting = blocked = repairing = false;
 	await current.prompt(prompt);
 	await current.waitForIdle();
 	working = false;

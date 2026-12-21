@@ -103,3 +103,55 @@ test("compiled worker boots with one lazy adapter, no CLI, extensions, local too
 		}
 	}
 });
+
+test("compiled worker delivers long UTF-8 reports and signals capacity before a follow-up", { timeout: 45_000 }, async t => {
+	const owned = createOwnedTaskFixture("swarm-handoff-");
+	t.after(() => owned.cleanup());
+	for (const scenario of ["report", "bytes", "messages"]) {
+		const hook = `
+			let n = 0;
+			globalThis.fetch = async () => {
+				const posts = ${scenario === "report" ? 0 : scenario === "bytes" ? 58 : 63};
+				const tool = n++ < posts;
+				const delta = tool ? { content: "x".repeat(${scenario === "bytes" ? 19000 : 1}), tool_calls: [
+					{ index: 0, id: "id"+n, type: "function", function: { name: "board_post",
+						arguments: JSON.stringify({ to:"coordinator",kind:"note",text:"ok",wait:true }) } }
+				] } : { content: "测".repeat(1735) + "!" };
+				const data = { id: "offline", choices: [{index:0,delta,finish_reason:tool?"tool_calls":"stop"}],
+					usage: {prompt_tokens:128,completion_tokens:4,total_tokens:132} };
+				return new Response("data: " + JSON.stringify(data) + "\\n\\ndata: [DONE]\\n\\n",
+					{ headers: {"content-type":"text/event-stream"} });
+			};`;
+		const proc = fork(workerEntry, [], { env: workerEnvironment(), stdio: ["ignore", "ignore", "ignore", "ipc"],
+			execArgv: ["--import", "data:text/javascript," + encodeURIComponent(hook)] });
+		const exit = once(proc, "close");
+		const terminate = () => { if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL"); };
+		t.signal.addEventListener("abort", terminate, { once: true });
+		try {
+			let result: import("../packages/coding-agent/src/core/swarm/protocol.ts").Result | undefined;
+			proc.on("message", packet => {
+				if (typeof packet === "string") {
+					const { id } = decode(packet);
+					proc.send(encode({ id, ok: true, profile: { mode: "host-write", cwd: owned.root }, tools: [] }));
+					return;
+				}
+				const m = packet as import("../packages/coding-agent/src/core/swarm/protocol.ts").ChildPacket;
+				if (m.op === "ready") proc.send({ op: "turn", id: 1, prompt: "check" });
+				if (m.op === "auth") proc.send({ op: "auth", id: m.id, value: { apiKey: "offline-fixture" } });
+				if (m.op === "board") proc.send({ op: "board", id: m.id, value: "ok", rejected: false });
+				if (m.op === "result") { result = m.result; proc.send({ op: "stop" }); }
+			});
+			proc.send({ op: "start", model: { api: "openai-completions", id: "fixture", provider: "fixture",
+				baseUrl: "http://127.0.0.1:1", input: ["text"], maxTokens: 8192, contextWindow: 2_000_000,
+				cost: {input:0,output:0,cacheRead:0,cacheWrite:0} }, workerId: "test", shared: true, systemPrompt: "audit", thinking: "off" });
+			assert.equal((await exit)[0], 0);
+			assert.ok(result && "text" in result);
+			assert.equal(result.status, scenario === "report" ? "done" : "waiting");
+			assert.equal(Buffer.byteLength(result.text), 5206);
+			assert.equal(result.cold, scenario === "report" ? undefined : true);
+		} finally {
+			t.signal.removeEventListener("abort", terminate);
+			terminate();
+		}
+	}
+});

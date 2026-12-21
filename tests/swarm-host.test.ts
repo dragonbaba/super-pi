@@ -530,7 +530,7 @@ test("Swarm foreground tools own the process family without requiring a timeout 
 	unconfirmed = true;
 	await assert.rejects(shell.execute("second", { command: "npm test", timeout: 1 }), /CLEANUP_UNCONFIRMED/);
 	assert.deepEqual(managed, [true, true]);
-	assert.throws(() => team.enterParent("read", {})(), /busy/);
+	assert.throws(() => team.enterParent("read", {})(), /team closed.*Stop dispatching/);
 	await f.session.stopSwarm();
 	await assert.rejects(f.session.startSwarm(), /idle|cleanup/i);
 });
@@ -603,7 +603,7 @@ test("unconfirmed sandbox cleanup retires the team before releasing a direct com
 	await assert.rejects(f.session.executeShellCommand("Write-Output first"), /ordinary command failure/);
 	team.enterParent("read", {})();
 	await assert.rejects(f.session.executeShellCommand("Write-Output second"), /fixture cleanup failure/);
-	assert.throws(() => team.enterParent("read", {})(), /busy/);
+	assert.throws(() => team.enterParent("read", {})(), /team closed.*Stop dispatching/);
 	await f.session.stopSwarm();
 	await assert.rejects(f.session.startSwarm(), /cleanup|idle/i);
 	await assert.rejects(sandbox.drain(), /fixture cleanup failure/);
