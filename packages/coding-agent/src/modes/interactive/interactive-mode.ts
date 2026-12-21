@@ -289,7 +289,7 @@ type CompactionQueuedMessage = {
 	mode: "steer" | "followUp";
 };
 
-type RenderSessionItem = AgentMessage | Extract<SessionEntry, { type: "custom" }>;
+type RenderSessionItem = AgentMessage | Extract<SessionEntry, { type: "custom" | "message" }>;
 
 function isCustomSessionEntry(item: RenderSessionItem): item is Extract<SessionEntry, { type: "custom" }> {
 	return "type" in item && item.type === "custom";
@@ -753,6 +753,7 @@ export class InteractiveMode {
 
 	// Thinking block visibility state
 	private hideThinkingBlock = false;
+	private expandSwarmThinking = false;
 	private outputPad = 1;
 	private readonly mermaidMarkdownTransformer: MarkdownTransformer = createMermaidMarkdownTransformer({
 		getMode: () => this.settingsManager.getMermaidRenderingMode(),
@@ -2425,6 +2426,7 @@ export class InteractiveMode {
 	}
 
 	private applyRuntimeSettings(): void {
+		this.expandSwarmThinking = false;
 		this.clearCacheOverlapCursor();
 		configureHttpDispatcher(this.settingsManager.getHttpIdleTimeoutMs());
 		this.applyFullscreenScrollbarSetting();
@@ -4469,13 +4471,16 @@ export class InteractiveMode {
 					this.ui.requestRender();
 				} else if (event.message.role === "assistant") {
 					this.rediscoverToolResultsAfterBudgetChange();
+					const swarmThinking = this.session.swarmAssistant;
 					this.streamingComponent = new AssistantMessageComponent(
 						undefined,
-						this.hideThinkingBlock,
+						swarmThinking ? !this.expandSwarmThinking : this.hideThinkingBlock,
 						this.getMarkdownThemeWithSettings(),
 						this.hiddenThinkingLabel,
 						this.outputPad,
 						this.getMarkdownTransformers(),
+						undefined,
+						swarmThinking,
 					);
 					this.enableStreamingCodePaint(this.streamingComponent);
 					this.streamingMessage = event.message;
@@ -5500,7 +5505,7 @@ export class InteractiveMode {
 		this.chatContainer.addChild(component);
 	}
 
-	private addMessageToChat(message: AgentMessage, options?: { populateHistory?: boolean }): void {
+	private addMessageToChat(message: AgentMessage, options?: { populateHistory?: boolean }, swarmThinking = false): void {
 		switch (message.role) {
 			case "bashExecution": {
 				const component = new BashExecutionComponent(message.command, this.ui, message.excludeFromContext, this.outputPad);
@@ -5603,11 +5608,13 @@ export class InteractiveMode {
 			case "assistant": {
 				const assistantComponent = new AssistantMessageComponent(
 					message,
-					this.hideThinkingBlock,
+					swarmThinking ? !this.expandSwarmThinking : this.hideThinkingBlock,
 					this.getMarkdownThemeWithSettings(),
 					this.hiddenThinkingLabel,
 					this.outputPad,
 					this.getMarkdownTransformers(),
+					undefined,
+					swarmThinking,
 				);
 				this.addCompletedTranscriptItem(assistantComponent, "assistant");
 				break;
@@ -5706,9 +5713,9 @@ export class InteractiveMode {
 				continue;
 			}
 
-			const message = item;
+			const message = "role" in item ? item : item.message;
 			if (message.role === "assistant") {
-				this.addMessageToChat(message);
+				this.addMessageToChat(message, undefined, !("role" in item) && item.swarmThinking === true);
 				for (const content of message.content) {
 					if ((content.type === "text" && content.text.trim()) || (content.type === "thinking" && content.thinking.trim())) {
 						finalizeRebuildReadGroup();
@@ -5807,7 +5814,8 @@ export class InteractiveMode {
 				// The archived calls/results are already present on this branch. A retained
 				// tail belongs to model context and must not duplicate them in the transcript.
 				if (!isLocalCompactionMaintenance(entry)) items.push(createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp));
-			} else if (entry.type === "custom") {
+			} else if (entry.type === "custom" || (entry.type === "message" && entry.swarmThinking === true &&
+				entry.message.role === "assistant" && entry.message.content != null)) {
 				items.push(entry);
 			} else {
 				for (const message of sessionEntryToContextMessages(entry)) items.push(message);
@@ -6337,9 +6345,23 @@ export class InteractiveMode {
 	}
 
 	private toggleThinkingBlockVisibility(): void {
-		this.hideThinkingBlock = !this.hideThinkingBlock;
+		// After stop/reopen the last assistant still owns the toggle until a normal reply arrives.
+		let swarm = !!this.session.interactiveSwarm;
+		const children = this.chatContainer.children;
+		for (let i = children.length - 1; !swarm && i >= 0; i--) {
+			const child = children[i];
+			if (child instanceof AssistantMessageComponent) {
+				swarm = child.swarmThinking;
+				break;
+			}
+		}
+		if (swarm) this.expandSwarmThinking = !this.expandSwarmThinking;
+		else {
+			this.hideThinkingBlock = !this.hideThinkingBlock;
+			this.expandSwarmThinking = !this.hideThinkingBlock;
+			this.settingsManager.setHideThinkingBlock(this.hideThinkingBlock);
+		}
 		this.transcriptRenderContext.expandVersion++;
-		this.settingsManager.setHideThinkingBlock(this.hideThinkingBlock);
 
 		// Rebuild chat from session messages
 		this.chatContainer.clear();
@@ -6347,13 +6369,14 @@ export class InteractiveMode {
 
 		// If streaming, re-add the streaming component with updated visibility and re-render
 		if (this.streamingComponent && this.streamingMessage) {
-			this.streamingComponent.setHideThinkingBlock(this.hideThinkingBlock);
-			this.streamingComponent.updateContent(this.streamingMessage);
+			this.streamingComponent.setHideThinkingBlock(this.streamingComponent.swarmThinking ? !this.expandSwarmThinking : this.hideThinkingBlock);
+			this.streamingComponent.updateContent(this.streamingMessage, true);
 			this.streamingItem = undefined;
 			this.addStreamingTranscriptItem();
 		}
 
-		this.showStatus(`Thinking blocks: ${this.hideThinkingBlock ? "hidden" : "visible"}`);
+		const hidden = swarm ? !this.expandSwarmThinking : this.hideThinkingBlock;
+		this.showStatus(`Thinking blocks: ${hidden ? "hidden" : "visible"}`);
 	}
 
 	private async handleOpenExternalEditor(): Promise<void> {
@@ -6750,11 +6773,12 @@ export class InteractiveMode {
 					},
 					onHideThinkingBlockChange: (hidden) => {
 						this.hideThinkingBlock = hidden;
+						this.expandSwarmThinking = false;
 						this.transcriptRenderContext.expandVersion++;
 						this.settingsManager.setHideThinkingBlock(hidden);
 						for (const child of this.chatContainer.children) {
 							if (child instanceof AssistantMessageComponent) {
-								child.setHideThinkingBlock(hidden);
+								child.setHideThinkingBlock(child.swarmThinking || hidden);
 							}
 						}
 						this.chatContainer.clear();
@@ -7124,6 +7148,12 @@ export class InteractiveMode {
 			if (args === "build") throw Error("请使用 /swarm build <任务>");
 			if (args === "boost") throw Error("请使用 /swarm boost <难题>");
 			if (!this.session.isIdle || this.session.isCompacting || this.session.requiresUserInput) throw Error("请等待当前回合或交互结束。");
+			if (!this.session.interactiveSwarm && this.expandSwarmThinking) {
+				this.expandSwarmThinking = false;
+				this.transcriptRenderContext.expandVersion++;
+				this.chatContainer.clear();
+				this.rebuildChatFromMessages();
+			}
 			const team = await this.session.enableInteractiveSwarm(value => {
 				if (generation === this.tuiLifecycleGeneration) this.setExtensionStatus("swarm", value);
 			}, !!args);
