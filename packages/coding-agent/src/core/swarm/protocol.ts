@@ -3,6 +3,7 @@ import type { VerificationSpec } from "./verification-schema.ts";
 
 // Separate from maxConcurrent (model calls) and maxTasks (stable team identities).
 export const MAX_RESIDENT_WORKERS = 4;
+export const IDLE_WORKER_MS = 5 * 60_000;
 export const READY_MS = 30_000;
 export const CLOSE_MS = 5_000;
 export const POST_BYTES = 4096;

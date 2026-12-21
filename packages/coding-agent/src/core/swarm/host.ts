@@ -93,6 +93,7 @@ export interface WorkerGrant {
 	assertCurrent(): void;
 	requestAuth(signal: AbortSignal): Promise<ModelAuth>;
 	open(): Promise<SubagentExecution>;
+	renew(): WorkerGrant;
 	recordUsage(sequence: number, usage: Usage): void;
 }
 export interface SwarmScheduler {
@@ -261,7 +262,8 @@ export class SwarmHost {
 			const { scheduler, limits } = this.#options;
 			if (!scheduler.queues && scheduler.active() + batch.members.length > limits.maxConcurrent) throw Error("Swarm concurrency exceeded");
 			const grants = [];
-			for (let i = 0; i < batch.members.length; i++) grants.push(this.#worker(batch, i, grant));
+			for (let i = 0; i < batch.members.length; i++)
+				grants.push(this.#worker(batch.members[i], batch.bindings[i], batch.root, batch.generation, grant.open, grant.check, grant.id));
 			scheduler.accept(batch, Object.freeze(grants));
 			// Keep the completion wake even when the coordinator continues independent work.
 			const handoff = team?.requestWait();
@@ -347,20 +349,19 @@ export class SwarmHost {
 		}
 	}
 
-	#worker(batch: SwarmBatch, index: number, grant: Grant): WorkerGrant {
-		const member = batch.members[index], binding = batch.bindings[index];
+	#worker(member: SwarmBatch["members"][number], binding: SwarmBatch["bindings"][number],
+		root: SwarmBatch["root"], generation: number, open: OpenSubagentExecution, check: () => void, id: string): WorkerGrant {
 		const { workerId, tools } = member;
 		const { model } = binding;
 		const { runtime, mode, record, scheduler } = this.#options;
 		const delegated = this.#delegated;
-		const { open, check, id } = grant;
-		const { root, generation } = batch;
 		const provider = model.provider, modelId = model.id;
 		const totals = this.#usage, route = member.route;
 		const credentials = runtime.credentialSignal?.(provider);
 		const signal = credentials ? AbortSignal.any([this.#controller.signal, credentials]) : this.#controller.signal;
-		let opened = false, recorded = 0;
+		let opened = false, retired = false, recorded = 0;
 		const assertCurrent = () => {
+			if (retired) throw Error("Retired Swarm worker");
 			signal.throwIfAborted();
 			scheduler.assertLease?.(workerId);
 			this.assertActive();
@@ -371,6 +372,13 @@ export class SwarmHost {
 			for (const name of tools) if (!active.includes(name)) throw Error("Swarm tool no longer available");
 		};
 		return Object.freeze({ workerId, model, signal, assertCurrent, maxConcurrent: binding.maxConcurrent,
+			// The scheduler renews only after drain and after reacquiring the workspace lease.
+			renew: () => {
+				assertCurrent();
+				if (!opened) throw Error("Unused Swarm grant");
+				retired = true;
+				return this.#worker(member, binding, root, generation, open, check, id);
+			},
 			async requestAuth(request: AbortSignal) {
 				request.throwIfAborted();
 				assertCurrent();
@@ -395,6 +403,7 @@ export class SwarmHost {
 					writable: member.capability === "implementer", generation }, signal, assertCurrent, toolCallId: id, tools, delegated });
 			},
 			recordUsage: (sequence: number, usage: Usage) => {
+				if (retired) throw Error("Retired Swarm worker");
 				if (sequence !== recorded + 1) throw Error("Duplicate or out-of-order Swarm usage");
 				record(workerId, provider, modelId, usage);
 				recorded = sequence;

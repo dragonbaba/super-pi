@@ -369,6 +369,30 @@ test("blocked, undispatched and mixed foreground results remain visible", async 
 	assert.equal(ui.deferredControls, undefined);
 });
 
+test("a cold grant keeps the worker identity and refuses retired or stale authority", async t => {
+	let generation = 1;
+	const runtime = provider({ action: "spawn", members: [{ ...member, visibility: "shared", blindGroup: undefined }] });
+	runtime.getCredentialGeneration = () => generation;
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	await f.mode.init();
+	const scheduler = new Scheduler();
+	await f.session.startSwarm(scheduler);
+	await f.session.prompt("inspect");
+	const old = scheduler.grants![0];
+	assert.throws(() => old.renew(), /Unused/);
+	await (await old.open()).dispose();
+	const next = old.renew();
+	assert.equal(next.workerId, old.workerId);
+	assert.equal(next.model, old.model);
+	assert.throws(() => old.renew(), /Retired/);
+	assert.throws(() => old.recordUsage(1, alphaMessage().usage), /Retired/);
+	await assert.rejects(old.requestAuth(new AbortController().signal), /Retired/);
+	await (await next.open()).dispose();
+	generation++;
+	assert.throws(() => next.renew(), /configuration changed/);
+});
+
 test("a changed credential generation invalidates unopened grants and later turns", async t => {
 	let generation = 1;
 	const runtime = provider({ action: "spawn", members: [member] });

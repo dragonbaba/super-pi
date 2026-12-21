@@ -190,6 +190,8 @@
 - [P1-A.8 Build 同题复验](evidence/native-swarm-p1a8-build.md)记录首场费用预留拦截，以及修正驱动后用 34 次请求完成双作者交付、MXC 代跑、异构复核和最终汇总。
 - [P1-A 真实返修专项](evidence/native-swarm-p1a-repair.md)记录未通过的交接、未确认收件页的复现及对验证者反例的独立实测。
 - [P1-A.9 收件与代跑](native-swarm-design.md#52-定向协作与容量)说明如何确认旧页、从 `pendingChecks` 找到代跑请求，以及验证者何时直接返修。
+- [P1-A.9 真实返修复验](evidence/native-swarm-p1a9-repair.md)记录 35 次请求内完成的返修、复查、两项 MXC 代跑与独立隐藏检查。
+- [P1-B.1 空闲回收](native-swarm-design.md#63-安全切模和休眠)说明普通等待的五分钟期限、排空、定向唤醒与冷启动交接。
 - [P1-A.5 沙箱代跑](native-swarm-design.md#43-宿主代跑验证协议p0-d)说明原生 MXC 执行回执的来源核对及结果判定。
 
 - [扩展升级评估与实施计划](extension-upgrade-plan-2026-12-11.md) 记录 LSP、Goal 的实测收益和其余扩展的升级取舍。
