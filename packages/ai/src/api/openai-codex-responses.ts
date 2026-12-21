@@ -50,7 +50,7 @@ import {
 	createAssistantMessageDiagnostic,
 	formatThrownValue,
 } from "../utils/diagnostics.ts";
-import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
+import { formatProviderError, normalizeProviderError, recordProviderFailure } from "../utils/error-body.ts";
 import { requestBodyUtf8Bytes } from "../utils/request-body-observer.ts";
 import { annotateRequestBodyFailure } from "../utils/request-body-size.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
@@ -703,6 +703,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
         }
         catch (error) {
             output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+            recordProviderFailure(output, error);
             output.errorMessage = audioErrorMessage(formatProviderError(normalizeProviderError(error)),
                 error instanceof CodexApiError ? error.code : undefined);
             annotateRequestBodyFailure(error, output);

@@ -44,7 +44,7 @@ import type {
 } from "../types.ts";
 
 export const streamedToolArgumentOwnership = "mutation-with-generation" as const;
-import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
+import { formatProviderError, normalizeProviderError, recordProviderFailure } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { type AzureEndpointOptions, resolveAzureBaseUrl, resolveDeploymentName } from "./azure-openai-config.ts";
 import { observeEffectiveDispatch, summarizeCacheMarkerMetadata } from "../utils/effective-dispatch.ts";
@@ -684,6 +684,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				if ("streamIndex" in block) (block as { streamIndex?: number }).streamIndex = undefined;
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+			recordProviderFailure(output, error);
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
 			// The SDK wraps fetch preparation failures as connection errors. Preserve
 			// the host's explicit preparation block so generic retries cannot hide it.

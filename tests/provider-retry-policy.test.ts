@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
 import type { AssistantMessage } from "../packages/ai/src/types.ts";
+import { recordProviderFailure } from "../packages/ai/src/utils/error-body.ts";
 import { isRetryableAssistantError, retryAssistantCall } from "../packages/ai/src/utils/retry.ts";
 
 function message(errorMessage?: string, stopReason: AssistantMessage["stopReason"] = "error"): AssistantMessage {
@@ -9,6 +10,18 @@ function message(errorMessage?: string, stopReason: AssistantMessage["stopReason
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason, errorMessage };
 }
+
+test("provider diagnostics ignore arbitrary numbers, prose and cancellations, preserving transport causes", () => {
+	const target = message("429");
+	recordProviderFailure(target, new Error("429 rate_limit_exceeded 503"));
+	assert.equal(target.providerFailure, undefined);
+	const aborted = message("cancelled", "aborted");
+	recordProviderFailure(aborted, Object.assign(new Error(), { status: 429 }));
+	assert.equal(aborted.providerFailure, undefined);
+	const socket = Object.assign(new Error(), { code: "ECONNRESET" });
+	recordProviderFailure(target, new Error("SDK", { cause: new TypeError("fetch failed", { cause: socket }) }));
+	assert.equal(target.providerFailure, "transient");
+});
 
 test("Google SDK settlement preserves the transient finish reason and partial text", async t => {
 	const { stream } = await import("../packages/ai/src/api/google-generative-ai.ts");
@@ -19,6 +32,7 @@ test("Google SDK settlement preserves the transient finish reason and partial te
 	const result = await stream(GOOGLE_MODELS["gemini-3-flash-preview"],
 		{ messages: [{ role: "user", content: "start", timestamp: 1 }] }, { apiKey: "fixture", maxRetries: 0 }).result();
 	assert.equal(result.rawStopReason, "MALFORMED_RESPONSE");
+	assert.equal(result.providerFailure, "transient");
 	assert.equal(result.errorMessage, "Provider stopped with: MALFORMED_RESPONSE");
 	assert.equal(result.stopReason, "error");
 	assert.equal(result.content[0]?.type === "text" && result.content[0].text, "partial");

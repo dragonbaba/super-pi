@@ -110,6 +110,7 @@ type _AiAssistantMessageFieldsAccountedFor = Assert<
 		| "stopReason"
 		| "deferred"
 		| "errorMessage"
+		| "providerFailure" // Local routing diagnostics stay outside the v1 transcript.
 		| "rawStopReason"
 		| "endTurn"
 		| "timestamp"

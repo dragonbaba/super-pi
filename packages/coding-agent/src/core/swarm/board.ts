@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { ProviderFailure } from "@super-pi/ai";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
 import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, MAX_PEER_HANDOFFS, PAGE_BYTES, POST_BYTES, REPORT_BYTES, type Post } from "./protocol.ts";
@@ -13,6 +14,7 @@ export interface Submission {
 	readonly epoch: number;
 	readonly route: string;
 	readonly exit: Exit;
+	readonly failure?: ProviderFailure;
 	readonly text: string;
 	readonly originalBytes?: number;
 	readonly seq: number;
@@ -277,7 +279,7 @@ export class Board {
 			ack: "Pass cursor even if remaining=0" });
 	}
 	/** A terminal condition or a frozen initial submission, exactly once. */
-	finish(id: string, epoch: number, exit: Exit, text: string, originalBytes?: number): string | undefined {
+	finish(id: string, epoch: number, exit: Exit, text: string, originalBytes?: number, failure?: ProviderFailure): string | undefined {
 		const inbox = this.#inboxes.get(id), member = inbox?.member;
 		if (!inbox || !member || inbox.final) throw Error("Missing or sealed Swarm submission");
 		let bytes = exit === "completed" ? measure(text, REPORT_BYTES) : 0;
@@ -297,6 +299,7 @@ export class Board {
 		}
 		this.#bytes -= POST_BYTES - bytes;
 		inbox.final = Object.freeze({ workerId: id, name: member.name, epoch, route: member.route, exit,
+			...(exit === "failed" && failure ? { failure } : {}),
 			text: bytes ? text : "", ...(bytes && originalBytes ? { originalBytes } : {}), seq: ++this.#sequence, at: Date.now() });
 		if (member.blindGroup && --this.#groups.get(member.blindGroup)!.remaining === 0) return member.blindGroup;
 		return undefined;

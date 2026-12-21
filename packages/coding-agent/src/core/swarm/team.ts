@@ -1,4 +1,5 @@
 import type { Usage } from "@super-pi/ai";
+import type { ProviderFailure } from "@super-pi/ai";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import { findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
@@ -55,6 +56,7 @@ interface Slot {
 	lost: boolean;
 	slow?: boolean;
 	reason?: Reason;
+	quotaFailure?: ProviderFailure;
 	check?: Check;
 }
 
@@ -155,6 +157,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const submission = this.#board.outcome(workerId);
 		return { name, capability, charter, visibility, thinkingLevel, model: slot.model,
 			state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch, slow: slot.slow,
+			failure: slot.quotaFailure ?? submission?.failure,
 			createdAt: slot.createdAt, submission, tokens: slot.tokens, cacheRead: slot.cacheRead, cost: slot.cost };
 	}
 	countUsage(workerId: string, usage: Usage): void {
@@ -246,7 +249,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	status(name: string) {
 		const slot = this.lookup(name);
-		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch, ...(slot.slow ? { slow: true } : {}) };
+		const failure = slot.state === "failed" ? this.#board.outcome(slot.member.workerId)?.failure : slot.quotaFailure;
+		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch,
+			...(failure ? { failure } : {}), ...(slot.slow ? { slow: true } : {}) };
 	}
 	private armDeadline(delay: number): void {
 		this.#deadline = setTimeout(this.expireIdle, Math.max(1, Math.ceil(delay))).unref();
@@ -561,6 +566,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const id = slot.member.workerId;
 		if (result.status === "quota" && !slot.member.blindGroup && !this.#closed && !slot.killed && !slot.lost) {
 			slot.state = "waiting"; slot.reason = "quota";
+			slot.quotaFailure = result.failure;
 			this.#view?.changed(slot.member.name);
 			this.#waiting++;
 			this.wake.raise("route", id);
@@ -568,10 +574,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			return;
 		}
 		let exit: Exit = this.#closed || slot.killed ? "killed" : result.status === "done" && !slot.lost ? "completed" : "failed";
+		slot.quotaFailure = undefined;
 		let group: string | undefined;
 		try {
 			group = this.#board.finish(id, slot.epoch, exit, result.status === "done" ? result.text : "",
-				result.status === "done" ? result.originalBytes : undefined);
+				result.status === "done" ? result.originalBytes : undefined, "failure" in result ? result.failure : undefined);
 		}
 		catch { exit = "failed"; group = this.#board.finish(id, slot.epoch, exit, ""); }
 		slot.state = exit;
