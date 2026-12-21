@@ -4,7 +4,7 @@ import { setImmediate as tick } from "node:timers/promises";
 import type { WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
 import type { Member } from "../packages/coding-agent/src/core/swarm/backend.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
-import { Board } from "../packages/coding-agent/src/core/swarm/board.ts";
+import { Board, PAGE_CONTENT_BYTES } from "../packages/coding-agent/src/core/swarm/board.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
 import { BOARD_BYTES, MAX_PEER_HANDOFFS, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
@@ -237,6 +237,39 @@ test("read-only parent commands share reader leases without invalidating the can
 const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck: "unit suite", purpose: "verify",
 	commands: [{ tool: "bash" as const, cwd: ".", command: "npm test" }] };
 const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
+
+test("an unacknowledged coordinator page exposes its tail and cannot hide a pending check", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept({ ...member("v"), capability: "verifier" });
+	await tick();
+	team.board("id-v", { op: "post", post: { kind: "note", to: "coordinator", text: "reviewing" } });
+	const first = JSON.parse(team.read());
+	assert.equal(first.remaining, 0);
+	assert.match(first.ack, /cursor/);
+	team.board("id-v", request);
+	assert.deepEqual(team.pendingChecks(), []);
+	finish("v", { status: "blocked", text: "check" });
+	await team.waitForIdle();
+	assert.deepEqual(JSON.parse(team.read()), { ...first, remaining: 1 });
+	const pending = team.pendingChecks();
+	assert.deepEqual(pending, [{ requestId: verification.requestId, name: "v", targetEpoch: 0 }]);
+	const check = team.checkStatus(pending[0].requestId);
+	assert.deepEqual(check.request.commands, verification.commands);
+	assert.deepEqual(JSON.parse(team.read()), { ...first, remaining: 1 });
+	const next = JSON.parse(team.read(first.cursor));
+	assert.equal(next.remaining, 0);
+	assert.equal(next.messages.length, 1);
+	assert.equal(next.messages[0].kind, "verification_request");
+	assert.deepEqual(next.messages[0].verification, check.request);
+	assert.deepEqual(JSON.parse(team.read(first.cursor)), next);
+	assert.deepEqual(JSON.parse(team.read(next.cursor)), { messages: [], remaining: 0 });
+	assert.deepEqual(team.pendingChecks(), pending);
+	team.kill("v");
+	await team.waitForIdle();
+	assert.deepEqual(team.pendingChecks(), []);
+});
+
 for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero", "readonly", "prefix", "partial",
 	"incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"]) {
 	test("host verification preserves real observations without replay: " + scenario, async () => {
@@ -285,6 +318,7 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 		await assert.rejects(team.verify("build-1", [], async () => channel, signal), /exact/);
 		const run = () => team.verify("build-1", commands, async () => channel, signal, () => scenario === "prefix");
 		const result = await run();
+		assert.deepEqual(team.pendingChecks(), []);
 		assert.equal(result.status, ["stable", "readonly", "prefix"].includes(scenario) ? "unverified" :
 			["denied", "partial", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario) ? "blocked" :
 			scenario === "nonzero" ? "failed" : "stale");
@@ -382,6 +416,7 @@ test("killing the requester aborts the parent channel and keeps the write fence 
 		};
 	}, new AbortController().signal);
 	await tick();
+	assert.deepEqual(team.pendingChecks(), []);
 	team.kill("v");
 	assert.ok(lease?.aborted);
 	assert.throws(() => team.enterParent("write", {}), /busy/);
@@ -708,13 +743,34 @@ test("withdrawal leaves the issued page and later notes intact and returns the e
 	const id = board.repair("id-review", "id-author", "fix", "case:1", 1);
 	board.post("coordinator", { to: "author", kind: "note", text: "after" });
 	board.withdrawRepair("id-author", id);
-	assert.equal(board.read("id-author"), page);
+	assert.deepEqual(JSON.parse(board.read("id-author")), { ...JSON.parse(page), remaining: 1 });
 	assert.equal(board.records, 4);
 	const next = JSON.parse(board.read("id-author", JSON.parse(page).cursor));
 	assert.deepEqual(next.messages.map((m: { text: string }) => m.text), ["after"]);
 	board.read("id-author", next.cursor);
 	assert.equal(board.records, 2);
 	assert.equal(board.bytes, 2 * POST_BYTES);
+});
+
+test("escaped control text that just fits a page remains readable with a cursor and tail count", () => {
+	const b = new Board();
+	b.reserve([member("a"), member("b")]);
+	const post = { to: "b", kind: "note", text: "x" } as const;
+	const before = b.bytes;
+	b.post("id-a", post);
+	const overhead = b.bytes - before - 1;
+	b.read("id-b", JSON.parse(b.read("id-b")).cursor);
+	const size = PAGE_CONTENT_BYTES - overhead;
+	// Each escaped U+0001 takes six bytes on the wire.
+	const text = "\u0001".repeat(Math.floor(size / 6)) + "x".repeat(size % 6);
+	b.post("id-a", { ...post, text });
+	b.post("id-a", post);
+	const encoded = b.read("id-b");
+	assert.ok(Buffer.byteLength(encoded) <= PAGE_BYTES);
+	const page = JSON.parse(encoded);
+	assert.equal(page.remaining, 1);
+	assert.equal(page.messages[0].text, text);
+	assert.equal(JSON.parse(b.read("id-b", page.cursor)).messages[0].text, "x");
 });
 
 test("board enforces byte budgets, stable redelivery and per-inbox acknowledgement", () => {
@@ -725,6 +781,7 @@ test("board enforces byte budgets, stable redelivery and per-inbox acknowledgeme
 	while (b.bytes < BOARD_BYTES - 2 * POST_BYTES) b.post("id-a", post);
 	const before = b.records;
 	const page = b.read("id-b"), token = JSON.parse(page).cursor;
+	assert.equal(JSON.parse(page).remaining, before - 2 - JSON.parse(page).messages.length);
 	assert.equal(b.read("id-b"), page);
 	assert.ok(Buffer.byteLength(page) <= PAGE_BYTES);
 	assert.throws(() => b.read("id-a", token), /foreign/);

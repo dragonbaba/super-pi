@@ -546,6 +546,16 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return submissions;
 	}
 	outcome(name: string) { return this.#board.outcome(this.#board.resolve(name)); }
+	/** Coordinator status only. Keep commands behind read(requestId) and wait for the handoff. */
+	pendingChecks() {
+		const checks = [];
+		for (const slot of this.#members.values()) {
+			const item = slot.check;
+			if (item?.state !== "pending" || slot.state !== "waiting" || this.#handoffs.has(item)) continue;
+			checks.push({ requestId: item.request.requestId, name: slot.member.name, targetEpoch: item.request.targetEpoch });
+		}
+		return checks;
+	}
 	checkStatus(requestId: string) {
 		const item = this.#checks.get(requestId);
 		if (!item) throw Error("Unknown verification request");

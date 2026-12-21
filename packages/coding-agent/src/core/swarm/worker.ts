@@ -75,7 +75,7 @@ const postParameters = Type.Object({
 }, { additionalProperties: false });
 const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLength: 36 })) }, { additionalProperties: false });
 const postTool: AgentTool<typeof postParameters> = {
-	name: "board_post", label: "Board", description: "Authors ready for review send a note to coordinator with wait:true, then end the turn. Notes inform without waking. Use work only for a new peer task. Send blockers to coordinator. A verifier can send verification_request with verification to coordinator, or one repair with text and evidence to a waiting author. Only one team repair at a time. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
+	name: "board_post", label: "Board", description: "Authors ready for review send a note to coordinator with wait:true, then end the turn. Notes inform without waking. Use work only for a new peer task. Send blockers to coordinator. Verifiers: for a proven defect send one repair with text and evidence directly to the waiting author now. Use verification_request with verification to coordinator for missing evidence or final tests. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
 	parameters: postParameters,
 	async execute(_id, args) {
 		// A provider can emit several calls at once. Pair every result, without changing an accepted handoff.
@@ -99,7 +99,7 @@ const postTool: AgentTool<typeof postParameters> = {
 	},
 };
 const readTool: AgentTool<typeof readParameters> = {
-	name: "board_read", label: "Inbox", description: "Read only your own inbox. Pass the returned cursor to acknowledge a page.",
+	name: "board_read", label: "Inbox", description: "Read only your own inbox. Acknowledge each page by passing its cursor, even if remaining=0. Otherwise the same page repeats. Do not poll an empty inbox.",
 	parameters: readParameters, execute: (_id, args) => exchange({ op: "read", cursor: args.cursor }),
 };
 
