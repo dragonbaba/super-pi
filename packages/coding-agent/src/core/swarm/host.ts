@@ -101,6 +101,7 @@ export interface SwarmScheduler {
 		"checkStatus" | "pendingChecks" | "verify" | "root" | "requestWait" | "revision" | "wakeWatermark" | "build" | "boost">;
 	readonly queues?: boolean;
 	assertLease?(workerId: string): void;
+	countUsage?(workerId: string, usage: Usage): void;
 	enterParent?(tool: string, input: unknown, exclusive?: boolean): () => void;
 	/** Commit all reservations synchronously, before any worker starts. Throw on capacity/lease conflict. */
 	accept(batch: SwarmBatch, grants: readonly WorkerGrant[]): void;
@@ -418,6 +419,7 @@ export class SwarmHost {
 					total.cacheWrite += usage.cacheWrite;
 					total.totalTokens += usage.totalTokens;
 					if (total.cost !== null) total.cost += usage.cost.total;
+					scheduler.countUsage?.(workerId, usage);
 				}
 			},
 		});

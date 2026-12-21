@@ -28,9 +28,13 @@ interface Letter {
 	replyTo?: string;
 	verification?: VerificationRequest | VerificationResult;
 }
+/** A UI projection. Never expose cursors, command bodies or verification output here. */
+export interface BoardView {
+	notice(at: number, from: string, to: string, kind: string, text: string): void;
+}
 interface Inbox {
 	member?: Member;
-	letters: { letter: Letter; bytes: number }[];
+	letters: { letter: Letter; bytes: number; at: number }[];
 	workIssued: number;
 	workAcknowledged: number;
 	lastCoordinatorWork: number;
@@ -69,6 +73,7 @@ export class Board {
 	readonly #addresses = new Map<string, string>([[coordinator, coordinator]]);
 	readonly #groups = new Map<string, Group>();
 	readonly #handoffs = new Set<string>();
+	#view?: BoardView;
 	#stall?: "repeated_work" | "peer_limit";
 	get stall() { return this.#stall; }
 	resetHandoffs(): void {
@@ -181,10 +186,27 @@ export class Board {
 		if (this.#records >= BOARD_RECORDS || this.#bytes + bytes > BOARD_BYTES || bytes > PAGE_CONTENT_BYTES)
 			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
 		this.#bytes += bytes; this.#records++;
-		to.letters.push({ letter, bytes });
+		const at = Date.now();
+		to.letters.push({ letter, bytes, at });
 		if (letter.kind === "work") {
 			to.workIssued++;
 			if (letter.source === "coordinator") to.lastCoordinatorWork = to.workIssued;
+		}
+		if (this.#view) this.project(this.#view, to, letter, at);
+	}
+	private project(view: BoardView, to: Inbox, letter: Letter, at: number): void {
+		const check = letter.verification;
+		const summary = check ? ("status" in check ? check.status : check.expectedCheck)
+			: letter.evidence ?? letter.text;
+		view.notice(at, letter.from, to.member?.name ?? coordinator, letter.kind, summary);
+	}
+	/** Seed from pending shared letters once, without issuing or acknowledging a page. */
+	watch(view?: BoardView): void {
+		this.#view = view;
+		if (!view) return;
+		for (const inbox of this.#inboxes.values()) {
+			if (inbox.member?.blindGroup) continue;
+			for (const item of inbox.letters) this.project(view, inbox, item.letter, item.at);
 		}
 	}
 	// Work has its own inbox-local sequence. Acknowledgements always remove a FIFO prefix.
@@ -294,6 +316,7 @@ export class Board {
 		return inbox?.final;
 	}
 	dispose(): void {
+		this.#view = undefined;
 		this.resetHandoffs();
 		this.#groups.clear(); this.#addresses.clear(); this.#inboxes.clear();
 		this.#records = this.#bytes = 0;

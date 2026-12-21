@@ -36,7 +36,7 @@ function fixture(maxConcurrent = 16, route = 16, deliver?: Deliver, workers?: We
 	});
 	const signal = new AbortController().signal;
 	function accept(...members: Member[]) {
-		const grants = members.map(m => ({ workerId: m.workerId, model: { api: "openai-completions" }, signal,
+		const grants = members.map(m => ({ workerId: m.workerId, model: { api: "openai-completions", provider: "fixture", id: "worker" }, signal,
 			renew() { events.push("renew " + m.name); return this; },
 			maxConcurrent: route, assertCurrent: () => team.assertLease(m.workerId) })) as unknown as WorkerGrant[];
 		team.accept({ members, signal, teamId: "one", generation: 1, bindings: [],
@@ -343,6 +343,137 @@ test("read-only parent commands share reader leases without invalidating the can
 const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck: "unit suite", purpose: "verify",
 	commands: [{ tool: "bash" as const, cwd: ".", command: "npm test" }] };
 const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
+
+test("Swarm panel observes without acknowledging, hides blind evidence and retains no closed view", async t => {
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	const { stripTerminalSequences, visibleWidth } = await import("@super-pi/tui");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(reviewer, member("blind", "first"));
+	await tick();
+	const before = new SwarmPanel(team, { terminal: { rows: 24 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
+	before.handleInput("\x1b[B");
+	before.handleInput("e");
+	assert.match(before.render(100).join(""), /不能接收纠偏/);
+	before.close();
+	team.board("id-review", { op: "post", post: { to: "coordinator", kind: "note", text: "file.ts:3\x1b[2J\u202e" } });
+	const page = JSON.parse(team.read());
+	team.board("id-review", request);
+	finish("review", { status: "blocked", text: "check" });
+	finish("blind", { status: "done", text: "secret-finding.ts:42" });
+	await team.waitForIdle();
+	let renders = 0;
+	const tui = { terminal: { rows: 24 }, requestRender() { renders++; } } as unknown as import("@super-pi/tui").TUI;
+	const refs: WeakRef<object>[] = [];
+	function cycle() {
+		const panel = new SwarmPanel(team, tui, () => {});
+		assert.match(panel.render(104).join(""), /file.ts:3/);
+		panel.handleInput("\t");
+		const frame = panel.render(104);
+		const output = stripTerminalSequences(frame.join("\n"));
+		assert.match(output, /file.ts:3/);
+		assert.match(output, /verification_request.*unit suite/);
+		assert.doesNotMatch(output, /secret-finding|npm test|\u202e/);
+		assert.doesNotMatch(frame.join(""), /\x1b\[2J/);
+		refs.push(new WeakRef(panel), new WeakRef(frame));
+		panel.dispose();
+		panel.dispose();
+	}
+	for (let i = 0; i < 32; i++) cycle();
+	assert.deepEqual(JSON.parse(team.read()), { ...page, remaining: 1 });
+	assert.equal(team.pendingChecks().length, 1);
+	assert.equal(renders, 32, "one explicit tab change per open, no redraw from initial seeding");
+	if (globalThis.gc) {
+		for (let i = 0; i < 6; i++) { await tick(); globalThis.gc(); }
+		assert.equal(refs.filter(ref => ref.deref()).length, 0);
+	}
+	const panel = new SwarmPanel(team, tui, () => {});
+	panel.handleInput("\x1b[B");
+	assert.match(panel.render(100).join(""), /盲测尚未揭示/);
+	panel.handleInput("e");
+	assert.match(panel.render(100).join(""), /成员已结束/);
+	team.reveal("first");
+	assert.match(panel.render(100).join(""), /secret-finding.ts:42/);
+	for (const width of [120, 84, 65, 40, 22, 8]) {
+		const frame = panel.render(width);
+		assert.ok(frame.length <= 23);
+		for (const line of frame) assert.ok(visibleWidth(line) <= width, line);
+	}
+	await team.drain();
+	assert.deepEqual(panel.render(100), []);
+});
+
+test("Swarm panel failures cannot reject an accepted letter or prevent drain", async () => {
+	const { team, accept } = fixture();
+	accept(member("one"));
+	await tick();
+	let closed = 0;
+	const broken = {
+		changed() {},
+		notice() { throw Error("broken view"); },
+		close() { closed++; throw Error("already gone"); },
+	};
+	team.attach(broken);
+	const id = team.post({ to: "one", kind: "note", text: "only once" });
+	assert.equal(closed, 1);
+	const page = JSON.parse(team.board("id-one", { op: "read" }));
+	assert.deepEqual(page.messages.map((item: { id: string }) => item.id), [id]);
+	team.attach({ ...broken, notice() {} });
+	await team.drain();
+	assert.equal(closed, 2);
+	assert.equal(team.resident, 0);
+});
+
+test("Swarm panel steers one member, coalesces state and requires visible kill confirmation", async t => {
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const { team, accept, finish, events } = fixture(2, 2, async () => true);
+	t.after(() => team.drain());
+	let renders = 0;
+	const tui = { terminal: { rows: 20 }, requestRender() { renders++; } } as unknown as import("@super-pi/tui").TUI;
+	const panel = new SwarmPanel(team, tui, () => {});
+	panel.render(100);
+	accept(member("one"), member("two"));
+	await tick();
+	finish("one", { status: "waiting", text: "ready" });
+	finish("two", { status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	assert.equal(renders, 1);
+	const frame = panel.render(100);
+	assert.match(frame.join(""), /waiting/);
+	for (let i = 0; i < 20_000; i++) assert.equal(panel.render(100), frame);
+	panel.handleInput("\x1b[200~k\r\x1b[201~");
+	assert.equal(team.resident, 2);
+	panel.handleInput("e");
+	panel.render(100);
+	panel.acceptPaste("recheck file.ts:6");
+	panel.render(100);
+	panel.handleInput("\r");
+	await tick();
+	assert.equal(team.active(), 1);
+	const inbox = JSON.parse(team.board("id-one", { op: "read" }));
+	assert.equal(inbox.messages.length, 1);
+	assert.equal(inbox.messages[0].text, "recheck file.ts:6");
+	assert.equal(inbox.messages[0].user_input, false);
+	assert.equal(events.filter(e => e === "turn two").length, 1);
+	panel.handleInput("k");
+	panel.handleInput("\r");
+	assert.equal(team.active(), 1);
+	assert.match(panel.render(100).join(""), /确认终止 one/);
+	panel.handleInput("\r");
+	await tick();
+	assert.equal(team.status("one").state, "killed");
+	assert.equal(team.status("two").state, "waiting");
+	for (let i = 0; i < 80; i++) team.post({ kind: "note", to: "two", text: "sequence-" + i });
+	panel.handleInput("\t");
+	const timeline = panel.render(100).join("\n");
+	assert.match(timeline, /最近 64 条/);
+	assert.match(timeline, /sequence-79/);
+	assert.doesNotMatch(timeline, /sequence-0\b/);
+	panel.close();
+	assert.equal(team.resident, 1);
+});
 
 test("an unacknowledged coordinator page exposes its tail and cannot hide a pending check", async t => {
 	const { team, accept, finish } = fixture();

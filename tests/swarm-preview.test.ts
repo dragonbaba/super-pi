@@ -184,6 +184,9 @@ for (const strategy of ["shared", "build", "relay", "hibernation"]) test("compil
 		const usage = f.sessionManager.getBranch().filter(e => e.type === "usage");
 		assert.equal(usage.length, script.length);
 		assert.equal(usage[0].workerId, usage[3].workerId);
+		assert.equal(team.inspect("author").tokens, 55);
+		assert.equal(team.inspect("review").tokens, 44);
+		assert.equal(team.inspect("author").model, "openai/pair");
 	}
 	assert.equal(turn, cold ? 4 : 3);
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-|source.txt|restored-row/);

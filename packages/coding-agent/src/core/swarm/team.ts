@@ -1,7 +1,8 @@
+import type { Usage } from "@super-pi/ai";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import { findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
-import { Board, coordinator, PeerWorkStalled, type Exit } from "./board.ts";
+import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
 import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, MAX_REPAIR_ROUNDS, MAX_RESIDENT_WORKERS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
@@ -30,7 +31,16 @@ interface Check {
 	controller?: AbortController;
 }
 export type PublishStatus = (value: string | undefined) => void;
+export interface TeamView extends BoardView {
+	changed(name?: string): void;
+	close(): void;
+}
 interface Slot {
+	model: string;
+	createdAt: number;
+	tokens?: number;
+	cacheRead?: number;
+	cost?: number;
 	build?: { interrupted: boolean };
 	member: Member;
 	grant?: WorkerGrant;
@@ -77,6 +87,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	#failed = 0;
 	#stopped = 0;
 	#publish?: PublishStatus;
+	#view?: TeamView & { owner: TeamView };
 	#lastWorking = -1;
 	#lastVerifying = -1;
 	#lastWaiting = -1;
@@ -111,6 +122,48 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	get epoch(): number { return this.#epoch; }
 	get size(): number { return this.#members.size; }
 	get controls() { return this; }
+	attach(view: TeamView): void {
+		if (this.#closed || this.#view) throw Error("Swarm panel unavailable");
+		// A failed renderer must never turn an accepted message into a failed tool or interrupt drain.
+		const close = () => {
+			this.detach(view);
+			try { view.close(); } catch { /* panel disconnected */ }
+		};
+		this.#view = {
+			owner: view, close,
+			changed(name) { try { view.changed(name); } catch { close(); } },
+			notice(at, from, to, kind, text) { try { view.notice(at, from, to, kind, text); } catch { close(); } },
+		};
+		try {
+			for (const slot of this.#members.values()) view.changed(slot.member.name);
+			this.#board.watch(this.#view);
+		} catch (error) {
+			this.detach(view);
+			throw error;
+		}
+	}
+	detach(view: TeamView): void {
+		if (this.#view?.owner !== view) return;
+		this.#view = undefined;
+		this.#board.watch();
+	}
+	/** Only consumed by the mounted native panel. Never return a grant, private initial answer or inbox. */
+	inspect(name: string) {
+		const slot = this.lookup(name);
+		const { workerId, capability, charter, visibility, thinkingLevel } = slot.member;
+		const submission = this.#board.outcome(workerId);
+		return { name, capability, charter, visibility, thinkingLevel, model: slot.model,
+			state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch, slow: slot.slow,
+			createdAt: slot.createdAt, submission, tokens: slot.tokens, cacheRead: slot.cacheRead, cost: slot.cost };
+	}
+	countUsage(workerId: string, usage: Usage): void {
+		const slot = this.#members.get(workerId);
+		if (!slot || this.#closed) return;
+		slot.tokens = (slot.tokens ?? 0) + usage.totalTokens;
+		if (usage.cacheReadReported || usage.cacheRead) slot.cacheRead = (slot.cacheRead ?? 0) + usage.cacheRead;
+		if (slot.grant?.model.costKnown !== false) slot.cost = (slot.cost ?? 0) + usage.cost.total;
+		this.#view?.changed(slot.member.name);
+	}
 	get build() { return this.#build; }
 	get boost() { return this.#boost !== undefined; }
 	/** Set only on explicit interactive task submission. Accepted phases keep their own fences. */
@@ -187,10 +240,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (!slot) throw Error("Unknown Swarm member");
 		return slot;
 	}
+	private stateOf(slot: Slot) {
+		return slot.state === "waiting" && slot.resume && !slot.backend ? "hibernated" as const : slot.state;
+	}
 	status(name: string) {
 		const slot = this.lookup(name);
-		const state = slot.state === "waiting" && slot.resume && !slot.backend ? "hibernated" : slot.state;
-		return { state, reason: slot.reason, epoch: slot.epoch, ...(slot.slow ? { slow: true } : {}) };
+		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch, ...(slot.slow ? { slow: true } : {}) };
 	}
 	private armDeadline(delay: number): void {
 		this.#deadline = setTimeout(this.expireIdle, Math.max(1, Math.ceil(delay))).unref();
@@ -241,12 +296,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			return;
 		}
 		slot.resume = handoff;
+		this.#view?.changed(slot.member.name);
 		this.schedule();
 	}
 	slow(id: string): void {
 		const slot = this.#members.get(id);
 		if (this.#closed || slot?.state !== "working" || slot.killed || slot.lost || slot.slow) return;
 		slot.slow = true;
+		this.#view?.changed(slot.member.name);
 		this.#revision++;
 		this.wake.raise("quiet", "slow/" + id);
 	}
@@ -254,7 +311,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	evidence(epoch: number): "stale" | "unverified" {
 		return this.#dirty || epoch !== this.#epoch ? "stale" : "unverified";
 	}
-	invalidate(): void { this.#epoch++; this.#revision++; }
+	invalidate(): void { this.#epoch++; this.#revision++; this.#view?.changed(); }
 	accept(batch: SwarmBatch, grants: readonly WorkerGrant[]): void {
 		if (this.#root && (batch.root.canonical !== this.#root.canonical || batch.root.device !== this.#root.device ||
 			batch.root.inode !== this.#root.inode)) throw Error("Swarm workspace changed");
@@ -288,10 +345,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const build = ordered ? { interrupted: false } : undefined;
 		for (let i = 0; i < grants.length; i++) {
 			const member = batch.members[i];
-			const slot: Slot = { member, grant: grants[i], build, state: "created", epoch: this.#epoch, held: false,
+			const model = grants[i].model;
+			const slot: Slot = { member, grant: grants[i], model: model.provider + "/" + model.id, createdAt: Date.now(),
+				build, state: "created", epoch: this.#epoch, held: false,
 				killed: false, lost: false };
 			this.#members.set(member.workerId, slot);
 			this.#pending.add(slot);
+			this.#view?.changed(member.name);
 		}
 		// A Build handoff is still owed when the coordinator keeps its turn for independent work.
 		if (this.#build) this.#wakeWhenQuiet = true;
@@ -322,6 +382,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private readonly releaseWrite = (): void => {
 		if (this.#dirty) this.#epoch++;
 		this.#dirty = this.#writer = false;
+		this.#view?.changed();
 		this.schedule();
 	};
 	private schedule(): void {
@@ -352,6 +413,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				slot.state = "waiting";
 				slot.reason = "blocked";
 				this.#waiting++;
+				this.#view?.changed(slot.member.name);
 				continue;
 			}
 			this.#pendingWork = true;
@@ -393,6 +455,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			slot.state = slot.backend ? "working" : "starting";
 			this.#revision++;
 			slot.reason = undefined;
+			this.#view?.changed(member.name);
 			if (resume) slot.grant = slot.grant!.renew();
 			const grant = slot.grant!;
 			grant.assertCurrent();
@@ -406,6 +469,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			slot.state = "working";
 			this.#revision++;
 			if (member.capability === "implementer") this.#dirty = true;
+			this.#view?.changed(member.name);
 			// A follow-up already covers all work queued before it starts, even if the
 			// worker forgets to acknowledge it. The initial brief covers no board work.
 			if (!first) coveredWork = this.#board.workSequence(member.workerId);
@@ -437,6 +501,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			else if (slot.check) this.#handoffs.add(slot.check);
 			else if (again && (slot.reason === "normal" || again === coordinator)) this.queue(slot);
 			this.armIdle(slot, result.text);
+			this.#view?.changed(member.name);
 		} else await this.finish(slot, result);
 	}
 	private unlock(slot: Slot): void {
@@ -460,6 +525,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			slot.check = undefined;
 		}
 		slot.state = "stopping";
+		this.#view?.changed(slot.member.name);
 		this.#draining++;
 		this.schedule();
 		try {
@@ -478,6 +544,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const id = slot.member.workerId;
 		if (result.status === "quota" && !slot.member.blindGroup && !this.#closed && !slot.killed && !slot.lost) {
 			slot.state = "waiting"; slot.reason = "quota";
+			this.#view?.changed(slot.member.name);
 			this.#waiting++;
 			this.wake.raise("route", id);
 			this.schedule();
@@ -492,6 +559,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		else if (exit === "failed") this.#failed++;
 		else this.#stopped++;
 		slot.reason = undefined;
+		this.#view?.changed(slot.member.name);
 		if (group) this.wake.raise("barrier", group);
 		if (exit === "failed") this.wake.raise("route", id);
 		this.schedule();
@@ -501,6 +569,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (slot.state === "waiting") this.#waiting--;
 		slot.state = "created";
 		slot.reason = undefined;
+		this.#view?.changed(slot.member.name);
 		this.#pending.add(slot);
 		this.#pendingWork = true;
 		this.schedule();
@@ -618,6 +687,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	reveal(group: string) {
 		const submissions = this.#board.reveal(group);
 		if (this.#boost && this.#boost.group === addressKey(group)) this.#boost.revealed = true;
+		if (this.#view) for (const item of submissions) this.#view?.changed(item.name);
 		return submissions;
 	}
 	outcome(name: string) { return this.#board.outcome(this.#board.resolve(name)); }
@@ -724,6 +794,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	revoke(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		this.#view?.close();
 		clearTimeout(this.#deadline);
 		this.#deadline = undefined;
 		this.#idleWorkers.clear();
