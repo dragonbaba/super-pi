@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
-import { BOARD_BYTES, BOARD_RECORDS, MAX_PEER_HANDOFFS, PAGE_BYTES, POST_BYTES, type Post } from "./protocol.ts";
+import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, MAX_PEER_HANDOFFS, PAGE_BYTES, POST_BYTES, type Post } from "./protocol.ts";
 import type { Member } from "./backend.ts";
 import type { VerificationRequest, VerificationResult } from "./verification.ts";
 
@@ -31,6 +31,9 @@ interface Letter {
 interface Inbox {
 	member?: Member;
 	letters: { letter: Letter; bytes: number }[];
+	workIssued: number;
+	workAcknowledged: number;
+	lastCoordinatorWork: number;
 	page?: { cursor: string; count: number };
 	ack?: string;
 	final?: Submission;
@@ -50,13 +53,17 @@ function measure(text: string): number {
 	return bytes;
 }
 
+function createInbox(member?: Member): Inbox {
+	return { member, letters: [], workIssued: 0, workAcknowledged: 0, lastCoordinatorWork: 0 };
+}
+
 export const coordinator = "coordinator";
 export class PeerWorkStalled extends Error {}
 export const EMPTY_INBOX = '{"messages":[]}';
 
 /** One team. Global sequence and blind slots never appear in an unrevealed inbox. */
 export class Board {
-	readonly #inboxes = new Map<string, Inbox>([[coordinator, { letters: [] }]]);
+	readonly #inboxes = new Map<string, Inbox>([[coordinator, createInbox()]]);
 	readonly #addresses = new Map<string, string>([[coordinator, coordinator]]);
 	readonly #groups = new Map<string, Group>();
 	readonly #handoffs = new Set<string>();
@@ -86,7 +93,7 @@ export class Board {
 		for (const member of members) {
 			this.#records++;
 			this.#bytes += POST_BYTES;
-			this.#inboxes.set(member.workerId, { member, letters: [] });
+			this.#inboxes.set(member.workerId, createInbox(member));
 			this.#addresses.set(addressKey(member.name), member.workerId);
 			if (member.blindGroup) {
 				let group = this.#groups.get(member.blindGroup);
@@ -111,7 +118,10 @@ export class Board {
 		const target = this.resolve(post.to), to = this.shared(target);
 		if (sender === target) throw Error("Self-addressed work is not allowed");
 		switch (post.kind) {
-			case "work": if (target === coordinator) throw Error("Invalid work target"); break;
+			case "work":
+				if (target === coordinator) throw new BoardRejection("work_to_coordinator");
+				if (from.member && to.member?.capability === "implementer") throw new BoardRejection("author_work");
+				break;
 			case "note": break;
 			case "blocked": case "approval": case "dispute":
 				if (target !== coordinator) throw Error("Requires coordinator");
@@ -170,6 +180,20 @@ export class Board {
 			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
 		this.#bytes += bytes; this.#records++;
 		to.letters.push({ letter, bytes });
+		if (letter.kind === "work") {
+			to.workIssued++;
+			if (letter.source === "coordinator") to.lastCoordinatorWork = to.workIssued;
+		}
+	}
+	// Work has its own inbox-local sequence. Acknowledgements always remove a FIFO prefix.
+	workSequence(id: string): number {
+		return this.shared(id).workIssued;
+	}
+	pendingWork(id: string, covered = 0): "work" | "coordinator" | undefined {
+		const inbox = this.shared(id);
+		const through = Math.max(covered, inbox.workAcknowledged);
+		if (inbox.workIssued <= through) return;
+		return inbox.lastCoordinatorWork > through ? coordinator : "work";
 	}
 	request(request: VerificationRequest): string {
 		const from = this.shared(request.workerId);
@@ -202,7 +226,11 @@ export class Board {
 			if (!inbox.page || cursor !== inbox.page.cursor)
 				throw Error("Stale or foreign Swarm cursor. Read without a cursor to get the current page. Only acknowledge a returned cursor.");
 			const count = inbox.page.count;
-			for (let i = 0; i < count; i++) this.#bytes -= inbox.letters[i].bytes;
+			for (let i = 0; i < count; i++) {
+				const item = inbox.letters[i];
+				this.#bytes -= item.bytes;
+				if (item.letter.kind === "work") inbox.workAcknowledged++;
+			}
 			this.#records -= count;
 			inbox.letters.splice(0, count);
 			inbox.ack = cursor;

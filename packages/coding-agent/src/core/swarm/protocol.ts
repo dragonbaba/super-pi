@@ -13,9 +13,31 @@ export const MAX_REPAIR_ROUNDS = 3;
 export const MAX_PEER_HANDOFFS = MAX_RESIDENT_WORKERS * MAX_REPAIR_ROUNDS;
 export const SLOW_RESPONSE_MS = 5 * 60_000;
 export const STALLED_WORK = "Peer dispatch paused. No work was sent. End this turn and await a new coordinator assignment.";
+export const AUTHOR_READY = 'board_post({to:"coordinator",kind:"note",text:"<brief readiness summary>",wait:true})';
 export const REPAIR_BUSY = "[REPAIR_BUSY] Only one repair can run at a time. The first request still stands. Defer other findings until recheck.";
-export class RepairBusy extends Error {
-	constructor() { super(REPAIR_BUSY); }
+const boardErrors = Object.freeze({
+	repair_busy: REPAIR_BUSY,
+	work_to_coordinator: "[WORK_TO_COORDINATOR] Work assigns a new task. For author readiness use " + AUTHOR_READY + ".",
+	repair_evidence: "[REPAIR_EVIDENCE] Only a verifier's repair accepts evidence. Put readiness details in note text.",
+	author_work: "[AUTHOR_WORK] Only a verifier can request repair from a waiting author. Use a note for information.",
+	ack_work: "[ACK_WORK] Read and acknowledge outstanding work with board_read({cursor}) before requesting repair.",
+});
+type BoardCode = keyof typeof boardErrors;
+function knownCode(code: string): code is BoardCode {
+	return typeof code === "string" && Object.hasOwn(boardErrors, code);
+}
+export class BoardRejection extends Error {
+	readonly code: BoardCode;
+	constructor(code: BoardCode) {
+		super(boardErrors[code]);
+		this.code = code;
+	}
+}
+export function boardRejectionCode(error: unknown): string {
+	return error instanceof BoardRejection && knownCode(error.code) ? error.code : "";
+}
+export function boardRejectionMessage(code: string): string {
+	return knownCode(code) ? boardErrors[code] : "Board request denied";
 }
 
 /** At most one outstanding command and one nested request per child. Never used for progress. */
