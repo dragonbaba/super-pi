@@ -953,7 +953,7 @@ class ResponsesEventProcessor<TApi extends Api> {
 			this.sawTerminalResponseEvent = true;
 			finalizeResponse(event.response, output, model, reasoningBlocksById, options);
 		} else if (event.type === "error") {
-			throw new Error(`Error Code ${event.code}: ${event.message}` || "Unknown error");
+			throw Object.assign(new Error(`Error Code ${event.code}: ${event.message}`), { code: event.code });
 		} else if (event.type === "response.failed") {
 			this.sawTerminalResponseEvent = true;
 			output.rawStopReason = event.response?.status;
@@ -964,7 +964,7 @@ class ResponsesEventProcessor<TApi extends Api> {
 				: details?.reason
 					? `incomplete: ${details.reason}`
 					: "Unknown error (no error details in response)";
-			throw new Error(msg);
+			throw Object.assign(new Error(msg), { code: error?.code });
 		}
 	}
 }

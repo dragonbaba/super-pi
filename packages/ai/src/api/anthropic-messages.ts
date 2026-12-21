@@ -41,6 +41,7 @@ import { splitDeferredTools } from "../utils/deferred-tools.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { estimateContextTokens, estimateTextTokens } from "../utils/estimate.ts";
 import { observeEffectiveDispatch, summarizeCacheMarkerMetadata } from "../utils/effective-dispatch.ts";
+import { recordProviderFailure } from "../utils/error-body.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { parseJsonWithRepair } from "../utils/json-parse.ts";
 import { IncrementalToolArguments } from "../utils/incremental-tool-arguments.ts";
@@ -478,7 +479,9 @@ async function* iterateAnthropicEvents(
 
 	for await (const sse of iterateSseMessages(response.body, signal)) {
 		if (sse.event === "error") {
-			throw new Error(sse.data);
+			let envelope: unknown;
+			try { envelope = JSON.parse(sse.data); } catch { /* Preserve non-JSON display errors. */ }
+			throw Object.assign(new Error(sse.data), { error: envelope });
 		}
 
 		if (!ANTHROPIC_MESSAGE_EVENTS.has(sse.event ?? "")) {
@@ -840,6 +843,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				}
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+			recordProviderFailure(output, error);
 			output.errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();

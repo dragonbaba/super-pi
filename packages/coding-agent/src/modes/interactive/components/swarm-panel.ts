@@ -23,6 +23,7 @@ function summary(row: Row, recent?: string): string {
 
 function label(row: Row): string {
 	if (row.slow) return "slow";
+	if (row.failure) return row.failure;
 	return row.reason && row.reason !== "normal" ? row.reason : row.state;
 }
 

@@ -122,36 +122,100 @@ test("compiled worker delivers long UTF-8 reports and signals capacity before a 
 				return new Response("data: " + JSON.stringify(data) + "\\n\\ndata: [DONE]\\n\\n",
 					{ headers: {"content-type":"text/event-stream"} });
 			};`;
-		const proc = fork(workerEntry, [], { env: workerEnvironment(), stdio: ["ignore", "ignore", "ignore", "ipc"],
-			execArgv: ["--import", "data:text/javascript," + encodeURIComponent(hook)] });
-		const exit = once(proc, "close");
-		const terminate = () => { if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL"); };
-		t.signal.addEventListener("abort", terminate, { once: true });
-		try {
-			let result: import("../packages/coding-agent/src/core/swarm/protocol.ts").Result | undefined;
-			proc.on("message", packet => {
-				if (typeof packet === "string") {
-					const { id } = decode(packet);
-					proc.send(encode({ id, ok: true, profile: { mode: "host-write", cwd: owned.root }, tools: [] }));
-					return;
-				}
-				const m = packet as import("../packages/coding-agent/src/core/swarm/protocol.ts").ChildPacket;
-				if (m.op === "ready") proc.send({ op: "turn", id: 1, prompt: "check" });
-				if (m.op === "auth") proc.send({ op: "auth", id: m.id, value: { apiKey: "offline-fixture" } });
-				if (m.op === "board") proc.send({ op: "board", id: m.id, value: "ok", rejected: false });
-				if (m.op === "result") { result = m.result; proc.send({ op: "stop" }); }
-			});
-			proc.send({ op: "start", model: { api: "openai-completions", id: "fixture", provider: "fixture",
-				baseUrl: "http://127.0.0.1:1", input: ["text"], maxTokens: 8192, contextWindow: 2_000_000,
-				cost: {input:0,output:0,cacheRead:0,cacheWrite:0} }, workerId: "test", shared: true, systemPrompt: "audit", thinking: "off" });
-			assert.equal((await exit)[0], 0);
-			assert.ok(result && "text" in result);
-			assert.equal(result.status, scenario === "report" ? "done" : "waiting");
-			assert.equal(Buffer.byteLength(result.text), 5206);
-			assert.equal(result.cold, scenario === "report" ? undefined : true);
-		} finally {
-			t.signal.removeEventListener("abort", terminate);
-			terminate();
-		}
+		const result = await runWorker(t.signal, owned.root, hook);
+		assert.ok("text" in result);
+		assert.equal(result.status, scenario === "report" ? "done" : "waiting");
+		assert.equal(Buffer.byteLength(result.text), 5206);
+		assert.equal(result.cold, scenario === "report" ? undefined : true);
 	}
+});
+
+async function runWorker(signal: AbortSignal, root: string, hook: string, api = "openai-completions", expectedPosts?: number) {
+	const account = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } })).toString("base64");
+	const apiKey = api === "openai-codex-responses" ? "fixture." + account + ".fixture" : "offline-fixture";
+	const proc = fork(workerEntry, [], { env: workerEnvironment(), stdio: ["ignore", "ignore", "ignore", "ipc"],
+		execArgv: ["--import", "data:text/javascript," + encodeURIComponent(hook)] });
+	const exit = once(proc, "close");
+	const terminate = () => { if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL"); };
+	signal.addEventListener("abort", terminate, { once: true });
+	try {
+		let result: import("../packages/coding-agent/src/core/swarm/protocol.ts").Result | undefined;
+		let posts = 0;
+		proc.on("message", packet => {
+			if (typeof packet === "string") {
+				const { id } = decode(packet);
+				proc.send(encode({ id, ok: true, profile: { mode: "host-write", cwd: root }, tools: [] }));
+				return;
+			}
+			const m = packet as import("../packages/coding-agent/src/core/swarm/protocol.ts").ChildPacket;
+			if (m.op === "ready") proc.send({ op: "turn", id: 1, prompt: "check" });
+			if (m.op === "auth") proc.send({ op: "auth", id: m.id, value: { apiKey } });
+			if (m.op === "board") {
+				posts++;
+				proc.send({ op: "board", id: m.id, value: "ok", rejected: false });
+			}
+			if (m.op === "result") { result = m.result; proc.send({ op: "stop" }); }
+		});
+		proc.send({ op: "start", model: { api, id: "fixture", provider: "fixture",
+			baseUrl: "http://127.0.0.1:1", input: ["text"], maxTokens: 8192, contextWindow: 2_000_000,
+			cost: {input:0,output:0,cacheRead:0,cacheWrite:0} }, workerId: "test", shared: true, systemPrompt: "audit", thinking: "off" });
+		assert.equal((await exit)[0], 0);
+		if (expectedPosts !== undefined) assert.equal(posts, expectedPosts);
+		assert.ok(result);
+		return result;
+	} finally {
+		signal.removeEventListener("abort", terminate);
+		terminate();
+	}
+}
+
+test("compiled workers classify structured HTTP and stream failures without retrying or returning raw errors", { timeout: 45_000 }, async t => {
+	const owned = createOwnedTaskFixture("swarm-errors-");
+	t.after(() => owned.cleanup());
+	const cases = [
+		["openai-completions", 400, { message: "private 14296" }, "request"],
+		["openai-completions", 400, { type: "rate_limit", message: "private" }, "rate_limit"],
+		["openai-completions", 429, { message: "private" }, "rate_limit"],
+		["openai-completions", 429, { code: "insufficient_quota", message: "private" }, "quota"],
+		["openai-completions", 503, { message: "private 429" }, "transient"],
+		["openai-responses", 401, { message: "private" }, "auth"],
+		["openai-responses", 200, { code: "rate_limit_exceeded", message: "private" }, "rate_limit"],
+		["openai-codex-responses", 429, { type: "usage_limit_reached", message: "private" }, "quota"],
+		["anthropic-messages", 400, { type: "rate_limit_error", message: "private" }, "rate_limit"],
+		["anthropic-messages", 200, { type: "overloaded_error", message: "private" }, "transient"],
+		["google-generative-ai", 429, { code: 429, status: "RESOURCE_EXHAUSTED", message: "private" }, "rate_limit"],
+	] as const;
+	for (const [api, status, error, failure] of cases) {
+		const body = status !== 200 ? JSON.stringify({ error }) : api === "anthropic-messages"
+			? "event: error\ndata: " + JSON.stringify({ type: "error", error }) + "\n\n"
+			: "data: " + JSON.stringify({ type: "response.failed", response: { status: "failed", error } }) + "\n\n";
+		const hook = `
+			let requests = 0;
+			globalThis.fetch = async () => {
+				if (++requests !== 1) process.exit(90);
+				return new Response(${JSON.stringify(body)}, {status:${status},
+					headers:{"content-type":"${status === 200 ? "text/event-stream" : "application/json"}"}});
+			};`;
+		const result = await runWorker(t.signal, owned.root, hook, api);
+		assert.deepEqual(result, { status: failure === "rate_limit" || failure === "quota" ? "quota" : "failed", failure },
+			api + " " + status + " " + failure);
+	}
+});
+
+test("a provider outage after a board post neither repeats the tool nor replays its follow-up", async t => {
+	const owned = createOwnedTaskFixture("swarm-after-post-");
+	t.after(() => owned.cleanup());
+	const call = { index: 0, id: "first", type: "function", function: { name: "board_post",
+		arguments: JSON.stringify({ to: "coordinator", kind: "note", text: "once" }) } };
+	const data = { id: "offline", choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: "tool_calls" }] };
+	const hook = `
+		let requests = 0;
+		globalThis.fetch = async () => {
+			if (++requests === 1) return new Response(${JSON.stringify("data: " + JSON.stringify(data) + "\n\ndata: [DONE]\n\n")},
+				{headers:{"content-type":"text/event-stream"}});
+			if (requests !== 2) process.exit(91);
+			return new Response("unavailable", {status:502});
+		};`;
+	assert.deepEqual(await runWorker(t.signal, owned.root, hook, "openai-completions", 1),
+		{ status: "failed", failure: "transient" });
 });

@@ -13,6 +13,8 @@
 // Anthropic / `@google/genai` happy path where the SDK already folded the body
 // into the message, so providers can preserve it without double-printing.
 
+import type { AssistantMessage, ProviderFailure } from "../types.ts";
+
 export const MAX_PROVIDER_ERROR_BODY_CHARS = 4000;
 
 export interface NormalizedProviderError {
@@ -34,6 +36,50 @@ type SdkErrorShape = Error & {
 	$metadata?: { httpStatusCode?: unknown };
 	$response?: { statusCode?: unknown; body?: unknown };
 };
+
+function failureCode(code: unknown): ProviderFailure | undefined {
+	switch (code) {
+		case "insufficient_quota": case "quota_exceeded": case "usage_limit_reached":
+		case "usage_not_included": case "billing_hard_limit_reached": return "quota";
+		case "rate_limit": case "rate_limit_error": case "rate_limit_exceeded":
+		case "rate_limit_exceeded_error": case "RESOURCE_EXHAUSTED": return "rate_limit";
+		case "invalid_api_key": case "authentication_error": case "permission_error": return "auth";
+		case "overloaded_error": case "server_error": case "temporarily_unavailable":
+		case "server_busy": case "upstream_error": case "MALFORMED_RESPONSE":
+		case "ECONNRESET": case "ETIMEDOUT": case "EAI_AGAIN": case "UND_ERR_CONNECT_TIMEOUT":
+		case "UND_ERR_SOCKET": case "UND_ERR_HEADERS_TIMEOUT": case "UND_ERR_BODY_TIMEOUT": return "transient";
+	}
+}
+
+// OpenAI exposes code/type directly, Anthropic may wrap its error envelope twice.
+// Do not infer routing decisions from display messages, request IDs or arbitrary body text.
+function classifyFailure(error: SdkErrorShape): ProviderFailure | undefined {
+	const status = extractStatus(error);
+	if (status === 402) return "quota";
+	if (status === 401 || status === 403) return "auth";
+	if (status === 408 || status === 500 || status === 502 || status === 503 || status === 504 || status === 529) return "transient";
+	let value: unknown = error;
+	for (let i = 0; i < 3 && value && typeof value === "object"; i++) {
+		const entry = value as { code?: unknown; type?: unknown; error?: unknown };
+		const kind = failureCode(entry.code) ?? failureCode(entry.type);
+		if (kind === "quota") return kind;
+		if (kind && status !== 429) return kind;
+		value = entry.error;
+	}
+	if (status === 429) return "rate_limit";
+	if (status !== undefined && status >= 400 && status < 500) return "request";
+	// The SDK can wrap a failed fetch whose own cause is a socket error.
+	value = error.cause;
+	for (let i = 0; i < 2 && value instanceof Error; i++, value = value.cause) {
+		if (failureCode((value as { code?: unknown }).code) === "transient") return "transient";
+	}
+}
+
+export function recordProviderFailure(output: AssistantMessage, error: unknown): void {
+	if (output.stopReason !== "error" || !(error instanceof Error)) return;
+	const failure = classifyFailure(error) ?? failureCode(output.rawStopReason);
+	if (failure) output.providerFailure = failure;
+}
 
 export function normalizeProviderError(error: unknown): NormalizedProviderError {
 	if (!(error instanceof Error)) {

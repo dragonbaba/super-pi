@@ -156,8 +156,11 @@ function finish(current: Agent): Result {
 		return handoff(current, { status: "blocked", text: STALLED_WORK });
 	}
 	if (last?.role !== "assistant") return { status: "failed" };
-	if (last.stopReason !== "stop")
-		return { status: last.errorMessage?.includes("429") ? "quota" : "failed" };
+	if (last.stopReason !== "stop") {
+		const failure = last.stopReason === "error" ? last.providerFailure : undefined;
+		if (!failure) return { status: "failed" };
+		return { status: failure === "quota" || failure === "rate_limit" ? "quota" : "failed", failure };
+	}
 	const report = conclusion(last.content);
 	if (!report.text.trim()) return { status: "failed" };
 	return handoff(current, { status: blocked ? "blocked" : waiting ? "waiting" : "done", ...report });

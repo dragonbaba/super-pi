@@ -626,6 +626,9 @@ export interface Usage {
 	};
 }
 
+/** Diagnostic classification only. Never authorizes replay of a request or a tool. */
+export type ProviderFailure = "rate_limit" | "quota" | "transient" | "auth" | "request";
+
 export type StopReason = "pending" | "stop" | "length" | "toolUse" | "error" | "aborted" | "deferred";
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
@@ -694,6 +697,7 @@ export interface AssistantMessage {
 	stopReason: StopReason;
 	deferred?: DeferredHandle;
 	errorMessage?: string;
+	providerFailure?: ProviderFailure;
 	rawStopReason?: string;
 	/** Provider indication that the model explicitly ended its turn; retained for diagnostics only. */
 	endTurn?: boolean;

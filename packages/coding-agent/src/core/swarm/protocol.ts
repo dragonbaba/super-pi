@@ -1,4 +1,4 @@
-import type { Api, Model, ModelAuth, ModelThinkingLevel, Usage } from "@super-pi/ai";
+import type { Api, Model, ModelAuth, ModelThinkingLevel, ProviderFailure, Usage } from "@super-pi/ai";
 import type { VerificationSpec } from "./verification-schema.ts";
 
 // Separate from maxConcurrent (model calls) and maxTasks (stable team identities).
@@ -59,7 +59,7 @@ export type PostKind = "note" | "work" | "repair" | "blocked" | "approval" | "di
 export interface Post { to: string; kind: PostKind; text: string; evidence?: string; verification?: VerificationSpec }
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
 export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true }
-	| { status: "quota" | "failed" };
+	| { status: "quota" | "failed"; failure?: ProviderFailure };
 export type ParentPacket =
 	| { op: "start"; model: Model<Api>; workerId: string; systemPrompt: string; shared: boolean; thinking: ModelThinkingLevel }
 	| { op: "turn"; id: number; prompt: string }

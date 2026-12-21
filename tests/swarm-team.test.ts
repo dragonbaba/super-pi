@@ -669,22 +669,44 @@ test("killing the requester aborts the parent channel and keeps the write fence 
 	await team.drain();
 });
 
+test("a failed blind member exposes only its fixed failure category after reveal", async () => {
+	const { team, accept, finish } = fixture();
+	accept(member("a", "blind"), member("b", "blind"));
+	await tick();
+	finish("a", { status: "quota", failure: "rate_limit" });
+	finish("b", { status: "failed", failure: "transient" });
+	await team.waitForIdle();
+	assert.equal(team.status("a").state, "failed");
+	assert.equal(team.status("a").failure, undefined);
+	assert.equal(team.inspect("b").failure, undefined);
+	assert.equal(team.outcome("a"), undefined);
+	assert.deepEqual(team.reveal("blind").map(item => item.failure), ["rate_limit", "transient"]);
+	assert.equal(team.status("a").failure, "rate_limit");
+	assert.equal(team.inspect("b").failure, "transient");
+	assert.equal(team.outcome("b")?.text, "");
+	await team.drain();
+});
+
 test("directed work wakes one waiting member, merges repeated posts and never revives a quota failure", async () => {
 	const { team, accept, finish, events } = fixture(1);
 	accept(member("a"), member("b"), member("c"));
 	for (const name of ["a", "b", "c"]) {
 		await tick();
-		finish(name, name === "c" ? { status: "quota" } : { status: "waiting", text: "ready" });
+		finish(name, name === "c" ? { status: "quota", failure: "rate_limit" } : { status: "waiting", text: "ready" });
 	}
 	await team.waitForIdle();
 	assert.equal(team.active(), 0);
 	assert.equal(team.resident, 2);
 	assert.equal(team.status("c").reason, "quota");
+	assert.equal(team.status("c").failure, "rate_limit");
+	assert.equal(team.inspect("c").failure, "rate_limit");
 	assert.throws(() => team.post({ to: "c", kind: "work", text: "continue" }));
 	assert.equal(team.outcome("c"), undefined);
 	team.kill("c");
 	await team.waitForIdle();
 	assert.equal(team.outcome("c")?.exit, "killed");
+	assert.equal(team.status("c").failure, undefined);
+	assert.equal(team.outcome("c")?.failure, undefined);
 	team.post({ to: "a", kind: "note", text: "@b" });
 	await tick();
 	assert.equal(team.active(), 0);
