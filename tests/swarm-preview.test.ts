@@ -119,6 +119,7 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 	}
 	if (build) {
 		assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
+		assert.match(routes, /repair on first review.*recheck.*final checks/i);
 		assert.match(routes, /one initial spawn.*all shared implementers.*shared verifier.*host.*one at a time/i);
 		assert.match(handoff, /quiet.*read.*inbox.*status once.*wait only.*in flight.*quiet/i);
 		assert.match(routes, /board_post.*coordinator.*note.*wait:true/);
@@ -139,6 +140,10 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		assert.deepEqual(replies.map((m: any) => m.tool_call_id), ["extra1", "extra2"]);
 		for (const reply of replies) assert.match(JSON.stringify(reply), /REPAIR_BUSY/);
 	}
+	const firstReview = requests.at(-7);
+	assert.match(JSON.stringify(firstReview.messages[0]), /empty inbox.*code proves.*waiting author.*first review.*repair directly/i);
+	assert.match(JSON.stringify(firstReview.messages[0]), /needs execution.*verification_request/i);
+	assert.match(firstReview.tools.find((tool: any) => tool.function.name === "board_read").function.description, /cursor.*remaining=0/);
 	assert.match(JSON.stringify(requests.at(-5).messages.at(-1)), /source.txt:1/);
 	assert.match(JSON.stringify(requests.at(-2).messages.at(-1)), /private-repair-summary/);
 	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /restored-row/);
@@ -267,6 +272,7 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	assert.match(guidance, /hypothes.*different methods.*counterexample/i);
 	assert.match(guidance, /reveal.*evidence.*caller.*assumption/i);
 	assert.match(guidance, /verify.*shared verifier.*verification_request.*verify\(requestId,commands\)/i);
+	assert.match(guidance, /cursor.*remaining=0.*pendingChecks.*read\(requestId\).*verify\(requestId,commands\)/);
 	assert.match(guidance, /unless.*user.*asks.*member names.*route-.*workerId.*blindGroup/i);
 	assert.doesNotMatch(guidance, /second-private-model|fixture/);
 	assert.equal(JSON.stringify(f.session.getToolDefinition("swarm")!.parameters), schema);
@@ -672,7 +678,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 		switch (++turn) {
 			case 1: return call(turn, { action: "spawn", members: build ? [author, member] : [member], continueTurn: true });
 			case 2: return call(turn, { action: "wait" });
-			case 3: return call(turn, { action: "read" });
+			case 3: return call(turn, { action: build ? "status" : "read" });
 			case 4: case 5: return call(turn, verify);
 			case 6: awakened.resolve(); return build ? response("") : call(turn, { action: "wait" });
 			case 7: return call(turn, { action: "read", name: member.name });
@@ -711,7 +717,15 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	const history = f.sessionManager.getBranch();
 	const status = history.find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolCallId === "control-8");
 	assert.ok(status?.type === "message" && status.message.role === "toolResult" && status.message.content[0].type === "text");
-	const totals = JSON.parse(status.message.content[0].text).usage;
+	if (build) {
+		const pending = history.find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolCallId === "control-3");
+		assert.ok(pending?.type === "message" && pending.message.role === "toolResult" && pending.message.content[0].type === "text");
+		assert.deepEqual(JSON.parse(pending.message.content[0].text).pendingChecks,
+			[{ requestId: spec.requestId, name: member.name, targetEpoch: 1 }]);
+		assert.doesNotMatch(pending.message.content[0].text, /proof-from-parent|candidate.txt/);
+	}
+	const { usage: totals, pendingChecks } = JSON.parse(status.message.content[0].text);
+	assert.deepEqual(pendingChecks, []);
 	assert.equal(totals.length, 1);
 	assert.equal(totals[0].route, "reviewer");
 	assert.equal(totals[0].totalTokens, build ? 66 : 44);

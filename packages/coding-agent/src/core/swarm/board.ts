@@ -59,7 +59,9 @@ function createInbox(member?: Member): Inbox {
 
 export const coordinator = "coordinator";
 export class PeerWorkStalled extends Error {}
-export const EMPTY_INBOX = '{"messages":[]}';
+export const EMPTY_INBOX = '{"messages":[],"remaining":0}';
+// The envelope includes a UUID, the largest possible remaining count and the acknowledgement hint.
+export const PAGE_CONTENT_BYTES = PAGE_BYTES - 128;
 
 /** One team. Global sequence and blind slots never appear in an unrevealed inbox. */
 export class Board {
@@ -176,7 +178,7 @@ export class Board {
 	}
 	private enqueue(to: Inbox, letter: Letter): void {
 		const bytes = Buffer.byteLength(JSON.stringify(letter));
-		if (this.#records >= BOARD_RECORDS || this.#bytes + bytes > BOARD_BYTES || bytes > PAGE_BYTES - 128)
+		if (this.#records >= BOARD_RECORDS || this.#bytes + bytes > BOARD_BYTES || bytes > PAGE_CONTENT_BYTES)
 			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
 		this.#bytes += bytes; this.#records++;
 		to.letters.push({ letter, bytes });
@@ -238,15 +240,17 @@ export class Board {
 		}
 		if (!inbox.letters.length) return EMPTY_INBOX;
 		const messages: Letter[] = [];
-		let bytes = 128;
+		let bytes = 0;
 		for (const item of inbox.letters) {
-			bytes += item.bytes + 1;
-			if (bytes > PAGE_BYTES) break;
+			bytes += item.bytes + (messages.length ? 1 : 0);
+			if (bytes > PAGE_CONTENT_BYTES) break;
 			messages.push(item.letter);
 			if (messages.length === inbox.page?.count) break;
 		}
 		const page = inbox.page ??= { cursor: randomUUID(), count: messages.length };
-		return JSON.stringify({ messages, cursor: page.cursor });
+		// Only the tail count changes on redelivery. Never include new letters in an issued page.
+		return JSON.stringify({ messages, cursor: page.cursor, remaining: inbox.letters.length - page.count,
+			ack: "Pass cursor even if remaining=0" });
 	}
 	/** A terminal condition or a frozen initial submission, exactly once. */
 	finish(id: string, epoch: number, exit: Exit, text: string): string | undefined {

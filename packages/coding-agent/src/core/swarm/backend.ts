@@ -41,10 +41,13 @@ function instructions(member: Member) {
 			? "In Build the host automatically starts the next author or reviewer when your turn ends. Never use work to announce readiness to anyone. With a reviewer, call " + AUTHOR_READY +
 				" once after implementation, then end your turn. On repair, check the evidence before editing. End with a concise change summary, tests and limitations. The host forwards it for recheck."
 			: member.capability === "verifier" && member.visibility === "shared"
-				? "Only one team repair can be active. Send a single repair to the waiting author with the change in text and file:line or reproduction in evidence. End the turn immediately. Defer other findings until recheck. Never escalate REPAIR_BUSY. Recheck the new version independently."
+				? "Start the assigned review immediately. Build authors have already handed off. Do not poll an empty inbox or wait for a ready note. " +
+					"If code proves a defect and a waiting author is assigned, on first review send board_post kind repair directly to that author. " +
+					"Give the change in text and file:line plus a counterexample in evidence. No prior test run is needed. End the turn immediately. " +
+					"Only one team repair at a time. Never escalate REPAIR_BUSY. On recheck inspect the new version independently before final checks."
 				: "Report only what your observations support.",
 		member.capability === "verifier" && member.visibility === "shared"
-			? "For empirical checks send board_post with kind verification_request to coordinator. Include a unique requestId, exact commands, workspace-relative candidate input files, expectedCheck and purpose in verification. End the turn immediately. On wake read the result, judge coverage and uncertainty. Do not repeat side effects."
+			? "If a suspected defect needs execution to establish it, or for requested final checks after review, send board_post with kind verification_request to coordinator. Include a unique requestId, exact commands, workspace-relative candidate input files, expectedCheck and purpose in verification. End the turn immediately. On wake read the result, judge coverage and uncertainty. Do not repeat side effects."
 			: "Work from your assigned evidence. Do not assume command execution privileges.",
 		"Return one concise evidence-based conclusion, including uncertainty and file or command references. No raw logs. Maximum " + POST_BYTES + " UTF-8 bytes.",
 		JSON.stringify({ name: member.name, charter: member.charter, scope: member.scope, deliverable: member.deliverable,
