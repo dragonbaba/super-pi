@@ -827,7 +827,7 @@ export class InteractiveMode {
 	private modelLookupGeneration = 0;
 	private modelLookupTimedOutGeneration = 0;
 	private activeExtensionCustomCancel: (() => void) | undefined = undefined;
-	private sessionInfoCancel?: () => void;
+	private infoPanelCancel?: () => void;
 	private extensionTerminalInputSubscriptions = new Set<{
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
 		unsubscribe: () => void;
@@ -3149,7 +3149,7 @@ export class InteractiveMode {
 		statusTitle: string,
 		create: (finish: (value?: T) => void, cancel: () => void) => ExtensionSelectorComponent | InteractionPanel | MenuPanel,
 	): Promise<T | undefined> {
-		if (!opts?.signal?.aborted) this.dismissSessionInfo();
+		if (!opts?.signal?.aborted) this.dismissInfoPanel();
 		return new Promise((resolve, reject) => {
 			if (opts?.signal?.aborted || this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeExtensionCustomCancel || this.activeSelectorToken) {
 				resolve(undefined);
@@ -3245,7 +3245,7 @@ export class InteractiveMode {
 		placeholder?: string,
 		opts?: ExtensionUIDialogOptions,
 	): Promise<string | undefined> {
-		if (!opts?.signal?.aborted) this.dismissSessionInfo();
+		if (!opts?.signal?.aborted) this.dismissInfoPanel();
 		return new Promise((resolve, reject) => {
 			if (opts?.signal?.aborted || this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeExtensionCustomCancel || this.activeSelectorToken) {
 				resolve(undefined);
@@ -3529,7 +3529,7 @@ export class InteractiveMode {
 	 * Show a multi-line editor for extensions (with Ctrl+G support).
 	 */
 	private showExtensionEditor(title: string, prefill?: string): Promise<string | undefined> {
-		this.dismissSessionInfo();
+		this.dismissInfoPanel();
   if (this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeExtensionCustomCancel) return Promise.resolve(undefined);
 		return new Promise((resolve) => {
 			this.extensionEditor = new ExtensionEditorComponent(
@@ -7127,6 +7127,17 @@ export class InteractiveMode {
 				await this.session.stopSwarm();
 				return;
 			}
+			if (args === "ui") {
+				const team = this.session.interactiveSwarm;
+				if (!team) throw Error("请先使用 /swarm 开启团队。");
+				const { SwarmPanel } = await import("./components/swarm-panel.ts");
+				if (generation !== this.tuiLifecycleGeneration || team !== this.session.interactiveSwarm) return;
+				let panel: InstanceType<typeof SwarmPanel> | undefined;
+				try {
+					await this.showInfoPanel((tui, done) => panel = new SwarmPanel(team, tui, done), MENU_OVERLAY);
+				} finally { panel?.dispose(); }
+				return;
+			}
 			if (args === "models") {
 				const pool = await this.session.swarmModelSelection();
 				if (generation !== this.tuiLifecycleGeneration) return;
@@ -8592,8 +8603,8 @@ export class InteractiveMode {
 		} catch (error) { this.showError(error instanceof Error ? error.message : String(error)); }
 	}
 
-	private dismissSessionInfo(): void {
-		if (this.sessionInfoCancel && this.sessionInfoCancel === this.activeExtensionCustomCancel) this.cancelActiveExtensionCustom();
+	private dismissInfoPanel(): void {
+		if (this.infoPanelCancel && this.infoPanelCancel === this.activeExtensionCustomCancel) this.cancelActiveExtensionCustom();
 	}
 
 	private formatSessionInfo(): string {
@@ -8674,17 +8685,21 @@ export class InteractiveMode {
 		return info.trimEnd();
 	}
 
-	private async handleSessionCommand(): Promise<void> {
+	private handleSessionCommand(): Promise<void> {
+		return this.showInfoPanel((tui, done) => new InteractionPanel(() => this.formatSessionInfo(), [], tui.terminal, done),
+			{ anchor: "bottom-left", width: 88, maxHeight: "100%" });
+	}
+
+	private async showInfoPanel(create: (tui: TUI, done: () => void) => Component, overlayOptions: OverlayOptions): Promise<void> {
 		if (this.activeExtensionCustomCancel || this.extensionSelector || this.extensionInput || this.extensionEditor || this.activeSelectorToken) return;
-		const closed = this.showExtensionCustom<void>((tui, _theme, _bindings, done) =>
-			new InteractionPanel(() => this.formatSessionInfo(), [], tui.terminal, () => done()),
-		{ overlay: true, overlayOptions: { anchor: "bottom-left", width: 88, maxHeight: "100%" } });
+		const closed = this.showExtensionCustom<void>((tui, _theme, _bindings, done) => create(tui, done),
+			{ overlay: true, overlayOptions });
 		const cancel = this.activeExtensionCustomCancel;
-		this.sessionInfoCancel = cancel;
+		this.infoPanelCancel = cancel;
 		try {
 			await closed;
 		} finally {
-			if (this.sessionInfoCancel === cancel) this.sessionInfoCancel = undefined;
+			if (this.infoPanelCancel === cancel) this.infoPanelCancel = undefined;
 		}
 	}
 
