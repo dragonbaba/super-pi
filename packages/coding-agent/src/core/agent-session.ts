@@ -3583,6 +3583,11 @@ export class AgentSession {
 	}
 
 	private _acceptUserPrompt(messages: AgentMessage[], state: PreparedUserPrompt): void {
+		if (this._swarm?.interactive && state.text.startsWith("/swarm ")) {
+			const strategy = this._swarm.host.strategy();
+			if (strategy) messages.push({ role: "custom", customType: "swarm-strategy", display: false,
+				details: undefined, timestamp: Date.now(), content: strategy });
+		}
 		// Consume only the context this preparation observed before its hook. A competing
 		// accepted prompt may already have taken it, and the hook may have queued more.
 		if (state.nextTurnThrough) {

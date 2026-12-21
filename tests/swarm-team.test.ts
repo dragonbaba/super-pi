@@ -5,6 +5,8 @@ import type { WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.t
 import type { Member } from "../packages/coding-agent/src/core/swarm/backend.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { Board, PAGE_CONTENT_BYTES } from "../packages/coding-agent/src/core/swarm/board.ts";
+import { conclusion, excerpt, reportPage, revealPage } from "../packages/coding-agent/src/core/swarm/reports.ts";
+import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
 import { BOARD_BYTES, IDLE_WORKER_MS, MAX_PEER_HANDOFFS, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
@@ -521,8 +523,9 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 		assert.throws(() => team.board("id-v", { op: "post", post: { ...request.post,
 			verification: { ...verification, purpose: "different" } } }), /already in use/);
 		assert.equal(team.wake.snapshot().length, 0);
-		finish("v", { status: "blocked", text: "check" });
+		finish("v", { status: "blocked", text: "check", cold: scenario === "stable" ? true : undefined });
 		await team.waitForIdle();
+		if (scenario === "stable") assert.equal(team.status("v").state, "hibernated");
 		assert.equal(team.active(), 0);
 		assert.equal(team.wake.snapshot()[0].kind, "escalation");
 		assert.equal(JSON.parse(team.read()).messages[0].verification.targetEpoch, 0);
@@ -1257,4 +1260,100 @@ test("a full set of sleepers reports a stall once, a disconnect frees capacity",
 	assert.equal(team.status("reader0").state, "failed");
 	assert.equal(team.queued, 0);
 	await team.drain();
+});
+
+test("report previews preserve both edges and page only after reveal", () => {
+	const board = new Board();
+	const members = Array.from({ length: 12 }, (_, i) => member("a" + i, "sealed"));
+	board.reserve(members);
+	const short = "测".repeat(1735) + "!";
+	const single = new Board();
+	single.reserve([member("review", "first")]);
+	single.finish("id-review", 1, "completed", short);
+	assert.equal(JSON.parse(revealPage(single.reveal("first")))[0].text, short);
+	assert.equal(conclusion([{ type: "text", text: " ".repeat(18000) }]).text, "");
+	const long = "head" + "界😀".repeat(6500) + "tail";
+	const report = conclusion([{ type: "thinking", text: "secret" }, { type: "text", text: long.slice(0, 6) },
+		{ type: "text", text: long.slice(6) }]);
+	assert.equal(report.originalBytes, Buffer.byteLength(long));
+	assert.ok(Buffer.byteLength(report.text) <= REPORT_BYTES);
+	assert.match(report.text, /^head.*truncated.*tail$/s);
+	assert.doesNotMatch(report.text, /secret|�/);
+	const escaped = "\u0001".repeat(REPORT_BYTES - 14) + "😀".repeat(3);
+	for (const m of members) board.finish(m.workerId, 1, "completed", m === members[0] ? escaped : report.text, report.originalBytes);
+	assert.equal(board.outcome("id-a0"), undefined);
+	const rows = board.reveal("sealed");
+	let offset = 0, seen = 0;
+	do {
+		const raw = revealPage(rows, offset);
+		assert.ok(Buffer.byteLength(raw) <= PAGE_BYTES);
+		const page = JSON.parse(raw);
+		for (const item of page.submissions ?? page) {
+			assert.equal(item.name, rows[seen++].name);
+			assert.equal(item.preview, true);
+		}
+		offset = page.nextOffset;
+	} while (offset);
+	assert.equal(seen, members.length);
+	let whole = "";
+	do {
+		const raw = reportPage(rows[0], offset);
+		assert.ok(Buffer.byteLength(raw) <= PAGE_BYTES);
+		const page = JSON.parse(raw);
+		whole += page.text;
+		offset = page.nextOffset;
+	} while (offset);
+	assert.equal(whole, escaped);
+	assert.throws(() => reportPage(rows[0], escaped.length - 1));
+	assert.equal(board.reveal("sealed"), rows);
+	board.dispose();
+	assert.equal(board.bytes, 0);
+});
+
+test("a full board still accepts the guaranteed report without displacing an unread letter", () => {
+	const b = new Board();
+	b.reserve([member("a"), member("b")]);
+	const post = { to: "b", kind: "note", text: "n".repeat(POST_BYTES) } as const;
+	while (b.bytes < BOARD_BYTES - 2 * POST_BYTES) b.post("id-a", post);
+	const page = b.read("id-b");
+	const text = "begin" + "测".repeat(4500) + "end";
+	b.finish("id-a", 1, "completed", text);
+	assert.equal(b.read("id-b"), page);
+	assert.equal(b.outcome("id-a")?.originalBytes, Buffer.byteLength(text));
+	assert.equal(b.outcome("id-a")?.text, excerpt(text));
+	assert.ok(b.bytes <= BOARD_BYTES);
+});
+
+test("capacity handoff drains before re-entry, preserves repair and never replays a write", async () => {
+	const { team, events, accept, finish, drains, prompts } = fixture();
+	const drain = new Pending<void>();
+	drains.set("author", drain);
+	team.selectTask("build test");
+	accept({ ...member("author", undefined, true), brief: "original write" }, reviewer);
+	await tick();
+	assert.throws(() => team.enterParent("read", {}), /exclusive.*wait/);
+	finish("author", { status: "waiting", text: "done", cold: true });
+	await tick();
+	assert.throws(() => team.enterParent("powershell", { command: "npm test" }), /read leases.*read-only.*wait/);
+	team.board("id-review", repair);
+	finish("review", { status: "waiting", text: "pending repair", cold: true });
+	await tick();
+	assert.equal(events.filter(x => x === "turn author").length, 1);
+	drain.resolve();
+	await tick();
+	assert.match(prompts.at(-1)!, /done/);
+	assert.doesNotMatch(prompts.at(-1)!, /original write/);
+	assert.equal(team.epoch, 1);
+	const result = "start" + "中".repeat(3000) + "end";
+	finish("author", { status: "done", text: result });
+	await tick();
+	assert.equal(team.epoch, 2);
+	assert.equal(events.filter(x => x.startsWith("renew")).length, 2);
+	const page = JSON.parse(team.board("id-review", { op: "read" }));
+	assert.equal(page.messages[0].kind, "recheck");
+	assert.equal(page.messages[0].text, excerpt(result));
+	finish("review");
+	await team.waitForIdle();
+	await team.drain();
+	assert.equal(team.resident, 0);
 });

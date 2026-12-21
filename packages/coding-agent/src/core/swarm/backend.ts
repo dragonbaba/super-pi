@@ -2,7 +2,7 @@ import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import type { Api, Model } from "@super-pi/ai";
 import { SubagentExecutionServer } from "../files/subagent-execution.ts";
 import type { SwarmBatch, WorkerGrant } from "./host.ts";
-import { AUTHOR_READY, CLOSE_MS, Pending, POST_BYTES, READY_MS, boardRejectionCode, SLOW_RESPONSE_MS, supportsWorkerApi,
+import { AUTHOR_READY, CLOSE_MS, Pending, REPORT_BYTES, READY_MS, boardRejectionCode, SLOW_RESPONSE_MS, supportsWorkerApi,
 	type BoardOperation, type ChildPacket, type ParentPacket, type Result } from "./protocol.ts";
 
 export type Member = SwarmBatch["members"][number];
@@ -49,7 +49,7 @@ function instructions(member: Member) {
 		member.capability === "verifier" && member.visibility === "shared"
 			? "If a suspected defect needs execution to establish it, or for requested final checks after review, send board_post with kind verification_request to coordinator. Include a unique requestId, exact commands, workspace-relative candidate input files, expectedCheck and purpose in verification. End the turn immediately. On wake read the result, judge coverage and uncertainty. Do not repeat side effects."
 			: "Work from your assigned evidence. Do not assume command execution privileges.",
-		"Return one concise evidence-based conclusion, including uncertainty and file or command references. No raw logs. Maximum " + POST_BYTES + " UTF-8 bytes.",
+		"Return one concise evidence-based conclusion, including uncertainty and file or command references. No raw logs. Put findings and limitations first. Maximum " + REPORT_BYTES + " UTF-8 bytes.",
 		JSON.stringify({ name: member.name, charter: member.charter, scope: member.scope, deliverable: member.deliverable,
 			stopCondition: member.stopCondition, commands: member.commands }),
 	].join("\n");
