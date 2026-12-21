@@ -7,7 +7,7 @@ import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { Board, PAGE_CONTENT_BYTES } from "../packages/coding-agent/src/core/swarm/board.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
-import { BOARD_BYTES, MAX_PEER_HANDOFFS, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
+import { BOARD_BYTES, IDLE_WORKER_MS, MAX_PEER_HANDOFFS, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
 	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 function member(name: string, blindGroup?: string, write = false): Member {
@@ -15,13 +15,14 @@ function member(name: string, blindGroup?: string, write = false): Member {
 		capability: write ? "implementer" : "observer", brief: "read", charter: "review", scope: "file",
 		route: "route", thinkingLevel: "off", tools: [], commands: "none", deliverable: "report", stopCondition: "done" };
 }
-function fixture(maxConcurrent = 16, route = 16, deliver?: Deliver) {
-	const events: string[] = [], jobs = new Map<string, Pending<Result>>(), drains = new Map<string, Pending<void>>();
+function fixture(maxConcurrent = 16, route = 16, deliver?: Deliver, workers?: WeakRef<object>[]) {
+	const events: string[] = [], prompts: string[] = [], jobs = new Map<string, Pending<Result>>(), drains = new Map<string, Pending<void>>();
 	const team = new SwarmTeam({ maxConcurrent, maxTasks: 16 }, deliver, (_grant, info) => {
 		const name = info.name;
-		return {
+		const backend = {
 			async start() { events.push("start " + name); },
-			submit() {
+			submit(prompt: string) {
+				prompts.push(prompt);
 				events.push("turn " + name);
 				const job = new Pending<Result>();
 				jobs.set(name, job);
@@ -30,17 +31,122 @@ function fixture(maxConcurrent = 16, route = 16, deliver?: Deliver) {
 			cancel() { events.push("cancel " + name); jobs.get(name)?.reject(Error("cancelled")); },
 			async close() { events.push("close " + name); await drains.get(name)?.promise; },
 		};
+		workers?.push(new WeakRef(backend));
+		return backend;
 	});
 	const signal = new AbortController().signal;
 	function accept(...members: Member[]) {
 		const grants = members.map(m => ({ workerId: m.workerId, model: { api: "openai-completions" }, signal,
+			renew() { events.push("renew " + m.name); return this; },
 			maxConcurrent: route, assertCurrent: () => team.assertLease(m.workerId) })) as unknown as WorkerGrant[];
 		team.accept({ members, signal, teamId: "one", generation: 1, bindings: [],
 			root: { canonical: "fixture", device: 1n, inode: 1n } }, grants);
 	}
 	function finish(name: string, result: Result = { status: "done", text: name }) { jobs.get(name)!.resolve(result); }
-	return { events, team, accept, finish, drains };
+	return { events, team, accept, finish, drains, prompts };
 }
+
+for (const action of ["wake", "race", "kill", "revoke", "fail"]) test("idle resident drain: " + action, async t => {
+	let now = 100;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.method(performance, "now", () => now);
+	const { team, events, accept, finish, drains, prompts } = fixture();
+	const drain = new Pending<void>();
+	drains.set("a", drain);
+	accept({ ...member("a", undefined, true), brief: "run initial write once" }, member("b"));
+	await tick();
+	finish("a", { status: "waiting", text: "file:4 saved" });
+	await tick();
+	finish("b", { status: "blocked", text: "needs approval" });
+	await team.waitForIdle();
+	assert.equal(team.resident, 2);
+	const version = team.revision;
+	now += IDLE_WORKER_MS - 1;
+	t.mock.timers.tick(IDLE_WORKER_MS - 1);
+	assert.equal(team.revision, version);
+	now++;
+	t.mock.timers.tick(1);
+	assert.equal(events.at(-1), "close a");
+	assert.equal(team.resident, 2);
+	const work = { to: "a", kind: "work", text: "fix file:4" } as const;
+	if (action === "race" || action === "kill") team.post(work);
+	if (action === "kill") team.kill("a");
+	if (action === "revoke") team.revoke();
+	await tick();
+	assert.equal(prompts.length, 2);
+	if (action === "fail") {
+		drain.reject(Error("stuck"));
+		await tick();
+		await assert.rejects(team.drain(), /cleanup unconfirmed/);
+		assert.equal(team.resident, 1);
+		return;
+	}
+	drain.resolve();
+	await tick();
+	if (action === "wake") {
+		assert.equal(team.resident, 1);
+		assert.equal(team.status("a").state, "hibernated");
+		assert.equal(team.status("b").reason, "blocked");
+		team.post({ ...work, kind: "note" });
+		await tick();
+		assert.equal(prompts.length, 2);
+		team.post(work);
+		await tick();
+	}
+	if (action === "wake" || action === "race") {
+		assert.equal(team.active(), 1);
+		assert.equal(prompts.length, 3);
+		assert.match(prompts[2], /file:4 saved/);
+		assert.doesNotMatch(prompts[2], /run initial write once/);
+		assert.equal(events.filter(e => e === "renew a").length, 1);
+		assert.equal(JSON.parse(team.board("id-a", { op: "read" })).messages.at(-1).text, work.text);
+		finish("a");
+	} else {
+		assert.equal(team.status("a").state, "killed");
+		assert.equal(events.filter(e => e === "close a").length, 1);
+	}
+	await team.drain();
+	assert.equal(team.resident, 0);
+});
+
+test("staggered idle deadlines release old backends while a reactivated member stays hot", async t => {
+	let now = 0;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.method(performance, "now", () => now);
+	const workers: WeakRef<object>[] = [];
+	const { team, events, accept, finish } = fixture(3, 3, undefined, workers);
+	accept(member("a"), member("b"), member("c"));
+	await tick();
+	function advance(ms: number) {
+		now += ms;
+		t.mock.timers.tick(ms);
+	}
+	finish("a", { status: "waiting", text: "ready" });
+	await tick();
+	advance(50);
+	finish("b", { status: "waiting", text: "ready" });
+	finish("c", { status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	team.post({ kind: "work", to: "c", text: "recheck" });
+	await tick();
+	advance(IDLE_WORKER_MS - 50);
+	await tick();
+	assert.equal(team.resident, 2);
+	assert.equal(team.status("a").state, "hibernated");
+	assert.equal(team.status("b").state, "waiting");
+	advance(50);
+	await tick();
+	assert.equal(team.resident, 1);
+	assert.equal(team.summary().waiting, 2);
+	assert.equal(team.status("c").state, "working");
+	assert.deepEqual(events.filter(e => e.startsWith("close")), ["close a", "close b"]);
+	if (globalThis.gc) {
+		for (let i = 0; i < 4; i++) { await tick(); globalThis.gc(); }
+		assert.deepEqual(workers.map(ref => !!ref.deref()), [false, false, true]);
+	}
+	await team.drain();
+	assert.equal(team.resident, 0);
+});
 
 test("handoff requires future work and a usable wake, including through worker teardown", async () => {
 	const { team, accept, finish, drains } = fixture(1, 1, async () => true);
@@ -733,6 +839,40 @@ for (const scenario of ["stale", "cancel", "blind", "quota", "changed", "blocked
 		}
 	}
 	await team.drain();
+});
+
+for (const how of ["stale", "kill", "changed"]) test("interrupted repair re-arms reviewer idle deadline: " + how, async t => {
+	let now = 0;
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.method(performance, "now", () => now);
+	const { team, accept, finish, events, prompts } = fixture();
+	t.after(() => team.drain());
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	finish("author", { status: "waiting", text: "ready" });
+	await tick();
+	team.board("id-review", repair);
+	if (how === "stale") team.invalidate();
+	finish("review", { status: "waiting", text: "Awaiting repair" });
+	await tick();
+	if (how !== "stale") {
+		now += IDLE_WORKER_MS;
+		t.mock.timers.tick(IDLE_WORKER_MS);
+		assert.equal(team.status("review").state, "waiting");
+		assert.ok(!events.includes("close review"));
+		if (how === "kill") team.kill("author");
+		else { team.invalidate(); finish("author"); }
+	}
+	await team.waitForIdle();
+	assert.equal(team.repairStatus().active, undefined);
+	now += IDLE_WORKER_MS;
+	t.mock.timers.tick(IDLE_WORKER_MS);
+	await team.waitForIdle();
+	assert.equal(team.status("review").state, "hibernated");
+	team.post({ to: "review", kind: "work", text: "fresh review" });
+	await tick();
+	assert.match(prompts.at(-1)!, /Repair interrupted/);
+	assert.equal(events.filter(e => e === "turn review").length, 2);
 });
 
 test("withdrawal leaves the issued page and later notes intact and returns the exact board budget", () => {

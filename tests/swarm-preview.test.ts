@@ -12,7 +12,7 @@ import { AssistantMessageEventStream } from "../packages/ai/src/utils/event-stre
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { AssistantMessageComponent } from "../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
-import { Pending, SLOW_RESPONSE_MS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { IDLE_WORKER_MS, Pending, SLOW_RESPONSE_MS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import type { Context } from "@super-pi/ai";
 import { prefixModels, prefixTransport } from "./helpers/provider-prefix-transport.ts";
@@ -27,7 +27,8 @@ function call(index: number, args: Record<string, unknown>, name = "swarm") {
 function response(text: string) {
 	return finalStream(alphaMessage([{ type: "text", text }]));
 }
-for (const strategy of ["shared", "build", "relay"]) test("compiled shared workers hand off under " + strategy, { timeout: 30_000 }, async t => {
+for (const strategy of ["shared", "build", "relay", "hibernation"]) test("compiled shared workers hand off under " + strategy, { timeout: 30_000 }, async t => {
+	const cold = strategy === "hibernation";
 	const build = strategy === "build";
 	const relay = strategy === "relay";
 	const script: (string | [string, object])[] = [
@@ -68,7 +69,8 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		}
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		res.end("data: " + JSON.stringify({ id: "step-" + index, choices: [{ index: 0, delta,
-			finish_reason: typeof step === "string" ? "stop" : "tool_calls" }] }) + "\n\ndata: [DONE]\n\n");
+			finish_reason: typeof step === "string" ? "stop" : "tool_calls" }],
+			usage: { prompt_tokens: 7, completion_tokens: 4, total_tokens: 11 } }) + "\n\ndata: [DONE]\n\n");
 	});
 	server.listen(0, "127.0.0.1");
 	t.after(() => { server.close(); server.closeAllConnections(); });
@@ -78,7 +80,7 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "pair",
 		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
 	const author = { name: "author", capability: relay ? "verifier" : "implementer", visibility: "shared", route: "pair",
-		scope: "source.txt", charter: "implement", brief: "prepare", deliverable: "summary", stopCondition: "one change" };
+		scope: "source.txt", charter: "implement", brief: "original-assignment", deliverable: "summary", stopCondition: "one change" };
 	const verifier = { ...author, name: "review", charter: "check", capability: "verifier" };
 	let turn = 0;
 	let routes = "";
@@ -91,7 +93,8 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 			return call(turn, { action: "spawn", members: [{ ...author, name: "provider", scope: "formats.ts" }, author, verifier] });
 		}
 		if (turn === 1) return call(turn, { action: "spawn", members: [author], continueTurn: true });
-		if (turn === 2) return call(turn, { action: "spawn", members: [verifier] });
+		if (cold && turn === 2) return response("phase complete");
+		if (turn === (cold ? 3 : 2)) return call(turn, { action: "spawn", members: [verifier] });
 		handoff = JSON.stringify(context.messages.at(-1));
 		return response("final report");
 	});
@@ -102,8 +105,29 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		allowedThinking: ["off"], maxConcurrent: 1 }]);
 	await f.mode.init();
 	const submit = f.internal.defaultEditor.onSubmit;
+	let now = 123;
+	if (cold) {
+		t.mock.method(performance, "now", () => now);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+	}
 	await submit(build ? "/swarm build produce and consume a row" : "/swarm fix one missing row");
 	const team = f.session.interactiveSwarm!;
+	if (cold) {
+		team.wake.setBusy(true);
+		await team.waitForIdle();
+		assert.equal(team.resident, 1);
+		assert.equal(team.status("author").state, "waiting");
+		now += IDLE_WORKER_MS;
+		t.mock.timers.tick(IDLE_WORKER_MS);
+		await team.waitForIdle();
+		assert.equal(team.status("author").state, "hibernated");
+		assert.equal(team.resident, 0);
+		assert.equal(requests.length, 2);
+		t.mock.reset();
+		team.wake.setBusy(false);
+		await tick();
+		await f.session.waitForIdle();
+	}
 	await team.waitForIdle();
 	await tick();
 	await f.session.waitForIdle();
@@ -152,7 +176,16 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 	assert.equal(team.outcome("review")?.epoch, build ? 3 : 2);
 	assert.equal(team.outcome("review")?.epoch, team.epoch);
 	assert.equal(team.repairStatus().rounds, 1);
-	assert.equal(turn, 3);
+	if (cold) {
+		assert.match(JSON.stringify(requests[0].messages), /original-assignment/);
+		const resumed = JSON.stringify(requests[3].messages);
+		assert.match(resumed, /Resume from idle.*ready/);
+		assert.doesNotMatch(resumed, /original-assignment|private-ready/);
+		const usage = f.sessionManager.getBranch().filter(e => e.type === "usage");
+		assert.equal(usage.length, script.length);
+		assert.equal(usage[0].workerId, usage[3].workerId);
+	}
+	assert.equal(turn, cold ? 4 : 3);
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-|source.txt|restored-row/);
 	await submit("/swarm stop");
 	assert.equal(team.resident, 0);
