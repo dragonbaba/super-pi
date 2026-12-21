@@ -3,7 +3,7 @@ import { isAbsolute, normalize, sep, win32 } from "node:path";
 import { Value } from "typebox/value";
 import type { SubagentExecution } from "../files/subagent-execution.ts";
 import type { ReadToolDetails } from "../tools/read.ts";
-import { readShellExecution, shellExecutionSucceeded } from "../tools/shell-execution.ts";
+import { hasSuccessfulShellExit, readShellExecution, shellExecutionSucceeded } from "../tools/shell-execution.ts";
 import { POST_BYTES } from "./protocol.ts";
 import { commandsSchema, verificationSchema, type CheckCommand, type VerificationSpec } from "./verification-schema.ts";
 
@@ -35,7 +35,7 @@ export interface VerificationResult {
 	checks: CheckObservation[];
 	status: "unverified" | "stale" | "blocked" | "failed";
 }
-export type VerificationChannel = Pick<SubagentExecution, "execute" | "dispose">;
+export type VerificationChannel = Pick<SubagentExecution, "execute" | "dispose"> & Partial<Pick<SubagentExecution, "matchesSandboxReply">>;
 export type OpenVerification = (request: VerificationRequest, assertCurrent: () => void, signal: AbortSignal) => Promise<VerificationChannel>;
 
 const traversal = /(^|[\\/])\.\.([\\/]|$)/;
@@ -134,7 +134,10 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 			entry.output += block.text.slice(0, remaining);
 		}
 		if ((reply.details as { truncation?: { truncated?: boolean } })?.truncation?.truncated) entry.truncated = true;
-		if (!facts || !shellExecutionSucceeded(facts) || facts.output.cleanup === "failed" || reply.isError) {
+		const native = channel.matchesSandboxReply?.(reply);
+		if (!facts || reply.isError || facts.output.cleanup === "failed" || (native === undefined
+			? !shellExecutionSucceeded(facts)
+			: !native || facts.producer !== "agent" || !hasSuccessfulShellExit(facts))) {
 			complete = false;
 			break;
 		}

@@ -143,7 +143,12 @@ export function readShellExecution(details: unknown): ShellExecutionFacts | unde
 }
 
 export function shellExecutionSucceeded(value: ShellExecutionFacts): boolean {
-  return value.producer === "local-shell" && value.started === true && value.executionStatus === "exited" && typeof value.cwd === "string" && value.cwd.length > 0 && value.termination === "exit"
+  return value.producer === "local-shell" && hasSuccessfulShellExit(value);
+}
+
+/** Exit and observation only. Callers must establish the producer separately. */
+export function hasSuccessfulShellExit(value: ShellExecutionFacts): boolean {
+  return value.started === true && value.executionStatus === "exited" && typeof value.cwd === "string" && value.cwd.length > 0 && value.termination === "exit"
     && value.exitCode === 0 && value.signal === null && value.output.complete === true && value.output.log !== "failed" && value.inputError === undefined && value.observationError === undefined;
 }
 

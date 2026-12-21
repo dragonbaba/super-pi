@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import type { Agent, AgentEvent, AgentTool, NestedToolResultMessage } from "@super-pi/agent-core";
 import type { ToolDefinition } from "../extensions/types.ts";
 import type { SessionPermissionMode } from "../permission-mode.ts";
+import type { WorkspaceSandboxTools } from "../sandbox/workspace-tools.ts";
 import { resolveReadPathAsync, resolveToCwd } from "../tools/path-utils.ts";
 import { getAgentDir, getConfigDir } from "../../config.ts";
 import { canonicalizeProspectivePath } from "./protected-path-policy.ts";
@@ -132,6 +133,7 @@ export function isParentExecutionTool(definition: ToolDefinition): boolean {
 }
 type NestedToolDispatch = ReturnType<Agent["createDelegatedToolDispatch"]>;
 export interface SubagentExecutionOptions {
+    verification?: boolean;
 	/** Exact nested invocations already covered by a team workspace lease. */
 	delegated?: Set<string>;
     profile: SubagentExecutionProfile;
@@ -153,6 +155,15 @@ function observeToolEvent(_event: AgentEvent): void { /* Completion is returned 
 
 /** One task owns one active request. Every request reuses the native dispatcher and releases its scope. */
 export class SubagentExecution {
+    private sandbox?: WorkspaceSandboxTools;
+    private verifiedReply?: NestedToolResultMessage;
+    /** Undefined selects the ordinary host-shell policy. A sandbox never falls back to it. */
+    matchesSandboxReply(reply: NestedToolResultMessage): boolean | undefined {
+        if (!this.sandbox) return undefined;
+        const match = this.verifiedReply === reply;
+        this.verifiedReply = undefined;
+        return match;
+    }
     private delegated?: Set<string>;
     readonly profile: SubagentExecutionProfile;
     readonly descriptors: Descriptor[] = [];
@@ -179,8 +190,9 @@ export class SubagentExecution {
         void this.scope?.close();
     };
     failureReason?: string;
-    constructor(agent: Agent, definitions: ReadonlyMap<string, ToolDefinition>, tools: ReadonlyMap<string, AgentTool>, options: SubagentExecutionOptions, session?: ReadonlySessionManager) {
+    constructor(agent: Agent, definitions: ReadonlyMap<string, ToolDefinition>, tools: ReadonlyMap<string, AgentTool>, options: SubagentExecutionOptions, session?: ReadonlySessionManager, sandbox?: WorkspaceSandboxTools) {
         options.assertCurrent(); options.signal.throwIfAborted();
+        this.sandbox = sandbox;
         this.delegated = options.delegated;
         this.agent = agent; this.check = options.assertCurrent; this.profile = options.profile;
         this.parentSignal = options.signal; this.session = session;
@@ -386,6 +398,9 @@ export class SubagentExecution {
     }
     private async run(name: string, args: Record<string, unknown>, scope: NestedToolDispatch, toolCallId: string, requestController: AbortController): Promise<NestedToolResultMessage> {
         let exclusionBound = false;
+        const sandbox = name === "powershell" ? this.sandbox : undefined;
+        let verified: NestedToolResultMessage | undefined;
+        this.verifiedReply = undefined;
         try {
             const signal = requestController.signal;
             let inspection: AuthInspection;
@@ -416,7 +431,9 @@ export class SubagentExecution {
                 exclusionBound = true;
             }
             this.delegated?.add(toolCallId);
+            sandbox?.beginVerification(toolCallId, args);
             const result = await scope.callTool(name, args, { allowFailure: true });
+            if (sandbox) verified = result;
             if (result.isError) {
                 for (const part of result.content) if (part.type === "text" &&
                     (part.text.includes("[EXTERNAL_FILE_WRITE_BLOCKED]") || part.text.includes("[APPROVAL_REQUIRED]"))) {
@@ -425,6 +442,7 @@ export class SubagentExecution {
             }
             return result;
         } finally {
+            if (sandbox?.endVerification(toolCallId, verified)) this.verifiedReply = verified;
             this.delegated?.delete(toolCallId);
             if (exclusionBound) releaseSearchExclusions(toolCallId);
             await scope.close();
@@ -455,6 +473,7 @@ export class SubagentExecution {
         this.requestController = undefined;
         this.agent = undefined; this.check = undefined; this.scope = undefined; this.pending = undefined; this.session = undefined; this.delegationPrefix = "";
         this.delegated = undefined;
+        this.sandbox = this.verifiedReply = undefined;
         this.descriptors.length = 0;
         this.tools.length = 0;
         if (this.cleanupFailure) throw new Error(this.cleanupFailure);

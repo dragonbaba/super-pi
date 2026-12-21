@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import type { ExtensionContext, ExtensionRuntime, ToolDefinition } from "../extensions/types.ts";
 import { HOST_PATH_HOST_ONLY, HOST_PATH_TOOL, WorkspaceSandboxBackend, WorkspaceOperationError, type WorkspaceReply,
   type WorkspaceSandboxOptions } from "./workspace-backend.ts";
-import type { ShellExecutionFacts } from "../tools/shell-execution.ts";
+import { readShellExecution, type ShellExecutionFacts } from "../tools/shell-execution.ts";
 import type { SandboxNetworkSession } from "./network-policy.ts";
 import { inspectSandboxCommand, type SandboxCommandFacts } from "../shell-policy/sandbox-command.ts";
 import { WORKSPACE_TOOL_NAMES } from "../session-execution-profile.ts";
@@ -52,6 +52,24 @@ function shellFacts(reply: WorkspaceReply, cwd: string, failure?: string): Shell
 
 /** Every file and command operation executes inside the same native MXC boundary. */
 export class WorkspaceSandboxTools {
+  // Verification owns the exclusive workspace lease. No receipt survives the nested dispatch.
+  #verification?: { id: string; command: string; cwd: string; facts?: ShellExecutionFacts; text?: string };
+
+  beginVerification(id: string, input: Record<string, unknown>): void {
+    if (this.#verification) throw Error("Concurrent sandbox verification");
+    if (typeof input.command !== "string") throw Error("Missing verification command");
+    const root = this.backend.workspace();
+    this.#verification = { id, command: input.command, cwd: typeof input.cwd === "string" ? path.resolve(root, input.cwd) : root };
+  }
+
+  endVerification(id: string, reply?: { toolCallId: string; details?: unknown; content: readonly { type: string; text?: string }[] }): boolean {
+    const receipt = this.#verification;
+    if (!receipt || receipt.id !== id) return false;
+    this.#verification = undefined;
+    return !!receipt.facts && reply?.toolCallId === id && readShellExecution(reply.details) === receipt.facts &&
+      reply.content.length === 1 && reply.content[0].type === "text" && reply.content[0].text === receipt.text;
+  }
+
   private readonly backend: WorkspaceSandboxBackend;
   private readonly runtime: () => ExtensionRuntime;
   private readonly definitions = new Map<string, ToolDefinition>();
@@ -105,7 +123,19 @@ export class WorkspaceSandboxTools {
           : "Operate directly inside the authorized sandbox workspace. Existing-file write/edit requires snapshot: result.details.snapshot from a read or clean own write/edit; each successful mutation returns the next SHA-256 for continuation without a reread. New-file write omits snapshot and returns one. Never pass result.ref. A stale hash requires read and reconciliation. file_batch details.items preserves individual verified snapshots and partial effects; failed/unknown items have no successor. Protected .git and .sp metadata remain read-only." + workspace,
         async execute(id, args, signal, _update, ctx) {
           const excludedPaths = name === "grep" ? consumeSearchExclusions(id, args as object | undefined) : undefined;
-          return owner.execute(name, args as Record<string, unknown>, ctx, signal, false, excludedPaths);
+          const receipt = name === "powershell" && owner.#verification;
+          if (!receipt || receipt.id !== id) return owner.execute(name, args as Record<string, unknown>, ctx, signal, false, excludedPaths);
+          const command = (args as { command: string }).command;
+          const result = await owner.execute(name, args as Record<string, unknown>, ctx, signal);
+          const facts = readShellExecution(result.details);
+          if (receipt === owner.#verification && command === receipt.command && "isError" in result && !result.isError &&
+            "execution" in result.details && result.details.execution?.closed === true &&
+            facts?.producer === "agent" && facts.cwd === receipt.cwd && result.content[0]?.type === "text") {
+            Object.freeze(facts.output);
+            receipt.facts = Object.freeze(facts);
+            receipt.text = result.content[0].text;
+          }
+          return result;
         },
       };
       this.definitions.set(name, definition);

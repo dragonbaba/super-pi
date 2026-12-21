@@ -238,7 +238,7 @@ const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck
 	commands: [{ tool: "bash" as const, cwd: ".", command: "npm test" }] };
 const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
 for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero", "readonly", "prefix", "partial",
-	"incomplete", "toolError", "observerError"]) {
+	"incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"]) {
 	test("host verification preserves real observations without replay: " + scenario, async () => {
 		const { team, accept, finish } = fixture();
 		accept({ ...member("v"), capability: "verifier" });
@@ -272,11 +272,12 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 					content: [{ type: "text", text: read ? scenario === "changed" && calls ? "b" : "a" :
 						scenario === "incomplete" ? "[SHELL_OUTPUT_INCOMPLETE]" : "x".repeat(10000) }],
 					details: read ? scenario === "partial" ? { window: { cursor: "next" } } : {} :
-						{ shellExecution: { version: 1, producer: "local-shell", started: true,
+						{ sandbox: true, shellExecution: { version: 1, producer: ["agent", "custom-shell", "unknown"].includes(scenario) ? scenario : "local-shell", started: true,
 						executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
 						cwd: "fixture", exitCode: scenario === "nonzero" ? 3 : 0, signal: null, termination: "exit",
 						observationError: scenario === "observerError" ? "failed" : undefined,
-						output: { complete: scenario !== "incomplete", log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } } as any;
+						output: { complete: scenario === "unobserved" ? "unknown" : scenario !== "incomplete", log: "not_needed",
+							cleanup: scenario === "cleanup" ? "failed" : "not_needed", tailTruncated: false } } } } as any;
 			},
 			async dispose() { disposed++; },
 		};
@@ -285,7 +286,7 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 		const run = () => team.verify("build-1", commands, async () => channel, signal, () => scenario === "prefix");
 		const result = await run();
 		assert.equal(result.status, ["stable", "readonly", "prefix"].includes(scenario) ? "unverified" :
-			["denied", "partial", "incomplete", "toolError", "observerError"].includes(scenario) ? "blocked" :
+			["denied", "partial", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario) ? "blocked" :
 			scenario === "nonzero" ? "failed" : "stale");
 		assert.equal(result.startEpoch, scenario === "late" ? 1 : 0);
 		assert.equal(result.endEpoch, ["readonly", "partial"].includes(scenario) ? 0 : scenario === "drift" ? 2 : 1);
