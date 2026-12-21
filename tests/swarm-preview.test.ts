@@ -77,6 +77,7 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 	const verifier = { ...author, name: "review", charter: "check", capability: "verifier" };
 	let turn = 0;
 	let routes = "";
+	let handoff = "";
 	const runtime = alphaModelRuntime((_model, context) => {
 		turn++;
 		if (build && turn === 1) return call(turn, { action: "models" });
@@ -86,6 +87,7 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 		}
 		if (turn === 1) return call(turn, { action: "spawn", members: [author], continueTurn: true });
 		if (turn === 2) return call(turn, { action: "spawn", members: [verifier] });
+		handoff = JSON.stringify(context.messages.at(-1));
 		return response("final report");
 	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
@@ -112,6 +114,8 @@ for (const strategy of ["shared", "build", "relay"]) test("compiled shared worke
 	}
 	if (build) {
 		assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
+		assert.match(routes, /one initial spawn.*all shared implementers.*shared verifier.*host.*one at a time/i);
+		assert.match(handoff, /quiet.*read.*inbox.*status once.*wait only.*in flight.*quiet/i);
 		assert.equal(team.outcome("provider")?.exit, "completed");
 		assert.match(JSON.stringify(requests[3].messages.at(-1)), /initial-row/);
 		const replies = requests.at(-3).messages.filter((m: any) => m.tool_call_id?.startsWith("extra"));
@@ -230,13 +234,16 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	const schema = JSON.stringify(f.session.getToolDefinition("swarm")!.parameters);
 	assert.doesNotMatch(schema, /second-private-model|fixture|route-/);
 	assert.match(schema, /verify/);
+	await submit("/swarm explore first");
 	await submit("/swarm build example");
 	assert.equal(f.session.interactiveSwarm?.build, true);
 	await submit("/swarm explore example");
 	assert.equal(f.session.interactiveSwarm?.build, false);
 	await submit("/swarm verify");
-	assert.equal(descriptions.length, 3);
-	assert.equal(descriptions[0], descriptions[1]);
+	assert.equal(descriptions.length, 4);
+	for (const description of descriptions) assert.equal(description, descriptions[0]);
+	// No models action after switching strategies. The active tool must still explain batching.
+	assert.match(descriptions[1], /swarm build.*one initial spawn.*dependency order.*shared verifier.*host.*one at a time.*cross-family/i);
 	const guidance = descriptions[0];
 	assert.match(guidance, /^Top-level.*invoke swarm directly outside CodeMode.*tools.*ALL_TOOLS/i);
 	assert.match(guidance, /explore.*blind.*facts.*scope.*acceptance criteria/i);
