@@ -3,6 +3,7 @@ import { getEventListeners, once } from "node:events";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { isMainThread, Worker, workerData } from "node:worker_threads";
 import { SubprocessWorker } from "../../packages/coding-agent/dist/core/swarm/backend.js";
 import { MAX_RESIDENT_WORKERS, READY_MS } from "../../packages/coding-agent/dist/core/swarm/protocol.js";
 import { workerRuntime } from "../../packages/coding-agent/dist/core/swarm/worker-runtime.js";
@@ -127,18 +128,38 @@ async function run(root, mode, count, meter) {
 	}
 }
 
-const meter = process.platform === "win32" && process.arch === "x64" ? await windowsMeter() : undefined;
-const owned = createOwnedTaskFixture("bench-swarm-aot-");
-try {
-	process.env.TMP = process.env.TEMP = process.env.TMPDIR = owned.root;
-	writeFileSync(join(owned.root, fixture), receipt, { flag: "wx" });
+// Keep temporary paths and alternating runtime overrides local to the benchmark thread.
+// Both measured backends still launch real child processes through SubprocessWorker.
+if (isMainThread) {
+	const { TMP, TEMP, TMPDIR, SP_SWARM_RUNTIME } = process.env;
+	const owned = createOwnedTaskFixture("bench-swarm-aot-");
+	try {
+		const root = owned.root;
+		writeFileSync(join(root, fixture), receipt, { flag: "wx" });
+		const runner = new Worker(new URL(import.meta.url), {
+			workerData: root, execArgv: [], env: { ...process.env, TMP: root, TEMP: root, TMPDIR: root },
+		});
+		let failure;
+		runner.once("error", error => { failure = error; });
+		const code = await new Promise(resolve => runner.once("exit", resolve));
+		if (failure) throw failure;
+		assert.equal(code, 0);
+	} finally {
+		owned.cleanup();
+		assert.equal(process.env.TMP, TMP);
+		assert.equal(process.env.TEMP, TEMP);
+		assert.equal(process.env.TMPDIR, TMPDIR);
+		assert.equal(process.env.SP_SWARM_RUNTIME, SP_SWARM_RUNTIME);
+	}
+} else {
+	const meter = process.platform === "win32" && process.arch === "x64" ? await windowsMeter() : undefined;
 	for (const count of [1, MAX_RESIDENT_WORKERS]) {
 		const samples = { node: [], "bun-aot": [] };
 		const rounds = count === 1 ? 16 : 6;
 		for (let round = 0; round < rounds; round++) {
 			for (let j = 0; j < modes.length; j++) {
 				const mode = modes[(round + j) % modes.length];
-				const row = await run(owned.root, mode, count, meter);
+				const row = await run(workerData, mode, count, meter);
 				samples[mode].push(row);
 				assert.equal(row.bytes, samples.node[0].bytes);
 			}
@@ -150,4 +171,4 @@ try {
 			console.log(JSON.stringify({ mode, count, turns, rounds, first, stats }));
 		}
 	}
-} finally { owned.cleanup(); }
+}

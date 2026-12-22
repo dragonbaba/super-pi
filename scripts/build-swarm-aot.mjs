@@ -1,15 +1,13 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { decode, encode } from "../packages/coding-agent/dist/core/files/subagent-parent-client.js";
-import { READY_MS, workerApis } from "../packages/coding-agent/dist/core/swarm/protocol.js";
+import { CLOSE_MS, READY_MS, workerApis } from "../packages/coding-agent/dist/core/swarm/protocol.js";
 import { spawnCompiledWorker, workerBinary, workerEntry, workerStamp } from "../packages/coding-agent/dist/core/swarm/worker-runtime.js";
 import { createOwnedTaskFixture } from "../tests/helpers/owned-task-fixture.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const run = promisify(execFile);
 
 // npm selects the locked, platform-specific compiler. Never install anything during a build.
 function compiler() {
@@ -22,6 +20,32 @@ function compiler() {
 		const musl = join(base + "-musl", "bin", "bun");
 		if (existsSync(musl)) return musl;
 	}
+}
+
+// A child may emit error long before close. Keep the output directory until close,
+// including when a compiler ignores the first termination request.
+export function runCompiler(bun, output, env, signal, spawnChild = spawn) {
+	signal.throwIfAborted();
+	return new Promise((resolve, reject) => {
+		const child = spawnChild(bun, ["compile", "--no-script", "--env=disable", "--no-compile-autoload-dotenv",
+			"--no-compile-autoload-bunfig", "--outfile", output, fileURLToPath(workerEntry)],
+			{ cwd: repo, env, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] });
+		let timer, failure;
+		function stop() {
+			timer = setTimeout(() => child.kill("SIGKILL"), CLOSE_MS);
+			child.kill("SIGTERM");
+		}
+		child.on("error", error => { failure ??= error; });
+		child.once("close", (code, reason) => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", stop);
+			if (signal.aborted) reject(signal.reason);
+			else if (failure) reject(failure);
+			else if (code !== 0) reject(Error("Swarm AOT compiler exited with " + (reason ?? code)));
+			else resolve();
+		});
+		signal.addEventListener("abort", stop, { once: true });
+	});
 }
 
 // Check the actual JSON IPC transport and lazy adapter imports before publishing.
@@ -75,10 +99,7 @@ export async function buildSwarmWorker(signal) {
 		const env = { ...process.env, TMP: root, TEMP: root, TMPDIR: root, BUN_CONFIG_NO_INSTALL: "1" };
 		const output = join(root, basename(workerBinary));
 		const before = statSync(workerEntry, { bigint: true }).mtimeNs;
-		const result = await run(bun, ["compile", "--no-script", "--env=disable", "--no-compile-autoload-dotenv",
-			"--no-compile-autoload-bunfig", "--outfile", output, fileURLToPath(workerEntry)],
-			{ cwd: repo, env, windowsHide: true, signal });
-		if (result.stderr) process.stderr.write(result.stderr);
+		await runCompiler(bun, output, env, signal);
 		for (const api of workerApis) await smoke(output, root, api, signal);
 		signal.throwIfAborted();
 		const stamp = workerStamp(workerEntry, output);

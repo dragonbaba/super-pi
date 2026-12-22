@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -100,6 +100,38 @@ test("cancellation drains active builds, launches no new work, and supports an a
     assert.equal((await pending).exitCode, 130); assert.equal(run.active.size, 0);
     assert.equal((await runBuilds(buildPlan(f.root, f.directories), options)).exitCode, 130);
     assert.equal(run.calls.length, 1);
+});
+
+test("AOT cancellation escalates but keeps the compiler owner pending until close", async t => {
+    const { runCompiler } = await import("../scripts/build-swarm-aot.mjs");
+    const { CLOSE_MS } = await import("../packages/coding-agent/dist/core/swarm/protocol.js");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const controller = new AbortController(), signals = [], reason = Error("interrupted");
+    const child = Object.assign(new EventEmitter(), { kill(signal) { signals.push(signal); } });
+    let settled = false;
+    const compile = () => runCompiler("compiler", "out", {}, controller.signal, () => child);
+    const result = assert.rejects(compile().finally(() => { settled = true; }), reason);
+    controller.abort(reason);
+    child.emit("error", Error("termination delayed"));
+    await Promise.resolve();
+    assert.equal(settled, false);
+    assert.deepEqual(signals, ["SIGTERM"]);
+    t.mock.timers.tick(CLOSE_MS);
+    await Promise.resolve();
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+    assert.equal(settled, false);
+    child.emit("close", null, "SIGKILL");
+    await result;
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+    assert.throws(compile, reason);
+    const next = new AbortController();
+    const success = runCompiler("compiler", "out", {}, next.signal, () => child);
+    child.emit("close", 0);
+    await success;
+    assert.equal(getEventListeners(next.signal, "abort").length, 0);
+    next.abort();
+    t.mock.timers.tick(CLOSE_MS);
+    assert.equal(signals.length, 2);
 });
 
 test("build options reject invalid concurrency and preserve a serial escape hatch", () => {
