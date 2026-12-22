@@ -41,6 +41,7 @@ export class WorkerDock {
 	private hidden = false;
 	private label = "";
 	private prefix = "";
+	private work = 0;
 	private suffix = "";
 	private alert = false;
 	private disposed = false;
@@ -104,7 +105,7 @@ export class WorkerDock {
 	/** Recompute the preview only at a state transition. Ticks never walk the roster. */
 	private select(a: WorkerActivity): void {
 		this.first = this.second = undefined;
-		for (const row of a.rows.values()) {
+		if (a.running) for (const row of a.rows.values()) {
 			if (!executing(row.phase)) continue;
 			if (!this.first) this.first = row;
 			else { this.second = row; break; }
@@ -113,7 +114,9 @@ export class WorkerDock {
 		this.secondText = this.second ? detail(this.second) : "";
 		const c = a.counts;
 		this.label = this.team ? "团队" : "子代理";
-		this.prefix = a.rows.size ? this.label + " " + a.running + "/" + a.rows.size + " 工作中" : "团队 · 已开启";
+		this.work = a.running + c.starting + c.queued;
+		this.prefix = this.work ? this.label + " " + a.running + "/" + this.work + " 工作中" :
+			this.team && !a.rows.size && !a.resident ? "团队 · 已开启" : this.label;
 		this.alert = !!(a.paused || c.blocked || c.quota || c.failed || a.slow);
 		let text = "";
 		if (a.paused) text = " · 自动汇报暂停";
@@ -124,6 +127,7 @@ export class WorkerDock {
 		else if (a.slow) text = " · 响应较慢";
 		else if (c.repair) text = " · 返修中";
 		else if (c.review) text = " · 审查中";
+		if (this.team && (a.resident || a.rows.size)) text += " · 驻留 " + a.resident;
 		if (c.failed) text += " · 失败 " + c.failed;
 		if (c.starting) text += " · 启动 " + c.starting;
 		if (c.queued) text += " · 排队 " + c.queued;
@@ -157,13 +161,13 @@ export class WorkerDock {
 		this.width = width;
 		this.tall = tall;
 		this.bucket = this.timeBucket(elapsed);
-		const time = a.rows.size ? " · " + clock(elapsed) : "";
+		const time = this.work || a.verifying ? " · " + clock(elapsed) : "";
 		const icon = this.alert ? "! " : live ? "● " : "○ ";
 		const color = this.alert ? "warning" : live ? "accent" : "muted";
 		let title = icon + this.prefix + this.suffix;
 		const available = width - visibleWidth(time);
 		if (visibleWidth(title) > available) {
-			title = icon + this.label + " " + a.running + "/" + a.rows.size + this.suffix;
+			if (this.work) title = icon + this.label + " " + a.running + "/" + this.work + this.suffix;
 			title = truncatePanelText(title, Math.max(1, available));
 		}
 		const lines = [theme.fg(color, available < 9 ? truncatePanelText(icon + this.label, width) : title + time)];

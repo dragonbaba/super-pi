@@ -562,6 +562,42 @@ test("post(work) hands off again when a waiting writer resumes, and a retry does
 	team.enterParent("read", {})();
 });
 
+test("spawn accepts requestId with continueTurn, commits once, and keeps receipts separate from work", async t => {
+	const team = heldTeam();
+	const accept = t.mock.method(team, "accept");
+	const requestId = "inspect-scripts-1";
+	const member = { ...assignment.members[0], capability: "observer-shell" };
+	const spawn = { action: "spawn", requestId, continueTurn: true, members: [member] };
+	const inputs = [{ ...spawn, members: [{ ...member, route: "unauthorized" }] }, spawn,
+		{ ...spawn, members: [{ ...member, workspace: "inherit", context: "fresh" }] },
+		{ ...spawn, members: [{ ...member, name: "other" }] }, { ...spawn, continueTurn: false },
+		{ ...spawn, cursor: "wrong" }, { action: "post", name: member.name, kind: "note", text: "context", requestId }];
+	let turn = 0;
+	const results: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && last.content[0]?.type === "text") results.push(last.content[0].text);
+		return turn < inputs.length ? call(turn, inputs[turn++]) : response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	await f.session.prompt("inspect scripts");
+	assert.match(results[0], /unauthorized/);
+	const first = JSON.parse(results[1]), repeated = JSON.parse(results[2]);
+	assert.equal(first.reason, "continue_turn");
+	assert.equal(repeated.waiting, false);
+	assert.equal(repeated.reason, "already_accepted");
+	assert.deepEqual(repeated.accepted, first.accepted);
+	assert.match(results[3], /Conflicting spawn requestId/);
+	assert.match(results[4], /Conflicting spawn requestId/);
+	assert.match(results[5], /spawn.*members.*continueTurn.*requestId/);
+	assert.match(results[6], /^[a-f0-9-]{36}$/);
+	assert.equal(accept.mock.callCount(), 1);
+	assert.equal(team.resident, 1);
+});
+
 test("notes support call-scoped receipts while work keeps explicit retry protection", async t => {
 	const team = heldTeam();
 	const post = t.mock.method(team, "post");

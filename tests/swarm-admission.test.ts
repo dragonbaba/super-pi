@@ -98,6 +98,22 @@ test("only an authorized writer can be offered file_result and only once", async
 	assert.ok(!reader.members[0].tools.includes("file_result"));
 });
 
+test("spawn request IDs are optional, bounded and never a substitute for an admission ticket", async t => {
+	const f = fixture(t);
+	const input = { action: "spawn", members: [member()], requestId: "s" };
+	const prepare = (args: object) => f.gate.prepare(f.definition, "call", args, f.call.signal);
+	for (const requestId of ["", "s".repeat(MAX_ADDRESS_CHARS + 1), true, null, undefined])
+		await assert.rejects(prepare({ ...input, requestId }), /requestId/);
+	await assert.rejects(prepare({ ...input, continueTurn: "true" }), /boolean/);
+	await assert.rejects(prepare({ ...input, commands: [] }), /spawn.*members/);
+	await assert.rejects(prepare({ action: "spawn" }), /members array/);
+	const prior = await f.gate.prepare(f.definition, "call", input, f.call.signal, new Map([["s", true]]));
+	await assert.rejects(f.gate.consume(f.definition, "call", prior), /invalid or expired/);
+	const batch = await f.gate.consume(f.definition, "call", await prepare(input));
+	assert.equal(batch.members.length, 1);
+	assert.equal("requestId" in batch.members[0], false);
+});
+
 test("full-width names normalize on their own and collide only after normalization", async t => {
 	const f = fixture(t);
 	const normalized = await f.gate.consume(f.definition, "call", await f.prepare(member("ＴＵＩ-auditor")));

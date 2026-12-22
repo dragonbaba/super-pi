@@ -192,6 +192,7 @@
 - [P1-A 真实返修专项](evidence/native-swarm-p1a-repair.md)记录未通过的交接、未确认收件页的复现及对验证者反例的独立实测。
 - [P1-A.9 收件与代跑](native-swarm-design.md#52-定向协作与容量)说明如何确认旧页、从 `pendingChecks` 找到代跑请求，以及验证者何时直接返修。
 - [P1-A.9 真实返修复验](evidence/native-swarm-p1a9-repair.md)记录 35 次请求内完成的返修、复查、两项 MXC 代跑与独立隐藏检查。
+- [Swarm 派工与驻留回收](evidence/swarm-spawn-residency.md)说明 `spawn` 的可选请求 ID、重复回执、满员时的安全休眠和输入区计数。
 - [Swarm 供应商故障分类](native-swarm-design.md#61-后端与状态机)说明如何判别限流、额度不足、请求拒绝和临时故障，以及盲组揭示前的可见范围。
 - [P1-B.1 空闲回收](native-swarm-design.md#63-安全切模和休眠)说明普通等待的五分钟期限、排空、定向唤醒与冷启动交接。
 - [P1-B.2 管理面板](native-swarm-design.md#72-状态栏面板用量)说明团队开启后用 `/swarm` 查看成员、时间线、证据和人工介入方式。[性能与释放证据](evidence/native-swarm-p1b2-panel.md)记录反复启闭、受控 GC 与同机渲染测量。

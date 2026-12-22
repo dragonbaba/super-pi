@@ -45,6 +45,8 @@ export class WorkerActivity {
 	slow = 0;
 	checks = 0;
 	verifying = false;
+	// A team may have hot waiters from a previous round, independent of the visible rows.
+	resident = 0;
 	paused = false;
 	closed = false;
 
@@ -103,6 +105,11 @@ export class WorkerActivity {
 		this.counts[phase]++;
 		this.notify(now);
 	}
+	setResident(count: number): void {
+		if (this.closed || this.resident === count) return;
+		this.resident = count;
+		this.notify(performance.now());
+	}
 	check(delta: number, running: boolean): void {
 		if (this.closed) return;
 		this.checks += delta;
@@ -117,7 +124,7 @@ export class WorkerActivity {
 		this.closed = true;
 		for (const [id, row] of this.rows) this.remove(id, row);
 		this.verifying = this.paused = false;
-		this.checks = 0;
+		this.checks = this.resident = 0;
 		this.notify(performance.now());
 		this.changed = undefined;
 	}

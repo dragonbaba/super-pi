@@ -218,7 +218,7 @@ test("handoff requires future work and a usable wake, including through worker t
 	await team.drain();
 });
 
-test("a yielded turn wakes once even if all residents wait and the queue cannot advance", async () => {
+test("a yielded turn wakes once when all residents wait, then yields again after a slot is reclaimed", async () => {
 	const { team, accept, finish } = fixture(16, 16, async () => true);
 	team.wake.setBusy(true);
 	accept(...Array.from({ length: MAX_RESIDENT_WORKERS }, (_, i) => member("a" + i)));
@@ -231,8 +231,12 @@ test("a yielded turn wakes once even if all residents wait and the queue cannot 
 	assert.equal(team.requestWait(), "no_active_work");
 	accept(member("queued"));
 	await tick();
-	team.wake.acknowledge(team.wake.snapshot());
-	assert.equal(team.requestWait(), "queue_blocked");
+	assert.equal(team.status("a0").state, "hibernated");
+	assert.equal(team.status("queued").state, "working");
+	assert.equal(team.requestWait(), "waiting");
+	finish("queued");
+	await team.waitForIdle();
+	assert.deepEqual(team.wake.snapshot().map(item => item.kind), ["quiet"]);
 	await team.drain();
 });
 
@@ -323,12 +327,33 @@ test("Build admission leaves no partial reservations if the ordered phase cannot
 	team.selectTask("build\n two modules");
 	accept(member("existing"));
 	await tick();
-	finish("existing", { status: "waiting", text: "ready" });
+	finish("existing", { status: "blocked", text: "approval required" });
 	await team.waitForIdle();
 	assert.throws(() => accept(member("a", undefined, true), member("b"), member("c"), reviewer), /resident/);
 	assert.equal(team.size, 1);
 	accept(member("a", undefined, true), reviewer);
 	await team.drain();
+});
+
+test("an ordered batch reclaims an older normal waiter before the final reviewer starts", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(member("earlier"));
+	await tick();
+	finish("earlier", { status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	team.selectTask("build current");
+	accept(member("a", undefined, true), member("b", undefined, true), member("c", undefined, true), reviewer);
+	for (const name of ["a", "b", "c"]) {
+		await tick();
+		assert.equal(team.status(name).state, "working");
+		finish(name, { status: "waiting", text: "review " + name });
+	}
+	await tick();
+	assert.equal(team.status("earlier").state, "hibernated");
+	assert.equal(team.status(reviewer.name).state, "working");
+	assert.equal(team.resident, MAX_RESIDENT_WORKERS);
+	assert.equal(team.queued, 0);
 });
 
 test("writer owns the entire phase through cancellation, new readers cannot jump it", async () => {
@@ -1308,16 +1333,71 @@ test("a slow response reports once without replay, including through pause and s
 	assert.equal(events.filter(e => e === "turn reader").length, 1);
 });
 
-test("a full set of sleepers reports a stall once, a disconnect frees capacity", async () => {
+test("completed batches release every slot while their reports remain available", async t => {
+	const { team, accept, finish, events } = fixture();
+	t.after(() => team.drain());
+	for (const round of ["first", "second"]) {
+		const readers = Array.from({ length: MAX_RESIDENT_WORKERS }, (_, i) => member(round + i));
+		accept(...readers);
+		await tick();
+		assert.equal(team.active(), MAX_RESIDENT_WORKERS);
+		assert.equal(team.activity.resident, MAX_RESIDENT_WORKERS);
+		for (const reader of readers) finish(reader.name);
+		await team.waitForIdle();
+		assert.equal(team.resident, 0);
+		assert.equal(team.activity.resident, 0);
+		assert.equal(team.queued, 0);
+		assert.equal(team.outcome("first0")?.text, "first0");
+	}
+	assert.equal(events.filter(s => s.startsWith("close ")).length, MAX_RESIDENT_WORKERS * 2);
+});
+
+test("a full team drains just one safe waiter before reuse and keeps its handoff", async t => {
+	const { team, accept, finish, drains, events, prompts } = fixture();
+	const drain = new Pending<void>();
+	t.after(async () => { drain.resolve(); await team.drain(); });
+	drains.set("reader0", drain);
+	accept(...Array.from({ length: MAX_RESIDENT_WORKERS }, (_, i) => member("reader" + i)));
+	await tick();
+	for (let i = 0; i < MAX_RESIDENT_WORKERS; i++) finish("reader" + i, { status: "waiting", text: "receipt-" + i });
+	await team.waitForIdle();
+	assert.equal(team.resident, 4);
+	team.selectTask("next investigation");
+	accept(member("next"));
+	await tick();
+	assert.equal(events.at(-1), "close reader0");
+	assert.equal(team.activity.resident, 4);
+	assert.equal(team.active(), 0);
+	assert.equal(team.queued, 1);
+	drain.resolve();
+	await tick();
+	assert.equal(team.status("reader0").state, "hibernated");
+	assert.equal(team.status("next").state, "working");
+	assert.equal(team.resident, 4);
+	finish("next");
+	await team.waitForIdle();
+	assert.equal(team.activity.resident, 3);
+	team.post({ kind: "work", to: "reader0", text: "continue" });
+	await tick();
+	assert.match(prompts.at(-1)!, /receipt-0/);
+	assert.equal(team.active(), 1);
+	assert.equal(events.filter(e => e.startsWith("renew ")).length, 1);
+	finish("reader0");
+	await team.waitForIdle();
+});
+
+test("a full set of blocked workers reports a stall once, a disconnect frees capacity", async () => {
 	const { team, accept, finish } = fixture();
 	accept(...Array.from({ length: MAX_RESIDENT_WORKERS + 1 }, (_, i) => member("reader" + i)));
 	await tick();
-	for (let i = 0; i < MAX_RESIDENT_WORKERS; i++) finish("reader" + i, { status: "waiting", text: "ready" });
+	for (let i = 0; i < MAX_RESIDENT_WORKERS; i++) finish("reader" + i, { status: "blocked", text: "needs approval" });
 	await team.waitForIdle();
 	assert.equal(team.queued, 1);
 	assert.equal(team.active(), 0);
 	assert.equal(team.summary().stall, "resident_limit");
 	assert.deepEqual(team.wake.snapshot().map(x => x.kind), ["quiet"]);
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.requestWait(), "queue_blocked");
 	team.lost("id-reader0");
 	await tick();
 	assert.equal(team.active(), 1);

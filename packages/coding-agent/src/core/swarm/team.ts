@@ -271,7 +271,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			return;
 		}
 		this.#draining--;
-		this.#hot--;
+		this.activity.setResident(--this.#hot);
 		slot.backend = undefined;
 		slot.releasing = false;
 		if (slot.killed || slot.lost || this.#closed) {
@@ -318,7 +318,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		const ordered = this.#ordered && batch.members.length > 1 && batch.members[0].capability === "implementer";
 		if (ordered) {
-			let reserved = this.#hot;
+			// Ordinary idle workers can hand off their slots before a new phase starts.
+			let reserved = this.#hot - this.#idleWorkers.size;
 			for (const slot of this.#pending) if (!slot.backend) reserved++;
 			if (reserved + grants.length > MAX_RESIDENT_WORKERS)
 				throw Error("Build phase exceeds available resident slots. Split the batch or release waiting members.");
@@ -428,6 +429,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (write) break;
 		}
 		if (this.#running || this.#draining || (!this.#failure && (this.#readers || this.#writer))) return;
+		// With no remaining work able to free a slot, drain one safe waiter instead of
+		// stalling the queue for five minutes. Preserve the same handoff as idle expiry.
+		if (!this.#closed && this.#pending.size && this.#hot === MAX_RESIDENT_WORKERS && this.#idleWorkers.size) {
+			for (const [slot, handoff] of this.#idleWorkers) {
+				this.forgetIdle(slot);
+				void this.hibernate(slot, handoff);
+				return;
+			}
+		}
 		// A check cannot run until every reader has handed back its lease. Send one batch at that boundary.
 		if (!this.#closed && this.#handoffs.size) {
 			for (const item of this.#handoffs) {
@@ -461,7 +471,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			grant.assertCurrent();
 			if (!slot.backend) {
 				slot.backend = this.#factory(grant, member, this);
-				this.#hot++;
+				this.activity.setResident(++this.#hot);
 				await slot.backend.start();
 			}
 			this.assertLease(member.workerId);
@@ -550,7 +560,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.schedule();
 			return;
 		}
-		if (slot.backend) this.#hot--;
+		if (slot.backend) this.activity.setResident(--this.#hot);
 		slot.backend = slot.grant = undefined;
 		this.unlock(slot);
 		this.#draining--;
