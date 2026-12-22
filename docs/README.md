@@ -170,7 +170,7 @@
 
 ## 历史、来源和评估
 
-- [团队模式使用方法](native-swarm-design.md#在交互式会话中使用)介绍 `/swarm 任务`、团队管理和停止。[输入框上方的工作进度与中断提示](evidence/native-swarm-worker-dock.md)记录顺序派工、子代理共用面板、刷新频率和分配测量。
+- [团队模式使用方法](native-swarm-design.md#在交互式会话中使用)介绍 `/swarm 任务`、团队管理和停止。[输入框上方的工作进度与中断提示](evidence/native-swarm-worker-dock.md)记录顺序派工、子代理共用面板、刷新频率和分配测量。[只读调查交接与面板收起](evidence/swarm-quiet-handoff.md)说明未交卷和真实阻塞的处理。
 - [Native Swarm 设计与实施契约 v1](native-swarm-design.md)规定动态团队、异构验证、读写屏障和主界面展示。[评测规程](native-swarm-evaluation.md)列出五个历史案例、后端对照和协作质量门禁。[初始复核](evidence/native-swarm-review.md)记录现有行为。[P0-A 离线后端实测](evidence/native-swarm-p0a-backend-benchmark.md)说明 Windows 首选常驻子进程的依据及代价。[P0-B 宿主验证](evidence/native-swarm-p0b-host.md)覆盖原生授权、回放、用量和热路径。[P0-C 运行时实测](evidence/native-swarm-p0c-runtime.md)覆盖编译入口、进程上限、凭据撤销、读写屏障与板面。[P0-D 离线预览](evidence/native-swarm-p0d-preview.md)覆盖交互式 `/swarm`、盲测、父端代跑、模型选择、单行状态与停止。
 - [P0-D 双模型小样本](evidence/native-swarm-p0d-live-smoke.md)记录合成题上的真实模型分工、验证回填、主答复中的内部信息与资源采样边界。
 - [P0-D 自然调度小测](evidence/native-swarm-p0d-natural-smoke.md)记录 Explore 未组队、Verify 的自主选模与忙时交付，以及停止后真实 Ultra 请求的恢复情况。

@@ -12,7 +12,7 @@ import { matchCommands, observation, requestFor, runChecks, type OpenVerificatio
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
 import { excerpt } from "./reports.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
-import { WorkerActivity, WorkerClock, type WorkerPhase } from "../tasks/worker-activity.ts";
+import { WorkerActivity, WorkerClock, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
 import { addressKey } from "./members.ts";
 import { workerRuntime } from "./worker-runtime.ts";
 
@@ -21,7 +21,7 @@ function resident(grant: WorkerGrant, member: Member, events: WorkerEvents) {
 	return new SubprocessWorker(grant, member, events);
 }
 type State = "created" | "starting" | "working" | "waiting" | "stopping" | Exit;
-type Reason = "normal" | "blocked" | "quota";
+type Reason = "normal" | "blocked" | "handed_off" | "quota";
 interface Handoff {
 	at: number;
 	epoch: number;
@@ -58,6 +58,7 @@ interface Slot {
 	lost: boolean;
 	slow?: boolean;
 	reason?: Reason;
+	blocker?: WorkerBlocker;
 	quotaFailure?: ProviderFailure;
 	check?: Check;
 }
@@ -76,6 +77,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #board = new Board();
 	readonly #checks = new Map<string, Check>();
 	readonly #handoffs = new Set<Check>();
+	// At most one return per shared observer. Batch with the existing quiet wake after close.
+	readonly #returns = new Set<Slot>();
 	readonly #findings = new Set<string>();
 	#repair?: { id: string; author: Slot; reviewer: Slot; epoch: number };
 	readonly #limits: SubagentLimits;
@@ -117,7 +120,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#limits = limits;
 		this.activity = new WorkerActivity(limits.maxTasks);
 		this.#factory = factory;
-		this.wake = new WakeGate(deliver);
+		this.wake = new WakeGate(deliver, this.acceptHandoff);
 	}
 	get resident(): number { return this.#hot; }
 	get epoch(): number { return this.#epoch; }
@@ -154,7 +157,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const { workerId, capability, charter, visibility, thinkingLevel } = slot.member;
 		const submission = this.#board.outcome(workerId);
 		return { name, capability, charter, visibility, thinkingLevel, model: slot.model,
-			state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch, slow: slot.slow,
+			state: this.stateOf(slot), reason: slot.reason, blocker: slot.blocker, epoch: slot.epoch, slow: slot.slow,
 			failure: slot.quotaFailure ?? submission?.failure,
 			createdAt: slot.createdAt, workMs: slot.clock.elapsed(performance.now()), submission, tokens: slot.tokens, cacheRead: slot.cacheRead, cost: slot.cost };
 	}
@@ -220,7 +223,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private progress(slot: Slot, phase: WorkerPhase): void {
 		const member = slot.member;
-		this.activity.update(member.workerId, member.visibility === "blind" ? "独立调查" : member.name, phase, slot.slow);
+		this.activity.update(member.workerId, member.visibility === "blind" ? "独立调查" : member.name,
+			phase, slot.slow, undefined, phase === "blocked" ? slot.blocker : undefined);
 	}
 	private stateOf(slot: Slot) {
 		return slot.state === "waiting" && slot.resume && !slot.backend ? "hibernated" as const : slot.state;
@@ -229,7 +233,25 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const slot = this.lookup(name);
 		const failure = slot.state === "failed" ? this.#board.outcome(slot.member.workerId)?.failure : slot.quotaFailure;
 		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch,
+			...(slot.blocker && slot.reason === "blocked" ? { blocker: slot.blocker } : {}),
 			...(failure ? { failure } : {}), ...(slot.slow ? { slow: true } : {}) };
+	}
+	// Acknowledgement transfers responsibility, never a successful report or another model call.
+	private readonly acceptHandoff = (name: string): void => {
+		const slot = this.lookup(name);
+		if (slot.reason !== "blocked" || slot.blocker !== "context_limit" || !slot.resume || slot.state !== "waiting") return;
+		slot.reason = "handed_off";
+		slot.blocker = undefined;
+		this.#revision++;
+		this.progress(slot, "sleeping");
+		this.#view?.changed(name);
+	};
+	private clearBlocker(slot: Slot): void {
+		if (slot.blocker === "context_limit") {
+			this.#returns.delete(slot);
+			this.wake.withdrawHandoff(slot.member.name);
+		}
+		slot.blocker = undefined;
 	}
 	private armDeadline(delay: number): void {
 		this.#deadline = setTimeout(this.expireIdle, Math.max(1, Math.ceil(delay))).unref();
@@ -414,6 +436,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				this.interruptRepair();
 				slot.state = "waiting";
 				slot.reason = "blocked";
+				slot.blocker = "repair";
 				this.progress(slot, "blocked");
 				this.#waiting++;
 				this.#view?.changed(slot.member.name);
@@ -447,6 +470,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				this.wake.raise("escalation", item.id);
 			}
 			this.#handoffs.clear();
+		}
+		if (!this.#closed && this.#returns.size) {
+			for (const slot of this.#returns) this.wake.raise("context_limit", slot.member.name);
+			this.#returns.clear();
 		}
 		if (!this.#closed && (this.#pendingWork || this.#wakeWhenQuiet)) {
 			if (!this.#waiting || this.#pending.size || (this.#wakeWhenQuiet && !this.wake.hasPending))
@@ -511,6 +538,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			slot.state = "waiting";
 			this.#waiting++;
 			slot.reason = slot.check || result.status === "blocked" ? "blocked" : "normal";
+			if (slot.check) slot.blocker = "verification";
+			else if (slot.reason === "blocked") {
+				if (!slot.blocker && result.cold && result.contextLimit) {
+					slot.blocker = "context_limit";
+					if (!again && (member.capability === "observer" || member.capability === "observer-shell"))
+						this.#returns.add(slot);
+				} else slot.blocker ??= "worker";
+			} else slot.blocker = undefined;
 			this.progress(slot, slot.reason === "blocked" ? "blocked" : "waiting");
 			this.unlock(slot);
 			const summary = excerpt(result.text);
@@ -536,6 +571,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private async finish(slot: Slot, result: Result): Promise<void> {
 		if (slot.state === "stopping") return;
 		this.forgetIdle(slot);
+		this.clearBlocker(slot);
 		slot.resume = undefined;
 		if (slot.build && slot.member.capability === "implementer") slot.build.interrupted = true;
 		slot.build = undefined;
@@ -598,6 +634,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private queue(slot: Slot): void {
 		this.forgetIdle(slot);
+		this.clearBlocker(slot);
 		if (slot.state === "waiting") this.#waiting--;
 		slot.state = "created";
 		this.progress(slot, "queued");
@@ -614,6 +651,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		try { return this.postFrom(sender, operation.post); }
 		catch (error) {
 			if (!(error instanceof PeerWorkStalled)) throw error;
+			this.#members.get(sender)!.blocker = "peer_stall";
 			if (!stalled) {
 				this.#revision++;
 				this.wake.raise("quiet", "stall/" + error.message);
@@ -654,6 +692,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		} catch {
 			// A failed handoff must not replay the writer or leave a sleeping team with no wake.
 			author.reason = "blocked";
+			author.blocker = "repair";
 			this.progress(author, "blocked");
 			this.interruptRepair();
 			return;
@@ -697,14 +736,20 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		if (post.verification || slot?.check && post.kind === "work") throw Error("Verification requires a matched host result");
 		if (slot && (slot.killed || slot.state === "stopping" || slot.reason === "quota")) throw Error("Member unavailable");
+		// A peer cannot wake a blocked reader. Never receipt work into a returned inbox
+		// where it would be invisible to the coordinator and unable to run.
+		if (sender !== coordinator && post.kind === "work" && (slot?.reason === "handed_off" ||
+			slot?.blocker === "context_limit" && slot.reason === "blocked")) throw Error("Member unavailable");
 		if (!slot && post.kind !== "note") this.wake.assertEscalationCapacity();
 		const { id } = this.#board.post(sender, post);
+		if (sender !== coordinator && (post.kind === "approval" || post.kind === "dispute" || post.kind === "blocked"))
+			this.#members.get(sender)!.blocker = post.kind === "blocked" ? "worker" : post.kind;
 		this.#revision++;
 		if (!slot) {
 			if (post.kind !== "note") this.wake.raise("escalation", id);
 		} else if (post.kind === "work") {
 			if (sender === coordinator) this.#wakeWhenQuiet = true;
-			if (slot.state === "waiting" && (slot.reason === "normal" || sender === coordinator && slot.reason === "blocked"))
+			if (slot.state === "waiting" && (slot.reason === "normal" || sender === coordinator))
 				this.queue(slot);
 		}
 		return id;
@@ -713,9 +758,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	read(cursor?: string): string { return this.#board.read(coordinator, cursor); }
 	blindGroups() { return this.#board.blindGroups(); }
 	readMember(name: string) {
-		const { workerId, blindGroup } = this.lookup(name).member;
+		const slot = this.lookup(name);
+		const { workerId, blindGroup } = slot.member;
 		const outcome = this.#board.outcome(workerId);
 		if (outcome) return outcome;
+		if (!blindGroup && slot.state === "waiting" && (slot.reason === "blocked" || slot.reason === "handed_off"))
+			return { available: false, ...this.status(name), guidance: slot.check
+				? "Inspect status.pendingChecks and read(requestId) before any approved verification."
+				: slot.reason === "handed_off" ? "Context limit. No conclusion. Take over or post new work. Do not poll."
+					: "Resolve the blocker, post directed work to resume, or kill this member if taking over. Do not poll." };
 		return blindGroup ? { available: false, blindGroup, guidance: "Use reveal(blindGroup) once the group is ready." }
 			: { available: false };
 	}
@@ -836,6 +887,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		clearTimeout(this.#deadline);
 		this.#deadline = undefined;
 		this.#idleWorkers.clear();
+		this.#returns.clear();
 		this.wake.revoke();
 		for (const slot of this.#members.values()) this.stop(slot);
 		this.schedule();

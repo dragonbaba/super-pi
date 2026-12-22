@@ -1301,7 +1301,7 @@ export class InteractiveMode {
 			{ component: this.pendingMessagesContainer, shrink: 1, minSize: 0 },
 			{ component: this.statusContainer, shrink: 1, minSize: 0 },
 			{ component: this.widgetContainerAbove, shrink: 1, minSize: 0 },
-			{ component: this.workerDock, shrink: 1, minSize: 1 },
+			{ component: this.workerDock, shrink: 1, minSize: 0 },
 			{ component: this.fallbackAttachmentText, shrink: 1, minSize: 0 },
 			{ component: this.editorContainer, shrink: 1, minSize: 3 },
 			{ component: this.widgetContainerBelow, shrink: 1, minSize: 0 },

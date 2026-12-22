@@ -145,6 +145,7 @@ function handoff(current: Agent, result: Extract<Result, { text: string }>): Res
 function finish(current: Agent): Result {
 	if (contextFull && shared) {
 		return { status: waiting && !blocked ? "waiting" : "blocked", cold: true,
+			contextLimit: !waiting && !blocked ? true : undefined,
 			text: readyNote ?? "Context full before a final answer. Inspect the workspace and pending checks before continuing." };
 	}
 	const last = current.state.messages.at(-1);

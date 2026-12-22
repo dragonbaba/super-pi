@@ -48,6 +48,133 @@ function fixture(maxConcurrent = 16, route = 16, deliver?: Deliver, workers?: We
 	return { events, team, accept, finish, drains, prompts };
 }
 
+const exhausted = { status: "blocked", text: "unfinished observation", cold: true, contextLimit: true } as const;
+
+test("a cold reader returns responsibility only after drain and coordinator delivery, without a fabricated result", async t => {
+	const { team, accept, finish, drains, events, prompts } = fixture();
+	t.after(() => team.drain());
+	team.wake.setBusy(true);
+	const close = new Pending<void>();
+	drains.set("reader", close);
+	accept(member("author", undefined, true), member("review"), member("other"), { ...member("reader"), capability: "observer-shell" });
+	await tick();
+	finish("author", { status: "waiting", text: "ready", cold: true });
+	await tick();
+	finish("review"); finish("other");
+	finish("reader", exhausted);
+	await tick();
+	assert.equal(team.resident, 1);
+	assert.equal(team.wake.hasPending, false);
+	assert.equal(team.status("reader").blocker, "context_limit");
+	close.resolve();
+	await team.waitForIdle();
+	assert.equal(team.resident, 0);
+	const { counts } = team.activity;
+	assert.deepEqual([counts.blocked, counts.sleeping, counts.done], [1, 1, 2]);
+	assert.match(JSON.stringify(team.readMember("reader")), /context_limit/);
+	const items = team.wake.snapshot();
+	assert.equal(items.length, 1);
+	assert.equal(items[0].kind, "context_limit");
+	assert.equal(items[0].id, "reader");
+	assert.ok(team.unfinished);
+	team.wake.acknowledge(items);
+	assert.equal(team.unfinished, false);
+	assert.deepEqual([counts.blocked, counts.sleeping, counts.done], [0, 2, 2]);
+	assert.equal(team.status("reader").reason, "handed_off");
+	assert.equal(team.outcome("reader"), undefined);
+	assert.match(JSON.stringify(team.readMember("reader")), /No conclusion/);
+	team.post({ to: "reader", kind: "note", text: "inform only" });
+	await tick();
+	assert.equal(prompts.length, 4);
+	team.post({ to: "reader", kind: "work", text: "new question" });
+	await tick();
+	assert.equal(team.status("reader").reason, undefined);
+	assert.equal(team.status("reader").blocker, undefined);
+	assert.equal(events.filter(e => e === "renew reader").length, 1);
+	assert.match(prompts.at(-1)!, /unfinished observation/);
+	finish("reader");
+	await team.waitForIdle();
+	assert.equal(team.outcome("reader")?.exit, "completed");
+});
+
+test("peer work cannot disappear into a context handoff and stopping retracts an undelivered return", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.wake.setBusy(true);
+	accept(member("reader"), member("peer"));
+	await tick();
+	finish("reader", exhausted);
+	await tick();
+	const post = { op: "post", post: { to: "reader", kind: "work", text: "another review" } } as const;
+	assert.throws(() => team.board("id-peer", post), /unavailable/);
+	finish("peer");
+	await team.waitForIdle();
+	const items = team.wake.snapshot();
+	assert.equal(items[0].kind, "context_limit");
+	team.kill("reader");
+	team.wake.acknowledge(items);
+	await team.waitForIdle();
+	assert.equal(team.status("reader").state, "killed");
+	assert.equal(team.wake.hasPending, false);
+});
+
+test("failed delivery preserves a context handoff and old acknowledgments cannot clear a replacement", async t => {
+	let accepted = false;
+	const { team, accept, finish } = fixture(2, 2, async () => accepted);
+	t.after(() => team.drain());
+	accept(member("reader"));
+	await tick();
+	finish("reader", exhausted);
+	await team.waitForIdle();
+	await tick();
+	const old = team.wake.snapshot();
+	assert.equal(old.length, 1);
+	assert.equal(team.activity.counts.blocked, 1);
+	team.wake.setBusy(true);
+	team.post({ to: "reader", kind: "work", text: "recheck" });
+	assert.equal(team.wake.hasPending, false);
+	await tick();
+	finish("reader", exhausted);
+	await team.waitForIdle();
+	team.wake.acknowledge(old);
+	assert.equal(team.activity.counts.blocked, 1);
+	assert.ok(team.wake.hasPending);
+	accepted = true;
+	team.wake.setBusy(false);
+	await tick();
+	assert.equal(team.status("reader").reason, "handed_off");
+	assert.equal(team.unfinished, false);
+});
+
+test("real escalations and incomplete writes never retire on a context handoff", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.wake.setBusy(true);
+	accept(member("author", undefined, true), member("ask"), member("reader"), member("peer"));
+	await tick();
+	finish("author", exhausted);
+	await tick();
+	team.board("id-ask", { op: "post", post: { to: "coordinator", kind: "approval", text: "private question" } });
+	finish("ask", exhausted);
+	finish("reader", exhausted);
+	finish("peer", { status: "blocked", cold: true, text: "unresolved" });
+	await team.waitForIdle();
+	const items = team.wake.snapshot();
+	assert.deepEqual(items.filter(item => item.kind === "context_limit").map(item => item.id), ["reader"]);
+	team.wake.acknowledge(items);
+	assert.equal(team.status("reader").reason, "handed_off");
+	assert.equal(team.status("author").blocker, "context_limit");
+	assert.equal(team.status("ask").blocker, "approval");
+	assert.equal(team.status("peer").blocker, "worker");
+	assert.doesNotMatch(JSON.stringify(team.readMember("ask")), /private question/);
+	assert.equal(team.activity.counts.blocked, 3);
+	assert.ok(team.unfinished);
+	for (const name of ["author", "ask", "peer"]) team.kill(name);
+	await team.waitForIdle();
+	assert.equal(team.unfinished, false);
+	assert.equal(team.activity.counts.stopped, 3);
+});
+
 test("round counts exclude old members and worker clocks exclude queue and waiting across reactivation", async t => {
 	let now = 0;
 	t.mock.method(performance, "now", () => now);

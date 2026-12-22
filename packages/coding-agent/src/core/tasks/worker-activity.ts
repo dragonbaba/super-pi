@@ -19,7 +19,10 @@ export class WorkerClock {
 	elapsed(now: number): number { return this.total + (this.since < 0 ? 0 : Math.max(0, now - this.since)); }
 }
 
+export type WorkerBlocker = "context_limit" | "approval" | "dispute" | "verification" | "repair" | "peer_stall" | "worker";
+
 export class WorkerRow {
+	blocker?: WorkerBlocker;
 	readonly clock = new WorkerClock();
 	phase: WorkerPhase = "queued";
 	slow = false;
@@ -78,7 +81,7 @@ export class WorkerActivity {
 		this.paused = false;
 		this.notify(now);
 	}
-	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now()): void {
+	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now(), blocker?: WorkerBlocker): void {
 		if (this.closed) return;
 		let row = this.rows.get(id);
 		if (!row) {
@@ -93,13 +96,14 @@ export class WorkerActivity {
 			row = new WorkerRow(name);
 			this.rows.set(id, row);
 		} else {
-			if (row.phase === phase && row.slow === slow) return;
+			if (row.phase === phase && row.slow === slow && row.blocker === blocker) return;
 			this.counts[row.phase]--;
 			if (row.slow) this.slow--;
 		}
 		if (executing(phase)) row.clock.start(now);
 		else row.clock.pause(now);
 		row.phase = phase;
+		row.blocker = blocker;
 		row.slow = slow;
 		if (slow) this.slow++;
 		this.counts[phase]++;
