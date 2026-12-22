@@ -48,6 +48,45 @@ function fixture(maxConcurrent = 16, route = 16, deliver?: Deliver, workers?: We
 	return { events, team, accept, finish, drains, prompts };
 }
 
+test("round counts exclude old members and worker clocks exclude queue and waiting across reactivation", async t => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build two");
+	accept(member("a", undefined, true), member("b", undefined, true), { ...member("review"), capability: "verifier" });
+	await tick();
+	assert.equal(team.activity.running, 1);
+	assert.equal(team.activity.counts.queued, 2);
+	now = 40000;
+	finish("a", { status: "waiting", text: "ready" });
+	await tick();
+	assert.equal(team.inspect("b").workMs, 0);
+	now = 50000;
+	finish("b", { status: "waiting", text: "ready" });
+	await tick();
+	assert.equal(team.activity.counts.review, 1);
+	finish("review");
+	await team.waitForIdle();
+	now = 120000;
+	team.post({ to: "b", kind: "work", text: "more" });
+	await tick();
+	now = 125000;
+	finish("b");
+	await team.waitForIdle();
+	assert.equal(team.inspect("b").workMs, 15000);
+	assert.equal(team.activity.rows.get("id-b")?.clock.elapsed(now), 15000);
+	team.selectTask("new investigation");
+	accept(member("d"));
+	await tick();
+	assert.equal(team.size, 4);
+	assert.equal(team.activity.rows.size, 1);
+	assert.equal(team.activity.counts.done, 0);
+	assert.equal(team.activity.running, 1);
+	finish("d");
+	await team.waitForIdle();
+});
+
 for (const action of ["wake", "race", "kill", "revoke", "fail"]) test("idle resident drain: " + action, async t => {
 	let now = 100;
 	t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -226,37 +265,40 @@ test("four resident processes, route slots and team size are independent, slots 
 	assert.equal(team.size + team.resident + team.active(), 0);
 });
 
-test("status uses disjoint counters, coalesces transitions and never publishes on pure reads", async () => {
+test("status uses disjoint counters and never publishes on pure reads", async () => {
 	const { team, accept, finish } = fixture();
-	const frames: (string | undefined)[] = [];
-	team.setStatusListener(text => frames.push(text));
+	const { activity } = team;
+	const c = activity.counts;
 	accept(member("a"), { ...member("v"), capability: "verifier" });
 	await tick();
-	assert.deepEqual(frames, ["Swarm · ready", "Swarm · 1 working · 1 verifying"]);
+	assert.deepEqual([c.working, c.review], [1, 1]);
+	const revision = activity.revision;
 	for (let i = 0; i < 1000; i++) team.enterParent("read", {})();
 	await tick();
-	assert.equal(frames.length, 2);
+	assert.equal(activity.revision, revision);
 	finish("a", { status: "waiting", text: "wait" });
 	finish("v");
 	await team.waitForIdle();
-	assert.equal(frames.at(-1), "Swarm · 1 waiting · 1 done");
+	assert.deepEqual([c.waiting, c.done], [1, 1]);
 	team.post({ to: "a", kind: "work", text: "resume" });
 	await tick();
-	assert.equal(frames.at(-1), "Swarm · 1 working · 1 done");
+	assert.deepEqual([c.working, c.done], [1, 1]);
 	finish("a");
 	await team.waitForIdle();
-	assert.equal(frames.at(-1), "Swarm · 2 done");
+	assert.equal(c.done, 2);
 	await team.drain();
-	assert.equal(frames.at(-1), undefined);
+	assert.equal(activity.rows.size, 0);
 });
 
-for (const reason of ["blocked", "failed", "killed", "quota"] as const)
-	test("Build skips dependent authors and review on " + reason, async () => {
+for (const task of ["build two modules", "implement two modules"]) for (const reason of ["blocked", "failed", "killed", "quota"] as const)
+	test(task + " skips dependent authors and review on " + reason, async () => {
 		const { team, accept, finish, events } = fixture();
-		team.selectTask("build two modules");
+		team.selectTask(task);
+		assert.equal(team.ordered, true);
 		accept(member("a", undefined, true), member("b", undefined, true), reviewer);
 		await tick();
 		team.selectTask("verify");
+		assert.equal(team.ordered, false);
 		if (reason === "killed") team.kill("a");
 		else if (reason === "blocked") finish("a", { status: reason, text: "missing source" });
 		else finish("a", { status: reason });

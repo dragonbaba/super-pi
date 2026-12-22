@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setImmediate as tick } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
+import subagent from "../packages/extensions/subagent/index.ts";
+import { alphaSession } from "./helpers/alpha-session.ts";
+import { visibleWidth, type TUI } from "@super-pi/tui";
+import { WorkerActivity } from "../packages/coding-agent/src/core/tasks/worker-activity.ts";
+import { WorkerDock } from "../packages/coding-agent/src/modes/interactive/components/worker-dock.ts";
+import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+
+initTheme("dark");
+
+function fixture(team = true) {
+	const ui = { terminal: { rows: 24 }, overlay: false, renders: 0,
+		requestRender() { this.renders++; }, hasOverlay() { return this.overlay; } };
+	const dock = new WorkerDock(ui as unknown as TUI);
+	const activity = new WorkerActivity(4);
+	dock.bind(activity, team);
+	return { dock, activity, ui };
+}
+
+test("dock shares a single clock, reuses stream frames and idles under overlays and at rest", t => {
+	let now = 0;
+	const clock = t.mock.method(performance, "now", () => now);
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const { dock, activity: a, ui } = fixture();
+	t.after(() => dock.dispose());
+	for (const name of ["A", "B", "C", "D"]) a.update(name, name, "queued");
+	a.update("A", "A", "working");
+	a.update("B", "B", "review");
+	a.update("C", "C", "repair");
+	const first = dock.render(120);
+	assert.match(first[0], /3\/4 工作中.*排队 1/);
+	assert.match(first[1], /A 工作.*B 审查.*\+1/);
+	assert.ok(dock.timed);
+	ui.renders = 0;
+	const reads = clock.mock.callCount();
+	for (let i = 0; i < 5000; i++) assert.equal(dock.render(120), first);
+	assert.equal(clock.mock.callCount(), reads);
+	now = 4999; t.mock.timers.tick(4999);
+	assert.equal(ui.renders, 0);
+	now++; t.mock.timers.tick(1);
+	assert.equal(ui.renders, 1);
+	assert.match(dock.render(120)[1], /00:05/);
+	now += 5000;
+	assert.match(dock.render(110)[0], /00:10/);
+	t.mock.timers.tick(5000);
+	assert.equal(ui.renders, 1);
+	now += 5000; t.mock.timers.tick(5000);
+	assert.equal(ui.renders, 2);
+	now = 300000; dock.render(120);
+	now += 14999; t.mock.timers.tick(14999);
+	assert.equal(ui.renders, 2);
+	now++; t.mock.timers.tick(1);
+	assert.equal(ui.renders, 3);
+	ui.overlay = true; dock.render(120);
+	assert.equal(dock.timed, false);
+	ui.overlay = false; dock.render(120);
+	assert.equal(dock.timed, true);
+	dock.suspend();
+	assert.equal(dock.timed, false);
+	dock.resume(); dock.render(120);
+	assert.equal(dock.timed, true);
+	ui.terminal.rows = 6;
+	assert.deepEqual(dock.render(120), [""]);
+	assert.equal(dock.timed, false);
+	ui.terminal.rows = 24;
+	for (let w = 1; w < 120; w++) for (const line of dock.render(w)) assert.ok(visibleWidth(line) <= w, String(w));
+	for (const name of ["A", "B", "C", "D"]) a.update(name, name, "waiting");
+	assert.equal(dock.timed, false);
+	assert.match(dock.render(120)[0], /待命 4/);
+	a.pause();
+	assert.match(dock.render(120)[0], /自动汇报暂停/);
+	a.close();
+	assert.deepEqual(dock.render(120), [""]);
+	assert.equal(a.changed, undefined);
+});
+
+test("the real session mounts one shared dock above the editor and releases it on stop", async t => {
+	const f = await alphaSession({ mediaReader: true, permissionMode: "host-write", extensions: [subagent] });
+	t.after(() => f.release());
+	await f.mode.init();
+	const ui = f.internal;
+	const activity = f.session.resourceLoader.getExtensions().runtime.nativeTasks!.subagentActivity()!;
+	assert.ok(activity?.changed, "bundled subagent and native tasks share an observer");
+	const screen = async () => {
+		ui.renderer.renderNow();
+		await ui.renderer.flushTerminalFrames();
+		return stripVTControlCharacters(ui.renderer.previousScreen.join("\n"));
+	};
+	ui.editor.setText("input-marker");
+	activity.update("job", "research", "queued");
+	activity.update("job", "research", "working");
+	assert.match(await screen(), /子代理 1\/1 工作中.*research 工作.*input-marker/s);
+	assert.equal(ui.workerDock.timed, true);
+	activity.update("job", "research", "done");
+	assert.doesNotMatch(await screen(), /子代理 1\/1/);
+	assert.equal(ui.workerDock.timed, false);
+	const open = ui.defaultEditor.onSubmit("/swarm");
+	await tick();
+	assert.match(ui.extensionSelector.render(100).join("\n"), /开启团队/);
+	ui.extensionSelector.handleInput("\r");
+	await open;
+	assert.equal(activity.changed, undefined);
+	const team = f.session.interactiveSwarm!;
+	team.activity.update("job", "author", "queued");
+	team.activity.update("job", "author", "working");
+	assert.match(await screen(), /团队 1\/1 工作中.*author 工作/s);
+	let confirmations = 0;
+	t.mock.method(ui, "showExtensionConfirm", async (_title: string, text: string) => {
+		assert.match(text, /团队.*不会自动续跑/);
+		confirmations++;
+		return false;
+	});
+	t.mock.method(process, "exit", () => { throw Error("cancelled quit must stay in the TUI"); });
+	await ui.shutdown();
+	assert.equal(confirmations, 1);
+	assert.equal(f.session.interactiveSwarm, team);
+	await ui.defaultEditor.onSubmit("/swarm stop");
+	assert.equal(ui.workerDock.timed, false);
+	assert.ok(activity.changed);
+	assert.equal(team.activity.changed, undefined);
+	assert.doesNotMatch(await screen(), /author 工作/);
+});
+
+test("subagent bursts release old rows and listeners on unbind", async () => {
+	const { dock, activity: a } = fixture(false);
+	a.update("1", "Alice\n\x1b[31m", "queued");
+	a.update("1", "", "working");
+	const weak = new WeakRef(a.rows.get("1")!);
+	assert.doesNotMatch(dock.render(120)[1], /\n|\x1b\[31m/);
+	a.update("1", "", "done");
+	assert.deepEqual(dock.render(120), [""]);
+	assert.equal(dock.timed, false);
+	for (let i = 2; i < 1000; i++) {
+		a.update(String(i), "worker", "queued");
+		a.update(String(i), "", "done");
+		assert.ok(a.rows.size <= 4);
+	}
+	a.begin();
+	assert.equal(a.rows.size, 0);
+	dock.dispose();
+	assert.equal(a.changed, undefined);
+	if (global.gc) {
+		for (let i = 0; i < 3; i++) { await tick(); global.gc(); }
+		assert.equal(weak.deref(), undefined);
+	}
+});

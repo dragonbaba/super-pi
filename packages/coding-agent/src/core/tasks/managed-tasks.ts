@@ -36,6 +36,13 @@ export interface ManagedTaskRegistration {
 }
 const DIRECTORY_EVENT = "super-pi:managed-tasks-directory";
 
+/** One lookup on TUI bind, across bundled source and dist module instances. */
+export function subagentActivity(events: TaskHost["events"]) {
+	const request: { directory?: TaskDirectory } = {};
+	events.emit(DIRECTORY_EVENT, request);
+	return request.directory?.providers.get("subagent")?.tasks.observeActivity();
+}
+
 export function hasPendingManagedTasks(events: TaskHost["events"]): boolean {
 	const request: { directory?: TaskDirectory } = {};
 	events.emit(DIRECTORY_EVENT, request);
@@ -148,7 +155,8 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 		function refreshStatus(outcome?: BackgroundOutcome): void {
 			if (!ui) return;
 			const shell = owned.get("shell")?.tasks;
-			const subagent = owned.get("subagent")?.tasks;
+			const provider = owned.get("subagent")?.tasks;
+			const subagent = provider?.activity?.changed ? undefined : provider;
 			const running = shell?.backgroundRunning ?? 0;
 			const agents = subagent?.backgroundRunning ?? 0;
 			const queued = (shell?.backgroundQueued ?? 0) + (subagent?.backgroundQueued ?? 0);
@@ -179,8 +187,10 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 		pi.on("session_before_shutdown", async (event, ctx) => {
 			let active = 0;
 			for (const item of owned.values()) active += item.tasks.size - item.tasks.retainedResults;
-			if (active === 0 || event.signal.aborted) return;
-			const confirmed = await ctx.ui.confirm("退出 Super Pi？", `还有 ${active} 项任务尚未结束。确认退出将停止这些任务，清理后台进程后退出。`, { signal: event.signal });
+			if ((!active && !event.swarmPending) || event.signal.aborted) return;
+			let message = active ? `还有 ${active} 项任务尚未结束。` : "";
+			if (event.swarmPending) message += "团队还有工作或汇报待处理，退出后不会自动续跑。";
+			const confirmed = await ctx.ui.confirm("退出 Super Pi？", message + "确认退出将停止这些任务，清理后台进程后退出。", { signal: event.signal });
 			return { cancel: !confirmed };
 		});
 		const list = (): string => {
@@ -249,7 +259,9 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 	}
 	if (directory.providers.has(kind)) throw new Error(`Task provider already registered: ${kind}.`);
 	directory.providers.set(kind, provider);
-	provider.tasks.onBackgroundChange = directory.refreshStatus;
+	provider.tasks.onBackgroundChange = kind === "subagent" ? outcome => {
+		if (!provider.tasks.activity?.changed) owned.refreshStatus(outcome);
+	} : directory.refreshStatus;
 	const owned = directory;
 	// Sent before the model can submit work; no per-output updates or polling.
 	if (pi.addTaskGuidance) pi.addTaskGuidance(provider.guidance);
@@ -259,6 +271,7 @@ export function registerManagedTasks(pi: TaskHost, kind: Kind, provider: Managed
 		unregister() {
 			if (owned.providers.get(kind) !== provider) return;
 			owned.providers.delete(kind);
+			provider.tasks.activity?.close();
 			provider.tasks.onBackgroundChange = undefined;
 			owned.refreshStatus();
 			if (owned.providers.size === 0) owned.stopDiscovery();

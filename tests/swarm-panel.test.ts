@@ -15,7 +15,11 @@ test("native Swarm panel yields to approvals and releases 32 overlays and frames
 	await f.mode.init();
 	const mode = f.internal;
 	const submit = mode.defaultEditor.onSubmit;
-	await submit("/swarm");
+	const open = submit("/swarm");
+	await tick();
+	assert.match(mode.extensionSelector.render(100).join("\n"), /开启团队/);
+	mode.extensionSelector.handleInput("\r");
+	await open;
 	const team = f.session.interactiveSwarm!;
 	assert.ok(team);
 	const before = mode.chatContainer.children.length;
@@ -27,7 +31,7 @@ test("native Swarm panel yields to approvals and releases 32 overlays and frames
 	};
 	const refs: WeakRef<object>[] = [];
 	async function cycle(action: string) {
-		const pending = submit("/swarm ui");
+		const pending = submit(action === "approval" ? "/swarm ui" : "/swarm");
 		for (let i = 0; i < 50 && !mounted; i++) await tick();
 		assert.ok(mounted, mode.chatContainer.render(110).join("\n"));
 		const panel = mounted;

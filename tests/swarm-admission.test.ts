@@ -160,7 +160,7 @@ test("dynamic responsibilities never confer tools or a model route and invalid b
 	assert.equal(f.route.active, 0);
 });
 
-test("only host-selected queued Build admits ordered authors followed by shared readers", async t => {
+test("only a host-selected ordered queue admits authors followed by shared readers", async t => {
 	const f = fixture(t);
 	const a = member("first", "implementer"), b = member("second", "implementer"), v = member("check", "verifier");
 	await assert.rejects(f.prepare(a, b, v), /exclusive/);

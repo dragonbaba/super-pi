@@ -29,6 +29,8 @@ for (const mode of ["fullscreen"] as const) {
 		});
 		try {
 			await f.mode.init();
+			assert.equal(child.activity?.running, 1);
+			assert.match(f.internal.workerDock.render(120)[0], /子代理 1\/1/);
 			const shellTask = shell.create("bash"); shell.start(shellTask);
 			const cancelled = f.internal.shutdown(); assert.equal(f.internal.shutdown(), cancelled);
 			await new Promise<void>(resolve => setImmediate(resolve));

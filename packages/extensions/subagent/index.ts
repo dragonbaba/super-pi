@@ -41,7 +41,7 @@ import { assertProjectAgentAccess, buildChildEnvironment, canonicalWorkspace } f
 import { assertBackgroundWorkspace, consumeDelegatedTaskPolicies, type DelegatedTaskPolicy } from "./delegation.ts";
 import { BACKGROUND_SUBAGENT_GUIDANCE, DELEGATION_GUIDANCE, describeSubagentLimits, loadSubagentLimits, SUBAGENT_LIMITS_PATH, type SubagentLimits } from "./limits.ts";
 import { SubagentScheduler } from "./scheduler.ts";
-import { SubagentTasks, type ManagedSubagentTask } from "./tasks.ts";
+import { SubagentTasks, WORKER_REFRESH_MS, type ManagedSubagentTask } from "./tasks.ts";
 import { ForegroundTask } from "./foreground.ts";
 import { CHECKPOINT_PLANNING, type TaskCheckpoint } from "./checkpoints.ts";
 import { SubagentControl } from "./control.ts";
@@ -309,7 +309,7 @@ class SubagentStatusText extends Text {
 	private counts: ResultStateCounts | undefined;
 	private theme: SubagentTheme | undefined;
 	private renderedText = "";
-	private renderedSecond = -1;
+	private renderedBucket = -1;
 	private dirty = true;
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private invalidateView: (() => void) | undefined;
@@ -332,20 +332,24 @@ class SubagentStatusText extends Text {
 		this.invalidateView = running ? invalidateView : undefined;
 		this.live = running ? live : undefined;
 		if (running && invalidateView) {
-			if (!this.timer) this.timer = setInterval(this.tick, 1000);
+			if (!this.timer) this.timer = setInterval(this.tick, WORKER_REFRESH_MS);
 		} else this.stopTimer();
 		this.dirty = true;
 		this.refreshStatus();
 	}
 
-	override setText(text: string): void {
+	override setText(text: string, owner?: SubagentRenderState): void {
 		this.stopTimer(); this.invalidateView = undefined; this.live = undefined;
-		if (this.renderState) { this.renderState.live = undefined; this.renderState.latestDetails = undefined; this.renderState = undefined; }
+		if (this.renderState && this.renderState !== owner) {
+			this.renderState.live = undefined;
+			this.renderState.latestDetails = undefined;
+		}
+		this.renderState = owner;
 		this.details = undefined;
 		this.counts = undefined;
 		this.theme = undefined;
 		this.renderedText = text;
-		this.renderedSecond = -1;
+		this.renderedBucket = -1;
 		this.dirty = false;
 		super.setText(text);
 	}
@@ -356,10 +360,10 @@ class SubagentStatusText extends Text {
 		const theme = this.theme;
 		if (!details || !counts || !theme) return;
 		const now = Date.now();
-		const second = Math.floor(now / 1000);
-		if (!this.dirty && (counts.running === 0 || second === this.renderedSecond)) return;
+		const bucket = Math.floor(now / WORKER_REFRESH_MS);
+		if (!this.dirty && (counts.running === 0 || bucket === this.renderedBucket)) return;
 		this.dirty = false;
-		this.renderedSecond = second;
+		this.renderedBucket = bucket;
 		let text = theme.fg(
 			counts.failed > 0 ? "error" : counts.running > 0 ? "warning" : counts.waiting > 0 ? "muted" : "success",
 			`${counts.succeeded}/${details.results.length} completed`,
@@ -2013,11 +2017,15 @@ export default function (pi: ExtensionAPI) {
 				return component;
 			}
 
+			if (context.isPartial && tasks.activity?.changed && !_options.expanded) {
+				component.setText(theme.fg("muted", "子代理进度见输入框上方"), state);
+				return component;
+			}
 			const counts = resultStateCounts(
 				details.results,
 				state.counts ?? (state.counts = { waiting: 0, running: 0, succeeded: 0, failed: 0 }),
 			);
-			component.setStatus(details, counts, theme, context.isPartial, context.refreshResult ?? context.invalidate, state, live);
+			component.setStatus(details, counts, theme, context.isPartial, tasks.activity?.changed ? undefined : context.refreshResult ?? context.invalidate, state, live);
 			return component;
 		}),
 	}));

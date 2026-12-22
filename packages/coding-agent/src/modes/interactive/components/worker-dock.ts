@@ -1,0 +1,178 @@
+import { stripTerminalSequences, truncatePanelText, visibleWidth, type TUI } from "@super-pi/tui";
+import { executing, WORKER_REFRESH_MS as normalMs, type WorkerActivity, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
+import { theme } from "../theme/theme.ts";
+
+const phases: Record<WorkerPhase, string> = {
+	queued: "排队", starting: "启动", working: "工作", review: "审查", repair: "返修", waiting: "待命",
+	blocked: "阻塞", quota: "额度不足", sleeping: "休眠", stopping: "停止中", stopped: "已停止", done: "完成", failed: "失败",
+};
+const relaxedMs = 15_000, longRunMs = 300_000;
+const unsafe = /[\p{Cc}\p{Bidi_Control}]/gu;
+
+function clock(ms: number): string {
+	const seconds = Math.floor(Math.max(ms, 0) / 1000);
+	const minutes = Math.floor(seconds / 60);
+	return (minutes >= 60 ? Math.floor(minutes / 60) + ":" : "") +
+		String(minutes % 60).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
+}
+
+function detail(row: WorkerRow): string {
+	const name = truncatePanelText(stripTerminalSequences(row.name).replace(unsafe, ""), 18);
+	return name + " " + phases[row.phase] + " ";
+}
+
+/** One owner in the fixed input dock. Only two visible member references and one cached frame. */
+export class WorkerDock {
+	private readonly ui: TUI;
+	private activity?: WorkerActivity;
+	private team = false;
+	private first?: WorkerRow;
+	private second?: WorkerRow;
+	private firstText = "";
+	private secondText = "";
+	private timer?: ReturnType<typeof setInterval>;
+	private interval = 0;
+	private width = 0;
+	private tall = false;
+	private frame?: string[];
+	private revision = -1;
+	private bucket = -1;
+	private readonly blank = [""];
+	private hidden = false;
+	private label = "";
+	private prefix = "";
+	private suffix = "";
+	private alert = false;
+	private disposed = false;
+	constructor(ui: TUI) { this.ui = ui; }
+
+	bind(activity: WorkerActivity | undefined, team: boolean): void {
+		if (this.disposed || this.activity === activity) return;
+		this.clear();
+		this.team = team;
+		this.activity = activity;
+		if (activity) activity.changed = this.changed;
+		this.ui.requestRender();
+	}
+	private readonly changed = (): void => {
+		if (this.activity?.closed) this.clear();
+		else if (!this.activity?.running && !this.activity?.verifying) this.stopTimer();
+		this.ui.requestRender();
+	};
+	private stopTimer(): void {
+		if (this.timer) clearInterval(this.timer);
+		this.timer = undefined;
+		this.interval = 0;
+	}
+	private readonly tick = (): void => {
+		const a = this.activity;
+		if (!a || this.hidden || this.ui.hasOverlay() || this.ui.terminal.rows < 7 || !a.running && !a.verifying) {
+			this.stopTimer();
+			return;
+		}
+		const now = performance.now();
+		// Streaming or input may already have painted this interval.
+		if (this.frame && this.bucket !== this.timeBucket(now - a.started)) {
+			this.frame = undefined;
+			this.ui.requestRender();
+		}
+	};
+	private timeBucket(elapsed: number): number {
+		return elapsed < longRunMs ? Math.floor(elapsed / normalMs) : longRunMs / normalMs + Math.floor((elapsed - longRunMs) / relaxedMs);
+	}
+	private syncTimer(period: number): void {
+		if (period === this.interval) return;
+		this.stopTimer();
+		if (period) {
+			this.interval = period;
+			this.timer = setInterval(this.tick, period).unref();
+		}
+	}
+	suspend(): void { this.hidden = true; this.stopTimer(); }
+	resume(): void { this.hidden = false; this.invalidate(); }
+	clear(): void {
+		this.stopTimer();
+		if (this.activity?.changed === this.changed) this.activity.changed = undefined;
+		this.first = this.second = this.activity = this.frame = undefined;
+		this.firstText = this.secondText = this.prefix = this.label = this.suffix = "";
+		this.revision = this.bucket = -1;
+	}
+	dispose(): void { this.clear(); this.disposed = true; }
+	invalidate(): void { this.frame = undefined; }
+	get timed(): boolean { return this.timer !== undefined; }
+
+	/** Recompute the preview only at a state transition. Ticks never walk the roster. */
+	private select(a: WorkerActivity): void {
+		this.first = this.second = undefined;
+		for (const row of a.rows.values()) {
+			if (!executing(row.phase)) continue;
+			if (!this.first) this.first = row;
+			else { this.second = row; break; }
+		}
+		this.firstText = this.first ? detail(this.first) : "";
+		this.secondText = this.second ? detail(this.second) : "";
+		const c = a.counts;
+		this.label = this.team ? "团队" : "子代理";
+		this.prefix = a.rows.size ? this.label + " " + a.running + "/" + a.rows.size + " 工作中" : "团队 · 已开启";
+		this.alert = !!(a.paused || c.blocked || c.quota || c.failed || a.slow);
+		let text = "";
+		if (a.paused) text = " · 自动汇报暂停";
+		else if (a.verifying) text = " · 执行验证";
+		else if (a.checks) text = " · 待验证 " + a.checks;
+		else if (c.quota) text = " · 额度不足 " + c.quota;
+		else if (c.blocked) text = " · 阻塞 " + c.blocked;
+		else if (a.slow) text = " · 响应较慢";
+		else if (c.repair) text = " · 返修中";
+		else if (c.review) text = " · 审查中";
+		if (c.failed) text += " · 失败 " + c.failed;
+		if (c.starting) text += " · 启动 " + c.starting;
+		if (c.queued) text += " · 排队 " + c.queued;
+		if (c.waiting) text += " · 待命 " + c.waiting;
+		if (c.sleeping) text += " · 休眠 " + c.sleeping;
+		if (c.done) text += " · 完成 " + c.done;
+		if (c.stopped || c.stopping) text += " · 停止 " + (c.stopped + c.stopping);
+		this.suffix = text;
+		this.revision = a.revision;
+	}
+	render(width: number): string[] {
+		const a = this.activity;
+		const height = this.ui.terminal.rows;
+		if (!a || !this.team && !a.pending || height < 7 || width < 1) {
+			this.stopTimer();
+			this.first = this.second = this.frame = undefined;
+			this.firstText = this.secondText = "";
+			this.revision = -1;
+			return this.blank;
+		}
+		const live = a.running > 0 || a.verifying;
+		const tall = height >= 15 && width >= 48;
+		const timed = live && !this.hidden && !this.ui.hasOverlay();
+		// Stable frames do not read a clock. A tick, transition, resize or visibility change invalidates them.
+		if (this.frame && width === this.width && tall === this.tall && this.revision === a.revision && timed === this.timed)
+			return this.frame;
+		const now = live ? performance.now() : a.updated;
+		const elapsed = now - a.started;
+		this.syncTimer(timed ? elapsed < longRunMs ? normalMs : relaxedMs : 0);
+		if (this.revision !== a.revision) this.select(a);
+		this.width = width;
+		this.tall = tall;
+		this.bucket = this.timeBucket(elapsed);
+		const time = a.rows.size ? " · " + clock(elapsed) : "";
+		const icon = this.alert ? "! " : live ? "● " : "○ ";
+		const color = this.alert ? "warning" : live ? "accent" : "muted";
+		let title = icon + this.prefix + this.suffix;
+		const available = width - visibleWidth(time);
+		if (visibleWidth(title) > available) {
+			title = icon + this.label + " " + a.running + "/" + a.rows.size + this.suffix;
+			title = truncatePanelText(title, Math.max(1, available));
+		}
+		const lines = [theme.fg(color, available < 9 ? truncatePanelText(icon + this.label, width) : title + time)];
+		if (tall && this.first) {
+			let line = "  " + this.firstText + clock(this.first.clock.elapsed(now));
+			if (this.second) line += "   " + this.secondText + clock(this.second.clock.elapsed(now));
+			if (a.running > 2) line += "   +" + (a.running - 2);
+			lines.push(theme.fg("muted", truncatePanelText(line, width)));
+		}
+		return this.frame = lines;
+	}
+}

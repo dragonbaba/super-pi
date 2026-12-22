@@ -29,7 +29,7 @@ const GC_TESTS = new Set([
 	"canonical-path-identity.test.ts",
 	"alpha-assistant-update.test.ts", "alpha-markdown-ownership.test.ts",
 	"alpha-raw-parallel.test.ts", "alpha-startup-quit.test.ts",
-	"tui-transcript-selection-reset.test.ts",
+	"tui-transcript-selection-reset.test.ts", "worker-dock.test.ts",
 ]);
 // Approximate serial Windows CI seconds; unlisted units weigh DEFAULT_TEST_WEIGHT
 // (the suite mean). Weights only order units and balance shards; every

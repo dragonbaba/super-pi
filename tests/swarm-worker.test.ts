@@ -10,18 +10,18 @@ import { workerEntry, workerEnvironment } from "../packages/coding-agent/src/cor
 import { workerApis } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 
-test("Swarm status publication compares primitive slots without a roster walk or per-event closures", () => {
+test("Swarm progress forwards primitives without a roster walk or per-event closures", () => {
 	const code = readFileSync(new URL("../packages/coding-agent/src/core/swarm/team.ts", import.meta.url), "utf8");
 	const source = ts.createSourceFile("team.ts", code, ts.ScriptTarget.Latest, true);
 	let publishers = 0;
 	function check(node: ts.Node) {
 		assert.ok(!ts.isIterationStatement(node, false) && !ts.isNewExpression(node) && !ts.isFunctionLike(node)
 			&& !ts.isObjectLiteralExpression(node) && !ts.isArrayLiteralExpression(node));
-		if (ts.isCallExpression(node)) assert.equal(node.expression.getText(), "this.#publish");
+		if (ts.isCallExpression(node)) assert.equal(node.expression.getText(), "this.activity.update");
 		ts.forEachChild(node, check);
 	}
 	function visit(node: ts.Node) {
-		if (ts.isMethodDeclaration(node) && node.name.getText() === "publish" && node.body) {
+		if (ts.isMethodDeclaration(node) && node.name.getText() === "progress" && node.body) {
 			check(node.body);
 			publishers++;
 		}

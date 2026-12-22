@@ -39,7 +39,6 @@ import {
 	fuzzyFilter,
 	getCapabilities,
 	hyperlink,
-	isWhitespaceChar,
 	Markdown,
 	matchesKey,
 	ProcessTerminal,
@@ -189,6 +188,8 @@ import {
 } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
+import { FILE_RESULT_ENTRY, parseFileResultEnvelope, parseFileResultPayload } from "../../core/files/file-result-protocol.ts";
+import { WorkerDock } from "./components/worker-dock.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor } from "./external-editor.ts";
@@ -350,41 +351,6 @@ type LoginProviderCompletionOption = {
 	name: string;
 	authTypes: AuthSelectorProvider["authType"][];
 };
-
-const SWARM_INACTIVE_COMPLETIONS: AutocompleteItem[] = [
-	Object.freeze({ value: "models", label: "models", description: "配置成员可用模型池" }),
-	Object.freeze({ value: "build ", label: "build", description: "多模块顺序开发、审查与直接返修：<任务>" }),
-	Object.freeze({ value: "boost ", label: "boost", description: "首轮盲测、揭示反例与攻坚：<难题>" }),
-	Object.freeze({ value: "explore ", label: "explore", description: "多视角独立只读盲测探索：<问题>" }),
-	Object.freeze({ value: "verify", label: "verify", description: "独立审查与父端受控代跑验证 [范围]" }),
-	Object.freeze({ value: "ui", label: "ui", description: "打开独立管理面板（需先开启团队）" }),
-	Object.freeze({ value: "stop", label: "stop", description: "停止并清理当前团队" }),
-];
-const SWARM_ACTIVE_COMPLETIONS: AutocompleteItem[] = [
-	Object.freeze({ value: "ui", label: "ui", description: "打开独立管理面板（查看成员、时间线、纠偏或终止）" }),
-	Object.freeze({ value: "stop", label: "stop", description: "停止并清理当前团队，恢复普通工具集" }),
-	Object.freeze({ value: "build ", label: "build", description: "多模块顺序开发、审查与直接返修：<任务>" }),
-	Object.freeze({ value: "boost ", label: "boost", description: "首轮盲测、揭示反例与攻坚：<难题>" }),
-	Object.freeze({ value: "explore ", label: "explore", description: "多视角独立只读盲测探索：<问题>" }),
-	Object.freeze({ value: "verify", label: "verify", description: "独立审查与父端受控代跑验证 [范围]" }),
-	Object.freeze({ value: "models", label: "models", description: "配置成员可用模型池（需先 /swarm stop）" }),
-];
-
-function getSwarmCompletionSearchText(item: AutocompleteItem): string {
-	return item.label;
-}
-
-function identityAutocompleteItem(item: AutocompleteItem): AutocompleteItem {
-	return item;
-}
-
-function getSwarmArgumentCompletions(prefix: string, active: boolean): AutocompleteItem[] | null {
-	const trimmed = prefix.trimStart();
-	if (isWhitespaceChar(trimmed)) return null;
-	const items = active ? SWARM_ACTIVE_COMPLETIONS : SWARM_INACTIVE_COMPLETIONS;
-	if (trimmed === "") return [...items];
-	return createFuzzyAutocompleteItems(items, trimmed, getSwarmCompletionSearchText, identityAutocompleteItem);
-}
 
 const AUTH_TYPE_ORDER = { oauth: 0, api_key: 1 } satisfies Record<AuthSelectorProvider["authType"], number>;
 
@@ -735,6 +701,7 @@ export class InteractiveMode {
 		const lifecycleGeneration = this.activeSuspendLifecycleGeneration;
 		this.clearActiveSuspend(generation);
 		if (this.tuiLifecycleGeneration !== lifecycleGeneration) return;
+		this.workerDock?.resume();
 		this.ui.start();
 		this.ui.requestRender(true);
 	};
@@ -872,6 +839,7 @@ export class InteractiveMode {
 	// Extension widgets (components rendered above/below the editor)
 	private extensionWidgetsAbove = new Map<string, Component & { dispose?(): void }>();
 	private extensionWidgetsBelow = new Map<string, Component & { dispose?(): void }>();
+	private readonly workerDock: WorkerDock;
 	private widgetContainerAbove!: Container;
 	private widgetContainerBelow!: Container;
 
@@ -951,6 +919,7 @@ export class InteractiveMode {
 		this.options = { ...options };
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		this.runtimeHost.setBeforeSessionInvalidate(() => {
+			this.workerDock.clear();
 			this.cancelActiveProviderAuthentication();
 			this.cancelActiveLoginDialog();
 			this.cancelAudioDraft();
@@ -990,6 +959,7 @@ export class InteractiveMode {
 		this.pendingMessagesContainer = new Container();
 		this.statusContainer = new Container();
 		this.widgetContainerAbove = new Container();
+		this.workerDock = new WorkerDock(this.ui);
 		this.widgetContainerBelow = new Container();
 		this.keybindings = KeybindingsManager.create();
 		setKeybindings(this.keybindings);
@@ -1135,12 +1105,6 @@ export class InteractiveMode {
 					description: formatLoginProviderCompletionDescription(provider),
 				}));
 			};
-		}
-
-		const swarmCommand = slashCommands.find((command) => command.name === "swarm");
-		if (swarmCommand) {
-			swarmCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null =>
-				getSwarmArgumentCompletions(prefix, Boolean(this.session.interactiveSwarm));
 		}
 
 		// Convert prompt templates to SlashCommand format for autocomplete
@@ -1337,6 +1301,7 @@ export class InteractiveMode {
 			{ component: this.pendingMessagesContainer, shrink: 1, minSize: 0 },
 			{ component: this.statusContainer, shrink: 1, minSize: 0 },
 			{ component: this.widgetContainerAbove, shrink: 1, minSize: 0 },
+			{ component: this.workerDock, shrink: 1, minSize: 1 },
 			{ component: this.fallbackAttachmentText, shrink: 1, minSize: 0 },
 			{ component: this.editorContainer, shrink: 1, minSize: 3 },
 			{ component: this.widgetContainerBelow, shrink: 1, minSize: 0 },
@@ -1351,6 +1316,7 @@ export class InteractiveMode {
 			this.pendingMessagesContainer,
 			this.statusContainer,
 			this.widgetContainerAbove,
+			this.workerDock,
 			this.fallbackAttachmentText,
 			this.editorContainer,
 			this.widgetContainerBelow,
@@ -2457,6 +2423,7 @@ export class InteractiveMode {
 
 		setRegisteredThemes(this.session.resourceLoader.getThemes().themes);
 		this.setupAutocompleteProvider();
+		this.bindWorkerDock();
 
 		const extensionRunner = this.session.extensionRunner;
 		this.setupExtensionShortcuts(extensionRunner);
@@ -2794,29 +2761,16 @@ export class InteractiveMode {
 	 */
 	private renderWidgets(): void {
 		if (!this.widgetContainerAbove || !this.widgetContainerBelow) return;
-		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove, true, true);
-		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow, false, false);
+		this.renderWidgetContainer(this.widgetContainerAbove, this.extensionWidgetsAbove);
+		this.renderWidgetContainer(this.widgetContainerBelow, this.extensionWidgetsBelow);
 		this.ui.requestRender();
 	}
 
 	private renderWidgetContainer(
 		container: Container,
 		widgets: Map<string, Component & { dispose?(): void }>,
-		spacerWhenEmpty: boolean,
-		leadingSpacer: boolean,
 	): void {
 		container.clear();
-
-		if (widgets.size === 0) {
-			if (spacerWhenEmpty) {
-				container.addChild(new Spacer(1));
-			}
-			return;
-		}
-
-		if (leadingSpacer) {
-			container.addChild(new Spacer(1));
-		}
 		for (const component of widgets.values()) {
 			container.addChild(component);
 		}
@@ -5846,13 +5800,24 @@ export class InteractiveMode {
 		const items: RenderSessionItem[] = [];
 		let assistant: Extract<SessionEntry, { type: "message" }> | undefined;
 		let controls: Map<object, "hide" | "redact"> | undefined;
-		for (const entry of entries) {
+		let pendingSpawn: string | undefined;
+		let pendingIndex = 0;
+		for (let index = 0; index < entries.length; index++) {
+			const entry = entries[index];
 			if (entry.type === "message") {
-				if (entry.message.role === "assistant") assistant = entry;
-				else if (entry.message.role === "user") assistant = undefined;
-				if (entry.swarmCallEntryId || entry.swarmRedaction)
-					archivedControlCall(assistant, entry, controls ??= new Map());
-			}
+				if (entry.message.role === "assistant") {
+					assistant = entry;
+					if (pendingSpawn && entry.message.stopReason === "stop") {
+						for (const part of entry.message.content ?? []) {
+							if (part.type === "text" && part.text.trim()) { pendingSpawn = undefined; break; }
+						}
+					}
+				} else if (entry.message.role === "user") assistant = pendingSpawn = undefined;
+				if (entry.swarmCallEntryId || entry.swarmRedaction) {
+					const id = archivedControlCall(assistant, entry, controls ??= new Map());
+					if (id) { pendingSpawn = id; pendingIndex = index; }
+				}
+			} else if (entry.type === "custom" && entry.customType === "swarm-stopped-v1") pendingSpawn = undefined;
 			if (entry.type === "compaction") {
 				// The archived calls/results are already present on this branch. A retained
 				// tail belongs to model context and must not duplicate them in the transcript.
@@ -5865,6 +5830,26 @@ export class InteractiveMode {
 			}
 		}
 		this.renderSessionItems(items, options, controls);
+		if (pendingSpawn && !this.session.interactiveSwarm) {
+			// Only inspect the unmatched tail of this branch. Never run a historical tool or infer success from usage.
+			const prefix = pendingSpawn + ":delegated:";
+			let changed = false;
+			for (let i = pendingIndex + 1; i < entries.length; i++) {
+				const entry = entries[i];
+				if (entry.type !== "custom" || entry.customType !== FILE_RESULT_ENTRY) continue;
+				try {
+					const envelope = parseFileResultEnvelope(entry.data);
+					if (!envelope.toolCallId.startsWith(prefix)) continue;
+					const record = parseFileResultPayload(envelope);
+					if (record.phase === "commit" && record.status === "succeeded" && record.stateChanged === true) {
+						changed = true;
+						break;
+					}
+				} catch { /* Damaged records cannot establish a write. */ }
+			}
+			this.showWarning("上次团队派工后没有最终答复。" + (changed ? "已有文件变更记录。" : "") +
+				"未自动续跑。请先核对工作区，再用 /swarm 说明剩余任务。");
+		}
 	}
 
 	/**
@@ -6011,7 +5996,9 @@ export class InteractiveMode {
 		if (!this.shutdownFromSignal && this.session.extensionRunner.hasHandlers("session_before_shutdown")) {
 			const confirmation = this.quitConfirmationAbort = new AbortController();
 			try {
-				const result = await this.session.extensionRunner.emit({ type: "session_before_shutdown", signal: confirmation.signal });
+				const result = await this.session.extensionRunner.emit({
+					type: "session_before_shutdown", signal: confirmation.signal, swarmPending: this.session.interactiveSwarm?.unfinished,
+				});
 				if (result?.cancel && !this.shutdownFromSignal) {
 					this.shutdownOperation = undefined;
 					this.shutdownRequested = false;
@@ -6218,6 +6205,7 @@ export class InteractiveMode {
 
 		try {
 			// Stop the TUI (restore terminal to normal mode)
+			this.workerDock?.suspend();
 			await this.ui.stop();
 			if (
 				this.activeSuspendGeneration !== generation ||
@@ -6426,6 +6414,7 @@ export class InteractiveMode {
 		const lifecycleGeneration = this.tuiLifecycleGeneration;
 		const editorCmd = this.settingsManager.getExternalEditorCommand();
 		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
+		this.workerDock?.suspend();
 		await this.ui.stop();
 		if (lifecycleGeneration !== this.tuiLifecycleGeneration) return;
 		try {
@@ -6439,6 +6428,7 @@ export class InteractiveMode {
 			}
 		} finally {
 			if (lifecycleGeneration === this.tuiLifecycleGeneration) {
+				this.workerDock?.resume();
 				this.ui.start();
 				this.ui.requestRender(true);
 			}
@@ -7161,13 +7151,29 @@ export class InteractiveMode {
 		});
 	}
 
+	private bindWorkerDock(): void {
+		if (!this.workerDock) return;
+		const team = this.session.interactiveSwarm;
+		this.workerDock.bind(team?.activity ?? this.session.resourceLoader.getExtensions().runtime.nativeTasks?.subagentActivity?.(), !!team);
+	}
+
 	private async handleSwarmCommand(text: string): Promise<void> {
-		const args = text.slice(6).trim();
+		let args = text.slice(6).trim();
 		const generation = this.tuiLifecycleGeneration;
 		try {
+			if (!args) {
+				if (this.session.interactiveSwarm) args = "ui";
+				else {
+					const choice = await this.showExtensionSelector("团队协作 · 也可直接输入 /swarm 任务",
+						["开启团队", "配置成员模型"], { kind: "question", menu: {} });
+					if (!choice || generation !== this.tuiLifecycleGeneration) return;
+					if (choice === "配置成员模型") args = "models";
+				}
+			}
 			if (args === "stop") {
 				if (this.session.interactiveSwarm && !this.session.isIdle) await this.session.abort();
 				await this.session.stopSwarm();
+				if (generation === this.tuiLifecycleGeneration) this.bindWorkerDock();
 				return;
 			}
 			if (args === "ui") {
@@ -7208,10 +7214,10 @@ export class InteractiveMode {
 				this.chatContainer.clear();
 				this.rebuildChatFromMessages();
 			}
-			const team = await this.session.enableInteractiveSwarm(value => {
-				if (generation === this.tuiLifecycleGeneration) this.setExtensionStatus("swarm", value);
-			}, !!args);
-			if (args && generation === this.tuiLifecycleGeneration && team === this.session.interactiveSwarm) {
+			const team = await this.session.enableInteractiveSwarm(!!args);
+			if (generation !== this.tuiLifecycleGeneration || team !== this.session.interactiveSwarm) return;
+			this.workerDock.bind(team.activity, true);
+			if (args) {
 				team.selectTask(args);
 				try { await this.session.prompt(text, { expandPromptTemplates: false }); }
 				finally { if (this.session.isIdle) team.wake.setBusy(false); }
@@ -8329,6 +8335,7 @@ export class InteractiveMode {
 			if (this.tuiLifecycleGeneration !== lifecycleGeneration) return;
 			this.applyRuntimeSettings();
 			this.setupAutocompleteProvider();
+			this.bindWorkerDock();
 			const runner = this.session.extensionRunner;
 			this.setupExtensionShortcuts(runner);
 			this.showLoadedResources({
@@ -9125,6 +9132,7 @@ export class InteractiveMode {
 
 	private async performStop(): Promise<void> {
 		this.clearCacheOverlapCursor();
+		this.workerDock?.dispose();
 		this.programStatus?.dispose();
 		let cleanupError: unknown;
 		let cleanupFailed = false;
