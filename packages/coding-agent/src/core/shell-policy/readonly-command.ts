@@ -4,7 +4,7 @@ import { prepareShellAnalysis } from "./shell-substitution.ts";
 import { lexBash } from "./syntax/bash.ts";
 import {
   DIALECT_POWERSHELL, EXPANSION_BRACE, EXPANSION_GLOB, EXPANSION_MASK, EXPANSION_QUOTED_VARIABLE, EXPANSION_SUBSTITUTION, EXPANSION_VARIABLE,
-  SEGMENT_BACKGROUND, SEGMENT_CLOSE, SEGMENT_CR, SEGMENT_LF, SEGMENT_OPEN, SEGMENT_SEQUENCE, type ShellTokenTable, WORD_DECODE, WORD_QUOTED, WORD_REDIRECTION,
+  SEGMENT_BACKGROUND, SEGMENT_CLOSE, SEGMENT_CR, SEGMENT_LF, SEGMENT_OPEN, SEGMENT_SEQUENCE, type ShellTokenTable, WORD_DECODE, WORD_NONLITERAL, WORD_QUOTED, WORD_REDIRECTION,
 } from "./syntax/token-table.ts";
 import { lexWindowsScript, windowsWordText } from "./syntax/windows.ts";
 
@@ -599,6 +599,16 @@ const HYPHEN = 45;
 export function findNonReadOnlyShellSegment(
   tool: "bash" | "powershell", command: string, subcommands: ReadOnlyShellSubcommands = NO_SUBCOMMANDS, analysisOwner?: ShellAnalysisOwner,
 ): string | undefined {
+  return firstNonReader(tool, command, subcommands, analysisOwner, "policy");
+}
+
+/** Scheduling only. Actual command authorization still uses the original, unmodified input. */
+export function canShareShellReadLease(tool: "bash" | "powershell", command: string): boolean {
+  return firstNonReader(tool, command, NO_SUBCOMMANDS, undefined, "lease") === undefined;
+}
+
+function firstNonReader(tool: "bash" | "powershell", command: string, subcommands: ReadOnlyShellSubcommands,
+  analysisOwner: ShellAnalysisOwner | undefined, purpose: "policy" | "lease"): string | undefined {
   readOnlyShellCounters.judgments++;
   const trimmed = command.trim();
   if (!trimmed) return "(empty command)";
@@ -607,7 +617,7 @@ export function findNonReadOnlyShellSegment(
   if (table.unterminated || table.nestedCount > 0 || table.segmentCount === 0) return trimmed;
   const argv: string[] = [];
   for (let segment = 0; segment < table.segmentCount; segment++) {
-    if (classifySegment(table, segment, powerShell, subcommands, false, argv) !== SEGMENT_READER) {
+    if (classifySegment(table, segment, powerShell, subcommands, purpose, argv) !== SEGMENT_READER) {
       argv.length = 0;
       return table.source.slice(table.starts[table.segmentStart(segment)]!, table.ends[table.segmentEnds[segment]! - 1]!);
     }
@@ -633,7 +643,7 @@ export function classifyHostShellCommand(tool: "bash" | "powershell", command: s
   const ruled = rules !== undefined && rules.hasShellRules(powerShell) && (powerShell || !hasBashHeredoc(command));
   let result: HostShellCommandClass = HOST_SHELL_READ_ONLY, moved = false;
   for (let segment = 0; segment < table.segmentCount; segment++) {
-    const kind = classifySegment(table, segment, powerShell, NO_SUBCOMMANDS, true, argv);
+    const kind = classifySegment(table, segment, powerShell, NO_SUBCOMMANDS, "host", argv);
     const words = kind === SEGMENT_REJECTED && ruled ? ruleWords(table, segment, powerShell, argv) : RULE_WORDS_NONE;
     if (words !== RULE_WORDS_NONE && rules!.matchShellWords(powerShell, argv) === RULE_ALLOW) {
       // Its own redirection was checked before anything ran, like any later file command.
@@ -893,7 +903,7 @@ export function suggestShellRules(tool: "bash" | "powershell", command: string):
   const argv: string[] = [], suggestions: string[] = [];
   let moved = false;
   for (let segment = 0; segment < table.segmentCount; segment++) {
-    const kind = classifySegment(table, segment, powerShell, NO_SUBCOMMANDS, true, argv);
+    const kind = classifySegment(table, segment, powerShell, NO_SUBCOMMANDS, "host", argv);
     if (kind === SEGMENT_FILE && moved) return undefined;
     if (kind === SEGMENT_REJECTED) {
       const words = ruleWords(table, segment, powerShell, argv);
@@ -974,12 +984,13 @@ export function findUnsafePowerShellSegment(command: string): string | undefined
 
 /** A reader, a file command or a reader's file redirection (only with `fileCommands`), or rejected. */
 function classifySegment(table: ShellTokenTable, segment: number, powerShell: boolean, subcommands: ReadOnlyShellSubcommands,
-  fileCommands: boolean, argv: string[]): number {
+  purpose: "policy" | "lease" | "host", argv: string[]): number {
+  const fileCommands = purpose === "host";
   const separator = table.segmentSeparators[segment]!;
   if (separator === SEGMENT_BACKGROUND || separator === SEGMENT_OPEN || separator === SEGMENT_CLOSE || table.segmentDepths[segment] !== 0) return SEGMENT_REJECTED;
   if (table.segmentTestOpen[segment]! >= 0 || table.segmentArithmeticAt[segment]! >= 0) return SEGMENT_REJECTED;
   argv.length = 0;
-  let globs = false, writes = false;
+  let multipleOperands = false, writes = false;
   const end = table.segmentEnds[segment]!;
   for (let index = table.segmentStart(segment); index < end; index++) {
     const flags = table.flags[index]!;
@@ -992,10 +1003,17 @@ function classifySegment(table: ShellTokenTable, segment: number, powerShell: bo
       index++;
       continue;
     }
-    // Script blocks are code; a Bash brace list expands into words the checks below never see.
-    if (flags & (DYNAMIC_WORD | EXPANSION_BRACE)) return SEGMENT_REJECTED;
-    if (flags & EXPANSION_GLOB) globs = true;
+    if (flags & DYNAMIC_WORD) return SEGMENT_REJECTED;
     const text = table.texts ? table.texts[index]! : windowsWordText(table, index);
+    if (flags & EXPANSION_BRACE) {
+      // A literal directory before the first brace keeps every expanded word a path, never an option.
+      // Only ordinary readers can share this lease. Structured commands depend on operand positions.
+      if (purpose !== "lease" || powerShell || !argv.length || !READ_ONLY_COMMANDS.has(argv[0]!)
+        || (flags & (EXPANSION_MASK | WORD_NONLITERAL)) !== EXPANSION_BRACE || text.charCodeAt(0) === HYPHEN) return SEGMENT_REJECTED;
+      const slash = text.indexOf("/");
+      if (slash < 0 || slash >= text.indexOf("{")) return SEGMENT_REJECTED;
+    }
+    if (flags & (EXPANSION_GLOB | EXPANSION_BRACE)) multipleOperands = true;
     if (argv.length === 0 && !powerShell && (flags & WORD_QUOTED) === 0 && isAssignment(text)) return SEGMENT_REJECTED;
     argv.push(text);
   }
@@ -1005,8 +1023,8 @@ function classifySegment(table: ShellTokenTable, segment: number, powerShell: bo
     return (powerShell ? hasFileProviderArguments(argv) && hasPlainItemType(name, argv) : hasKnownFileCommandOptions(name, argv)) ? SEGMENT_FILE : SEGMENT_REJECTED;
   // An explicit `sort.exe` is the native program, not the cmdlet alias, and is not listed.
   if (powerShell && READ_ONLY_POWERSHELL_COMMANDS.has(name)) return hasFileProviderArguments(argv) ? reader : SEGMENT_REJECTED;
-  // A glob may expand into the second operand `uniq` writes; the count below cannot see it.
-  if (globs && name === "uniq" || !hasSafeArguments(name, argv)) return SEGMENT_REJECTED;
+  // Either expansion can supply the second operand that uniq writes.
+  if (multipleOperands && name === "uniq" || !hasSafeArguments(name, argv)) return SEGMENT_REJECTED;
   return READ_ONLY_COMMANDS.has(name) || isReadOnlyStructuredCommand(name, argv, subcommands) ? reader : SEGMENT_REJECTED;
 }
 
