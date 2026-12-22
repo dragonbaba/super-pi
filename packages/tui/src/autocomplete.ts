@@ -229,6 +229,8 @@ export interface AutocompleteItem {
 	description?: string;
 	/** Leading marker used only for lookup. The Editor omits it from the accepted text. */
 	trigger?: string;
+	/** Set to false for slash commands that require arguments so Enter inserts rather than submits. */
+	submitOnEnter?: boolean;
 }
 
 type Awaitable<T> = T | Promise<T>;
@@ -237,6 +239,8 @@ export interface SlashCommand {
 	name: string;
 	description?: string;
 	argumentHint?: string;
+	/** Set to false for commands that require arguments so Enter inserts rather than submits. */
+	submitOnEnter?: boolean;
 	// Function to get argument completions for this command
 	// Returns null if no argument completion is available
 	getArgumentCompletions?(argumentPrefix: string): Awaitable<AutocompleteItem[] | null>;
@@ -341,7 +345,9 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 					const hint = "argumentHint" in cmd && cmd.argumentHint ? cmd.argumentHint : undefined;
 					const desc = cmd.description ?? "";
 					const fullDesc = hint ? (desc ? `${hint} — ${desc}` : hint) : desc;
-					commandItems.push(fullDesc ? { value: name, label: name, description: fullDesc } : { value: name, label: name });
+					const item: AutocompleteItem = fullDesc ? { value: name, label: name, description: fullDesc } : { value: name, label: name };
+					if ("submitOnEnter" in cmd && cmd.submitOnEnter === false) item.submitOnEnter = false;
+					commandItems.push(item);
 				}
 
 				const filtered = fuzzyFilter(commandItems, prefix, getAutocompleteSearchText);

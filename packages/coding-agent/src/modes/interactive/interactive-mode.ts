@@ -1080,6 +1080,7 @@ export class InteractiveMode {
 			name: command.name,
 			description: command.description,
 			...(command.argumentHint && { argumentHint: command.argumentHint }),
+			...(command.submitOnEnter === false && { submitOnEnter: false }),
 		}));
 
 		const modelCommand = slashCommands.find((command) => command.name === "model");

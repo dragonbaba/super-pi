@@ -733,19 +733,23 @@ export class Editor implements Component, Focusable {
 
 			const tab = kb.matches(data, "tui.input.tab");
 			if (tab || kb.matches(data, "tui.select.confirm")) {
-				const selected = this.autocompleteList.getSelectedItem();
+				const selected = this.autocompleteList.getSelectedItem() as AutocompleteItem | null;
 				const prefix = this.currentMenuPrefix();
 				if (!selected || prefix === undefined) {
 					this.cancelAutocomplete();
 					return;
 				}
-				const submit = !tab && this.autocompletePrefix.startsWith("/") &&
+				const isSlashNameCompletion = this.autocompletePrefix.startsWith("/") &&
 					prefix.startsWith("/") && !prefix.includes("/", 1) && !prefix.includes(" ") &&
 					this.isSlashMenuAllowed() && this.state.lines[0].slice(0, this.menuStart).trim() === "";
+				const submit = !tab && selected.submitOnEnter !== false && isSlashNameCompletion;
 				this.insertCompletion(selected, prefix);
 				this.cancelAutocomplete();
 				if (!submit) {
 					if (this.onChange) this.onChange(this.getText());
+					if (tab && isSlashNameCompletion) {
+						this.tryTriggerAutocomplete();
+					}
 					return;
 				}
 			}
@@ -1247,8 +1251,8 @@ export class Editor implements Component, Focusable {
 					this.tryTriggerAutocomplete();
 				}
 			}
-			// Also auto-trigger when typing letters in a slash command or symbol completion context
-			else if (isAutocompleteCharacter(char)) {
+			// Also auto-trigger when typing letters or space in a slash command, or symbol completion characters
+			else if (isAutocompleteCharacter(char) || char === " ") {
 				const currentLine = this.state.lines[this.state.cursorLine] || "";
 				const textBeforeCursor = currentLine.slice(0, this.state.cursorCol);
 				// Check if we're in a slash command (with or without space for arguments)
@@ -1256,7 +1260,7 @@ export class Editor implements Component, Focusable {
 					this.tryTriggerAutocomplete();
 				}
 				// Check if we're in a symbol-based completion context like @, #, or provider triggers
-				else if (this.autocompleteTriggerPattern.test(textBeforeCursor)) {
+				else if (char !== " " && this.autocompleteTriggerPattern.test(textBeforeCursor)) {
 					this.tryTriggerAutocomplete();
 				}
 			}
@@ -2305,8 +2309,12 @@ export class Editor implements Component, Focusable {
 		const currentLine = this.state.lines[this.state.cursorLine] || "";
 		const beforeCursor = currentLine.slice(0, this.state.cursorCol);
 
-		if (!this.activeTrigger() && this.isInSlashCommandContext(beforeCursor) && !beforeCursor.trimStart().includes(" ")) {
-			this.handleSlashCommandCompletion();
+		if (!this.activeTrigger() && this.isInSlashCommandContext(beforeCursor)) {
+			if (!beforeCursor.trimStart().includes(" ")) {
+				this.handleSlashCommandCompletion();
+			} else {
+				this.requestAutocomplete({ force: false, explicitTab: true, fallbackToFile: true });
+			}
 		} else {
 			this.forceFileAutocomplete(true);
 		}
@@ -2320,7 +2328,7 @@ export class Editor implements Component, Focusable {
 		this.requestAutocomplete({ force: true, explicitTab });
 	}
 
-	private requestAutocomplete(options: { force: boolean; explicitTab: boolean }): void {
+	private requestAutocomplete(options: { force: boolean; explicitTab: boolean; fallbackToFile?: boolean }): void {
 		if (!this.autocompleteProvider) return;
 
 		if (options.force) {
@@ -2354,7 +2362,7 @@ export class Editor implements Component, Focusable {
 
 	private async startAutocompleteRequest(
 		startToken: number,
-		options: { force: boolean; explicitTab: boolean },
+		options: { force: boolean; explicitTab: boolean; fallbackToFile?: boolean },
 	): Promise<void> {
 		const previousTask = this.autocompleteRequestTask;
 		this.autocompleteRequestTask = (async () => {
@@ -2405,22 +2413,46 @@ export class Editor implements Component, Focusable {
 		snapshotText: string,
 		snapshotLine: number,
 		snapshotCol: number,
-		options: { force: boolean; explicitTab: boolean },
+		options: { force: boolean; explicitTab: boolean; fallbackToFile?: boolean },
 	): Promise<void> {
 		if (!this.autocompleteProvider) return;
 
 		const trigger = this.activeTrigger();
 		const triggerStart = this.triggerStart;
-		const suggestions = await this.autocompleteProvider.getSuggestions(
+		let force = options.force;
+		let suggestions = await this.autocompleteProvider.getSuggestions(
 			this.completionLines(trigger),
 			this.state.cursorLine,
 			this.state.cursorCol + trigger.length,
-			{ signal: controller.signal, force: options.force },
+			{ signal: controller.signal, force },
 		);
 
 		if (!this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol, trigger, triggerStart)) {
 			if (this.autocompleteAbort === controller) this.autocompleteAbort = undefined;
 			return;
+		}
+
+		if ((!suggestions || !Array.isArray(suggestions.items) || suggestions.items.length === 0) && options.fallbackToFile && !force) {
+			const shouldTrigger =
+				!this.autocompleteProvider.shouldTriggerFileCompletion ||
+				this.autocompleteProvider.shouldTriggerFileCompletion(
+					this.completionLines(trigger),
+					this.state.cursorLine,
+					this.state.cursorCol + trigger.length,
+				);
+			if (shouldTrigger) {
+				force = true;
+				suggestions = await this.autocompleteProvider.getSuggestions(
+					this.completionLines(trigger),
+					this.state.cursorLine,
+					this.state.cursorCol + trigger.length,
+					{ signal: controller.signal, force: true },
+				);
+				if (!this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol, trigger, triggerStart)) {
+					if (this.autocompleteAbort === controller) this.autocompleteAbort = undefined;
+					return;
+				}
+			}
 		}
 
 		this.autocompleteAbort = undefined;
@@ -2431,14 +2463,14 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
-		if (options.force && options.explicitTab && suggestions.items.length === 1) {
+		if (force && options.explicitTab && suggestions.items.length === 1) {
 			this.insertCompletion(suggestions.items[0]!, suggestions.prefix);
 			if (this.onChange) this.onChange(this.getText());
 			this.repaintAutocomplete();
 			return;
 		}
 
-		this.applyAutocompleteSuggestions(suggestions, options.force ? "force" : "regular");
+		this.applyAutocompleteSuggestions(suggestions, force ? "force" : "regular");
 		this.repaintAutocomplete();
 	}
 
