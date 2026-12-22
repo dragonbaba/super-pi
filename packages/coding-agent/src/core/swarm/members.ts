@@ -1,4 +1,6 @@
 import type { ThinkingLevel } from "@super-pi/agent-core";
+import { Value } from "typebox/value";
+import { requestIdSchema } from "./verification-schema.ts";
 import { HARD_MAX_TASKS } from "../tasks/limits.ts";
 import { MAX_ADDRESS_CHARS, MAX_FIELD_CHARS, MAX_TASK_CHARS } from "../tasks/assignment-limits.ts";
 
@@ -72,13 +74,22 @@ function member(input: unknown): SwarmMember {
 }
 
 /** Copy only task data before any asynchronous lookup. Never accept an authority or model from the prompt. */
-export function parseSpawn(input: unknown, build = false): readonly SwarmMember[] {
+export function parseSpawn(input: unknown, build = false) {
 	const request = record(input);
+	if (!Object.hasOwn(request, "action") || request.action !== "spawn" ||
+		!Object.hasOwn(request, "members") || !Array.isArray(request.members))
+		throw Error("Use spawn with a non-empty members array.");
+	for (const key of Object.keys(request)) {
+		if (key !== "action" && key !== "members" && key !== "continueTurn" && key !== "requestId")
+			throw Error("Use spawn with members and optional continueTurn and requestId only.");
+	}
 	const continued = Object.hasOwn(request, "continueTurn");
-	if (request.action !== "spawn" || !Array.isArray(request.members) || Object.keys(request).length !== (continued ? 3 : 2) ||
-		(continued && typeof request.continueTurn !== "boolean") ||
-		!Object.hasOwn(request, "members") || !Object.hasOwn(request, "action"))
-		throw Error("Expected a Swarm spawn request");
+	if (continued && typeof request.continueTurn !== "boolean") throw Error("Use a boolean for spawn continueTurn.");
+	let requestId: string | undefined;
+	if (Object.hasOwn(request, "requestId")) {
+		if (!Value.Check(requestIdSchema, request.requestId)) throw Error("Use a non-empty spawn requestId within the schema limit.");
+		requestId = request.requestId;
+	}
 	if (!request.members.length || request.members.length > HARD_MAX_TASKS) throw Error("Invalid Swarm batch capacity");
 	const members: SwarmMember[] = [];
 	for (const raw of request.members) {
@@ -92,5 +103,5 @@ export function parseSpawn(input: unknown, build = false): readonly SwarmMember[
 			throw Error("Keep blind work separate. Authors and their reviewers must be shared");
 		members.push(spec);
 	}
-	return Object.freeze(members);
+	return { members: Object.freeze(members), continueTurn: continued && request.continueTurn === true, requestId };
 }

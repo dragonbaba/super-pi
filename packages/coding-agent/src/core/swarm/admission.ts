@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { SessionExecutionBoundary } from "../execution-boundary.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
@@ -64,6 +64,11 @@ interface Prepared {
 	plan: ReturnType<typeof planMembers>;
 }
 
+export interface SpawnTicket {
+	readonly continueTurn: boolean;
+	readonly retry?: { readonly requestId: string; readonly digest: string };
+}
+
 interface Registration {
 	definition: ToolDefinition;
 	execute: ToolDefinition["execute"];
@@ -115,11 +120,18 @@ export class SwarmAdmission {
 		finally { this.#boundary.endPreparation(); }
 	}
 
-	async prepare(definition: ToolDefinition, callId: string, input: unknown, signal: AbortSignal): Promise<object> {
+	async prepare(definition: ToolDefinition, callId: string, input: unknown, signal: AbortSignal,
+		accepted?: ReadonlyMap<string, unknown>): Promise<SpawnTicket> {
 		signal.throwIfAborted();
 		const { cwd, mode, policy, teamId, build, queues } = this.#view(definition);
 		if (!callId) throw Error("Missing Swarm invocation");
-		const members = parseSpawn(input, build && queues === true);
+		const { members, continueTurn, requestId } = parseSpawn(input, build && queues === true);
+		// Fingerprint only validated, normalized fields. No assignment text is retained in the receipt.
+		const retry = requestId === undefined ? undefined : Object.freeze({ requestId,
+			digest: createHash("sha256").update(JSON.stringify([continueTurn, members])).digest("hex") });
+		const ticket = Object.freeze({ continueTurn, retry });
+		// A receipt lookup has no dispatch authority and must not compete with its own live names.
+		if (retry && accepted?.has(retry.requestId)) return ticket;
 		const root = await this.#inspect(cwd);
 		const view = this.#view(definition);
 		signal.throwIfAborted();
@@ -127,7 +139,6 @@ export class SwarmAdmission {
 			view.build !== build || build && !view.queues)
 			throw Error("Swarm policy changed");
 		const plan = planMembers(view, members);
-		const ticket = Object.freeze({});
 		this.#registration!.tickets.set(ticket, { callId, signal, teamId, policy, mode, root, plan, build });
 		return ticket;
 	}

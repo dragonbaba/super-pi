@@ -77,6 +77,32 @@ test("dock shares a single clock, reuses stream frames and idles under overlays 
 	assert.equal(a.changed, undefined);
 });
 
+test("finished workers leave both counters, and the idle summary has no active clock", t => {
+	const { dock, activity: a } = fixture();
+	t.after(() => dock.dispose());
+	for (const id of ["a", "b", "c", "d"]) {
+		a.update(id, id, "queued");
+		a.update(id, "", "working");
+	}
+	a.setResident(4);
+	assert.match(dock.render(120)[0], /4\/4 工作中.*驻留 4/);
+	for (const id of ["a", "b", "c"]) {
+		a.setResident(a.resident - 1);
+		a.update(id, "", "done");
+	}
+	assert.match(dock.render(120)[0], /1\/1 工作中.*驻留 1.*完成 3/);
+	a.setResident(0);
+	a.update("d", "", "done");
+	const idle = dock.render(120);
+	assert.match(idle[0], /团队 · 驻留 0 · 完成 4/);
+	assert.doesNotMatch(idle[0], /工作中|\d+:\d+|0\/4/);
+	assert.equal(dock.timed, false);
+	assert.equal(dock.render(120), idle);
+	assert.doesNotMatch(dock.render(16)[0], /0\/4/);
+	a.begin();
+	assert.match(dock.render(120)[0], /团队 · 已开启/);
+});
+
 test("the real session mounts one shared dock above the editor and releases it on stop", async t => {
 	const f = await alphaSession({ mediaReader: true, permissionMode: "host-write", extensions: [subagent] });
 	t.after(() => f.release());
