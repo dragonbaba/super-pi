@@ -805,10 +805,11 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-conclusion|proof-from-parent|unit-check|Private Swarm|workerId|fact-check/);
 });
 
-test("Swarm slash command lists all subcommands on /swarm and triggers argument completions via Tab and Space", async t => {
+test("Swarm slash command lists all subcommands on /swarm without hijacking Tab/Space on other commands", async t => {
 	const runtime = alphaModelRuntime(() => response("ok"));
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
+	f.session.setScopedModels([{ model: ALPHA_MODEL }]);
 	await f.mode.init();
 	const ui = f.internal;
 	const provider = ui.createBaseAutocompleteProvider();
@@ -822,35 +823,61 @@ test("Swarm slash command lists all subcommands on /swarm and triggers argument 
 	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm boost")?.submitOnEnter, false);
 	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm explore")?.submitOnEnter, false);
 	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm models")?.submitOnEnter, undefined);
+	assert.ok((await suggest("/model "))?.items.length, "precondition: /model has argument completions");
 
 	const editor = ui.defaultEditor;
 	const submitted: string[] = [];
 	const originalSubmit = editor.onSubmit;
 	editor.onSubmit = (value: string) => submitted.push(value);
 	try {
-		for (const ch of "/sw") editor.handleInput(ch);
-		await tick();
-		assert.equal(editor.isShowingAutocomplete(), true);
-		editor.handleInput("\t");
-		await tick();
-		assert.equal(editor.getText(), "/swarm ");
-		assert.equal(editor.isShowingAutocomplete(), true);
-		editor.handleInput("\x1b");
-		assert.equal(editor.isShowingAutocomplete(), false);
-		editor.handleInput("\t");
-		await tick();
-		assert.equal(editor.isShowingAutocomplete(), true);
+		// Tab on /model, /thinking, /login, /swarm completes the command name and closes autocomplete
+		// so Enter opens the interactive selector (e.g. ModelSelectorComponent with scoped/all toggle).
+		for (const [typed, expected] of [
+			["/mo", "/model"],
+			["/th", "/thinking"],
+			["/lo", "/login"],
+			["/sw", "/swarm"],
+		] as const) {
+			submitted.length = 0;
+			editor.setText("");
+			for (const ch of typed) editor.handleInput(ch);
+			await tick();
+			assert.equal(editor.isShowingAutocomplete(), true);
+			editor.handleInput("\t");
+			await tick();
+			assert.equal(editor.getText(), `${expected} `);
+			assert.equal(editor.isShowingAutocomplete(), false);
+			editor.handleInput("\r");
+			await tick();
+			assert.deepEqual(submitted, [expected]);
+		}
 
+		// Dismissing /model autocomplete and typing Space or Tab must not trap the user in scoped-only arg completions.
+		submitted.length = 0;
 		editor.setText("");
-		for (const ch of "/swarm") editor.handleInput(ch);
+		for (const ch of "/model") editor.handleInput(ch);
 		await tick();
 		editor.handleInput("\x1b");
 		assert.equal(editor.isShowingAutocomplete(), false);
 		editor.handleInput(" ");
 		await tick();
+		assert.equal(editor.getText(), "/model ");
+		assert.equal(editor.isShowingAutocomplete(), false);
+		editor.handleInput("\t");
+		await tick();
+		assert.equal(editor.isShowingAutocomplete(), false);
+		editor.handleInput("\r");
+		await tick();
+		assert.deepEqual(submitted, ["/model"]);
+
+		// Typing /swarm + Space while the slash menu is open still updates to Swarm subcommand completions.
+		editor.setText("");
+		for (const ch of "/swarm ") editor.handleInput(ch);
+		await tick();
 		assert.equal(editor.getText(), "/swarm ");
 		assert.equal(editor.isShowingAutocomplete(), true);
 
+		submitted.length = 0;
 		editor.setText("");
 		for (const ch of "/swb") editor.handleInput(ch);
 		await tick();
