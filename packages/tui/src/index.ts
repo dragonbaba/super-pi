@@ -184,6 +184,7 @@ export {
 	getGraphemeSegmenter,
 	graphemeWidth,
 	getOsc8LinkAtColumn,
+	isWhitespaceChar,
 	sliceByColumn,
 	stripTerminalSequences,
 	truncateToWidth,

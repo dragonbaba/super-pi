@@ -804,3 +804,38 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	f.internal.renderSessionEntries(history);
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-conclusion|proof-from-parent|unit-check|Private Swarm|workerId|fact-check/);
 });
+
+test("Swarm slash command provides context-aware subcommand completions without blocking task text", async t => {
+	const runtime = alphaModelRuntime(() => response("ok"));
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const ui = f.internal;
+	const provider = ui.createBaseAutocompleteProvider();
+	const suggest = (line: string) => provider.getSuggestions([line], 0, line.length, { signal: new AbortController().signal });
+
+	const inactive = await suggest("/swarm ");
+	assert.ok(inactive);
+	assert.deepEqual(inactive.items.map((item: { label: string }) => item.label),
+		["models", "build", "boost", "explore", "verify", "ui", "stop"]);
+	const buildApplied = provider.applyCompletion(["/swarm b"], 0, 8,
+		inactive.items.find((item: { label: string }) => item.label === "build"), "b");
+	assert.deepEqual(buildApplied.lines, ["/swarm build "]);
+	assert.equal(buildApplied.cursorCol, "/swarm build ".length);
+	const modelsMatch = await suggest("/swarm m");
+	assert.deepEqual(modelsMatch?.items.map((item: { value: string }) => item.value), ["models"]);
+	assert.equal(await suggest("/swarm build fix bug"), null);
+	assert.equal(await suggest("/swarm build\u2009b"), null);
+	assert.equal(await suggest("/swarm build\u202fb"), null);
+
+	await ui.defaultEditor.onSubmit("/swarm");
+	const active = await suggest("/swarm ");
+	assert.ok(active);
+	assert.deepEqual(active.items.map((item: { label: string }) => item.label),
+		["ui", "stop", "build", "boost", "explore", "verify", "models"]);
+
+	await ui.defaultEditor.onSubmit("/swarm stop");
+	const afterStop = await suggest("/swarm ");
+	assert.ok(afterStop);
+	assert.equal(afterStop.items[0].label, "models");
+});
