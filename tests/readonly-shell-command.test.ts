@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { inspectPowerShellPermissionScope } from "../packages/coding-agent/src/core/shell-policy/permission-powershell.ts";
 import {
-  classifyHostShellCommand, findNonReadOnlyShellSegment, HOST_SHELL_FILE_COMMANDS, HOST_SHELL_OTHER, HOST_SHELL_READ_ONLY, readOnlyShellCounters,
+  canShareShellReadLease, classifyHostShellCommand, findNonReadOnlyShellSegment, HOST_SHELL_FILE_COMMANDS, HOST_SHELL_OTHER, HOST_SHELL_READ_ONLY, readOnlyShellCounters,
 } from "../packages/coding-agent/src/core/shell-policy/readonly-command.ts";
 import { ShellAnalysisOwner } from "../packages/coding-agent/src/core/shell-policy/shell-analysis.ts";
+import { bashLexerCounters } from "../packages/coding-agent/src/core/shell-policy/syntax/bash.ts";
 import { windowsLexerCounters } from "../packages/coding-agent/src/core/shell-policy/syntax/windows.ts";
 import { isSafeCommand } from "../packages/plan-mode/src/tool-policy.ts";
 
@@ -32,6 +33,20 @@ test("Bash: listed readers joined by lists and pipes are read-only; the first ot
   assert.equal(findNonReadOnlyShellSegment("bash", "git describe --tags", { git: ["describe"] }), undefined);
   assert.equal(isSafeCommand("gh pr view 1 --json title"), false);
   assert.equal(isSafeCommand("gh pr view 1 --json title", { gh: ["pr view"] }), true);
+});
+
+test("a shared Bash path-list lease uses one scan and never grants a shell permission", () => {
+  const search = "rg -n 'def |class ' tools/{one,two}.py";
+  const command = "ls src; " + search + " | head -12";
+  const before = bashLexerCounters.lexes;
+  assert.equal(canShareShellReadLease("bash", command), true);
+  assert.equal(bashLexerCounters.lexes - before, 1);
+  assert.equal(findNonReadOnlyShellSegment("bash", command), search);
+  assert.equal(classifyHostShellCommand("bash", command), HOST_SHELL_OTHER);
+  assert.equal(isSafeCommand(command), false);
+  for (const operand of ["-{a,b}/file", "{dir,other}/a", "*/{a,b}", "~/dir/{a,b}", "src/{a,$b}", "src/{a,$(pwd)}"]) {
+    assert.equal(canShareShellReadLease("bash", "rg key " + operand), false, operand);
+  }
 });
 
 test("PowerShell: file readers, formatters and listed programs are read-only; code, providers and writes are not", () => {

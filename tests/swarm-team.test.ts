@@ -391,6 +391,39 @@ test("writer owns the entire phase through cancellation, new readers cannot jump
 	await team.drain();
 });
 
+test("two live readers share a parent search over Bash path lists without advancing the workspace", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(member("a"), member("b"));
+	await tick();
+	assert.equal(team.active(), 2);
+	assert.equal(team.queued, 0);
+	const search = "ls tools; ls local | grep -Ei 'data|index'; rg -n '^def |^class ' tools/{first,second}.py | head -76; rg -n 'text' README.md | head -12";
+	for (const command of [search, "cat ./src/{a,b}.ts | wc -l", "rg key src/{one,two}/nested/{a,b}.ts"]) {
+		team.enterParent("bash", { command })();
+		assert.equal(team.epoch, 0);
+	}
+	for (const command of [
+		"uniq src/{one,two}.txt", "find . -{print,delete}", "rg key {src/one,src/two}",
+		"rg key --pre=tools/{one,two}", "rg --pre helper key tools/{a,b}", "rg key $dir/{a,b}",
+		"rg key tools/{a,b} > out", search + "; echo ok > out", "git status tools/{a,b}",
+	]) assert.throws(() => team.enterParent("bash", { command }), /2 active read leases, 0 queued/, command);
+	assert.throws(() => team.enterParent("bash", { command: search }, true), /busy/);
+	assert.throws(() => team.enterParent("bash", { command: search, background: true }), /Background/);
+	assert.throws(() => team.enterParent("powershell", { command: "rg key tools/{a,b}" }), /busy/);
+	accept(member("author", undefined, true));
+	assert.throws(() => team.enterParent("bash", { command: search }), /queued/);
+	finish("a");
+	finish("b");
+	await tick();
+	assert.equal(team.status("author").state, "working");
+	assert.throws(() => team.enterParent("bash", { command: search }), /exclusive/);
+	finish("author");
+	await team.waitForIdle();
+	team.enterParent("bash", { command: search })();
+	assert.equal(team.epoch, 1);
+});
+
 test("read-only parent commands share reader leases without invalidating the candidate", async () => {
 	const { team } = fixture();
 	const reader = team.enterParent("read", {});

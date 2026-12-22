@@ -1,7 +1,7 @@
 import type { Usage } from "@super-pi/ai";
 import type { ProviderFailure } from "@super-pi/ai";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
-import { findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
+import { canShareShellReadLease, findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
 import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
@@ -362,7 +362,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	enterParent(name: string, input: unknown, exclusive = false): () => void {
 		const shell = name === "bash" || name === "powershell";
 		const command = (input as { command?: unknown } | undefined)?.command;
-		const write = shell ? exclusive || typeof command !== "string" || findNonReadOnlyShellSegment(name, command) !== undefined
+		const write = shell ? exclusive || typeof command !== "string" || !canShareShellReadLease(name, command)
 			: isFileMutationOperation(name);
 		if (shell && (input as { background?: boolean } | undefined)?.background)
 			throw Error("Background commands cannot share a Swarm workspace");

@@ -38,7 +38,7 @@ test("authorization scanners and cache methods add no callbacks, promises or Buf
   for (const name of ["bashTable", "table"]) targets.get("shell-analysis.ts")!.add(name);
   targets.get("core.ts")!.add("shellSegment");
   // One read-only judgment for Plan mode, the PowerShell scope and the host-restricted class, read from the same tables.
-  targets.set("readonly-command.ts", new Set(["findNonReadOnlyShellSegment", "findUnsafePowerShellSegment", "classifySegment", "isReadOnlyRedirection",
+  targets.set("readonly-command.ts", new Set(["findNonReadOnlyShellSegment", "firstNonReader", "canShareShellReadLease", "findUnsafePowerShellSegment", "classifySegment", "isReadOnlyRedirection",
     "isDescriptor", "isAssignment", "hasFileProviderArguments", "hasSafeArguments", "isOutputOption", "isReadOnlyStructuredCommand", "isPrintOnlySed",
     "isLineRangePrint", "isNoEmitTsc", "isReadOnlyGit", "isReadOnlyGitAt", "isUnsafeGitArgument", "matchesLongOption", "isReadOnlyGitBranch", "hasBranchWriteFlag",
     "isReadOnlyGitRemote", "isReadOnlyGh", "classifyHostShellCommand", "commandTable", "isLiteralFileRedirection", "hasKnownFileCommandOptions", "hasPlainItemType",
