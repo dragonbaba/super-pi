@@ -14,6 +14,7 @@ export interface BuiltinSlashCommand {
 	name: string;
 	description: string;
 	argumentHint?: string;
+	submitOnEnter?: boolean;
 }
 
 export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
@@ -27,7 +28,14 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "model", description: "Select model (opens selector UI)", argumentHint: "<provider/model>" },
 	{ name: "thinking", description: "Set thinking level", argumentHint: "<level>" },
 	{ name: "scoped-models", description: "Enable/disable models for Ctrl+P cycling" },
-	{ name: "swarm", description: "组建与管理团队，独立探索、协作开发、交叉验证或攻坚", argumentHint: "[任务] | explore <问题> | verify [范围] | build <任务> | boost <难题> | models | ui | stop" },
+	{ name: "swarm", description: "开启协作团队或直接派发任务", argumentHint: "[任务]" },
+	{ name: "swarm models", description: "配置 Swarm 成员可用模型池" },
+	{ name: "swarm build", description: "多模块顺序开发、审查与直接返修", argumentHint: "<任务>", submitOnEnter: false },
+	{ name: "swarm boost", description: "首轮盲测、揭示反例与攻坚", argumentHint: "<难题>", submitOnEnter: false },
+	{ name: "swarm explore", description: "多视角独立只读盲测探索", argumentHint: "<问题>", submitOnEnter: false },
+	{ name: "swarm verify", description: "独立审查与父端受控代跑验证", argumentHint: "[范围]" },
+	{ name: "swarm ui", description: "打开 Swarm 独立管理面板" },
+	{ name: "swarm stop", description: "停止并清理 Swarm 团队" },
 	{ name: "export", description: "Export session (HTML default, or specify path: .html/.jsonl)" },
 	{ name: "import", description: "Import and resume a session from a JSONL file" },
 	{ name: "share", description: "Share session as a secret GitHub gist" },

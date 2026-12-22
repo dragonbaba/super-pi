@@ -805,7 +805,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-conclusion|proof-from-parent|unit-check|Private Swarm|workerId|fact-check/);
 });
 
-test("Swarm slash command provides context-aware subcommand completions without blocking task text", async t => {
+test("Swarm slash command lists all subcommands on /swarm and triggers argument completions via Tab and Space", async t => {
 	const runtime = alphaModelRuntime(() => response("ok"));
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
@@ -813,6 +813,72 @@ test("Swarm slash command provides context-aware subcommand completions without 
 	const ui = f.internal;
 	const provider = ui.createBaseAutocompleteProvider();
 	const suggest = (line: string) => provider.getSuggestions([line], 0, line.length, { signal: new AbortController().signal });
+
+	const slashMenu = await suggest("/swarm");
+	assert.ok(slashMenu);
+	assert.deepEqual(slashMenu.items.map((item: { label: string }) => item.label),
+		["swarm", "swarm models", "swarm build", "swarm boost", "swarm explore", "swarm verify", "swarm ui", "swarm stop"]);
+	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm build")?.submitOnEnter, false);
+	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm boost")?.submitOnEnter, false);
+	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm explore")?.submitOnEnter, false);
+	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm models")?.submitOnEnter, undefined);
+
+	const editor = ui.defaultEditor;
+	const submitted: string[] = [];
+	const originalSubmit = editor.onSubmit;
+	editor.onSubmit = (value: string) => submitted.push(value);
+	try {
+		for (const ch of "/sw") editor.handleInput(ch);
+		await tick();
+		assert.equal(editor.isShowingAutocomplete(), true);
+		editor.handleInput("\t");
+		await tick();
+		assert.equal(editor.getText(), "/swarm ");
+		assert.equal(editor.isShowingAutocomplete(), true);
+		editor.handleInput("\x1b");
+		assert.equal(editor.isShowingAutocomplete(), false);
+		editor.handleInput("\t");
+		await tick();
+		assert.equal(editor.isShowingAutocomplete(), true);
+
+		editor.setText("");
+		for (const ch of "/swarm") editor.handleInput(ch);
+		await tick();
+		editor.handleInput("\x1b");
+		assert.equal(editor.isShowingAutocomplete(), false);
+		editor.handleInput(" ");
+		await tick();
+		assert.equal(editor.getText(), "/swarm ");
+		assert.equal(editor.isShowingAutocomplete(), true);
+
+		editor.setText("");
+		for (const ch of "/swb") editor.handleInput(ch);
+		await tick();
+		assert.equal(editor.isShowingAutocomplete(), true);
+		editor.handleInput("\r");
+		await tick();
+		assert.equal(submitted.length, 0);
+		assert.equal(editor.getText(), "/swarm build ");
+
+		editor.setText("");
+		for (const ch of "/swmo") editor.handleInput(ch);
+		await tick();
+		editor.handleInput("\r");
+		await tick();
+		assert.deepEqual(submitted, ["/swarm models"]);
+
+		submitted.length = 0;
+		editor.setText("");
+		for (const ch of "/swarm") editor.handleInput(ch);
+		await tick();
+		editor.handleInput("\x1b[B"); // Down arrow to "swarm models"
+		editor.handleInput("\r");
+		await tick();
+		assert.deepEqual(submitted, ["/swarm models"]);
+	} finally {
+		editor.onSubmit = originalSubmit;
+		editor.setText("");
+	}
 
 	const inactive = await suggest("/swarm ");
 	assert.ok(inactive);
