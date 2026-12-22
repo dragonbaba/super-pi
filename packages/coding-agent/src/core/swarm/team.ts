@@ -349,6 +349,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (this.#closed || !slot?.held || slot.killed || slot.lost || (slot.state !== "working" && slot.state !== "starting"))
 			throw Error("Swarm workspace lease expired");
 	}
+	/** Use the same write fence for turn handoff and actual parent access, including the pre-pump queue. */
+	get blocksParentReads(): boolean {
+		if (this.#writer) return true;
+		if (!this.#pending.size) return false;
+		for (const slot of this.#pending) if (slot.member.capability === "implementer") return true;
+		return false;
+	}
 	enterParent(name: string, input: unknown, exclusive = false): () => void {
 		const shell = name === "bash" || name === "powershell";
 		const command = (input as { command?: unknown } | undefined)?.command;
@@ -357,10 +364,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (shell && (input as { background?: boolean } | undefined)?.background)
 			throw Error("Background commands cannot share a Swarm workspace");
 		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
-		if (this.#writer || (write && (this.#readers || this.#pending.size))) throw this.busy();
+		if ((write && (this.#readers || this.#pending.size)) || this.blocksParentReads) throw this.busy();
 		if (write) { this.#writer = this.#dirty = true; return this.releaseWrite; }
-		for (const slot of this.#pending)
-			if (slot.member.capability === "implementer") throw this.busy();
 		this.#readers++;
 		return this.releaseRead;
 	}
@@ -368,8 +373,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const prefix = "Swarm workspace is busy. ";
 		const wait = "Handle ready events or use swarm wait for active work. Do not repeat the command.";
 		if (this.#writer) return Error(prefix + "An exclusive write or verification holds the workspace. " + wait);
-		for (const slot of this.#pending)
-			if (slot.member.capability === "implementer") return Error(prefix + "A Swarm writer is queued. " + wait);
+		if (this.blocksParentReads) return Error(prefix + "A Swarm writer is queued. " + wait);
 		return Error(prefix + this.#readers + " active read leases, " + this.#pending.size +
 			" queued. Use available read-only file tools for independent investigation. " + wait);
 	}
