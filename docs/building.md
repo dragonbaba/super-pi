@@ -12,6 +12,12 @@ npm run superpi -- --offline --help
 
 `npm run build:offline` 就是正式本地离线构建入口。PowerShell 执行策略若拦截 npm 安装目录中的 `npm.ps1`，可以使用 npm 自带的 `npm.cmd`，不需改永久策略或另建仓库 `.cmd`/`.ps1` 构建脚本；这与在线 npm 包是否发布无关。
 
+## Swarm Worker
+
+`npm ci` 按平台安装锁定的 Bun 1.5.0 可选编译器。根目录 `npm run build` 和 `npm run build:offline` 在所有包成功后编译独立 Swarm Worker，用隔离 IPC 逐个核对五个适配器。构建日志会标明 Bun AOT 或 Node。默认优先使用通过校验的 AOT 程序，不要求全局安装 Bun。编译器缺失或编译、启动检查失败时，默认保留 Node。
+
+设置 `SP_SWARM_RUNTIME=node` 可跳过编译并强制 Node。设置 `SP_SWARM_RUNTIME=bun-aot` 可要求编译和启动必须使用 AOT。详见[选择与回退](bun-aot-plan.md#本地使用)。
+
 ## 内置扩展预编译
 
 构建 coding-agent 时，`scripts/build-extension-transforms.mjs` 沿内置 TypeScript 扩展的源码依赖图生成 `dist/core/extensions/bundled-transforms/`，不执行扩展。每个模块用真实路径和虚拟路径各转译一次。结果相同时直接复用。若仅嵌入的模块 URL 不同，构建时验证模板能逐字重建两份输出，加载时填入新目录的 URL。其他差异回退到 jiti。代价是额外一次构建期转译。

@@ -57,6 +57,8 @@ npm run superpi -- --help
 
 `npm ci` installs from the lockfile and may require network access and native build prerequisites. Keep the repository `.npmrc`; do not substitute `npm update`. Once dependencies are installed, `npm run build:offline` uses the checked-in model data and builds the local package runtimes and resources into `packages/*/dist/`. It enables npm's offline mode for child builds and does not refresh the online model catalog or configure a provider. The CLI's separate `--offline` option disables startup network operations. Neither makes remote model inference local.
 
+Swarm workers use Bun AOT by default when the build verifies the platform binary. The CLI and ordinary subagents continue to use Node. The locked optional compiler is installed by `npm ci`. No global Bun installation is required. Without a usable binary the host selects Node before dispatch. Set `SP_SWARM_RUNTIME=node` to force Node or `SP_SWARM_RUNTIME=bun-aot` to require AOT. See [Swarm runtime selection](docs/bun-aot-plan.md#本地使用).
+
 The build respects workspace dependencies and runs at most two packages concurrently by default. Use `npm run build:offline -- --jobs 1` for serial execution or `--list` to inspect the build plan. Existing commands with npm's outer `--offline` flag still work. See the [build guide](docs/building.md) for failure handling and measured results.
 
 Start the interactive application:

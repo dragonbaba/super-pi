@@ -53,10 +53,11 @@ test("sampling failures stop ticks, release all handles at end and allow a clean
 	assert.throws(() => meter.begin(), /Incomplete process memory sample/);
 	assert.equal(closed.length, 3);
 	fail = -1;
-	meter.begin();
+	meter.begin(process.pid + 2);
 	t.mock.timers.tick(10);
 	assert.equal(meter.end().n, 3);
 	assert.equal(closed.length, 4);
+	assert.equal(closed.at(-1), process.pid + 2);
 });
 
 test("Swarm fixture drives paired calls and rejects a failed drain on both backends", { timeout: 60_000 }, t => {

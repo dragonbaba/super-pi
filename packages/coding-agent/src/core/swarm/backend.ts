@@ -1,7 +1,8 @@
-import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import type { Api, Model } from "@super-pi/ai";
 import { SubagentExecutionServer } from "../files/subagent-execution.ts";
 import type { SwarmBatch, WorkerGrant } from "./host.ts";
+import { launchWorker } from "./worker-runtime.ts";
 import { AUTHOR_READY, CLOSE_MS, Pending, REPORT_BYTES, READY_MS, boardRejectionCode, SLOW_RESPONSE_MS, supportsWorkerApi,
 	type BoardOperation, type ChildPacket, type ParentPacket, type Result } from "./protocol.ts";
 
@@ -19,15 +20,6 @@ export interface WorkerBackend {
 	close(): Promise<void>;
 }
 
-// Source-mode hosts and installed hosts must launch exactly the same compiled entry.
-export const workerEntry = new URL(import.meta.url.endsWith(".ts")
-	? "../../../dist/core/swarm/worker.js" : "./worker.js", import.meta.url);
-
-// No inherited NODE_OPTIONS, inspector, CLI arguments, proxy auth, provider environment or stdin.
-export function workerEnvironment(): NodeJS.ProcessEnv {
-	const { SystemRoot, TEMP, TMP, TMPDIR } = process.env;
-	return { SystemRoot, TEMP, TMP, TMPDIR };
-}
 function route(model: Model<Api>): Model<Api> {
 	const { id, name, api, provider, baseUrl, reasoning, thinkingLevelMap, thinkingBudgetMap, input, cost,
 		contextWindow, maxTokens, capabilities, costKnown, samplingParams, samplingParamsByThinkingLevel, compat } = model;
@@ -93,11 +85,7 @@ export class SubprocessWorker implements WorkerBackend {
 		const owner = await grant.open();
 		this.server = new SubagentExecutionServer(owner);
 		this.check();
-		const options: ForkOptions & { windowsHide: true } = {
-			env: workerEnvironment(), execArgv: [], windowsHide: true,
-			stdio: ["ignore", "ignore", "ignore", "ipc"],
-		};
-		const proc = this.proc = fork(workerEntry, [], options);
+		const proc = this.proc = launchWorker();
 		this.exit = new Promise(resolve => proc.once("close", () => {
 			clearTimeout(this.killTimer);
 			this.fail();

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import ts from "typescript";
 import { decode, encode } from "../packages/coding-agent/src/core/files/subagent-parent-client.ts";
-import { workerEntry, workerEnvironment } from "../packages/coding-agent/src/core/swarm/backend.ts";
+import { workerEntry, workerEnvironment } from "../packages/coding-agent/src/core/swarm/worker-runtime.ts";
 import { workerApis } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 

@@ -14,6 +14,7 @@ import { excerpt } from "./reports.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
 import { WorkerActivity, WorkerClock, type WorkerPhase } from "../tasks/worker-activity.ts";
 import { addressKey } from "./members.ts";
+import { workerRuntime } from "./worker-runtime.ts";
 
 type Factory = (grant: WorkerGrant, member: Member, events: WorkerEvents) => WorkerBackend;
 function resident(grant: WorkerGrant, member: Member, events: WorkerEvents) {
@@ -324,6 +325,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (reserved + grants.length > MAX_RESIDENT_WORKERS)
 				throw Error("Build phase exceeds available resident slots. Split the batch or release waiting members.");
 		}
+		if (this.#factory === resident) workerRuntime();
 		this.#board.reserve(batch.members);
 		if (opening) opening.group = batch.members[0].blindGroup;
 		this.#team = batch.teamId;

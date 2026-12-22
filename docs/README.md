@@ -141,6 +141,7 @@
 
 ## 开发和性能契约
 
+- [Bun AOT 分阶段实施与验收](bun-aot-plan.md)说明 Swarm Worker 的默认构建、性能门槛和 Node 回退。[同机实测](evidence/swarm-aot.md)覆盖单人与四人对照、子代理、CodeMode 与主 CLI。
 - [缓存、传输与渲染审计](evidence/system-cache-performance-audit-2026-11-16.md)：压缩后规则恢复、混合 WebSocket 帧顺序、终止等待者、大 Markdown 崩溃及同机分配/释放对照，包含全部 provider 的压缩后前缀验证。
 - [渲染热路径核实](evidence/render-hot-paths-2026-11-16.md)：选区/覆盖层、ASCII Markdown 与帧 UTF-8 计量的分配及 CPU 对照，视口和资源释放证据。
 - [压缩历史、工具渲染和搜索的性能复测](evidence/history-render-search-performance.md)记录分支访问、结果对象分配、搜索上下文和错误输出的内存边界。

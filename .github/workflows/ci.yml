@@ -43,6 +43,9 @@ jobs:
       - run: npm run check
         if: matrix.shard == 1
       - run: npm run build:offline
+      - name: Verify default Swarm AOT selection
+        if: matrix.shard == 1
+        run: node --input-type=module -e "import assert from 'node:assert/strict'; import {workerRuntime} from './packages/coding-agent/dist/core/swarm/worker-runtime.js'; assert.equal(workerRuntime(), 'bun-aot')"
       - run: npm test -- --keep-going
         env:
           SP_TEST_SHARD: ${{ matrix.shard }}/2
@@ -74,6 +77,9 @@ jobs:
         run: Set-MpPreference -DisableRealtimeMonitoring $true
       - run: npm ci
       - run: npm run build:offline
+      - name: Verify default Swarm AOT selection
+        if: matrix.shard == 1
+        run: node --input-type=module -e "import assert from 'node:assert/strict'; import {workerRuntime} from './packages/coding-agent/dist/core/swarm/worker-runtime.js'; assert.equal(workerRuntime(), 'bun-aot')"
       - run: npm test -- --keep-going
         env:
           SP_TEST_SHARD: ${{ matrix.shard }}/4
