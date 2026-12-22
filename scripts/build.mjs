@@ -126,6 +126,12 @@ async function main() {
         const result = await runBuilds(plan, { ...options, npmCli: process.env.npm_execpath, signal: controller.signal });
         console.log("[build] Completed " + result.completed + "/" + plan.length + " packages in " + Math.round(performance.now() - started) + "ms; peak=" + result.peakRunning);
         process.exitCode = result.exitCode;
+        if (!result.exitCode && process.env.SP_SWARM_RUNTIME !== "node") {
+            // Load the worker paths only after a clean checkout has produced dist.
+            const { buildSwarmWorker } = await import("./build-swarm-aot.mjs");
+            await buildSwarmWorker(controller.signal);
+            if (controller.signal.aborted) process.exitCode = controller.signal.reason;
+        }
     } finally { process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", terminate); }
 }
 

@@ -142,11 +142,11 @@ export function processMeter(open, read, close) {
 		handles.set(pid, handle);
 	}
 	return {
-		begin() {
+		begin(pid = process.pid) {
 			if (handles.size) throw Error("Memory sample already active");
 			peak = rss = n = maxSpan = 0;
 			try {
-				join(process.pid);
+				join(pid);
 				timer = setInterval(tick, 10);
 				return scan();
 			} catch (error) {
