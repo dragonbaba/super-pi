@@ -1,0 +1,124 @@
+export const WORKER_REFRESH_MS = 5_000;
+
+/** Compact UI facts. Never retain a grant, task, result, board letter or worker process here. */
+export type WorkerPhase = "queued" | "starting" | "working" | "review" | "repair" | "waiting" |
+	"sleeping" | "blocked" | "quota" | "stopping" | "done" | "failed" | "stopped";
+
+export function executing(phase: WorkerPhase): boolean {
+	return phase === "working" || phase === "review" || phase === "repair";
+}
+
+export class WorkerClock {
+	private since = -1;
+	private total = 0;
+	start(now: number): void { if (this.since < 0) this.since = now; }
+	pause(now: number): void {
+		this.total = this.elapsed(now);
+		this.since = -1;
+	}
+	elapsed(now: number): number { return this.total + (this.since < 0 ? 0 : Math.max(0, now - this.since)); }
+}
+
+export class WorkerRow {
+	readonly clock = new WorkerClock();
+	phase: WorkerPhase = "queued";
+	slow = false;
+	readonly name: string;
+	constructor(name: string) { this.name = name; }
+}
+
+function terminal(phase: WorkerPhase): boolean {
+	return phase === "done" || phase === "failed" || phase === "stopped";
+}
+
+/** One bounded set per overlapping group. Updates occur at transitions, never on model deltas. */
+export class WorkerActivity {
+	readonly rows = new Map<string, WorkerRow>();
+	readonly counts: Record<WorkerPhase, number> = {
+		queued: 0, starting: 0, working: 0, review: 0, repair: 0, waiting: 0, sleeping: 0,
+		blocked: 0, quota: 0, stopping: 0, done: 0, failed: 0, stopped: 0,
+	};
+	changed?: () => void;
+	started = 0;
+	updated = 0;
+	revision = 0;
+	slow = 0;
+	checks = 0;
+	verifying = false;
+	paused = false;
+	closed = false;
+
+	private readonly capacity: number;
+	constructor(capacity: number) { this.capacity = capacity; }
+	get running(): number { return this.counts.working + this.counts.review + this.counts.repair; }
+	get pending(): number { return this.running + this.counts.starting + this.counts.queued + this.counts.stopping; }
+	get unfinished(): boolean {
+		return !!(this.pending || this.checks || this.verifying || this.counts.blocked || this.counts.quota);
+	}
+	private notify(now: number): void {
+		this.updated = now;
+		this.revision++;
+		try { this.changed?.(); } catch { this.changed = undefined; }
+	}
+	private remove(id: string, row: WorkerRow): void {
+		this.counts[row.phase]--;
+		if (row.slow) this.slow--;
+		this.rows.delete(id);
+	}
+	/** Drop old results, keeping overlapping work and unresolved checks visible. */
+	begin(): void {
+		if (this.closed) return;
+		const now = performance.now();
+		for (const [id, row] of this.rows) {
+			if (terminal(row.phase) || row.phase === "waiting" || row.phase === "sleeping") this.remove(id, row);
+		}
+		this.started = now;
+		this.paused = false;
+		this.notify(now);
+	}
+	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now()): void {
+		if (this.closed) return;
+		let row = this.rows.get(id);
+		if (!row) {
+			if (phase !== "queued") return;
+			if (this.rows.size >= this.capacity) {
+				for (const [key, old] of this.rows) {
+					if (terminal(old.phase)) { this.remove(key, old); break; }
+				}
+				if (this.rows.size >= this.capacity) return;
+			}
+			if (!this.rows.size) this.started = now;
+			row = new WorkerRow(name);
+			this.rows.set(id, row);
+		} else {
+			if (row.phase === phase && row.slow === slow) return;
+			this.counts[row.phase]--;
+			if (row.slow) this.slow--;
+		}
+		if (executing(phase)) row.clock.start(now);
+		else row.clock.pause(now);
+		row.phase = phase;
+		row.slow = slow;
+		if (slow) this.slow++;
+		this.counts[phase]++;
+		this.notify(now);
+	}
+	check(delta: number, running: boolean): void {
+		if (this.closed) return;
+		this.checks += delta;
+		this.verifying = running;
+		this.notify(performance.now());
+	}
+	pause(): void {
+		if (!this.closed && !this.paused) { this.paused = true; this.notify(performance.now()); }
+	}
+	close(): void {
+		if (this.closed) return;
+		this.closed = true;
+		for (const [id, row] of this.rows) this.remove(id, row);
+		this.verifying = this.paused = false;
+		this.checks = 0;
+		this.notify(performance.now());
+		this.changed = undefined;
+	}
+}

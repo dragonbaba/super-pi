@@ -786,6 +786,8 @@ export interface SessionCompactFailedEvent {
 /** Cancellable confirmation before manual TUI quit, while extension UI is still available. */
 export interface SessionBeforeShutdownEvent {
 	type: "session_before_shutdown";
+	/** Includes unresolved checks and private coordinator wakeups. */
+	swarmPending?: boolean;
 	/** Manual TUI quit only. A signal cancels the dialog and forces normal cleanup. */
 	signal: AbortSignal;
 }

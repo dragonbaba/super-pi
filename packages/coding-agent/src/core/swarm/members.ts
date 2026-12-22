@@ -60,7 +60,7 @@ function member(input: unknown): SwarmMember {
 		throw Error("Invalid Swarm blind group");
 	// Thinking levels are checked against the actual approved route before any ticket is issued.
 	const thinkingLevel = item.thinkingLevel === undefined ? undefined : text(item, "thinkingLevel") as ThinkingLevel;
-	const charter = text(item, "charter", MAX_FIELD_CHARS, proseControls);
+	const charter = Object.hasOwn(item, "charter") ? text(item, "charter", MAX_FIELD_CHARS, proseControls) : name;
 	const scope = text(item, "scope", MAX_FIELD_CHARS, proseControls);
 	const brief = text(item, "brief", MAX_TASK_CHARS, proseControls);
 	const deliverable = text(item, "deliverable", MAX_FIELD_CHARS, proseControls);
@@ -84,12 +84,12 @@ export function parseSpawn(input: unknown, build = false): readonly SwarmMember[
 	for (const raw of request.members) {
 		const spec = member(raw);
 		if (spec.capability === "implementer" && request.members.length !== 1) {
-			if (!build) throw Error("A writer requires an exclusive phase");
+			if (!build) throw Error("Use one exclusive implementer in this mode. Review in the next phase.");
 			if (members.length && members[members.length - 1].capability !== "implementer")
-				throw Error("Place all Build authors first, in dependency order");
+				throw Error("Place shared authors first in dependency order, then reviewers");
 		}
 		if (members[0]?.capability === "implementer" && spec.visibility !== "shared")
-			throw Error("Build authors and their reviewers must be shared");
+			throw Error("Keep blind work separate. Authors and their reviewers must be shared");
 		members.push(spec);
 	}
 	return Object.freeze(members);

@@ -27,9 +27,16 @@ function call(index: number, args: Record<string, unknown>, name = "swarm") {
 function response(text: string) {
 	return finalStream(alphaMessage([{ type: "text", text }]));
 }
-for (const strategy of ["shared", "build", "relay", "hibernation"]) test("compiled shared workers hand off under " + strategy, { timeout: 30_000 }, async t => {
+async function startTeam(ui: any) {
+	const pending = ui.defaultEditor.onSubmit("/swarm");
+	await tick();
+	assert.match(ui.extensionSelector.render(100).join("\n"), /配置成员模型/);
+	ui.extensionSelector.handleInput("\r");
+	await pending;
+}
+for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"]) test("compiled shared workers hand off under " + strategy, { timeout: 30_000 }, async t => {
 	const cold = strategy === "hibernation";
-	const build = strategy === "build";
+	const build = strategy === "build" || strategy === "automatic";
 	const relay = strategy === "relay";
 	const script: (string | [string, object])[] = [
 		["board_post", { kind: "note", to: "coordinator", text: "private-ready", wait: true }], "ready",
@@ -90,7 +97,9 @@ for (const strategy of ["shared", "build", "relay", "hibernation"]) test("compil
 		if (build && turn === 1) return call(turn, { action: "models" });
 		if (build && turn === 2) {
 			routes = JSON.stringify(context.messages.at(-1));
-			return call(turn, { action: "spawn", members: [{ ...author, name: "provider", scope: "formats.ts" }, author, verifier] });
+			const provider = { ...author, name: "provider", scope: "formats.ts" };
+			if (strategy === "automatic") Reflect.deleteProperty(provider, "charter");
+			return call(turn, { action: "spawn", members: [provider, author, verifier] });
 		}
 		if (turn === 1) return call(turn, { action: "spawn", members: [author], continueTurn: true });
 		if (cold && turn === 2) return response("phase complete");
@@ -110,7 +119,7 @@ for (const strategy of ["shared", "build", "relay", "hibernation"]) test("compil
 		t.mock.method(performance, "now", () => now);
 		t.mock.timers.enable({ apis: ["setTimeout"] });
 	}
-	await submit(build ? "/swarm build produce and consume a row" : "/swarm fix one missing row");
+	await submit(strategy === "automatic" ? "/swarm produce and consume a row" : build ? "/swarm build produce and consume a row" : "/swarm fix one missing row");
 	const team = f.session.interactiveSwarm!;
 	if (cold) {
 		team.wake.setBusy(true);
@@ -142,11 +151,15 @@ for (const strategy of ["shared", "build", "relay", "hibernation"]) test("compil
 		return;
 	}
 	if (build) {
-		assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
-		assert.match(routes, /repair on first review.*recheck.*final checks/i);
-		assert.match(routes, /one initial spawn.*all shared implementers.*shared verifier.*host.*one at a time/i);
+		assert.equal(team.ordered, true);
+		assert.equal(team.build, strategy === "build");
+		if (team.build) {
+			assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
+			assert.match(routes, /repair on first review.*recheck.*final checks/i);
+			assert.match(routes, /one initial spawn.*all shared implementers.*shared verifier.*host.*one at a time/i);
+			assert.match(routes, /board_post.*coordinator.*note.*wait:true/);
+		}
 		assert.match(handoff, /quiet.*read.*inbox.*status once.*wait only.*in flight.*quiet/i);
-		assert.match(routes, /board_post.*coordinator.*note.*wait:true/);
 		assert.equal(team.status("provider").state, "waiting");
 		assert.match(JSON.stringify(requests[4].messages.at(-1)), /initial-row/);
 		const corrections = requests[9].messages;
@@ -194,6 +207,29 @@ for (const strategy of ["shared", "build", "relay", "hibernation"]) test("compil
 	assert.equal(team.resident, 0);
 });
 
+test("only an unmatched archived spawn on the current branch shows the recovery notice", async t => {
+	const f = await alphaSession({ settings, mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const manager = f.sessionManager;
+	const msg = alphaMessage([{ type: "toolCall", id: "job", name: "swarm", arguments: { action: "spawn" } }]);
+	msg.stopReason = "toolUse";
+	const owner = manager.appendMessage(msg);
+	manager.appendMessage({ role: "toolResult", toolCallId: "job", toolName: "swarm",
+		content: [{ type: "text", text: '{"accepted":[]}' }], timestamp: 1, isError: false }, owner);
+	const original = manager.getBranch();
+	const notices: string[] = [];
+	t.mock.method(f.internal, "showWarning", (s: string) => notices.push(s));
+	f.internal.rebuildChatFromMessages();
+	assert.match(notices[0], /没有最终答复.*未自动续跑/);
+	assert.doesNotMatch(notices[0], /已有文件变更/);
+	assert.deepEqual(manager.getBranch(), original);
+	manager.appendCustomEntry("swarm-stopped-v1", {});
+	f.internal.rebuildChatFromMessages();
+	f.internal.renderSessionEntries([...original, { type: "message", message: alphaMessage([{ type: "text", text: "done" }]) }]);
+	assert.equal(notices.length, 1);
+});
+
 test("Swarm thinking folds before the first delta and survives stop and disk replay without editing messages", async t => {
 	const root = mkdtempSync(join(tmpdir(), "swarm-thinking-"));
 	const manager = SessionManager.create(root, join(root, "sessions"));
@@ -205,7 +241,7 @@ test("Swarm thinking folds before the first delta and survives stop and disk rep
 	await f.mode.init();
 	const ui = f.internal, submit = ui.defaultEditor.onSubmit;
 	const rendered = () => ui.chatContainer.render(120).join("\n");
-	await submit("/swarm");
+	await startTeam(ui);
 	const thinking = { type: "thinking" as const, thinking: "private-route-abc", thinkingSignature: "signed" };
 	const partial = alphaMessage([thinking]);
 	const seen = new Pending<void>();
@@ -287,8 +323,9 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	pool.save(["fixture/second-private-model"]);
 	assert.equal(loadSwarmPool(join(f.root, "agent"))?.[0].identity, modelIdentity(second));
 	assert.throws(() => pool.save(null), /changed/);
-	await submit("/swarm");
-	assert.equal(status(), "Swarm · ready");
+	await startTeam(ui);
+	assert.equal(status(), undefined);
+	assert.match(ui.workerDock.render(100)[0], /团队 · 已开启/);
 	const schema = JSON.stringify(f.session.getToolDefinition("swarm")!.parameters);
 	assert.doesNotMatch(schema, /second-private-model|fixture|route-/);
 	assert.match(schema, /verify/);
@@ -311,6 +348,8 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	// No models action after switching strategies. The active tool must still explain batching.
 	assert.match(descriptions[1], /swarm build.*one initial spawn.*dependency order.*shared verifier.*host.*one at a time.*cross-family/i);
 	const guidance = descriptions[0];
+	assert.ok(guidance.length < 1800);
+	assert.match(guidance, /normal task.*shared implementers/);
 	assert.match(guidance, /^Top-level.*invoke swarm directly outside CodeMode.*tools.*ALL_TOOLS/i);
 	assert.match(guidance, /explore.*blind.*facts.*scope.*acceptance criteria/i);
 	assert.match(guidance, /hypothes.*different methods.*counterexample/i);
@@ -468,12 +507,13 @@ test("interruption holds a coalesced wake through inspection until an explicit t
 	t.after(() => f.release());
 	await f.mode.init();
 	const submit = f.internal.defaultEditor.onSubmit;
-	await submit("/swarm");
+	await startTeam(f.internal);
 	const gate = f.session.interactiveSwarm!.wake;
 	await f.session.abort();
 	gate.raise("quiet", "1");
 	gate.raise("route", "worker");
-	await submit("/swarm");
+	assert.equal(f.session.interactiveSwarm?.unfinished, true);
+	assert.equal(f.session.interactiveSwarm?.activity.paused, true);
 	await tick();
 	assert.equal(turn, 0);
 	assert.equal(gate.snapshot().length, 2);
@@ -795,7 +835,8 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	assert.doesNotMatch(JSON.stringify(requests.at(-4).tools), /"name":"bash"|"name":"powershell"/);
 	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /proof-from-parent/);
 	assert.equal(team.outcome(member.name)?.text, "private-conclusion");
-	assert.match(f.internal.footerDataProvider.getExtensionStatuses().get("swarm"), /1 done/);
+	assert.equal(f.internal.footerDataProvider.getExtensionStatuses().get("swarm"), undefined);
+	assert.match(f.internal.workerDock.render(120)[0], /完成 1/);
 	const rows = f.internal.chatContainer.render(150).join("\n");
 	assert.doesNotMatch(rows, /private-conclusion|proof-from-parent|unit-check|Private Swarm|workerId|fact-check/);
 	assert.match(rows, /final report/);
@@ -805,7 +846,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-conclusion|proof-from-parent|unit-check|Private Swarm|workerId|fact-check/);
 });
 
-test("Swarm slash command lists all subcommands on /swarm without hijacking Tab/Space on other commands", async t => {
+test("Swarm offers management and stop without hijacking Tab/Space on other commands", async t => {
 	const runtime = alphaModelRuntime(() => response("ok"));
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
@@ -818,11 +859,7 @@ test("Swarm slash command lists all subcommands on /swarm without hijacking Tab/
 	const slashMenu = await suggest("/swarm");
 	assert.ok(slashMenu);
 	assert.deepEqual(slashMenu.items.map((item: { label: string }) => item.label),
-		["swarm", "swarm models", "swarm build", "swarm boost", "swarm explore", "swarm verify", "swarm ui", "swarm stop"]);
-	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm build")?.submitOnEnter, false);
-	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm boost")?.submitOnEnter, false);
-	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm explore")?.submitOnEnter, false);
-	assert.equal(slashMenu.items.find((item: { label: string }) => item.label === "swarm models")?.submitOnEnter, undefined);
+		["swarm", "swarm stop"]);
 	assert.ok((await suggest("/model "))?.items.length, "precondition: /model has argument completions");
 
 	const editor = ui.defaultEditor;
@@ -870,65 +907,25 @@ test("Swarm slash command lists all subcommands on /swarm without hijacking Tab/
 		await tick();
 		assert.deepEqual(submitted, ["/model"]);
 
-		// Typing /swarm + Space while the slash menu is open still updates to Swarm subcommand completions.
-		editor.setText("");
-		for (const ch of "/swarm ") editor.handleInput(ch);
-		await tick();
-		assert.equal(editor.getText(), "/swarm ");
-		assert.equal(editor.isShowingAutocomplete(), true);
-
+		// A natural task must pass through unchanged, including spaces.
 		submitted.length = 0;
 		editor.setText("");
-		for (const ch of "/swb") editor.handleInput(ch);
+		for (const ch of "/swarm solve two problems") editor.handleInput(ch);
 		await tick();
-		assert.equal(editor.isShowingAutocomplete(), true);
+		assert.equal(editor.isShowingAutocomplete(), false);
 		editor.handleInput("\r");
 		await tick();
-		assert.equal(submitted.length, 0);
-		assert.equal(editor.getText(), "/swarm build ");
-
-		editor.setText("");
-		for (const ch of "/swmo") editor.handleInput(ch);
-		await tick();
-		editor.handleInput("\r");
-		await tick();
-		assert.deepEqual(submitted, ["/swarm models"]);
-
-		submitted.length = 0;
-		editor.setText("");
-		for (const ch of "/swarm") editor.handleInput(ch);
-		await tick();
-		editor.handleInput("\x1b[B"); // Down arrow to "swarm models"
-		editor.handleInput("\r");
-		await tick();
-		assert.deepEqual(submitted, ["/swarm models"]);
+		assert.deepEqual(submitted, ["/swarm solve two problems"]);
 	} finally {
 		editor.onSubmit = originalSubmit;
 		editor.setText("");
 	}
 
-	const inactive = await suggest("/swarm ");
-	assert.ok(inactive);
-	assert.deepEqual(inactive.items.map((item: { label: string }) => item.label),
-		["models", "build", "boost", "explore", "verify", "ui", "stop"]);
-	const buildApplied = provider.applyCompletion(["/swarm b"], 0, 8,
-		inactive.items.find((item: { label: string }) => item.label === "build"), "b");
-	assert.deepEqual(buildApplied.lines, ["/swarm build "]);
-	assert.equal(buildApplied.cursorCol, "/swarm build ".length);
-	const modelsMatch = await suggest("/swarm m");
-	assert.deepEqual(modelsMatch?.items.map((item: { value: string }) => item.value), ["models"]);
+	assert.equal(await suggest("/swarm "), null);
 	assert.equal(await suggest("/swarm build fix bug"), null);
 	assert.equal(await suggest("/swarm build\u2009b"), null);
 	assert.equal(await suggest("/swarm build\u202fb"), null);
-
-	await ui.defaultEditor.onSubmit("/swarm");
-	const active = await suggest("/swarm ");
-	assert.ok(active);
-	assert.deepEqual(active.items.map((item: { label: string }) => item.label),
-		["ui", "stop", "build", "boost", "explore", "verify", "models"]);
-
+	await startTeam(ui);
+	assert.equal(await suggest("/swarm "), null);
 	await ui.defaultEditor.onSubmit("/swarm stop");
-	const afterStop = await suggest("/swarm ");
-	assert.ok(afterStop);
-	assert.equal(afterStop.items[0].label, "models");
 });

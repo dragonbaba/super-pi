@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { WorkerActivity } from "./worker-activity.ts";
 import { TaskHistory, TASK_RESULT_CHARS, type TaskHistorySession, type TaskKind, type TaskObservation } from "./task-history.ts";
 import type { ShellExecutionFacts } from "../tools/shell-execution.ts";
 import { decodeCheckpoint, encodeCheckpoint, type TaskCheckpoint } from "./checkpoints.ts";
 
+export { WORKER_REFRESH_MS } from "./worker-activity.ts";
 export type { TaskState } from "./task-history.ts";
 export type BackgroundOutcome = "completed" | "failed" | "cancelled";
 export interface ManagedSubagentTask extends TaskObservation {
@@ -70,6 +72,22 @@ export class SubagentTasks {
 	constructor(capacity: number, label = "Subagent") { this.capacity = capacity; this.label = label; }
 	get size(): number { return this.records.size; }
 	get retainedResults(): number { return this.completed; }
+	activity?: WorkerActivity;
+	observeActivity(): WorkerActivity {
+		if (this.activity) return this.activity;
+		const activity = this.activity = new WorkerActivity(this.capacity);
+		if (this.size === this.completed) return activity;
+		// A task may already be running when a TUI first attaches. Only project live records.
+		const now = performance.now(), wall = Date.now();
+		for (const task of this.records.values()) {
+			if (isTerminal(task)) continue;
+			activity.update(task.id, task.agent, "queued", false, Math.max(0, now - (wall - task.createdAt)));
+			if (task.state === "cancelling") activity.update(task.id, task.agent, "stopping");
+			else if (task.startedAt !== undefined)
+				activity.update(task.id, task.agent, "working", false, Math.max(0, now - (wall - task.startedAt)));
+		}
+		return activity;
+	}
 	get persistent(): boolean { return !!this.historySession?.file; }
 	values(): IterableIterator<ManagedSubagentTask> { return this.records.values(); }
 	find(id: string): ManagedSubagentTask | undefined { return this.records.get(id); }
@@ -136,6 +154,10 @@ export class SubagentTasks {
 		};
 		this.persist(task, true);
 		this.records.set(task.id, task);
+		if (this.activity) {
+			if (!this.activity.pending) this.activity.begin();
+			this.activity.update(task.id, agent, "queued");
+		}
 		if (background) this.markBackground(task);
 		return task;
 	}
@@ -169,12 +191,14 @@ export class SubagentTasks {
 			this.onBackgroundChange?.();
 		}
 		this.persist(task, true);
+		this.activity?.update(task.id, task.agent, "working");
 	}
 
 	finish(task: ManagedSubagentTask, result: string, failed: boolean, shellExecution?: ShellExecutionFacts): void {
 		if (isTerminal(task)) return;
 		task.state = task.controller?.signal.aborted ? "cancelled" : failed ? "failed" : "completed";
 		task.completedAt = Date.now();
+		this.activity?.update(task.id, task.agent, task.state === "cancelled" ? "stopped" : failed ? "failed" : "done");
 		if (task.background && !this.closed) {
 			if (task.startedAt === undefined) this.backgroundQueued--;
 			else this.backgroundRunning--;
@@ -203,6 +227,7 @@ export class SubagentTasks {
 		const task = this.get(id);
 		if (!isTerminal(task)) {
 			task.state = "cancelling";
+			this.activity?.update(task.id, task.agent, "stopping");
 			task.controller?.abort(new Error(`${this.label} task cancelled.`));
 		}
 		return task;
@@ -237,6 +262,8 @@ export class SubagentTasks {
 
 	dispose(): void {
 		this.closed = true;
+		this.activity?.close();
+		this.activity = undefined;
 		this.cancelAll();
 		for (const task of this.records.values()) {
 			for (const waiter of task.waiters) waiter.finish(new Error(`${this.label} session ended.`));

@@ -16,7 +16,7 @@ import { NATIVE_FILE_REVISION } from "./files/file-host.ts";
 import { FILE_RESULT_ENTRY, FILE_MUTATION_CALL_ENTRY } from "./files/file-result-protocol.ts";
 import { SubagentExecution, type OpenSubagentExecution } from "./files/subagent-execution.ts";
 import type { SwarmHost, SwarmScheduler } from "./swarm/host.ts";
-import type { PublishStatus, SwarmTeam } from "./swarm/team.ts";
+import type { SwarmTeam } from "./swarm/team.ts";
 import type { Deliver, Wake } from "./swarm/wake.ts";
 import type { ToolSelection } from "./tool-selection.ts";
 import { CODEMODE_NAME, CODEMODE_DESCRIPTION, CODEMODE_STORE_ENTRY, CODEMODE_CALL_ENTRY, CODEMODE_RESULT_ENTRY, DIRECT_CONTROL_NAMES, CODEMODE_MUTATION_NAMES } from "./codemode-constants.ts";
@@ -1718,7 +1718,7 @@ export class AgentSession {
 			this._pendingCustomContextMessages.length = 0;
 			// Capture before extension callbacks can mutate the event or admit another run.
 			const aborted = this._agentRunAbortRequested || this.agent.abortRequested;
-			if (aborted) this._swarm?.interactive?.wake.pause();
+			if (aborted) this._pauseSwarm();
 			this._agentRunAbortRequested = false;
 			this._isAgentRunActive = false;
 			await this._extensionRunner.emit({ type: "agent_settled", aborted });
@@ -2431,7 +2431,7 @@ export class AgentSession {
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
 	}
 
-	async enableInteractiveSwarm(publish: PublishStatus, submitting = false): Promise<SwarmTeam> {
+	async enableInteractiveSwarm(submitting = false): Promise<SwarmTeam> {
 		if (this._swarm) {
 			if (!this._swarm.interactive || this._swarm.stopping) throw Error("Swarm is busy");
 			this._swarm.host.assertActive();
@@ -2453,7 +2453,7 @@ export class AgentSession {
 		const active = this._swarm as AgentSession["_swarm"];
 		if (!active || active.stopping) throw Error("Swarm session changed");
 		active.interactive = team;
-		team.setStatusListener(publish);
+		if (!submitting) team.selectTask("");
 		return team;
 	}
 
@@ -2547,10 +2547,21 @@ export class AgentSession {
 		}
 	}
 
+	private _pauseSwarm(): void {
+		const team = this._swarm?.interactive;
+		if (!team) return;
+		team.wake.pause();
+		team.activity.pause();
+	}
+
 	async stopSwarm(): Promise<void> {
 		if (!this._swarm) return;
 		if (!this.isIdle || this.agent.state.isStreaming) throw Error("Wait for the current turn before stopping Swarm");
+		const record = this._swarm.interactive?.size;
+		const manager = this.sessionManager;
 		await this._closeSwarm();
+		if (record && manager === this.sessionManager && !this._operationDisposed)
+			manager.appendCustomEntry("swarm-stopped-v1", {});
 	}
 
 	private _closeSwarm(): Promise<void> {
@@ -4402,7 +4413,7 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(): Promise<void> {
-		this._swarm?.interactive?.wake.pause();
+		this._pauseSwarm();
 		if (this._isAgentRunActive) this._agentRunAbortRequested = true;
 		this.abortRetry();
 		this.agent.abort();

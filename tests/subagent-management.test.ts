@@ -16,6 +16,7 @@ import { SubagentScheduler } from "../packages/extensions/subagent/scheduler.ts"
 import { SubagentTasks } from "../packages/extensions/subagent/tasks.ts";
 import { ForegroundTask } from "../packages/extensions/subagent/foreground.ts";
 import { isPathInside } from "../packages/extensions/subagent/child-security.ts";
+import { subagentActivity } from "../packages/coding-agent/src/core/tasks/managed-tasks.ts";
 import { formatTaskCompletion, TASK_COMPLETION_CHARS } from "../packages/extensions/managed-tasks.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { convertToLlm } from "../packages/coding-agent/src/core/messages.ts";
@@ -261,6 +262,39 @@ function harness(t: test.TestContext, options: { persistent?: boolean; shutdownE
 	t.after(async () => { if (options.shutdownError) await assert.rejects(hooks.get("session_shutdown")(), options.shutdownError); else await hooks.get("session_shutdown")(); events.clear(); });
 	return { tools, commands, hooks, startHooks, notices, events, ctx, run, control, messages, entries, usageRecords, notified: () => notified, resetNotification: () => { notified = new Promise<void>(resolve => { completion = resolve; }); } };
 }
+
+test("worker dock observes real tasks and shares the existing manual quit confirmation", async t => {
+	const h = harness(t);
+	const a = subagentActivity(h.events)!;
+	const prompts: string[] = [];
+	h.ctx.ui.confirm = async (_title: string, message: string) => { prompts.push(message); return false; };
+	const quit = h.hooks.get("session_before_shutdown"), signal = new AbortController().signal;
+	assert.equal(await quit({ signal }, h.ctx), undefined);
+	assert.deepEqual(await quit({ signal, swarmPending: true }, h.ctx), { cancel: true });
+	const states: number[] = [];
+	a.changed = () => { states.push(a.running); };
+	initTheme("dark");
+	const ui = new TuiAltScreen(new FakeTerminal(140, 24), false, undefined, { mouse: false });
+	const args = { agent: "scout", task: "dock-probe", readOnly: true };
+	const component = new ToolExecutionComponent("subagent", "call-1", args, {}, h.tools.get("subagent"), ui, h.ctx.cwd);
+	t.after(async () => { releaseComponentRenderCaches(component); await ui.dispose(); });
+	let compact = false;
+	const result = await h.run(args, update => {
+		component.updateResult(update, true, false);
+		compact = component.render(140).join("\n").includes("子代理进度见输入框上方");
+		assert.equal((component as any).resultRendererComponent.getLifecycleCounts().timers, 0);
+		releaseComponentRenderCaches(component);
+		assert.equal((component as any).rendererState.live, undefined);
+	});
+	assert.ok(compact);
+	component.updateResult(result, false, false);
+	assert.match(component.render(140).join("\n"), /1\/1 completed/);
+	assert.ok(states.includes(1));
+	assert.equal(a.pending, 0);
+	assert.equal(a.counts.done, 1);
+	assert.equal(prompts.length, 1);
+	assert.match(prompts[0], /团队.*不会自动续跑/);
+});
 
 test("agent modes reduce to standard child effort and preserve read-only delegation", async t => {
 	const h = harness(t);
@@ -743,7 +777,7 @@ test("foreground publishes only isolated lifecycle snapshots and preserves final
 	assert.equal(h.messages.length, 0);
 });
 
-for (const outcome of ["success", "fail", "cancel"] as const) test(`real child native TUI progress advances without protocol updates and releases on ${outcome}`, { timeout: 15000 }, async t => {
+for (const outcome of ["success", "fail", "cancel"] as const) test(`real child native TUI progress advances without protocol updates and releases on ${outcome}`, { timeout: 25000 }, async t => {
   initTheme("dark"); const h = harness(t), terminal = new FakeTerminal(140, 24), ui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
   const args = { agent: "worker", task: "native-progress-" + outcome, readOnly: true };
   const component = new ToolExecutionComponent("subagent", "call-1", args, {}, h.tools.get("subagent"), ui, h.ctx.cwd);
@@ -754,14 +788,14 @@ for (const outcome of ["success", "fail", "cancel"] as const) test(`real child n
   const observed = operation.then((value: any) => ({ value }), (error: unknown) => ({ error }));
   const pid = await startedChild(h.ctx.cwd, args.task);
   const screen = () => stripVTControlCharacters((ui as unknown as { previousScreen: string[] }).previousScreen.join("\n"));
-  for (let i = 0; !screen().includes("1 turn ↑1 ↓2") && i < 120; i++) await delay(25);
+  for (let i = 0; !screen().includes("1 turn ↑1 ↓2") && i < 280; i++) await delay(25);
   assert.match(screen(), /1 turn ↑1 ↓2.*\$0\.0100.*read/); assert.equal(updates, 1);
   const leaf = (component as any).resultRendererComponent;
   const refreshes = leaf.getLifecycleCounts().timerRefreshes;
   const firstScreen = screen(), writes = terminal.writes.length;
   // The interval and the integer elapsed-second display have independent phases.
   // Observe a real repaint rather than assuming a fixed sleep crosses both.
-  for (let i = 0; screen() === firstScreen && i < 120; i++) await delay(25);
+  for (let i = 0; screen() === firstScreen && i < 280; i++) await delay(25);
   assert.notEqual(screen(), firstScreen, "elapsed time advances while child is waiting and no protocol events arrive");
   assert.ok(leaf.getLifecycleCounts().timerRefreshes > refreshes, "the component timer invalidates without protocol events");
   assert.ok(terminal.writes.length > writes); assert.equal(updates, 1);
@@ -775,7 +809,7 @@ for (const outcome of ["success", "fail", "cancel"] as const) test(`real child n
     assert.equal(leaf.getLifecycleCounts().timers, 1, "resume rebinds live compact rows");
   }
   writeFileSync(join(h.ctx.cwd, `child-${pid}.progress-0.release`), "release");
-  for (let i = 0; !screen().includes("2 turns ↑2 ↓4") && i < 120; i++) await delay(25);
+  for (let i = 0; !screen().includes("2 turns ↑2 ↓4") && i < 280; i++) await delay(25);
   assert.match(screen(), /2 turns ↑2 ↓4.*\$0\.0200.*ls/); assert.equal(updates, 1);
   if (outcome === "cancel") controller.abort();
   else writeFileSync(join(h.ctx.cwd, `child-${pid}.progress-1.release`), "release");

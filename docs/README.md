@@ -169,6 +169,7 @@
 
 ## 历史、来源和评估
 
+- [团队模式使用方法](native-swarm-design.md#在交互式会话中使用)介绍 `/swarm 任务`、团队管理和停止。[输入框上方的工作进度与中断提示](evidence/native-swarm-worker-dock.md)记录顺序派工、子代理共用面板、刷新频率和分配测量。
 - [Native Swarm 设计与实施契约 v1](native-swarm-design.md)规定动态团队、异构验证、读写屏障和主界面展示。[评测规程](native-swarm-evaluation.md)列出五个历史案例、后端对照和协作质量门禁。[初始复核](evidence/native-swarm-review.md)记录现有行为。[P0-A 离线后端实测](evidence/native-swarm-p0a-backend-benchmark.md)说明 Windows 首选常驻子进程的依据及代价。[P0-B 宿主验证](evidence/native-swarm-p0b-host.md)覆盖原生授权、回放、用量和热路径。[P0-C 运行时实测](evidence/native-swarm-p0c-runtime.md)覆盖编译入口、进程上限、凭据撤销、读写屏障与板面。[P0-D 离线预览](evidence/native-swarm-p0d-preview.md)覆盖交互式 `/swarm`、盲测、父端代跑、模型选择、单行状态与停止。
 - [P0-D 双模型小样本](evidence/native-swarm-p0d-live-smoke.md)记录合成题上的真实模型分工、验证回填、主答复中的内部信息与资源采样边界。
 - [P0-D 自然调度小测](evidence/native-swarm-p0d-natural-smoke.md)记录 Explore 未组队、Verify 的自主选模与忙时交付，以及停止后真实 Ultra 请求的恢复情况。
@@ -179,7 +180,7 @@
 - [P0-D.5 候选补丁评分](evidence/native-swarm-p0d5.md)记录五题等价变体、S3 适配补测和 S4 执行中长行存活量的离线验收。
 - [P0-D.6 单模型 S4 校准](evidence/native-swarm-p0d6-s4.md)记录真实工具调用、预算中断、续做交付、独立评分和历史回归差异。
 - [P1-A.1 共享返修](native-swarm-design.md#52-定向协作与容量)说明如何定向请求作者修复、按版本回填并交给原验证者复查。
-- [P1-A.2 单写 Build](native-swarm-design.md#42-共享工作区读写屏障)说明手动 `/swarm build` 的作者顺序、读写租约与批次中断处理。
+- [P1-A.2 单写 Build](native-swarm-design.md#42-共享工作区读写屏障)说明普通任务与兼容 Build 策略共用的作者顺序、读写租约与批次中断处理。
 - [P1-A.3 手动 Boost](native-swarm-design.md#51-独立首轮)说明首轮盲组和揭示条件。[失速处理](native-swarm-design.md#54-失速处理)说明派活去重、上限与慢响应提醒。
 - [P1-A.4 返修交接](native-swarm-design.md#52-定向协作与容量)与[完成唤醒](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明同批重复请求、过期撤回和省略 `wait` 时的行为。
 - [P1-A.4 自主验收](evidence/native-swarm-p1a4-acceptance.md)记录真实 Boost 盲测、Build 请求耗尽、聊天区展示和 MXC 代跑结果。
@@ -193,7 +194,7 @@
 - [P1-A.9 真实返修复验](evidence/native-swarm-p1a9-repair.md)记录 35 次请求内完成的返修、复查、两项 MXC 代跑与独立隐藏检查。
 - [Swarm 供应商故障分类](native-swarm-design.md#61-后端与状态机)说明如何判别限流、额度不足、请求拒绝和临时故障，以及盲组揭示前的可见范围。
 - [P1-B.1 空闲回收](native-swarm-design.md#63-安全切模和休眠)说明普通等待的五分钟期限、排空、定向唤醒与冷启动交接。
-- [P1-B.2 管理面板](native-swarm-design.md#72-状态栏面板用量)说明 `/swarm ui` 的成员、时间线、证据和人工介入方式。[性能与释放证据](evidence/native-swarm-p1b2-panel.md)记录反复启闭、受控 GC 与同机渲染测量。
+- [P1-B.2 管理面板](native-swarm-design.md#72-状态栏面板用量)说明团队开启后用 `/swarm` 查看成员、时间线、证据和人工介入方式。[性能与释放证据](evidence/native-swarm-p1b2-panel.md)记录反复启闭、受控 GC 与同机渲染测量。
 - [S4 真实工具对照](evidence/native-swarm-s4-paired-tools.md)记录同预算下单模型和异构盲审的补丁得分、交付状态、用量及中文报告超限复现。
 - [S4 异构盲审复验](evidence/native-swarm-s4-retest.md)记录 13,640 B 报告完整交付、补丁 5/5 通过和费用预检中断最终汇总的原因。
 - [P1-A.5 沙箱代跑](native-swarm-design.md#43-宿主代跑验证协议p0-d)说明原生 MXC 执行回执的来源核对及结果判定。

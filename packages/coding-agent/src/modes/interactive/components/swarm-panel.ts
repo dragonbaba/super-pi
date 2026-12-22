@@ -273,7 +273,7 @@ export class SwarmPanel implements TeamView {
 		const available = left ? capacity : capacity - roster;
 		if (this.displayed !== row) {
 			this.displayed = row;
-			const duration = Math.max(0, Math.floor(((row.submission?.at ?? Date.now()) - row.createdAt) / 1000));
+			const duration = Math.floor(row.workMs / 1000);
 			this.pages.update(row.name + "  ·  " + row.capability + "  ·  " + label(row) + "  ·  " + duration + "s\n" +
 				plain(row.model) + "  ·  " + (row.thinkingLevel ?? "off") + "\n" +
 				(row.tokens === undefined ? "用量未报" : row.tokens + " tokens  ·  缓存 " + (row.cacheRead ?? "未知") + "  ·  " +

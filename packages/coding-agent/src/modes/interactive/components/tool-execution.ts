@@ -740,7 +740,7 @@ function getBuiltInToolDefinition(cwd: string, toolName: ToolName): ToolDefiniti
 
 /** Archived host decisions are local to one rebuild. Never trust fields from tool details. */
 export function archivedControlCall(assistant: SessionMessageEntry | undefined, entry: SessionMessageEntry,
-	controls: Map<object, "hide" | "redact">): void {
+	controls: Map<object, "hide" | "redact">): string | undefined {
 	if (!assistant || assistant.message.role !== "assistant") return;
 	const result = entry.message;
 	const mark = entry.swarmRedaction;
@@ -767,7 +767,10 @@ export function archivedControlCall(assistant: SessionMessageEntry | undefined, 
 		if (match || part.name !== result.toolName) return;
 		match = part;
 	}
-	if (match) controls.set(match, mark ? "redact" : "hide");
+	if (match) {
+		controls.set(match, mark ? "redact" : "hide");
+		if (!mark && match.name === "swarm" && match.arguments?.action === "spawn") return match.id;
+	}
 }
 
 export interface ToolExecutionOptions {
