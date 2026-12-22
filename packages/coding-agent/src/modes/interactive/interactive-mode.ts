@@ -350,6 +350,48 @@ type LoginProviderCompletionOption = {
 	authTypes: AuthSelectorProvider["authType"][];
 };
 
+function hasWhitespace(value: string): boolean {
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		if (code <= 32 || code === 0xa0 || code === 0x3000) return true;
+	}
+	return false;
+}
+const SWARM_INACTIVE_COMPLETIONS: AutocompleteItem[] = [
+	Object.freeze({ value: "models", label: "models", description: "配置成员可用模型池" }),
+	Object.freeze({ value: "build ", label: "build", description: "多模块顺序开发、审查与直接返修：<任务>" }),
+	Object.freeze({ value: "boost ", label: "boost", description: "首轮盲测、揭示反例与攻坚：<难题>" }),
+	Object.freeze({ value: "explore ", label: "explore", description: "多视角独立只读盲测探索：<问题>" }),
+	Object.freeze({ value: "verify", label: "verify", description: "独立审查与父端受控代跑验证 [范围]" }),
+	Object.freeze({ value: "ui", label: "ui", description: "打开独立管理面板（需先开启团队）" }),
+	Object.freeze({ value: "stop", label: "stop", description: "停止并清理当前团队" }),
+];
+const SWARM_ACTIVE_COMPLETIONS: AutocompleteItem[] = [
+	Object.freeze({ value: "ui", label: "ui", description: "打开独立管理面板（查看成员、时间线、纠偏或终止）" }),
+	Object.freeze({ value: "stop", label: "stop", description: "停止并清理当前团队，恢复普通工具集" }),
+	Object.freeze({ value: "build ", label: "build", description: "多模块顺序开发、审查与直接返修：<任务>" }),
+	Object.freeze({ value: "boost ", label: "boost", description: "首轮盲测、揭示反例与攻坚：<难题>" }),
+	Object.freeze({ value: "explore ", label: "explore", description: "多视角独立只读盲测探索：<问题>" }),
+	Object.freeze({ value: "verify", label: "verify", description: "独立审查与父端受控代跑验证 [范围]" }),
+	Object.freeze({ value: "models", label: "models", description: "配置成员可用模型池（需先 /swarm stop）" }),
+];
+
+function getSwarmCompletionSearchText(item: AutocompleteItem): string {
+	return item.label;
+}
+
+function identityAutocompleteItem(item: AutocompleteItem): AutocompleteItem {
+	return item;
+}
+
+function getSwarmArgumentCompletions(prefix: string, active: boolean): AutocompleteItem[] | null {
+	const trimmed = prefix.trimStart();
+	if (hasWhitespace(trimmed)) return null;
+	const items = active ? SWARM_ACTIVE_COMPLETIONS : SWARM_INACTIVE_COMPLETIONS;
+	if (trimmed === "") return [...items];
+	return createFuzzyAutocompleteItems(items, trimmed, getSwarmCompletionSearchText, identityAutocompleteItem);
+}
+
 const AUTH_TYPE_ORDER = { oauth: 0, api_key: 1 } satisfies Record<AuthSelectorProvider["authType"], number>;
 
 function createFuzzyAutocompleteItems<T>(
@@ -1098,6 +1140,12 @@ export class InteractiveMode {
 					description: formatLoginProviderCompletionDescription(provider),
 				}));
 			};
+		}
+
+		const swarmCommand = slashCommands.find((command) => command.name === "swarm");
+		if (swarmCommand) {
+			swarmCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null =>
+				getSwarmArgumentCompletions(prefix, Boolean(this.session.interactiveSwarm));
 		}
 
 		// Convert prompt templates to SlashCommand format for autocomplete
