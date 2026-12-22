@@ -102,8 +102,7 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 			return call(turn, { action: "spawn", members: [provider, author, verifier] });
 		}
 		if (turn === 1) return call(turn, { action: "spawn", members: [author], continueTurn: true });
-		if (cold && turn === 2) return response("phase complete");
-		if (turn === (cold ? 3 : 2)) return call(turn, { action: "spawn", members: [verifier] });
+		if (turn === 2) return call(turn, { action: "spawn", members: [verifier] });
 		handoff = JSON.stringify(context.messages.at(-1));
 		return response("final report");
 	});
@@ -121,9 +120,13 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 	}
 	await submit(strategy === "automatic" ? "/swarm produce and consume a row" : build ? "/swarm build produce and consume a row" : "/swarm fix one missing row");
 	const team = f.session.interactiveSwarm!;
-	if (cold) {
-		team.wake.setBusy(true);
+	if (!build && !relay) {
+		// The private wake dispatches the verifier only after the author relinquishes its lease.
+		assert.equal(turn, 1);
+		if (cold) team.wake.setBusy(true);
 		await team.waitForIdle();
+	}
+	if (cold) {
 		assert.equal(team.resident, 1);
 		assert.equal(team.status("author").state, "waiting");
 		now += IDLE_WORKER_MS;
@@ -134,8 +137,11 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 		assert.equal(requests.length, 2);
 		t.mock.reset();
 		team.wake.setBusy(false);
+	}
+	if (!build && !relay) {
 		await tick();
 		await f.session.waitForIdle();
+		assert.equal(turn, 2);
 	}
 	await team.waitForIdle();
 	await tick();
@@ -201,7 +207,7 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 		assert.equal(team.inspect("review").tokens, 44);
 		assert.equal(team.inspect("author").model, "openai/pair");
 	}
-	assert.equal(turn, cold ? 4 : 3);
+	assert.equal(turn, 3);
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-|source.txt|restored-row/);
 	await submit("/swarm stop");
 	assert.equal(team.resident, 0);
@@ -440,6 +446,153 @@ function heldTeam() {
 	team.wake.setBusy(true);
 	return team;
 }
+
+test("an exclusive spawn hands off before the next CodeMode search, read and note", { timeout: 20_000 }, async t => {
+	const release = new Pending<void>();
+	let requests = 0;
+	const server = createServer(async (req, res) => {
+		req.resume();
+		const step = ++requests;
+		if (step === 1) await release.promise;
+		const tool = step === 1 ? ["read", { path: "source.txt" }] :
+			step === 2 ? ["write", { path: "source.txt", content: "committed-row" }] :
+			step === 3 ? ["board_post", { kind: "note", to: "coordinator", text: "ready", wait: true }] : undefined;
+		const delta = tool ? { tool_calls: [{ index: 0, id: "worker-" + step, type: "function",
+			function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] } : { content: "ready" };
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "writer", choices: [{ index: 0, delta,
+			finish_reason: tool ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { release.resolve(); server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "author",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const author = { ...assignment.members[0], route: "author", capability: "implementer", scope: "source.txt" };
+	let turn = 0;
+	const finished = new Pending<void>();
+	const runtime = alphaModelRuntime(() => {
+		switch (++turn) {
+			case 1: return call(turn, { action: "spawn", members: [author], continueTurn: true });
+			case 2: return call(turn, { code: 'text((await tools.bash({command:"grep -n row source.txt"})).content[0].text)' }, "codemode");
+			case 3: return call(turn, { code: 'text((await tools.read({path:"source.txt"})).content[0].text)' }, "codemode");
+			case 4: return call(turn, { action: "post", name: author.name, kind: "note", text: "seen" });
+			default: finished.resolve(); return response("final report");
+		}
+	});
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	saveSwarmPool(join(f.root, "agent"), [{ id: "author", identity: modelIdentity(model), allowedUses: ["implementer"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	writeFileSync(join(f.root, "source.txt"), "old-row");
+	await f.internal.defaultEditor.onSubmit("/swarm update the row");
+	const team = f.session.interactiveSwarm!;
+	const beforeRelease = turn;
+	release.resolve();
+	await team.waitForIdle();
+	await finished.promise;
+	await f.session.waitForIdle();
+	const results: string[] = [];
+	for (const e of f.sessionManager.getBranch()) {
+		if (e.type !== "message" || e.message.role !== "toolResult") continue;
+		results.push(e.message.content.map(part => part.type === "text" ? part.text : "").join("\n"));
+	}
+	assert.equal(beforeRelease, 1, JSON.stringify(results));
+	assert.equal(turn, 5);
+	assert.equal(requests, 4);
+	assert.equal(results.length, 4);
+	assert.equal(JSON.parse(results[0]).waiting, true);
+	assert.match(results[1], /1:committed-row/);
+	assert.match(results[2], /committed-row/);
+	assert.match(results[3], /^[a-f0-9-]{36}$/);
+	assert.doesNotMatch(f.internal.chatContainer.render(120).join("\n"), /Swarm workspace is busy|Use post with/);
+});
+
+test("post(work) hands off again when a waiting writer resumes, and a retry does not run it twice", async t => {
+	const done = new Pending<{ status: "waiting"; text: string }>();
+	let runs = 0;
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 4 }, async () => true, () => ({
+		async start() {},
+		async submit() { return ++runs === 1 ? { status: "waiting", text: "ready" } as const : done.promise; },
+		cancel() { done.reject(Error("cancelled")); },
+		async close() {},
+	}));
+	team.wake.setBusy(true);
+	const author = { ...assignment.members[0], capability: "implementer" };
+	const work = { action: "post", name: author.name, kind: "work", requestId: "follow-up", text: "update" };
+	let turn = 0;
+	const runtime = alphaModelRuntime(() => {
+		switch (++turn) {
+			case 1: return call(turn, { action: "spawn", members: [author] });
+			case 2: case 3: return call(turn, work);
+			case 4: return call(turn, { action: "post", kind: "note", name: author.name, text: "context" });
+			default: return response("done");
+		}
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	await f.session.prompt("delegate");
+	await team.waitForIdle();
+	assert.equal(turn, 1);
+	assert.equal(team.status(author.name).state, "waiting");
+	team.wake.acknowledge(team.wake.snapshot());
+	await f.session.prompt("follow up");
+	assert.equal(turn, 2);
+	assert.equal(team.active(), 1);
+	assert.throws(() => team.enterParent("read", {}), /exclusive write/);
+	await f.session.prompt("retry the receipt and add a note");
+	assert.equal(turn, 5);
+	assert.equal(team.active(), 1);
+	const receipts = f.sessionManager.getBranch().flatMap(e => e.type === "message" && e.message.role === "toolResult" &&
+		e.message.content[0]?.type === "text" ? [e.message.content[0].text] : []);
+	assert.equal(receipts[1], receipts[2]);
+	assert.match(receipts[3], /^[a-f0-9-]{36}$/);
+	done.resolve({ status: "waiting", text: "updated" });
+	await team.waitForIdle();
+	assert.equal(team.wake.hasPending, true);
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(runs, 2);
+	assert.equal(team.wake.hasPending, false);
+	team.enterParent("read", {})();
+});
+
+test("notes support call-scoped receipts while work keeps explicit retry protection", async t => {
+	const team = heldTeam();
+	const post = t.mock.method(team, "post");
+	const note = { action: "post", kind: "note", name: "logic", text: "context" };
+	const inputs = [{ ...assignment, continueTurn: true }, note, { ...note, requestId: "control-1" },
+		{ ...note, requestId: "control-1" }, { ...note, requestId: "control-1", text: "changed" },
+		{ ...note, kind: "work" }, { ...note, cursor: "other" }, { ...note, requestId: "" }, note];
+	let turn = 0;
+	const results: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && last.content[0]?.type === "text") results.push(last.content[0].text);
+		// The same provider call ID can appear on different assistant messages.
+		return turn < inputs.length ? call(inputs[turn] === note ? 1 : turn, inputs[turn++]) : response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	await f.session.prompt("send notes");
+	assert.match(results[1], /^[a-f0-9-]{36}$/);
+	assert.notEqual(results[1], results[2]);
+	assert.equal(results[2], results[3]);
+	assert.match(results[4], /Conflicting post/);
+	assert.match(results[5], /work.*requestId/);
+	assert.match(results[6], /post/);
+	assert.match(results[7], /requestId|length/i);
+	assert.match(results[8], /^[a-f0-9-]{36}$/);
+	assert.notEqual(results[8], results[1]);
+	assert.equal(post.mock.callCount(), 3);
+});
 
 for (const scenario of ["wait", "status", "read", "progress", "ready"]) test("nonblocking handoff: " + scenario, async t => {
 	const team = heldTeam();
@@ -761,7 +914,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	const runtime = alphaModelRuntime(() => {
 		switch (++turn) {
 			case 1: return call(turn, { action: "spawn", members: build ? [author, member] : [member], continueTurn: true });
-			case 2: return call(turn, { action: "wait" });
+			case 2: return call(turn, { action: build ? "read" : "wait" });
 			case 3: return call(turn, { action: build ? "status" : "read" });
 			case 4: case 5: return call(turn, verify);
 			case 6: awakened.resolve(); return build ? response("") : call(turn, { action: "wait" });
@@ -785,9 +938,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	const submit = f.internal.defaultEditor.onSubmit;
 	await submit(build ? "/swarm build candidate" : "/swarm verify candidate");
 	const team = f.session.interactiveSwarm!;
-	await team.waitForIdle();
-	await tick();
-	assert.ok(turn >= 3, JSON.stringify(team.summary()));
+	assert.equal(turn, build ? 1 : 2, JSON.stringify(team.summary()));
 	await awakened.promise;
 	await f.session.waitForIdle();
 	await team.waitForIdle();
