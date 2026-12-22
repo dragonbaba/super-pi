@@ -39,6 +39,7 @@ import {
 	fuzzyFilter,
 	getCapabilities,
 	hyperlink,
+	isWhitespaceChar,
 	Markdown,
 	matchesKey,
 	ProcessTerminal,
@@ -350,13 +351,6 @@ type LoginProviderCompletionOption = {
 	authTypes: AuthSelectorProvider["authType"][];
 };
 
-function hasWhitespace(value: string): boolean {
-	for (let i = 0; i < value.length; i++) {
-		const code = value.charCodeAt(i);
-		if (code <= 32 || code === 0xa0 || code === 0x3000) return true;
-	}
-	return false;
-}
 const SWARM_INACTIVE_COMPLETIONS: AutocompleteItem[] = [
 	Object.freeze({ value: "models", label: "models", description: "配置成员可用模型池" }),
 	Object.freeze({ value: "build ", label: "build", description: "多模块顺序开发、审查与直接返修：<任务>" }),
@@ -386,7 +380,7 @@ function identityAutocompleteItem(item: AutocompleteItem): AutocompleteItem {
 
 function getSwarmArgumentCompletions(prefix: string, active: boolean): AutocompleteItem[] | null {
 	const trimmed = prefix.trimStart();
-	if (hasWhitespace(trimmed)) return null;
+	if (isWhitespaceChar(trimmed)) return null;
 	const items = active ? SWARM_ACTIVE_COMPLETIONS : SWARM_INACTIVE_COMPLETIONS;
 	if (trimmed === "") return [...items];
 	return createFuzzyAutocompleteItems(items, trimmed, getSwarmCompletionSearchText, identityAutocompleteItem);

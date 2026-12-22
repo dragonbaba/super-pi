@@ -825,6 +825,8 @@ test("Swarm slash command provides context-aware subcommand completions without 
 	const modelsMatch = await suggest("/swarm m");
 	assert.deepEqual(modelsMatch?.items.map((item: { value: string }) => item.value), ["models"]);
 	assert.equal(await suggest("/swarm build fix bug"), null);
+	assert.equal(await suggest("/swarm build\u2009b"), null);
+	assert.equal(await suggest("/swarm build\u202fb"), null);
 
 	await ui.defaultEditor.onSubmit("/swarm");
 	const active = await suggest("/swarm ");
