@@ -11,7 +11,7 @@ const REQUIRED_ASSIGNMENT = "Define agent, task, scope, deliverable and stopCond
 export const assignmentProperties = {
 	scope: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "Required: exact files, subsystem or question in scope; exclusions where needed. Does not grant file permissions." }),
 	deliverable: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "Required: concrete result the parent can verify; concise findings with evidence locations, plan, or scoped changes and checks." }),
-	stopCondition: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "Required: observable completion condition and an early handoff point for long work. Plan a bounded phase before delegation; return completed/remaining work before checkpoint capacity is exhausted, and report blockers without expanding scope." }),
+	stopCondition: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "State when the assignment is complete. Report unresolved work and blockers without expanding scope." }),
 };
 
 export interface Assignment {

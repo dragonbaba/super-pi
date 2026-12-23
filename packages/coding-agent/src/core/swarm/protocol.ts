@@ -1,8 +1,6 @@
 import type { Api, Model, ModelAuth, ModelThinkingLevel, ProviderFailure, Usage } from "@super-pi/ai";
 import type { VerificationSpec } from "./verification-schema.ts";
 
-// Separate from maxConcurrent (model calls) and maxTasks (stable team identities).
-export const MAX_RESIDENT_WORKERS = 4;
 export const IDLE_WORKER_MS = 5 * 60_000;
 export const READY_MS = 30_000;
 export const CLOSE_MS = 5_000;
@@ -11,8 +9,6 @@ export const REPORT_BYTES = 16 * 1024;
 export const PAGE_BYTES = 16 * 1024;
 export const BOARD_BYTES = 1024 * 1024;
 export const BOARD_RECORDS = 1024;
-export const MAX_REPAIR_ROUNDS = 3;
-export const MAX_PEER_HANDOFFS = MAX_RESIDENT_WORKERS * MAX_REPAIR_ROUNDS;
 export const SLOW_RESPONSE_MS = 5 * 60_000;
 export const STALLED_WORK = "Peer dispatch paused. No work was sent. End this turn and await a new coordinator assignment.";
 export const AUTHOR_READY = 'board_post({to:"coordinator",kind:"note",text:"<brief readiness summary>",wait:true})';

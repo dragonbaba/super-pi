@@ -1,9 +1,11 @@
 // Compatibility entry; implementation is owned by the native session layer.
 export * from "@super-pi/coding-agent/internal/tasks/limits";
-import { HARD_MAX_CONCURRENT, HARD_MAX_TASKS, type SubagentLimits } from "@super-pi/coding-agent/internal/tasks/limits";
+import { HARD_MAX_TASKS, type SubagentLimits } from "@super-pi/coding-agent/internal/tasks/limits";
 
 export function describeSubagentLimits(limits: SubagentLimits): string {
-	return `Subagent limits: ${limits.maxConcurrent} running concurrently; ${limits.maxTasks} tasks per call and reserved across unfinished calls in this session runtime. Batch slots release when that call finishes. Hard ceilings: ${HARD_MAX_CONCURRENT} concurrent, ${HARD_MAX_TASKS} tasks. Excess concurrency queues; excess task count is rejected before launch. Limits are ceilings, not targets.`;
+	const admission = limits.maxTasks === undefined ? `Up to ${HARD_MAX_TASKS} assignments per request.` :
+		`${limits.maxTasks} tasks across running and queued work. Each task releases its slot when it finishes.`;
+	return `Subagent scheduling allows ${limits.maxConcurrent} running concurrently. Extra work queues. ${admission}`;
 }
 
 export const BACKGROUND_SUBAGENT_GUIDANCE = "Continue independent work or end this turn and wait for the completion report to wake the idle session. Check existing task IDs with tasks or subagent_tasks. Do not resubmit accepted work.";

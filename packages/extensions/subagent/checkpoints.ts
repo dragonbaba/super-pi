@@ -1,5 +1,5 @@
 // Compatibility entry; implementation is owned by the native session layer.
 export * from "@super-pi/coding-agent/internal/tasks/checkpoints";
-import { CHECKPOINT_BYTES, CHECKPOINT_MESSAGES, CHECKPOINT_HANDOFF_BYTES, CHECKPOINT_HANDOFF_MESSAGES } from "@super-pi/coding-agent/internal/tasks/checkpoints";
+import { CHECKPOINT_BYTES } from "@super-pi/coding-agent/internal/tasks/checkpoints";
 
-export const CHECKPOINT_PLANNING = `Plan long work as bounded phases BEFORE delegation, each with a verifiable deliverable and a handoff point in stopCondition. With checkpoint/resumeTaskId, completed context is limited to ${CHECKPOINT_BYTES} bytes (1 MiB) and ${CHECKPOINT_MESSAGES} messages, including prompts, assistant messages and tool results; resumed history consumes that same capacity. Handoff starts at ${CHECKPOINT_HANDOFF_BYTES} bytes (768 KiB) or ${CHECKPOINT_HANDOFF_MESSAGES} messages, reserving space for a concise summary. Keep reads and tool batches small; return file locations instead of full files/logs. A handoff must state completed work, verification, changed files, remaining work and the next bounded assignment. Review that result before starting a fresh task; do not repeatedly resume a nearly full checkpoint. No automatic extra agents or token/turn quotas.`;
+export const CHECKPOINT_PLANNING = `Checkpoint storage holds up to ${CHECKPOINT_BYTES} bytes of completed context. Work continues when the snapshot fills. A partial snapshot can omit later effects. Verify the workspace before resuming and never replay completed operations.`;

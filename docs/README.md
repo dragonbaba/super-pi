@@ -188,7 +188,7 @@
 - [P1-A.4 返修交接](native-swarm-design.md#52-定向协作与容量)与[完成唤醒](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明同批重复请求、过期撤回和省略 `wait` 时的行为。
 - [P1-A.4 自主验收](evidence/native-swarm-p1a4-acceptance.md)记录真实 Boost 盲测、Build 请求耗尽、聊天区展示和 MXC 代跑结果。
 - [Swarm 思考显示](native-swarm-design.md#71-可信展示身份)说明首帧折叠、历史回放和 `Ctrl+T` 的作用范围。
-- [Build 首批组队](native-swarm-design.md#42-共享工作区读写屏障)与[静默后的处理](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明一次提交团队、宿主串行调度和等待条件。
+- [Build 首批组队](native-swarm-design.md#42-共享工作区读写屏障)与[静默后的处理](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明一次提交团队、按可用名额启动和等待条件。[团队与普通子代理回归](evidence/swarm-batch-capacity.md)核对释放名额、长任务、检查点和完全权限脚本写入。
 - [P1-A.7 自主 Build 复验](evidence/native-swarm-p1a7-build.md)记录串行交付、异构验证、MXC 代跑、默认折叠及请求上限截断的收尾。
 - [P1-A.8 成员交接](native-swarm-design.md#52-定向协作与容量)说明作者就绪便笺、按页确认工作、补跑及返修条件。
 - [P1-A.8 Build 同题复验](evidence/native-swarm-p1a8-build.md)记录首场费用预留拦截，以及修正驱动后用 34 次请求完成双作者交付、MXC 代跑、异构复核和最终汇总。

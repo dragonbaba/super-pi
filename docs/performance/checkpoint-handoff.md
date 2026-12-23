@@ -1,5 +1,7 @@
 # Checkpoint planning and handoff allocation audit
 
+> Historical measurements. The [current checkpoint behavior](../background-tasks.md) supersedes the message-count and early handoff rules below.
+
 Contract: [hot-path allocation contract](hot-path-allocation-contract.md).
 Base: PR #76, `3a932d8f3`. Measurements: Windows, Node 22.19.0, 2026-10-09.
 This extends the [responsibility/checkpoint audit](task-budgets-checkpoints.md).

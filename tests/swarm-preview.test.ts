@@ -13,7 +13,6 @@ import { SessionManager } from "../packages/coding-agent/src/core/session-manage
 import { AssistantMessageComponent } from "../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
 import { IDLE_WORKER_MS, Pending, SLOW_RESPONSE_MS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
-import { CHECKPOINT_MESSAGES } from "../packages/coding-agent/src/core/tasks/checkpoints.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import type { Context } from "@super-pi/ai";
 import { prefixModels, prefixTransport } from "./helpers/provider-prefix-transport.ts";
@@ -507,16 +506,21 @@ test("Swarm controls explain action-specific fields and cursor recovery at the m
 const assignment = { action: "spawn", members: [{ name: "logic", capability: "observer", visibility: "shared",
 	route: "primary", scope: "TUI", charter: "compare", brief: "inspect", deliverable: "claim", stopCondition: "evidence" }] };
 
-test("a real reader that reaches its message limit hands unfinished work to the coordinator once", { timeout: 30_000 }, async t => {
+for (const overflow of [false, true]) test("a compiled worker crosses 128 messages and " + (overflow ? "hands off a provider overflow once" : "finishes normally"), { timeout: 30_000 }, async t => {
 	let requests = 0;
 	const server = createServer((req, res) => {
 		req.resume();
 		const step = ++requests;
-		const delta = { tool_calls: [{ index: 0, id: "read-" + step, type: "function",
+		if (step >= 66 && overflow) {
+			res.writeHead(400, { "content-type": "application/json" });
+			res.end(JSON.stringify({ error: { message: "This model's maximum context length is 8192 tokens", code: "context_length_exceeded" } }));
+			return;
+		}
+		const delta = step >= 66 ? { content: "long investigation delivered" } : { tool_calls: [{ index: 0, id: "read-" + step, type: "function",
 			function: { name: "board_read", arguments: "{}" } }] };
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		res.end("data: " + JSON.stringify({ id: "reader", choices: [{ index: 0, delta,
-			finish_reason: "tool_calls" }] }) + "\n\ndata: [DONE]\n\n");
+			finish_reason: step >= 66 ? "stop" : "tool_calls" }] }) + "\n\ndata: [DONE]\n\n");
 	});
 	server.listen(0, "127.0.0.1");
 	t.after(() => { server.close(); server.closeAllConnections(); });
@@ -548,13 +552,18 @@ test("a real reader that reaches its message limit hands unfinished work to the 
 	await team.waitForIdle();
 	await finished.promise;
 	await f.session.waitForIdle();
-	assert.equal(requests, Math.ceil((CHECKPOINT_MESSAGES - 1) / 2));
-	assert.match(wake, /context_limit.*logic/);
-	assert.match(receipt, /handed_off.*No conclusion/);
+	assert.equal(requests, 66);
+	if (overflow) {
+		assert.match(wake, /context_limit.*logic/);
+		assert.match(receipt, /handed_off.*No conclusion/);
+	} else {
+		assert.match(wake, /reasons.*quiet/);
+		assert.match(receipt, /long investigation delivered/);
+	}
 	assert.equal(turn, 3);
 	assert.equal(team.resident, 0);
 	assert.equal(team.unfinished, false);
-	assert.equal(team.summary().done, 0);
+	assert.equal(team.summary().done, overflow ? 0 : 1);
 	assert.deepEqual(f.internal.workerDock.render(100), []);
 	assert.doesNotMatch(f.internal.chatContainer.render(120).join("\n"), /Private Swarm|context_limit/);
 });

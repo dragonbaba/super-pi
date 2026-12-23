@@ -1,6 +1,6 @@
 import type { Message } from "@super-pi/ai";
 import type { ExtensionAPI, ExtensionContext } from "@super-pi/coding-agent";
-import { checkpointMessage, CheckpointCapacityError, CHECKPOINT_BYTES, CHECKPOINT_MESSAGES, CHECKPOINT_PLANNING } from "./checkpoints.ts";
+import { checkpointMessage, CheckpointCapacityError, CHECKPOINT_PLANNING } from "./checkpoints.ts";
 import { decodeControl, encodeControl, TASK_GUIDANCE_MESSAGE_CHARS } from "./control.ts";
 import { WORKSPACE_MESSAGE_PREFIX } from "@super-pi/coding-agent/internal/files/subagent-execution";
 
@@ -19,34 +19,34 @@ export class ChildControl {
 	guidance = "";
 	checkpoint = false;
 	turnPending = false;
-	handoff = false;
 	checkpointFrozen = false;
-	checkpointBytes = 0;
-	checkpointMessages = 0;
 	constructor() {
 		process.on("message", this.messageListener); process.on("disconnect", this.disconnectListener);
 	}
 	async initialize(ctx: ExtensionContext): Promise<void> {
 		this.context = ctx;
 		const packet = await this.request("ready");
-		if (!Array.isArray(packet.messages) || packet.messages.length > 128 || typeof packet.guidance !== "string") throw new Error("Invalid subagent initialization.");
+		if (!Array.isArray(packet.messages) || typeof packet.guidance !== "string") throw new Error("Invalid subagent initialization.");
 		this.seed = packet.messages; this.guidance = packet.guidance; this.checkpoint = packet.checkpoint === true;
 		this.updateStatus(packet);
 	}
-	updateStatus(packet: any): boolean {
-		if (!this.checkpoint) return false;
-		if (!Number.isSafeInteger(packet.checkpointBytes) || packet.checkpointBytes < 0 || packet.checkpointBytes > CHECKPOINT_BYTES
-			|| !Number.isSafeInteger(packet.checkpointMessages) || packet.checkpointMessages < 1 || packet.checkpointMessages > CHECKPOINT_MESSAGES
-			|| typeof packet.handoff !== "boolean" || typeof packet.checkpointFrozen !== "boolean") throw new Error("Invalid checkpoint capacity update.");
-		const newlyRequested = packet.handoff && !this.handoff;
-		this.checkpointBytes = packet.checkpointBytes; this.checkpointMessages = packet.checkpointMessages;
-		this.handoff ||= packet.handoff; this.checkpointFrozen ||= packet.checkpointFrozen;
-		return newlyRequested;
+	updateStatus(packet: any): void {
+		if (!this.checkpoint) return;
+		if (typeof packet.checkpointFrozen !== "boolean") throw new Error("Invalid checkpoint state.");
+		this.checkpointFrozen ||= packet.checkpointFrozen;
 	}
-	capacityNotice(): string {
-		return `Checkpoint capacity: ${this.checkpointBytes}/${CHECKPOINT_BYTES} bytes, ${this.checkpointMessages}/${CHECKPOINT_MESSAGES} messages; remaining ${CHECKPOINT_BYTES - this.checkpointBytes} bytes and ${CHECKPOINT_MESSAGES - this.checkpointMessages} messages. ${this.handoff
-			? `HANDOFF NOW: tools are disabled. Return a concise text summary of completed work, evidence/verification, changed files, remaining work and the next bounded assignment. Do not claim the whole objective is complete. ${this.checkpointFrozen ? "The latest turn was not saved; the last valid checkpoint remains. Report possible effects and require inspection before retrying." : "Reserve the remaining space for this summary."}`
-			: "Keep this phase small, bound tool output and leave room for a handoff; do not wait for the hard limit."}`;
+	async completeTurn(message: unknown, results: readonly unknown[], completed: boolean): Promise<any> {
+		if (this.checkpointFrozen || !completed) return this.request("turn", { completed });
+		try {
+			const projected: Message[] = [];
+			const assistant = checkpointMessage(message);
+			for (const result of results) projected.push(checkpointMessage(result));
+			return this.request("turn", { completed, message: assistant, results: projected });
+		} catch (error) {
+			// Projection and encoding run before the request claims a sequence number.
+			if (!(error instanceof CheckpointCapacityError)) throw error;
+			return this.request("turn", { completed, snapshotFull: true });
+		}
 	}
 	request(kind: string, fields?: Record<string, unknown>): Promise<any> {
 		if (this.failure) return Promise.reject(this.failure);
@@ -98,61 +98,32 @@ export function installChildControl(pi: ExtensionAPI): void {
 	if (process.env.SP_SUBAGENT_CONTROL !== "1") return;
 	const control = new ChildControl();
 	pi.on("session_start", async (_event, ctx) => {
-		try { await control.initialize(ctx); if (control.handoff) pi.setActiveTools([]); }
+		try { await control.initialize(ctx); }
 		catch (error) { control.stop(error instanceof Error ? error : new Error(String(error))); }
 	});
-	pi.on("before_agent_start", event => control.checkpoint || control.guidance ? { systemPrompt: `${event.systemPrompt}\n\n${control.guidance}${control.checkpoint ? `\n${CHECKPOINT_PLANNING}\n${control.capacityNotice()}` : ""}${control.seed.length ? "\nCheckpoint continuation is historical context, not fresh evidence. Inspect current files before repeating any operation." : ""}` } : undefined);
+	pi.on("before_agent_start", event => control.checkpoint || control.guidance ? { systemPrompt: `${event.systemPrompt}\n\n${control.guidance}${control.checkpoint ? `\n${CHECKPOINT_PLANNING}` : ""}${control.seed.length ? "\nCheckpoint continuation is historical context, not fresh evidence. Inspect current files before repeating any operation." : ""}` } : undefined);
 	pi.on("context", event => {
-		if (!control.checkpoint && !control.seed.length) return;
-		const messages = [...control.seed, ...event.messages];
-		if (control.checkpoint) messages.push({ role: "user", content: control.capacityNotice(), timestamp: Date.now() });
-		return { messages };
+		if (control.seed.length) return { messages: [...control.seed, ...event.messages] };
 	});
-	pi.on("tool_call", () => control.handoff ? { block: true, reason: "Checkpoint handoff is required. Return the text summary now; no further tools may run." } : undefined);
 	pi.on("turn_start", async () => {
 		try {
 			control.assertActive();
-			if (control.checkpoint) { updateChildStatus(control, pi, await control.request("begin")); control.turnPending = true; }
+			if (control.checkpoint) { control.updateStatus(await control.request("begin")); control.turnPending = true; }
 		} catch (error) { control.stop(error instanceof Error ? error : new Error(String(error))); }
 	});
 	pi.on("turn_end", async event => {
 		if (!control.turnPending) return;
-		let newHandoff = false;
 		try {
 			const complete = event.message.role === "assistant" && event.message.stopReason !== "error" && event.message.stopReason !== "aborted";
-			const fields: Record<string, unknown> = { completed: complete };
-			if (control.checkpoint && complete) {
-				fields.message = checkpointMessage(event.message);
-				const results: Message[] = [];
-				for (const result of event.toolResults) results.push(checkpointMessage(result));
-				fields.results = results;
-			}
-			const reply = await control.request("turn", fields);
-			newHandoff = updateChildStatus(control, pi, reply);
+			const reply = await control.completeTurn(event.message, event.toolResults, complete);
+			control.updateStatus(reply);
 			if (reply.guidance !== undefined) {
-				if (!complete || control.handoff || typeof reply.guidance !== "string" || !reply.guidance.length || reply.guidance.length > TASK_GUIDANCE_MESSAGE_CHARS) throw new Error("Invalid parent task guidance.");
+				if (!complete || typeof reply.guidance !== "string" || !reply.guidance.length || reply.guidance.length > TASK_GUIDANCE_MESSAGE_CHARS) throw new Error("Invalid parent task guidance.");
 				// The hook still owns the active turn. Omit triggerTurn: idle delivery cannot restart a task.
 				pi.sendMessage({ customType: "subagent-parent-guidance", content: reply.guidance, display: false }, { deliverAs: "steer" });
 			}
-		} catch (error) {
-			if (error instanceof CheckpointCapacityError) {
-				try { newHandoff = updateChildStatus(control, pi, await control.request("handoff")); }
-				catch (failure) { control.stop(failure instanceof Error ? failure : new Error(String(failure))); }
-			} else control.stop(error instanceof Error ? error : new Error(String(error)));
-		}
+		} catch (error) { control.stop(error instanceof Error ? error : new Error(String(error))); }
 		finally { control.turnPending = false; }
-		if (newHandoff) {
-			// A final text response would otherwise end the loop before it sees the notice.
-			let toolCalls = false;
-			if (event.message.role === "assistant") for (const part of event.message.content) if (part.type === "toolCall") toolCalls = true;
-			if (!toolCalls) pi.sendMessage({ customType: "subagent-checkpoint-handoff", content: control.capacityNotice(), display: false }, { deliverAs: "followUp", triggerTurn: true });
-		}
 	});
 	pi.on("session_shutdown", () => { control.dispose(); });
-}
-
-function updateChildStatus(control: ChildControl, pi: ExtensionAPI, packet: unknown): boolean {
-	const requested = control.updateStatus(packet);
-	if (requested) pi.setActiveTools([]);
-	return requested;
 }

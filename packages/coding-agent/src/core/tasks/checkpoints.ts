@@ -1,11 +1,8 @@
 import type { Message } from "@super-pi/ai";
 
 export const CHECKPOINT_BYTES = 1024 * 1024;
-export const CHECKPOINT_MESSAGES = 128;
-export const CHECKPOINT_HANDOFF_BYTES = 768 * 1024;
-export const CHECKPOINT_HANDOFF_MESSAGES = 96;
 
-/** Capacity exhaustion may hand back work; corrupt/unsupported context must still fail. */
+/** A full snapshot may stop saving. Corrupt or unsupported context must still fail. */
 export class CheckpointCapacityError extends Error {}
 export interface TaskCheckpoint {
 	version: 1;
@@ -63,7 +60,6 @@ export function assertCheckpointJson(value: unknown, maximum = CHECKPOINT_BYTES,
 }
 
 export function encodeCheckpoint(checkpoint: TaskCheckpoint): string {
-	if (checkpoint.messages.length > CHECKPOINT_MESSAGES) throw new CheckpointCapacityError("Checkpoint limit reached: 128 messages. Split the remaining work into a fresh task.");
 	const messages: Message[] = [];
 	for (const message of checkpoint.messages) messages.push(checkpointMessage(message));
 	const projected: TaskCheckpoint = { version: checkpoint.version, id: checkpoint.id, agent: checkpoint.agent, cwd: checkpoint.cwd,
@@ -81,7 +77,6 @@ export function checkpointMessage(value: unknown): Message {
 		return { role: "user", content: item.content, timestamp: item.timestamp };
 	}
 	if (item.role !== "assistant" && item.role !== "toolResult" || !Array.isArray(item.content)) throw new Error("Unsupported checkpoint message.");
-	if (item.content.length > 128) throw new CheckpointCapacityError("Checkpoint message exceeds 128 content blocks.");
 	const content: any[] = [];
 	for (const part of item.content) {
 		if (part?.type === "text" && typeof part.text === "string") {
@@ -110,7 +105,7 @@ export function decodeCheckpoint(encoded: string, id: string, agent: string, cwd
 	assertCheckpointJson(value);
 	if (!value || value.version !== 1 || value.id !== id || value.agent !== agent || value.cwd !== cwd
 		|| !fileIdentity(value.device) || !fileIdentity(value.inode) || !integer(value.turns) || !integer(value.updatedAt) || typeof value.pending !== "boolean"
-		|| !Array.isArray(value.messages) || value.messages.length > CHECKPOINT_MESSAGES || value.messages.length === 0) throw new Error("Invalid checkpoint identity or bounds.");
+		|| !Array.isArray(value.messages) || value.messages.length === 0) throw new Error("Invalid checkpoint identity or bounds.");
 	const messages: Message[] = [];
 	const outstanding = new Map<string, string>();
 	for (const raw of value.messages) {
@@ -134,7 +129,6 @@ export function decodeCheckpoint(encoded: string, id: string, agent: string, cwd
 
 export function appendCheckpointTurn(checkpoint: TaskCheckpoint, assistant: unknown, results: unknown): void {
 	if (!Array.isArray(results)) throw new Error("Invalid checkpoint turn results.");
-	if (checkpoint.messages.length + results.length + 1 > CHECKPOINT_MESSAGES) throw new CheckpointCapacityError("Checkpoint limit reached: 128 messages. Split the remaining work into a fresh task.");
 	checkpoint.messages.push(checkpointMessage(assistant));
 	for (const result of results) checkpoint.messages.push(checkpointMessage(result));
 	checkpoint.turns++; checkpoint.updatedAt = Date.now(); checkpoint.pending = false;

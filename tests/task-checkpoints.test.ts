@@ -34,7 +34,8 @@ test("context bounds are checked before serialization and unsupported data is no
 	assert.throws(() => assertCheckpointJson({ text: "😀".repeat(300000) }), /exceeds/);
 	let deep: any = {}; for (let i = 0; i < 40; i++) deep = { deep }; assert.throws(() => assertCheckpointJson(deep), /depth/);
 	const c = checkpoint(); c.messages = new Array(128).fill(c.messages[0]);
-	assert.throws(() => appendCheckpointTurn(c, assistant, [result]), /128 messages/);
+	appendCheckpointTurn(c, assistant, [result]);
+	assert.equal(decodeCheckpoint(encodeCheckpoint(c),c.id,c.agent,c.cwd).messages.length,130);
 	assert.throws(() => appendCheckpointTurn(checkpoint(), { ...assistant, content: [{ type: "image", data: "x" }] }, []), /unsupported content/);
 });
 test("checkpoint migrates v1 storage, survives interrupted recovery, and leaves original identity terminal", async t => {
@@ -68,8 +69,8 @@ test("checkpoint migrates v1 storage, survives interrupted recovery, and leaves 
 	assert.equal(restored.get(fresh.id).state, "interrupted"); assert.equal(restored.get(fresh.id).checkpointAvailable, true);
 	assert.deepEqual(restored.readCheckpoint(fresh.id), decodeCheckpoint(encodeCheckpoint(c), fresh.id, "scout", cwd));
 	const next = restored.create("scout", cwd); assert.notEqual(next.id, fresh.id);
-	const oversized = { ...c, id: next.id, messages: new Array(129).fill(c.messages[0]) };
-	assert.throws(() => restored.saveCheckpoint(oversized), /128 messages/); assert.equal(restored.historyError, undefined);
+	const oversized = { ...c, id: next.id, messages: new Array(129).fill({ ...c.messages[0], content: "x".repeat(9000) }) } as TaskCheckpoint;
+	assert.throws(() => restored.saveCheckpoint(oversized), /exceeds/); assert.equal(restored.historyError, undefined);
 	restored.finish(next, "done", false);
 	const last = restored.create("scout", cwd); restored.finish(last, "done", false);
 	assert.throws(() => restored.readCheckpoint(fresh.id), /expired/);

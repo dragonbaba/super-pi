@@ -1,15 +1,18 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { getConfigDir } from "../../config.ts";
+import { HARD_MAX_TASKS } from "./assignment-limits.ts";
+export { HARD_MAX_TASKS, DEFAULT_PENDING_CALLS, MAX_LIVE_TASK_RECORDS } from "./assignment-limits.ts";
 
 export interface SubagentLimits {
 	readonly maxConcurrent: number;
-	readonly maxTasks: number;
+	/** Optional user policy on unfinished work, independent of completed history. */
+	readonly maxTasks?: number;
 }
 
 export const HARD_MAX_CONCURRENT = 64;
-export const HARD_MAX_TASKS = 256;
-export const DEFAULT_LIMITS: SubagentLimits = Object.freeze({ maxConcurrent: 16, maxTasks: 64 });
+export const DEFAULT_LIMITS: SubagentLimits = Object.freeze({ maxConcurrent: 16 });
+export const DEFAULT_TASK_HISTORY = 64;
 export const SUBAGENT_LIMITS_PATH = join(getConfigDir(), "subagent-limits.json");
 const MAX_CONFIG_BYTES = 4096;
 
@@ -24,10 +27,11 @@ export function parseSubagentLimits(content: string, label = "Subagent"): Subage
 		if (key !== "maxConcurrent" && key !== "maxTasks") throw new Error(`Unknown ${label.toLowerCase()} limit: ${key}.`);
 	}
 	const maxConcurrent = config.maxConcurrent === undefined ? DEFAULT_LIMITS.maxConcurrent : config.maxConcurrent;
-	const maxTasks = config.maxTasks === undefined ? DEFAULT_LIMITS.maxTasks : config.maxTasks;
+	const maxTasks = config.maxTasks;
 	if (!Number.isSafeInteger(maxConcurrent) || (maxConcurrent as number) < 1 || (maxConcurrent as number) > HARD_MAX_CONCURRENT) {
 		throw new Error(`${label} maxConcurrent must be an integer from 1 to ${HARD_MAX_CONCURRENT}.`);
 	}
+	if (maxTasks === undefined) return Object.freeze({ maxConcurrent: maxConcurrent as number });
 	if (!Number.isSafeInteger(maxTasks) || (maxTasks as number) < 1 || (maxTasks as number) > HARD_MAX_TASKS) {
 		throw new Error(`${label} maxTasks must be an integer from 1 to ${HARD_MAX_TASKS}.`);
 	}

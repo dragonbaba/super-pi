@@ -59,6 +59,7 @@ export class SubagentTasks {
 	private nextId = 1;
 	private completed = 0;
 	private readonly capacity: number;
+	private readonly liveCapacity: number;
 	private readonly label: string;
 	private closed = false;
 	private history: TaskHistory | undefined;
@@ -69,13 +70,15 @@ export class SubagentTasks {
 	backgroundQueued = 0;
 	onBackgroundChange?: (outcome?: BackgroundOutcome) => void;
 
-	constructor(capacity: number, label = "Subagent") { this.capacity = capacity; this.label = label; }
+	constructor(capacity: number, label = "Subagent", liveCapacity = capacity) {
+		this.capacity = capacity; this.liveCapacity = liveCapacity; this.label = label;
+	}
 	get size(): number { return this.records.size; }
 	get retainedResults(): number { return this.completed; }
 	activity?: WorkerActivity;
 	observeActivity(): WorkerActivity {
 		if (this.activity) return this.activity;
-		const activity = this.activity = new WorkerActivity(this.capacity);
+		const activity = this.activity = new WorkerActivity(this.liveCapacity);
 		if (this.size === this.completed) return activity;
 		// A task may already be running when a TUI first attaches. Only project live records.
 		const now = performance.now(), wall = Date.now();
@@ -103,7 +106,7 @@ export class SubagentTasks {
 		this.closeHistory(); this.records.clear(); this.completed = 0;
 		this.historySession = session; this.historyError = undefined;
 		try {
-			const history = this.history = new TaskHistory(session, kind, this.capacity);
+			const history = this.history = new TaskHistory(session, kind, this.capacity, this.liveCapacity);
 			for (const record of history.load()) {
 				this.records.set(record.id, { ...record, waiters: new Set(), controller: undefined });
 				this.completed++;
@@ -132,7 +135,7 @@ export class SubagentTasks {
 		return this.history.readCheckpoint(record);
 	}
 	saveCheckpoint(checkpoint: TaskCheckpoint): number {
-		// Capacity can trigger handoff; invalid context must not poison unrelated work.
+		// Validate before writing so a full snapshot cannot poison unrelated work.
 		const encoded = encodeCheckpoint(checkpoint);
 		decodeCheckpoint(encoded, checkpoint.id, checkpoint.agent, checkpoint.cwd);
 		try {
@@ -147,7 +150,7 @@ export class SubagentTasks {
 	create(agent: string, cwd?: string, branchId?: string | null, background = false): ManagedSubagentTask {
 		if (this.closed) throw new Error(`${this.label} task history is closed.`);
 		this.assertHistoryAvailable();
-		if (this.records.size - this.completed >= this.capacity) throw new Error(`${this.label} task capacity reached: ${this.capacity}. Wait for active tasks.`);
+		if (this.records.size - this.completed >= this.liveCapacity) throw new Error(`${this.label} task capacity reached: ${this.liveCapacity}. Wait for active tasks.`);
 		const task: ManagedSubagentTask = {
 			id: `${this.prefix}-${this.nextId++}`, agent, state: "queued", createdAt: Date.now(), cwd, branchId,
 			controller: new AbortController(), waiters: new Set(),

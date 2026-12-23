@@ -10,7 +10,7 @@ let aborted = 0;
 let toolsDisabled = 0;
 let followUps = 0;
 installChildControl({ on(name, hook) { hooks.set(name, hook); }, setActiveTools(names) { if (names.length) throw new Error("Unexpected tools"); toolsDisabled++; },
-	sendMessage(message, options) { if (options.deliverAs !== "followUp" || !options.triggerTurn || !message.content.includes("HANDOFF NOW")) throw new Error("Bad handoff follow-up"); followUps++; } });
+	sendMessage() { followUps++; } });
 await hooks.get("session_start")({}, { abort() { aborted++; } });
 const initial = [{ role: "user", content: "new instruction", timestamp: 3 }];
 const context = await hooks.get("context")({ messages: initial });
@@ -23,7 +23,7 @@ for (let i = 0; i < 2; i++) {
 		usage: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 		content: mode === "bad-checkpoint" ? [{ type: "image", data: "unsupported" }] : [{ type: "text", text:
 			i === 0 && mode === "large-turn" ? "x".repeat(800_000) : i === 0 && mode === "transport-overflow" ? "€".repeat(800_000)
-			: i === 0 && mode === "checkpoint-overflow" ? "€".repeat(400_000) : toolsDisabled ? "handoff: done; remaining inspection belongs to a fresh bounded assignment" : "done" }] };
+			: i === 0 && mode === "checkpoint-overflow" ? "€".repeat(400_000) : "done" }] };
 	const toolResults = [];
 	if (i === 0 && mode === "large-tool-result") {
 		message.stopReason = "toolUse";
@@ -33,10 +33,8 @@ for (let i = 0; i < 2; i++) {
 	await hooks.get("turn_end")({ message, toolResults });
 	if (aborted) break;
 }
-const lastContext = await hooks.get("context")({ messages: initial });
 const summary = { seedRoles: context?.messages.map(message => message.role), initialCount: initial.length, prompt: prompt?.systemPrompt, aborted,
-	startupDisabled, toolsDisabled, followUps, toolBlocked: (await hooks.get("tool_call")({ toolName: "read" }))?.block === true,
-	capacityNotice: lastContext?.messages.at(-1)?.content };
+	startupDisabled, toolsDisabled, followUps, toolBlocked: (await hooks.get("tool_call")?.({ toolName: "read" }))?.block === true };
 await hooks.get("session_shutdown")();
 summary.messageListeners = process.listenerCount("message") - initialMessageListeners;
 summary.disconnectListeners = process.listenerCount("disconnect") - initialDisconnectListeners;

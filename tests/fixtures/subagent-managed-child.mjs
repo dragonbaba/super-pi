@@ -35,8 +35,8 @@ async function control(kind, fields = {}) {
 }
 try {
 	const init = await control("ready");
-	const capacityHandoff = task.includes("capacity-handoff");
-	const turns = task.includes("two-turn") || capacityHandoff || guidanceMode || nativeProgress ? 2 : 1;
+	const largeSnapshot = task.includes("large-snapshot") || task.includes("full-snapshot");
+	const turns = task.includes("two-turn") || largeSnapshot || guidanceMode || nativeProgress ? 2 : 1;
 	let guidance;
 	for (let turn = 0; turn < turns; turn++) {
 		if (init.checkpoint) await control("begin");
@@ -51,7 +51,7 @@ try {
 		} else await new Promise(resolve => setTimeout(resolve, delay));
 		const response = nativeProgress ? { ...message, usage: { ...message.usage, cost: { ...message.usage.cost, total: 0.01 } } }
 			: guidance ? { ...message, content: [{ type: "text", text: `fixture received: ${guidance}` }] }
-			: capacityHandoff && turn === 0 ? { ...message, content: [{ type: "text", text: "large evidence ".repeat(60_000) }] } : message;
+			: largeSnapshot && turn === 0 ? { ...message, content: [{ type: "text", text: "large evidence ".repeat(task.includes("full-snapshot") ? 80_000 : 60_000) }] } : message;
 		process.stdout.write(`${JSON.stringify({ type: "message_end", message: response })}\n`);
 		if (nativeProgress) {
 			process.stdout.write(`${JSON.stringify({ type: "message_end", message: { role: "toolResult", toolName: turn ? "ls" : "read", content: [{ type: "text", text: "controlled tool completion" }] } })}\n`);

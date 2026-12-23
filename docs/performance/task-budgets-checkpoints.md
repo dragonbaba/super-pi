@@ -1,5 +1,7 @@
 # Subagent responsibility, checkpoint and quit allocation audit
 
+> Historical measurements. The [current checkpoint behavior](../background-tasks.md) supersedes the message-count and early handoff rules below.
+
 Contract: [hot-path allocation contract](hot-path-allocation-contract.md).
 Base: PR #75, f9680c578. Candidate: PR #76.
 Offline measurements: Windows, Node 22.19.0, 2026-10-09.

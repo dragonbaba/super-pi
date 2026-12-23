@@ -60,7 +60,7 @@ Each child starts with extensions, skills, templates, and session persistence di
 - agents without a `tools` declaration receive `read, grep, find, ls, ast_search`. An explicit `readOnly: true` grant removes mutation tools and shells. Project agents cannot receive Bash. User agents must list `bash` explicitly.
 - user-agent Bash is a **trusted capability** and is enabled only by an explicit `bash` entry in that user-owned agent's `tools`. Parent-routed Bash inherits the parent's permission policy and relies on `background: true` rejection plus process-tree cleanup (`WindowsShellJob` / `taskkill` on Windows, process groups on Unix) rather than regex filtering; standalone legacy Bash retains `bashRiskReason` checks for credential reads, environment enumeration, workspace-changing commands, out-of-workspace writes, and detached/background or persistent process launch forms;
 - Windows termination synchronously waits for the absolute System32 `taskkill.exe /T /F`; Unix children run in a process group and the complete group receives TERM/KILL. Tasks have no total execution deadline; explicit cancellation, session revocation and process cleanup remain effective, as do independent provider/transport timeouts;
-- stderr, individual JSON lines, raw JSON transport bytes/events, retained completion events, messages/details, chain handoff text, and model-visible per-task output have independent hard bounds; high-frequency incremental events no longer consume the retained-event budget, and oversized assistant events retain bounded final-text head/tail while discarding large traces/details;
+- the receiver bounds each JSON event to 8 MiB and retains the last three projected messages. It counts cumulative bytes and events for diagnostics only. Oversized assistant messages retain the head and tail of their final text. Separate budgets apply to stderr, chain input and model-visible output.
 - a partially successful parallel batch returns completed sibling outputs plus bounded failure summaries so successful work is reusable; an all-failed or externally aborted batch still fails.
 
 Standalone Bash filtering is **not** an OS sandbox or a complete shell parser, and parent-routed Bash inherits the parent's shell authority without regex keyword filtering. Bash is therefore disabled for repo-controlled project agents rather than presented as isolation, and defaults off for user agents too. Adding `bash` is an explicit opt-in for trusted definitions; use a VM/container or sandbox mode for hostile code.
@@ -117,7 +117,7 @@ Use a chain: first have scout find the read tool, then have planner suggest impr
 | Mode | Parameter | Description |
 |------|-----------|-------------|
 | Single | `{ agent, task, scope, deliverable, stopCondition }` | One agent, one objective |
-| Parallel | `{ tasks: [...] }` | Independent tasks share the session FIFO (default 64 tasks, 16 concurrent) |
+| Parallel | `{ tasks: [...] }` | Independent tasks share the session FIFO (16 concurrent by default) |
 | Chain | `{ chain: [...] }` | Sequential with `{previous}` placeholder |
 
 Every parallel/chain item requires the same responsibility fields as single mode.
@@ -145,23 +145,13 @@ Use the existing task IDs for status and refine a running checkpoint task with
 `tasks steer`. Verify deliverables and assign only unresolved work. Reuse
 successful work and never replay completed tools or modifications as failure recovery.
 
-Plan long assignments before launching: name a bounded phase and an early handoff
-point in `stopCondition`. The tool advertises checkpoint capacity (1 MiB / 128
-messages) and the handoff threshold (768 KiB / 96 messages).
-Checkpoint-enabled children see
-current/remaining stored bytes and message slots at startup and in request context.
-Resumed history consumes the same capacity.
-
-At the handoff threshold the child loses tool access and returns completed work,
-verification, changed files, remaining work and a specific next assignment. A final
-text response that triggers the threshold gets one follow-up summary request.
-Chains return before dependent steps launch; parallel results label handoffs
-separately. Review the result before assigning a fresh phase; do not repeatedly
-resume a nearly full checkpoint. A single oversized turn preserves the last valid
-checkpoint with pending effects and reports that the turn was not saved, then
-hands back work. Invalid content, storage and communication failures still fail.
-The task's terminal state describes execution ending, not acceptance of the whole
-objective. See [checkpoint and handoff details](../../../docs/background-tasks.md).
+Give each assignment an observable stop condition. With `checkpoint: true`, the parent
+saves completed turns up to 1 MiB. When the snapshot fills, it keeps the last valid
+checkpoint marked with pending effects and warns that later operations may be missing.
+Tool use, steering and dependent steps can continue. Message counts never trigger a
+summary turn. Check the workspace and the result before resuming. Unsupported
+content, storage failures and communication failures still stop execution.
+See [checkpoint details](../../../docs/background-tasks.md).
 
 ## Output Display
 
@@ -214,7 +204,7 @@ condition. Avoid duplicate investigation and splitting trivial work into agents.
 | Setting | Default | Hard maximum | Scope |
 | --- | ---: | ---: | --- |
 | `maxConcurrent` | 16 | 64 | Running children across calls in this session runtime |
-| `maxTasks` | 64 | 256 | Tasks per call **and** reserved child slots across unfinished calls |
+| `maxTasks` | unset | 256 | Optional policy for running and queued work across calls |
 
 Configure `~/.sp/agent/config/subagent-limits.json` (or the active
 `SP_CODING_AGENT_DIR`'s `config` directory), then reload:
@@ -228,13 +218,13 @@ keys, invalid JSON, oversized files and invalid limits fail explicitly; they are
 not silently clamped. Configuration loads once per extension runtime. Independent
 Super Pi sessions have independent schedulers; this is not a machine-wide quota.
 
-Tasks above the concurrency limit queue. Requests exceeding the batch or session
-capacity fail before launching children with requested/current/maximum counts and
-a short recovery instruction. Admission reserves the entire batch, including
-preflight model resolution, until that call finishes or fails. Completed siblings
-still occupy their batch reservation so long-running tails cannot accumulate
-unbounded retained batch inputs/results. `/tasks` distinguishes running,
-active/queued, and reserved slots. The runtime rejects overlapping workspaces
+Tasks above the concurrency limit queue. Each finished task releases its slot immediately.
+By default the scheduler admits up to 64 concurrent calls, with at most 256 grants in
+one request. The 64 most recent terminal records remain available independently.
+An explicit `maxTasks` bounds unfinished work and sets the history size. The two
+counts are independent. `/tasks` shows running and active/queued work.
+
+The runtime rejects overlapping workspaces
 (including parent/child directories) whenever either task has write access,
 both within a parallel batch and across accepted calls. Use `readOnly: true` on
 all overlapping tasks for concurrent research, or isolated workspaces for writers.
