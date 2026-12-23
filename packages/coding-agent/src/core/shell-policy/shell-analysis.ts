@@ -1,7 +1,7 @@
 import { boundedShellInput } from "../tools/bounded-shell-input.ts";
 import { extractCommandSubstitutions, prepareShellAnalysis, type CommandSubstitutionScan, type ShellAnalysisView } from "./shell-substitution.ts";
 import { lexBash } from "./syntax/bash.ts";
-import { DIALECT_BASH, EXPANSION_QUOTED_VARIABLE, EXPANSION_VARIABLE } from "./syntax/token-table.ts";
+import { DIALECT_BASH } from "./syntax/token-table.ts";
 import { DIALECT_POWERSHELL, lexWindowsScript, type ShellTokenTable } from "./syntax/windows.ts";
 
 export const MAX_ANALYSIS_ENTRIES = 128;
@@ -54,18 +54,7 @@ export class ShellAnalysisOwner {
   private nativeShell?: "bash" | "powershell";
   private readonly collectGitBashTemp: boolean;
   nativePathUncertain = false;
-  // Sticky across both scans, including a nested cutoff before the first redirect.
-  nativeScanIncomplete = false;
-  markScanIncomplete(): void { this.nativeScanIncomplete = true; }
-  // Per invocation, before bounded primitive lists can truncate evidence. Any
-  // other mutation permanently disqualifies this command, in either scanner.
-  variableOutputOnly?: boolean;
-
-  observeMutation(primitive: string, expansion?: number): void {
-    if (this.variableOutputOnly !== false)
-      this.variableOutputOnly = primitive === "output_redirection" &&
-        (expansion === EXPANSION_VARIABLE || expansion === EXPANSION_QUOTED_VARIABLE);
-  }
+  nativeDestructiveOperand = false;
 
   constructor(command: string, cwd: string, generation: number, nativeShell?: "bash" | "powershell", collectGitBashTemp = false) {
     this.collectGitBashTemp = collectGitBashTemp;
@@ -112,13 +101,15 @@ export class ShellAnalysisOwner {
   observeMutationTarget(raw: string, cwd: string, expansion: number, target: string | undefined, kind: "delete" | "write" | "move" | "contents", bashOperand = false): void {
     const targets = this.nativeTargets;
     if (!targets) return;
+    // Retain deletion evidence even when an operand cannot be resolved to a path.
+    if (kind !== "write") this.nativeDestructiveOperand = true;
     // A glob is not an exact operand. Shell-internal cwd and
     // Windows Bash roots/HOME cannot borrow the legacy Node path interpretation.
     let gitBashPath: string | undefined;
     if (this.nativeShell === "bash" && process.platform === "win32" && raw.startsWith("/")) {
       if (this.collectGitBashTemp && bashOperand && raw.startsWith("/tmp/") && !raw.includes("\\") && !raw.includes(":")
         && !raw.includes("/../") && !raw.endsWith("/..") && raw.length < MAX_NATIVE_TARGET_CHARS) gitBashPath = raw;
-      else { this.nativePathUncertain = true; this.variableOutputOnly = false; return; }
+      else { this.nativePathUncertain = true; return; }
     }
     if (target === undefined || target.length >= MAX_NATIVE_TARGET_CHARS || (expansion & LEGACY_GLOB_EXPANSION) !== 0 || cwd !== this.cwd
       || this.nativeShell === "bash" && process.platform === "win32" && (expansion & LEGACY_HOME_EXPANSION) !== 0) {

@@ -180,6 +180,7 @@ function deletes(tool: string, input: Record<string, any>, shell: NativeShellMut
         for (const item of input.operations) if (item.operation === "delete" || item.operation === "move") return true;
         return false;
     }
+    if (shell?.destructiveOperand) return true;
     if (shell) for (const target of shell.targets) if (target.kind !== "write") return true;
     return false;
 }
@@ -393,10 +394,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         }
         return { paths: output, workspaces, outside, metadataWrite };
     }
-    // Full host already allows file output. A variable redirect alone does not
-    // require a second grant, unless an explicit path restriction may apply.
-    private requiresShellConfirmation(tool: string, command: string, shell: NativeShellMutations): boolean {
-        if (!shell.variableOutputOnly) return true;
+    // An unresolved operand must not silently skip a user-defined path restriction.
+    private hasShellPathRestriction(tool: string, command: string): boolean {
         for (let index = 0; index < this.rules.length; index++) {
             const rule = this.rules[index]!;
             if (rule.path !== undefined && rule.decision !== "allow" && this.ruleMatches(index, tool, undefined)
@@ -828,7 +827,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         const describePreparation = fileMutation ? await prepareFiles?.(paths) : undefined; check();
         if (this.mode === "host-auto" && (reviewGit || resolved?.metadataWrite || host?.externalOverwrite || resolved?.outside && reviewRisk)) decision = "ask";
         if (host?.ask && (this.mode !== "host-write" || deletes(event.toolName, input, shell)
-            || shell?.uncertain && this.requiresShellConfirmation(event.toolName, input.command, shell))) decision = "ask";
+            || shell?.uncertain && this.hasShellPathRestriction(event.toolName, input.command))) decision = "ask";
         // Like Codex, a declared destructive MCP tool asks even when its other hints look harmless.
         // A rule naming the tool or its server is the user's explicit standing approval.
         const destructiveMcp = decision === "allow" && definition?.mcpDestructive === true && !explicitUserCommand && !this.namedAllow(event.toolName, definition)

@@ -343,7 +343,6 @@ export function inspectHighRiskBashMutation(input: unknown, cwd: string, shellOp
 	const command = (input as { command?: unknown }).command;
 	if (typeof command !== "string" || command.length === 0) return undefined;
 	if (command.length > MAX_INSPECTED_COMMAND_CHARS) {
-		analysisOwner?.markScanIncomplete();
 		return {
 			risk: "HIGH",
 			mutationDetected: false,
@@ -399,7 +398,7 @@ function inspectOutputRedirections(tokens: ShellSegment, cwd: string, builder: S
 		const target = index + 1 === redirections[position + 1] ? undefined : tokens[index + 1];
 		const descriptorFd = tokens.redirectionFds?.[position];
 		const writesFile = isShellOutputFileRedirection(operator, target, descriptorFd);
-		if (writesFile && target !== "/dev/null") addMutationPrimitive(builder, "output_redirection", tokens.expansions?.[index + 1]);
+		if (writesFile && target !== "/dev/null") addMutationPrimitive(builder, "output_redirection");
 		if (descriptorFd && isShellDynamicDescriptor(descriptorFd)) {
 			addPrimitive(builder, "unverifiable_redirection");
 			markUnverifiable(builder, writesFile && target !== "/dev/null");
@@ -423,8 +422,7 @@ function inspectOutputRedirections(tokens: ShellSegment, cwd: string, builder: S
 		}
 		if (target === "/dev/null") continue;
 		if (!target || tokens.expansions?.[index + 1] || hasDynamicSyntax(target)) {
-			// Only this unresolved operand may account for the full-host exception.
-			markUnverifiable(builder, true, "output");
+			markUnverifiable(builder, true);
 			continue;
 		}
 		addTarget(builder, target, cwd, 0, false);
@@ -985,8 +983,7 @@ function addResolvedTarget(builder: ScanBuilder, target: string): void {
 	builder.targets.push(target);
 }
 
-function addMutationPrimitive(builder: ScanBuilder, primitive: string, expansion?: number): void {
-	builder.analysisOwner?.observeMutation(primitive, expansion);
+function addMutationPrimitive(builder: ScanBuilder, primitive: string): void {
 	builder.mutationDetected = true;
 	if (builder.unverifiableScope) builder.unverifiableMutation = true;
 	addPrimitive(builder, primitive);
@@ -1224,8 +1221,7 @@ function addPrimitive(builder: ScanBuilder, primitive: string): void {
 	builder.primitives.push(primitive);
 }
 
-function markUnverifiable(builder: ScanBuilder, mutation = false, operand?: "output"): void {
-	if (operand !== "output") builder.analysisOwner?.markScanIncomplete();
+function markUnverifiable(builder: ScanBuilder, mutation = false): void {
 	builder.dynamicScope = true;
 	builder.unverifiableScope = true;
 	if (mutation) builder.unverifiableMutation = true;
