@@ -78,6 +78,10 @@ Supported GPT-6 Responses models on the official OpenAI, Codex and Copilot endpo
 
 Set `compat.supportsMidConvoEffort` in the model definition to override endpoint detection for a compatible gateway. Copilot Claude models that support inline tool updates also retain the original tool declarations during discovery. Reported cache-read tokens still come from the provider response.
 
+The direct Anthropic catalog includes Claude Opus 5.6 and Sonnet 5.6. Both support adaptive thinking at `low`, `medium`, `high`, `xhigh` and `max`. The simple API defaults to `medium` when the caller omits the effort. New catalog entries do not create third-party deployments.
+
+For these models, a tool that prefers strict sampling can still run with its original schema when it contains [incompatible annotations](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules) such as `nullable` and `x-order`. The adapter discards the contents of a [failed schema response](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons#schema_enforcement_failed) and preserves usage. If the failed request used an active preferred strict tool, AgentSession can retry within its configured budget with preferred strict sampling disabled. Required strict tools retain their contract. A successful reply or the end of the retry sequence restores normal sampling. Completed tool results stay in the conversation.
+
 The separate OpenAI public WebSocket transport in the server-compaction extension selects effort in each `response.create`. Its HTTP fallback and the Codex adapter preserve configuration updates when substituting remote history.
 
 ## Unknown models

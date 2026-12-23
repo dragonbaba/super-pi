@@ -807,6 +807,11 @@ interface AutoCompactionOutcome {
 const AUTO_COMPACTION_INCOMPLETE = "[AUTO_COMPACTION_INCOMPLETE]";
 function isAutoCompactionBlock(message: string | undefined): boolean { return message?.startsWith(AUTO_COMPACTION_INCOMPLETE) === true; }
 
+function isAnthropicSchemaRetry(message: AssistantMessage): boolean {
+	return message.stopReason === "error" && message.api === "anthropic-messages" && message.provider === "anthropic" &&
+		message.rawStopReason === "schema_enforcement_failed" && message.diagnostics?.at(-1)?.type === "anthropic_strict_tools_fallback";
+}
+
 function isPostCompactionMessage(entries: SessionEntry[] | ContextUsageCursor, checkpointIndex: number, message: AgentMessage): boolean {
 	if (!Array.isArray(entries)) return entries.contains(message);
 	for (let index = entries.length - 1; index > checkpointIndex; index--) {
@@ -1006,6 +1011,7 @@ export class AgentSession {
 	// Retry state
 	private _retryAbortController: AbortController | undefined = undefined;
 	private _retryAttempt = 0;
+	private _anthropicSchemaRetryModel?: string;
 
 	// Bash execution state
 	private readonly _bashAbortControllers = new Set<AbortController>();
@@ -1999,7 +2005,7 @@ export class AgentSession {
 						cancelled: assistantMsg.stopReason === "aborted" || undefined,
 						attempt: this._retryAttempt,
 					});
-					this._retryAttempt = 0;
+					this._resetRetry();
 				}
 			}
 		}
@@ -2414,6 +2420,15 @@ export class AgentSession {
 	/** Current retry attempt (0 if not retrying) */
 	get retryAttempt(): number {
 		return this._retryAttempt;
+	}
+
+	get anthropicSchemaRetryModel(): string | undefined {
+		return this._anthropicSchemaRetryModel;
+	}
+
+	private _resetRetry(): void {
+		this._retryAttempt = 0;
+		this._anthropicSchemaRetryModel = undefined;
 	}
 
 	private _swarm?: {
@@ -3720,7 +3735,7 @@ export class AgentSession {
 			}
 			if (this._retryAttempt > 0) {
 				this._emit({ type: "auto_retry_end", success: false, attempt: this._retryAttempt, finalError: msg.errorMessage });
-				this._retryAttempt = 0;
+				this._resetRetry();
 			}
 			return false;
 		}
@@ -3739,7 +3754,7 @@ export class AgentSession {
 				attempt: this._retryAttempt,
 				finalError: msg.errorMessage,
 			});
-			this._retryAttempt = 0;
+			this._resetRetry();
 		}
 
 		if (this._autoCompactionRequestBlock || isAutoCompactionBlock(msg.errorMessage)) return false;
@@ -6250,7 +6265,7 @@ export class AgentSession {
 		if (isRequestBudgetBlock(message.errorMessage) || isAutoCompactionBlock(message.errorMessage)) return false;
 		// Context overflow is handled by compaction, not retry.
 		if (isContextOverflow(message, this.model?.contextWindow ?? 0)) return false;
-		return isRetryableAssistantError(message);
+		return isAnthropicSchemaRetry(message) || isRetryableAssistantError(message);
 	}
 
 	/**
@@ -6302,6 +6317,7 @@ export class AgentSession {
 			return false;
 		}
 
+		if (isAnthropicSchemaRetry(message)) this._anthropicSchemaRetryModel = message.model;
 		const delayMs = retryDelayMs(settings.baseDelayMs, this._retryAttempt);
 
 		this._emit({
@@ -6326,7 +6342,7 @@ export class AgentSession {
 		} catch {
 			// Aborted during sleep - emit end event so UI can clean up
 			const attempt = this._retryAttempt;
-			this._retryAttempt = 0;
+			this._resetRetry();
 			this._emit({
 				type: "auto_retry_end",
 				success: false,

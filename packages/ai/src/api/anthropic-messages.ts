@@ -42,6 +42,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { estimateContextTokens, estimateTextTokens } from "../utils/estimate.ts";
 import { observeEffectiveDispatch, summarizeCacheMarkerMetadata } from "../utils/effective-dispatch.ts";
 import { recordProviderFailure } from "../utils/error-body.ts";
+import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { headersToRecord } from "../utils/headers.ts";
 import { parseJsonWithRepair } from "../utils/json-parse.ts";
 import { IncrementalToolArguments } from "../utils/incremental-tool-arguments.ts";
@@ -52,12 +53,12 @@ import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 
 import { getJsonSchemaToolParameters, resolveJsonSchemaStrictSampling } from "./constrained-sampling.ts";
-import { isAnthropicStrictUnsupportedKeyword } from "./anthropic-strict-schema.ts";
+import { isAnthropicStrictUnsupportedKeyword, isClaude56StrictUnsupportedKeyword } from "./anthropic-strict-schema.ts";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.ts";
 import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext, CONTEXT_SAFETY_TOKENS } from "./simple-options.ts";
 import { transformMessages } from "./transform-messages.ts";
 import { defaultSupportsAnthropicEffort, defaultSupportsInlineTools, INLINE_TOOLS_BETA, createInlineToolPlaceholder, inlineDeclarationSignature,
-	insertInlineToolUpdates, prepareInlineToolHistory } from "./anthropic-inline-tools.ts";
+	insertInlineToolUpdates, isClaude56, prepareInlineToolHistory } from "./anthropic-inline-tools.ts";
 
 /**
  * Resolve cache retention preference.
@@ -575,7 +576,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				);
 			}
 			assertAnthropicClientAuth(client);
-			const checkpoint: { value?: AnthropicContextCheckpoint | null } = {};
+			const claude56 = isClaude56(model);
+			const checkpoint: AnthropicRequestState = { claude56, schemaRetry: claude56 && !!options?.anthropicSchemaRetry };
 			let params = buildParams(model, context, options, checkpoint);
 			if (params.betas?.length) {
 				// The beta endpoint replaces the client default header with params.betas.
@@ -814,6 +816,10 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			if (output.stopReason === "pending") {
 				throw new Error("Anthropic stream ended without a stop reason");
 			}
+			if (output.rawStopReason === "schema_enforcement_failed" && claude56 && !checkpoint.schemaRetry &&
+				hasPreferredStrictTool(context, params)) {
+				appendAssistantMessageDiagnostic(output, { type: "anthropic_strict_tools_fallback", timestamp: Date.now() });
+			}
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
@@ -834,6 +840,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			stream.push({ type: "done", reason: output.stopReason, message: finalOutput });
 			stream.end();
 		} catch (error) {
+			// No content from a failed enforcement attempt is valid, even a completed tool block.
+			if (output.rawStopReason === "schema_enforcement_failed") output.content.length = 0;
 			for (const block of output.content) {
 				if ("index" in block) {
 					(block as { index?: number }).index = undefined;
@@ -881,24 +889,35 @@ function mapThinkingLevelToEffort(
 	}
 }
 
-export function observeAnthropicEffectiveDispatch(
-	options: AnthropicOptions | undefined,
-	model: Model<"anthropic-messages">,
-	params: MessageCreateParamsStreaming,
-): void {
-	if (!options?.onEffectiveDispatch) return;
+function prefersStrictSchema(tool: Tool): boolean {
+	const config = tool.constrainedSampling;
+	return !!config && config.type === "json_schema" && config.strict === "prefer";
+}
+
+// Evaluate the failed wire request only. Earlier checkpoints and payload hooks may have removed tools.
+function hasPreferredStrictTool(context: Context, params: MessageCreateParamsStreaming): boolean {
+	if (!context.tools?.length || params.tool_choice?.type === "none") return false;
+	const preferred = new Set<string>();
+	for (const tool of context.tools) {
+		if (prefersStrictSchema(tool)) preferred.add(tool.name);
+	}
+	if (!preferred.size) return false;
+	for (const tool of effectiveAnthropicTools(params)) {
+		if ("strict" in tool && tool.strict && preferred.has(tool.name)) return true;
+	}
+	return false;
+}
+
+function effectiveAnthropicTools(params: MessageCreateParamsStreaming, instructionUpdates?: unknown[]) {
 	let tools = params.tools ?? [];
-	let instructions: unknown = Array.isArray(params.system)
-		? params.system.map(removeAnthropicCacheControl) : (params.system ?? null);
 	if (params.betas?.includes(INLINE_TOOLS_BETA)) {
 		const registered = new Map(tools.map(tool => ["name" in tool ? tool.name : tool.type, tool]));
 		const active = new Map([...registered].filter(([, tool]) => !("defer_loading" in tool && tool.defer_loading)));
-		const instructionUpdates: unknown[] = [];
 		for (const message of params.messages) {
 			if (message.role !== "system") continue;
-			if (typeof message.content === "string") { instructionUpdates.push(message.content); continue; }
+			if (typeof message.content === "string") { instructionUpdates?.push(message.content); continue; }
 			for (const block of message.content) {
-				if (block.type === "text") instructionUpdates.push(removeAnthropicCacheControl(block));
+				if (block.type === "text") instructionUpdates?.push(removeAnthropicCacheControl(block));
 				else if (block.type === "tool_addition" && block.tool.type === "tool_definition") {
 					const definition = block.tool.definition;
 					const name = "name" in definition ? definition.name : definition.type;
@@ -912,8 +931,21 @@ export function observeAnthropicEffectiveDispatch(
 			}
 		}
 		tools = [...active.values()];
-		if (instructionUpdates.length) instructions = [instructions, ...instructionUpdates];
 	}
+	return tools;
+}
+
+export function observeAnthropicEffectiveDispatch(
+	options: AnthropicOptions | undefined,
+	model: Model<"anthropic-messages">,
+	params: MessageCreateParamsStreaming,
+): void {
+	if (!options?.onEffectiveDispatch) return;
+	const instructionUpdates: unknown[] | undefined = params.betas?.includes(INLINE_TOOLS_BETA) ? [] : undefined;
+	const tools = effectiveAnthropicTools(params, instructionUpdates);
+	let instructions: unknown = Array.isArray(params.system)
+		? params.system.map(removeAnthropicCacheControl) : (params.system ?? null);
+	if (instructionUpdates?.length) instructions = [instructions, ...instructionUpdates];
 	const cache = extractAnthropicCacheMetadata(params);
 	const neutralTools = tools.map(removeAnthropicCacheControl);
 	observeEffectiveDispatch(options, model, {
@@ -994,9 +1026,10 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 	const base: AnthropicOptions = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
 		toolChoice: options?.toolChoice,
+		anthropicSchemaRetry: options?.anthropicSchemaRetry,
 	};
 	const capabilities = getModelCapabilities(model);
-	const reasoning = clampThinkingLevel(model, options?.reasoning ?? "off");
+	const reasoning = clampThinkingLevel(model, options?.reasoning ?? (isClaude56(model) ? "medium" : "off"));
 	if (reasoning === "off") {
 		return stream(model, context, { ...base, thinkingEnabled: false } satisfies AnthropicOptions);
 	}
@@ -1099,11 +1132,17 @@ function createClient(
 	return client;
 }
 
+interface AnthropicRequestState {
+	value?: AnthropicContextCheckpoint | null;
+	claude56: boolean;
+	schemaRetry: boolean;
+}
+
 function buildParams(
 	model: Model<"anthropic-messages">,
 	context: Context,
-	options?: AnthropicOptions,
-	checkpoint?: { value?: AnthropicContextCheckpoint | null },
+	options: AnthropicOptions | undefined,
+	checkpoint: AnthropicRequestState,
 ): MessageCreateParamsStreaming {
 	const { cacheControl } = getCacheControl(model, options?.cacheRetention, options?.env);
 	const compat = getAnthropicCompat(model);
@@ -1114,15 +1153,16 @@ function buildParams(
 	const effort = compat.supportsMidConvoEffort && capabilities.reasoning.mode === "adaptive" && options?.thinkingEnabled ?
 		options.effort ?? "high" : undefined;
 	const effortModel = effort ? model : undefined;
+	const strictTools = compat.supportsStrictTools && capabilities.strictToolSchema;
 	const nativeHistory = nativeEnabled ? prepareInlineToolHistory(model, { ...wireContext, messages: transformedMessages },
-		`${compat.supportsEagerToolInputStreaming}:${compat.supportsStrictTools && capabilities.strictToolSchema}`,
-		tools => convertTools(structuredClone(tools), compat.supportsEagerToolInputStreaming, compat.supportsStrictTools && capabilities.strictToolSchema)) : undefined;
+		`${compat.supportsEagerToolInputStreaming}:${strictTools}${checkpoint.schemaRetry ? ":retry" : ""}`,
+		tools => convertTools(structuredClone(tools), compat.supportsEagerToolInputStreaming, strictTools, checkpoint)) : undefined;
 	const positions = nativeHistory ? new Map<Message, number>() : undefined;
 	const nativeMessages = nativeHistory ? insertInlineToolUpdates(
 		convertMessages(transformedMessages, cacheControl, compat.allowEmptySignature, undefined, undefined, positions, effortModel),
 		positions!, nativeHistory) : undefined;
 	const inline = nativeMessages ? nativeHistory : undefined;
-	if (checkpoint) checkpoint.value = inline ? inline.checkpoint :
+	checkpoint.value = inline ? inline.checkpoint :
 		context.messages.some(message => message.role === "assistant" && message.anthropicContext) ? null : undefined;
 	const normalizeToolName = (name: string) => name;
 	const toolPlacement = inline ? undefined : splitDeferredTools(
@@ -1171,20 +1211,20 @@ function buildParams(
 
 	if (inline) {
 		params.tools = [...convertTools(structuredClone(inline.initial.tools), compat.supportsEagerToolInputStreaming,
-			compat.supportsStrictTools && capabilities.strictToolSchema,
+			strictTools, checkpoint,
 			compat.supportsCacheControlOnTools ? cacheControl : undefined), createInlineToolPlaceholder()];
 	} else if (immediateTools.length > 0 || deferredTools.length > 0) {
 		params.tools = [
 			...convertTools(
 				immediateTools,
 				compat.supportsEagerToolInputStreaming,
-				compat.supportsStrictTools && capabilities.strictToolSchema,
+				strictTools, checkpoint,
 				compat.supportsCacheControlOnTools ? cacheControl : undefined,
 			),
 			...convertTools(
 				deferredTools,
 				compat.supportsEagerToolInputStreaming,
-				compat.supportsStrictTools && capabilities.strictToolSchema,
+				strictTools, checkpoint,
 				undefined,
 				true,
 			),
@@ -1492,13 +1532,16 @@ function convertTools(
 	tools: Tool[],
 	supportsEagerToolInputStreaming: boolean,
 	supportsStrictTools: boolean,
+	state: AnthropicRequestState,
 	cacheControl?: CacheControlEphemeral,
 	deferLoading = false,
 ): Anthropic.Messages.Tool[] {
 	if (!tools) return [];
 
 	return tools.map((tool, index) => {
-		const strict = resolveJsonSchemaStrictSampling(tool, supportsStrictTools, isAnthropicStrictUnsupportedKeyword);
+		const strict = state.schemaRetry && prefersStrictSchema(tool) ? undefined :
+			resolveJsonSchemaStrictSampling(tool, supportsStrictTools,
+				state.claude56 ? isClaude56StrictUnsupportedKeyword : isAnthropicStrictUnsupportedKeyword);
 		const parameters = getJsonSchemaToolParameters(tool, strict);
 		const schema = parameters as { properties?: unknown; required?: string[]; $defs?: unknown; definitions?: unknown };
 		const legacyInputSchema: { type: "object"; properties: unknown; required: string[]; $defs?: unknown; definitions?: unknown } = {
@@ -1545,6 +1588,8 @@ function mapStopReason(
 				stopReason: "error",
 				errorMessage: stopDetails?.explanation || `The model refused to complete the request`,
 			};
+		case "schema_enforcement_failed":
+			return { stopReason: "error", errorMessage: "Claude could not satisfy the output schema (schema_enforcement_failed). Response discarded." };
 		case "pause_turn": // Stop is good enough -> resubmit
 			return { stopReason: "stop" };
 		case "stop_sequence":
