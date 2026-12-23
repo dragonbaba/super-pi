@@ -185,6 +185,10 @@ test("only a host-selected ordered queue admits authors followed by shared reade
 	await assert.rejects(f.prepare(v, a), /authors first/);
 	await assert.rejects(f.prepare(a, v, b), /authors first/);
 	await assert.rejects(f.prepare(a, { ...v, visibility: "blind", blindGroup: "x" }), /shared/);
+	await assert.rejects(f.prepare({ ...a, after: "second" }, b), /earlier author/);
+	await assert.rejects(f.prepare(a, { ...v, after: "first" }), /earlier author/);
+	const gated = await f.prepare(a, { ...b, after: "FIRST" }, v);
+	assert.equal((await f.gate.consume(f.definition, "call", gated)).members[1].after, "first");
 	const plan = await f.prepare(a, b, v);
 	f.change({ build: false });
 	await assert.rejects(f.gate.consume(f.definition, "call", plan), /policy changed/);

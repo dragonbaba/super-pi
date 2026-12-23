@@ -21,7 +21,9 @@ export class WorkerClock {
 
 export type WorkerBlocker = "context_limit" | "approval" | "dispute" | "verification" | "repair" | "peer_stall" | "worker";
 
+export type QueueReason = "dependency" | "workspace" | "route" | "capacity" | "resident" | "draining";
 export class WorkerRow {
+	queueReason?: QueueReason;
 	blocker?: WorkerBlocker;
 	readonly clock = new WorkerClock();
 	phase: WorkerPhase = "queued";
@@ -50,6 +52,7 @@ export class WorkerActivity {
 	verifying = false;
 	// A team may have hot waiters from a previous round, independent of the visible rows.
 	resident = 0;
+	toolWait?: "file" | "command";
 	paused = false;
 	closed = false;
 
@@ -81,7 +84,7 @@ export class WorkerActivity {
 		this.paused = false;
 		this.notify(now);
 	}
-	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now(), blocker?: WorkerBlocker): void {
+	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now(), blocker?: WorkerBlocker, queueReason?: QueueReason): void {
 		if (this.closed) return;
 		let row = this.rows.get(id);
 		if (!row) {
@@ -96,7 +99,7 @@ export class WorkerActivity {
 			row = new WorkerRow(name);
 			this.rows.set(id, row);
 		} else {
-			if (row.phase === phase && row.slow === slow && row.blocker === blocker) return;
+			if (row.phase === phase && row.slow === slow && row.blocker === blocker && row.queueReason === queueReason) return;
 			this.counts[row.phase]--;
 			if (row.slow) this.slow--;
 		}
@@ -104,10 +107,16 @@ export class WorkerActivity {
 		else row.clock.pause(now);
 		row.phase = phase;
 		row.blocker = blocker;
+		row.queueReason = queueReason;
 		row.slow = slow;
 		if (slow) this.slow++;
 		this.counts[phase]++;
 		this.notify(now);
+	}
+	setToolWait(reason?: "file" | "command"): void {
+		if (this.closed || this.toolWait === reason) return;
+		this.toolWait = reason;
+		this.notify(performance.now());
 	}
 	setResident(count: number): void {
 		if (this.closed || this.resident === count) return;
@@ -129,6 +138,7 @@ export class WorkerActivity {
 		for (const [id, row] of this.rows) this.remove(id, row);
 		this.verifying = this.paused = false;
 		this.checks = this.resident = 0;
+		this.toolWait = undefined;
 		this.notify(performance.now());
 		this.changed = undefined;
 	}

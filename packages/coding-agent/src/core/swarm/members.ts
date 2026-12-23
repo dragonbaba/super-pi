@@ -7,6 +7,7 @@ import { MAX_ADDRESS_CHARS, MAX_FIELD_CHARS, MAX_TASK_CHARS } from "../tasks/ass
 export type Capability = "observer" | "observer-shell" | "verifier" | "implementer";
 export interface SwarmMember {
 	readonly name: string;
+	readonly after?: string;
 	readonly charter: string;
 	readonly scope: string;
 	readonly brief: string;
@@ -25,7 +26,7 @@ const controls = /[\p{Cc}\p{Cs}\p{Bidi_Control}]/u;
 // Assignment prose permits tab, LF and CR. Names, routes and enum values remain single-line.
 const proseControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Cs}\p{Bidi_Control}]/u;
 const fields = new Set(["name", "charter", "scope", "brief", "deliverable", "stopCondition",
-	"capability", "route", "thinkingLevel", "visibility", "blindGroup", "workspace", "context"]);
+	"capability", "after", "route", "thinkingLevel", "visibility", "blindGroup", "workspace", "context"]);
 
 export function addressKey(name: string): string {
 	return name.normalize("NFKC").toLowerCase();
@@ -69,7 +70,8 @@ function member(input: unknown): SwarmMember {
 	const stopCondition = text(item, "stopCondition", MAX_FIELD_CHARS, proseControls);
 	if (charter.length + scope.length + brief.length + deliverable.length + stopCondition.length > MAX_TASK_CHARS)
 		throw Error("Swarm assignment exceeds task budget");
-	return Object.freeze({ name, charter, scope, brief, deliverable, stopCondition,
+	const after = item.after === undefined ? undefined : addressKey(text(item, "after", MAX_ADDRESS_CHARS));
+	return Object.freeze({ name, after, charter, scope, brief, deliverable, stopCondition,
 		capability, route: text(item, "route", MAX_ADDRESS_CHARS), thinkingLevel, visibility, blindGroup });
 }
 
@@ -94,10 +96,16 @@ export function parseSpawn(input: unknown, build = false) {
 	const members: SwarmMember[] = [];
 	for (const raw of request.members) {
 		const spec = member(raw);
+		if (spec.after !== undefined) {
+			let found = false;
+			for (const earlier of members)
+				if (earlier.capability === "implementer" && addressKey(earlier.name) === spec.after) { found = true; break; }
+			if (!found || spec.capability === "verifier") throw Error("Use after only for an author or observer depending on an earlier author");
+		}
 		if (spec.capability === "implementer" && request.members.length !== 1) {
 			if (!build) throw Error("Use one exclusive implementer in this mode. Review in the next phase.");
 			if (members.length && members[members.length - 1].capability !== "implementer")
-				throw Error("Place shared authors first in dependency order, then reviewers");
+				throw Error("Place shared authors first, then observers and reviewers");
 		}
 		if (members[0]?.capability === "implementer" && spec.visibility !== "shared")
 			throw Error("Keep blind work separate. Authors and their reviewers must be shared");

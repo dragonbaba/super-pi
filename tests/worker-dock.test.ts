@@ -20,6 +20,24 @@ function fixture(team = true) {
 	return { dock, activity, ui };
 }
 
+test("team dock explains dependency, tool and route waits without changing execution counts", t => {
+	const { dock, activity: a } = fixture();
+	t.after(() => dock.dispose());
+	for (const id of ["melon", "service", "rosa", "audit"]) {
+		a.update(id, id, "queued");
+		if (id !== "audit") a.update(id, id, "working");
+	}
+	a.update("audit", "", "queued", false, 0, undefined, "dependency");
+	assert.match(dock.render(120)[0], /3\/4 工作中.*排队 1 · audit 等待前置任务/);
+	a.setToolWait("file");
+	assert.match(dock.render(120)[0], /等待文件操作/);
+	a.setToolWait();
+	a.update("audit", "", "queued", false, 0, undefined, "route");
+	assert.match(dock.render(120)[0], /audit 模型并发已满/);
+	a.update("audit", "", "review");
+	assert.doesNotMatch(dock.render(120)[0], /等待|并发已满/);
+});
+
 test("dock shares a single clock, reuses stream frames and idles under overlays and at rest", t => {
 	let now = 0;
 	const clock = t.mock.method(performance, "now", () => now);
