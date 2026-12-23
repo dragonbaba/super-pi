@@ -195,6 +195,24 @@ await tools.edit({ path: "notes.txt", snapshot: written.details.snapshot, edits:
 
 `copy`、`delete`、`move` 和 `file_batch` 不设目标数量上限，新调用共用 v3 会话记录。copy/move 可传 `items`，delete 可传 `paths`，与单值形式互斥；`file_batch` 支持 copy 与递归 delete。组装批量前，先用当前读取或干净自提交版本确认源文件和唯一匹配；新建与覆盖要明确区分。不确定时先 `dryRun`，核对失败项后再提交。工具会在任何修改前检查全部项，再进行所需授权。
 
+### 批量编辑和写入
+
+`file_batch` 的每个 `write` 项都要自己写明 `mode`。读取文件只提供版本依据。即使刚读过目标，工具也不会推断写入意图。局部替换用 `edit`，无需填写 `mode`。布尔字段 `overwrite` 用于 `copy`，不能代替 `write` 的 `mode`。
+
+下面的宿主机示例假设已读取并核对 `guide.txt` 与 `summary.txt`，确认 `draft` 只出现一次，且 `new.txt` 不存在。实际调用只保留任务需要的操作。
+
+```js
+await tools.file_batch({
+  operations: [
+    { operation: "edit", path: "guide.txt", edits: [{ oldText: "draft", newText: "ready" }] },
+    { operation: "write", mode: "overwrite", path: "summary.txt", content: "ready" },
+    { operation: "write", mode: "create", path: "new.txt", content: "new" }
+  ]
+})
+```
+
+在 MXC 沙箱中，给每个 `edit` 和 `mode: "overwrite"` 项附上对应文件的 `snapshot`，值取自该文件最新的 `read` 结果或已确认的修改结果。新建项不带快照。缺少模式会在整批写入前报 `TOOL_ARGS_INVALID`，修正参数时不必重跑前面已完成的命令。
+
 `file_batch` 的文件缺失、原文缺失、匹配不唯一等明确未修改失败按项记录，其余独立项继续。成功只反馈计数，正文提炼失败项的序号、路径和原因；详细回执仍可分页查询。已完成且只有这类失败的批量在 CodeMode 中返回 `CODEMODE_PARTIAL`，自动展示诊断并继续脚本，无需为此设置 `allowFailure`。这不代表所有文件都成功；修正时只提交失败项，成功项绝不自动重试。取消、授权失效、结果未知和日志故障仍停止。具体目录、链接、跨工作区和停止规则见[文件结果的完整性](execution-environments.md#文件结果的完整性)。
 
 工具先返回完整计数和 `resultRef`。最多 16 个且符合字节预算的小结果附 `details.items`；其他结果标记 `itemsOmitted: true`，须通过 `tools.file_result({ref: result.details.resultRef, cursor, limit: 128})` 按 `nextCursor` 翻页。终态为 `succeeded`、`failed_no_change`、`partial`、`state_unknown`、`cancelled` 或未启动；仅干净成功的文本修改提供可继续使用的新 snapshot。分页限制只控制返回量。`resultRef` 绑定当前会话分支，不能作为 snapshot、文件路径或 Codemode 的展示 `ref`。dryRun 只有汇总与有界样本，没有执行记录引用。
