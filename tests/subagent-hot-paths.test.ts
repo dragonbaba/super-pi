@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../packages/extensions/subagent/index.ts", import.meta.url), "utf8");
 const tree = ts.createSourceFile("subagent/index.ts", source, ts.ScriptTarget.Latest, true);
-const hot = new Set(["onStdoutData", "onStderrData", "processLine", "appendBoundedMessage", "boundedMessage", "boundedUsage", "finiteUsage", "boundedTextContent", "capText", "prefixEnd", "capTextHeadTail", "jsonEventLimitReason", "jsonTransportLimitReason", "renderAgentStatus", "refreshStatus", "formatAgentUsage", "formatTokens", "formatElapsedMs", "resultStateCounts", "copyNativeProgress"]);
+const hot = new Set(["onStdoutData", "onStderrData", "processLine", "appendBoundedMessage", "boundedMessage", "boundedUsage", "finiteUsage", "boundedTextContent", "capText", "prefixEnd", "capTextHeadTail", "jsonEventLimitReason", "renderAgentStatus", "refreshStatus", "formatAgentUsage", "formatTokens", "formatElapsedMs", "resultStateCounts", "copyNativeProgress"]);
 
 test("native status projection and timer reuse primitive slots without per-message publications", () => {
   let bodies = 0;

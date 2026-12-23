@@ -42,7 +42,7 @@ function retainedShellText(text: string, details: BashToolDetails | undefined): 
 
 /** Owns only commands admitted through final authorization; no raw-output observer. */
 export class BackgroundShellTasks {
-	readonly limits = loadSubagentLimits(BACKGROUND_SHELL_LIMITS_PATH, "Background shell");
+	readonly limits = { maxTasks: 64, ...loadSubagentLimits(BACKGROUND_SHELL_LIMITS_PATH, "Background shell") };
 	readonly scheduler = new SubagentScheduler(this.limits, "Background shell");
 	readonly tasks = new SubagentTasks(this.limits.maxTasks, "Background shell");
 	private readonly results = new WeakMap<ManagedSubagentTask, BashToolDetails>();

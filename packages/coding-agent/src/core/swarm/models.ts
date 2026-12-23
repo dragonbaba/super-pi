@@ -1,7 +1,8 @@
 import { getSupportedThinkingLevels, type Api, type Model } from "@super-pi/ai";
 import type { ModelRuntime } from "../model-runtime.ts";
 import { CAPABILITIES, loadSwarmPool, modelIdentity, saveSwarmPool, type RouteChoice } from "./pool.ts";
-import { MAX_RESIDENT_WORKERS, supportsWorkerApi } from "./protocol.ts";
+import { HARD_MAX_CONCURRENT } from "../tasks/limits.ts";
+import { supportsWorkerApi } from "./protocol.ts";
 
 /** The standard selector uses provider/id. Never let an ambiguous display id authorize a different endpoint. */
 export function modelSelection(agentDir: string, primary: Model<Api>, runtime: ModelRuntime, assertCurrent: () => void) {
@@ -25,7 +26,7 @@ export function modelSelection(agentDir: string, primary: Model<Api>, runtime: M
 		allModels.push(model);
 		if (route || !saved && identity === current) enabledModelIds.push(name);
 		entries.set(name, route ?? { id: "route-" + identity.slice(0, 12), identity, allowedUses: CAPABILITIES,
-			allowedThinking: getSupportedThinkingLevels(model), maxConcurrent: MAX_RESIDENT_WORKERS });
+			allowedThinking: getSupportedThinkingLevels(model), maxConcurrent: HARD_MAX_CONCURRENT });
 	}
 	// The selector renders unavailable entries and lets the user explicitly remove them.
 	const availableNames = Array.from(entries.keys());

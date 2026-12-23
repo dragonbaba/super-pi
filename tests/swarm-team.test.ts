@@ -12,7 +12,7 @@ import { conclusion, excerpt, reportPage, revealPage } from "../packages/coding-
 import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
-import { BOARD_BYTES, IDLE_WORKER_MS, MAX_PEER_HANDOFFS, MAX_RESIDENT_WORKERS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
+import { BOARD_BYTES, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
 	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 function member(name: string, blindGroup?: string, write = false): Member {
@@ -20,7 +20,8 @@ function member(name: string, blindGroup?: string, write = false): Member {
 		capability: write ? "implementer" : "observer", brief: "read", charter: "review", scope: "file",
 		route: "route", thinkingLevel: "off", tools: [], commands: "none", deliverable: "report", stopCondition: "done" };
 }
-function fixture(maxConcurrent = 16, route = 16, deliver?: Deliver, workers?: WeakRef<object>[]) {
+const FIXTURE_CONCURRENCY = 4;
+function fixture(maxConcurrent = FIXTURE_CONCURRENCY, route = 16, deliver?: Deliver, workers?: WeakRef<object>[]) {
 	const events: string[] = [], prompts: string[] = [], jobs = new Map<string, Pending<Result>>(), drains = new Map<string, Pending<void>>();
 	const team = new SwarmTeam({ maxConcurrent, maxTasks: 16 }, deliver, (_grant, info) => {
 		const name = info.name;
@@ -209,7 +210,8 @@ test("round counts exclude old members and worker clocks exclude queue and waiti
 	team.selectTask("new investigation");
 	accept(member("d"));
 	await tick();
-	assert.equal(team.size, 4);
+	assert.equal(team.size, 1);
+	assert.equal(team.names().length, 4);
 	assert.equal(team.activity.rows.size, 1);
 	assert.equal(team.activity.counts.done, 0);
 	assert.equal(team.activity.running, 1);
@@ -237,7 +239,7 @@ for (const action of ["wake", "race", "kill", "revoke", "fail"]) test("idle resi
 	assert.equal(team.revision, version);
 	now++;
 	t.mock.timers.tick(1);
-	assert.equal(events.at(-1), "close a");
+	assert.deepEqual(events.slice(-2), ["close a", "close b"]);
 	assert.equal(team.resident, 2);
 	const work = { to: "a", kind: "work", text: "fix file:4" } as const;
 	if (action === "race" || action === "kill") team.post(work);
@@ -255,7 +257,8 @@ for (const action of ["wake", "race", "kill", "revoke", "fail"]) test("idle resi
 	drain.resolve();
 	await tick();
 	if (action === "wake") {
-		assert.equal(team.resident, 1);
+		assert.equal(team.resident, 0);
+		assert.equal(team.status("b").state, "hibernated");
 		assert.equal(team.status("a").state, "hibernated");
 		assert.equal(team.status("b").reason, "blocked");
 		team.post({ ...work, kind: "note" });
@@ -349,12 +352,12 @@ test("handoff requires future work and a usable wake, including through worker t
 });
 
 test("a yielded turn wakes once when all residents wait, then yields again after a slot is reclaimed", async () => {
-	const { team, accept, finish } = fixture(16, 16, async () => true);
+	const { team, accept, finish } = fixture(FIXTURE_CONCURRENCY, 16, async () => true);
 	team.wake.setBusy(true);
-	accept(...Array.from({ length: MAX_RESIDENT_WORKERS }, (_, i) => member("a" + i)));
+	accept(...Array.from({ length: FIXTURE_CONCURRENCY }, (_, i) => member("a" + i)));
 	await tick();
 	assert.equal(team.requestWait(), "waiting");
-	for (let i = 0; i < MAX_RESIDENT_WORKERS; i++) finish("a" + i, { status: "waiting", text: "need work" });
+	for (let i = 0; i < FIXTURE_CONCURRENCY; i++) finish("a" + i, { status: "waiting", text: "need work" });
 	await team.waitForIdle();
 	assert.deepEqual(team.wake.snapshot().map(item => item.kind), ["quiet"]);
 	team.wake.acknowledge(team.wake.snapshot());
@@ -375,7 +378,7 @@ test("four resident processes, route slots and team size are independent, slots 
 	accept(...Array.from({ length: 6 }, (_, i) => member("m" + i)));
 	await tick();
 	assert.equal(team.size, 6);
-	assert.equal(team.active(), MAX_RESIDENT_WORKERS);
+	assert.equal(team.active(), FIXTURE_CONCURRENCY);
 	assert.equal(team.requestWait(), "wake_unavailable");
 	assert.equal(team.queued, 2);
 	const drain = new Pending<void>();
@@ -632,19 +635,117 @@ for (const task of ["build two modules", "implement two modules"]) for (const re
 		await team.drain();
 	});
 
-test("Build admission leaves no partial reservations if the ordered phase cannot stay resident", async () => {
-	const { team, accept, finish } = fixture();
+test("live capacity returns after drain and history stays addressable across full batches", async t => {
+	const { team, accept, finish, drains } = fixture(8);
+	const close = new Pending<void>();
+	t.after(() => { close.resolve(); return team.drain(); });
+	team.selectTask("build many");
+	const batch = (prefix: string) => Array.from({ length: 16 }, (_, i) => member(prefix + i, undefined, true));
+	accept(...batch("first"));
+	await tick();
+	assert.equal(team.active(), 8);
+	drains.set("first0", close);
+	finish("first0");
+	await tick();
+	assert.equal(team.size, 16);
+	assert.throws(() => accept(member("late")), /full/);
+	close.resolve();
+	await tick();
+	assert.equal(team.size, 15);
+	accept(member("late"));
+	for (let i = 1; i < 16; i++) {
+		finish("first" + i, i === 1 ? { status: "failed" } : undefined);
+		await tick();
+	}
+	team.kill("late");
+	await team.waitForIdle();
+	assert.equal(team.size, 0);
+	assert.equal(team.summary().remaining, 16);
+	assert.equal(team.outcome("first0")?.text, "first0");
+	assert.equal(team.status("first1").state, "failed");
+	assert.equal(team.status("late").state, "killed");
+	assert.throws(() => accept(member("first0")), /Duplicate/);
+	accept(...batch("second"));
+	await tick();
+	assert.equal(team.active(), 8);
+	assert.equal(team.queued, 8);
+	assert.equal(team.size, 16);
+});
+
+test("a seven-member Build queues excess authors, then reclaims a slot for review and repair", async t => {
+	const { team, accept, finish, events, drains, prompts } = fixture();
+	const close = new Pending<void>();
+	t.after(() => { close.resolve(); return team.drain(); });
+	team.selectTask("build\n six modules");
+	assert.equal(team.build, true);
+	const names = ["author", "b", "c", "d", "e", "f"];
+	const authors = names.map((name, i) => ({ ...member(name, undefined, true), route: i < 3 ? "one" : "two", brief: "write " + name }));
+	accept(...authors, reviewer);
+	await tick();
+	assert.deepEqual([team.size, team.active(), team.resident, team.queued], [7, 4, 4, 3]);
+	assert.equal(team.status("e").queueReason, "capacity");
+	assert.equal(team.status("review").queueReason, "dependency");
+	drains.set("author", close);
+	finish("author", { status: "waiting", text: "first delivery" });
+	await tick();
+	assert.equal(team.resident, FIXTURE_CONCURRENCY);
+	assert.equal(team.status("e").state, "created");
+	close.resolve();
+	await tick();
+	assert.equal(team.status("author").state, "hibernated");
+	assert.equal(team.status("e").state, "working");
+	for (const name of ["b", "c", "d", "e", "f"]) {
+		assert.equal(team.status(name).state, "working");
+		assert.equal(team.status("review").queueReason, "dependency");
+		finish(name, { status: "waiting", text: "ready" });
+		await tick();
+	}
+	assert.equal(team.resident, FIXTURE_CONCURRENCY);
+	assert.equal(team.status("review").epoch, 6);
+	assert.deepEqual(events.filter(e => e.startsWith("turn ")), [...names, "review"].map(n => "turn " + n));
+	team.board("id-review", repair);
+	finish("review", { status: "waiting", text: "pending repair" });
+	await tick();
+	assert.equal(team.resident, FIXTURE_CONCURRENCY);
+	assert.match(prompts.at(-1)!, /first delivery/);
+	assert.equal(prompts.filter(p => p === "write author").length, 1);
+	finish("author", { status: "done", text: "repaired" });
+	await tick();
+	assert.equal(team.status("review").epoch, 7);
+	assert.equal(JSON.parse(team.board("id-review", { op: "read" })).messages[0].kind, "recheck");
+	finish("review");
+	await team.waitForIdle();
+	assert.equal(team.queued, 0);
+});
+
+test("a normal task accepts five authors even with a blocked resident and preserves team capacity", async t => {
+	const { team, accept, finish, events } = fixture();
+	t.after(() => team.drain());
 	team.selectTask("buildings");
 	assert.equal(team.build, false);
-	team.selectTask("build\n two modules");
 	accept(member("existing"));
 	await tick();
 	finish("existing", { status: "blocked", text: "approval required" });
 	await team.waitForIdle();
-	assert.throws(() => accept(member("a", undefined, true), member("b"), member("c"), reviewer), /resident/);
-	assert.equal(team.size, 1);
-	accept(member("a", undefined, true), reviewer);
-	await team.drain();
+	const authors = Array.from({ length: 5 }, (_, i) => member("a" + i, undefined, true));
+	const tooMany = Array.from({ length: 17 }, (_, i) => member("a" + i, undefined, true));
+	assert.throws(() => accept(...tooMany), /full/);
+	assert.equal(team.size, 0);
+	assert.equal(team.status("existing").reason, "blocked");
+	accept(...authors);
+	await tick();
+	assert.deepEqual([team.active(), team.resident, team.queued], [4, 4, 1]);
+	for (const { name } of authors) {
+		assert.equal(team.status(name).state, "working");
+		finish(name);
+		await tick();
+	}
+	await team.waitForIdle();
+	assert.equal(team.status("existing").reason, "blocked");
+	assert.equal(team.resident, 0);
+	assert.equal(team.queued, 0);
+	assert.equal(team.status("existing").state, "hibernated");
+	assert.equal(events.includes("close existing"), true);
 });
 
 test("an ordered batch reclaims an older normal waiter before the final reviewer starts", async t => {
@@ -664,7 +765,7 @@ test("an ordered batch reclaims an older normal waiter before the final reviewer
 	await tick();
 	assert.equal(team.status("earlier").state, "hibernated");
 	assert.equal(team.status(reviewer.name).state, "working");
-	assert.equal(team.resident, MAX_RESIDENT_WORKERS);
+	assert.equal(team.resident, FIXTURE_CONCURRENCY);
 	assert.equal(team.queued, 0);
 });
 
@@ -1162,7 +1263,7 @@ test("directed work wakes one waiting member, merges repeated posts and never re
 	}
 	await team.waitForIdle();
 	assert.equal(team.active(), 0);
-	assert.equal(team.resident, 2);
+	assert.equal(team.resident, 0);
 	assert.equal(team.status("c").reason, "quota");
 	assert.equal(team.status("c").failure, "rate_limit");
 	assert.equal(team.inspect("c").failure, "rate_limit");
@@ -1187,7 +1288,7 @@ test("directed work wakes one waiting member, merges repeated posts and never re
 	await tick();
 	assert.equal(team.active(), 1);
 	assert.equal(events.filter(e => e === "turn b").length, 2);
-	assert.equal(events.filter(e => e === "start a").length, 1);
+	assert.equal(events.filter(e => e === "start a").length, 2);
 	assert.equal(team.status("a").state, "working");
 	team.board("id-a", { op: "post", post: { to: "coordinator", kind: "blocked", text: "need evidence" } });
 	assert.equal(team.wake.snapshot().filter(x => x.kind === "escalation").length, 1);
@@ -1341,7 +1442,7 @@ test("a shared repair hands off a fresh exclusive lease, then returns to the sam
 	for (const evidence of ["", " ", "a\0b", "汉".repeat(POST_BYTES / 2)])
 		assert.throws(() => team.board("id-review", { ...repair, post: { ...repair.post, evidence } }));
 	assert.equal(team.repairStatus().rounds, 0);
-	for (let round = 1; round <= 3; round++) {
+	for (let round = 1; round <= 5; round++) {
 		const evidence = "file.ts:" + round;
 		const id = team.board("id-review", { ...repair, post: { ...repair.post, evidence } });
 		assert.equal(team.repairStatus().active?.epoch, round);
@@ -1370,12 +1471,12 @@ test("a shared repair hands off a fresh exclusive lease, then returns to the sam
 		team.board("id-review", { op: "read", cursor: reply.cursor });
 		assert.throws(() => team.board("id-review", { ...repair, post: { ...repair.post, evidence: " " + evidence } }), /Repeated/);
 	}
-	assert.throws(() => team.board("id-review", repair), /limit/);
+	assert.equal(team.repairStatus().rounds, 5);
 	assert.equal(events.filter(e => e === "turn peer").length, 1);
 	assert.deepEqual(team.wake.snapshot(), []);
 	finish("review");
 	await team.waitForIdle();
-	assert.equal(team.outcome("review")?.epoch, 4);
+	assert.equal(team.outcome("review")?.epoch, 6);
 	await team.drain();
 	assert.equal(team.repairStatus().rounds, 0);
 	assert.equal(team.resident, 0);
@@ -1679,7 +1780,7 @@ test("Boost gates the next stage on the current sealed group, including across f
 	await team.drain();
 });
 
-for (const repeat of [true, false]) test("peer dispatch stops once on " + (repeat ? "duplicate work" : "an unbounded relay"), async () => {
+test("peer dispatch accepts distinct tasks beyond twelve and stops once on duplicate work", async () => {
 	const { team, accept, finish } = fixture();
 	accept(member("a"), member("b"), member("blind", "hidden"));
 	await tick();
@@ -1687,14 +1788,14 @@ for (const repeat of [true, false]) test("peer dispatch stops once on " + (repea
 	await tick();
 	const work = (text: string, sender = "id-a") => team.board(sender,
 		{ op: "post", post: { to: "b", kind: "work", text } });
-	const count = repeat ? 1 : MAX_PEER_HANDOFFS;
+	const count = 20;
 	for (let i = 0; i < count; i++) assert.notEqual(work("item " + i), STALLED_WORK);
 	await tick();
 	const page = JSON.parse(team.board("id-b", { op: "read" }));
 	assert.equal(page.messages.length, count);
 	team.board("id-b", { op: "read", cursor: page.cursor });
-	const reason = repeat ? "repeated_work" : "peer_limit";
-	assert.equal(work(repeat ? " item 0 " : "overflow"), STALLED_WORK);
+	const reason = "repeated_work";
+	assert.equal(work(" item 0 "), STALLED_WORK);
 	assert.equal(team.summary().stall, reason);
 	assert.throws(() => work("item 0", "id-blind"), /inbox/);
 	assert.deepEqual(team.wake.snapshot().map(item => item.id), ["stall/" + reason]);
@@ -1736,11 +1837,11 @@ test("completed batches release every slot while their reports remain available"
 	const { team, accept, finish, events } = fixture();
 	t.after(() => team.drain());
 	for (const round of ["first", "second"]) {
-		const readers = Array.from({ length: MAX_RESIDENT_WORKERS }, (_, i) => member(round + i));
+		const readers = Array.from({ length: FIXTURE_CONCURRENCY }, (_, i) => member(round + i));
 		accept(...readers);
 		await tick();
-		assert.equal(team.active(), MAX_RESIDENT_WORKERS);
-		assert.equal(team.activity.resident, MAX_RESIDENT_WORKERS);
+		assert.equal(team.active(), FIXTURE_CONCURRENCY);
+		assert.equal(team.activity.resident, FIXTURE_CONCURRENCY);
 		for (const reader of readers) finish(reader.name);
 		await team.waitForIdle();
 		assert.equal(team.resident, 0);
@@ -1748,7 +1849,7 @@ test("completed batches release every slot while their reports remain available"
 		assert.equal(team.queued, 0);
 		assert.equal(team.outcome("first0")?.text, "first0");
 	}
-	assert.equal(events.filter(s => s.startsWith("close ")).length, MAX_RESIDENT_WORKERS * 2);
+	assert.equal(events.filter(s => s.startsWith("close ")).length, FIXTURE_CONCURRENCY * 2);
 });
 
 test("a full team drains just one safe waiter before reuse and keeps its handoff", async t => {
@@ -1756,9 +1857,9 @@ test("a full team drains just one safe waiter before reuse and keeps its handoff
 	const drain = new Pending<void>();
 	t.after(async () => { drain.resolve(); await team.drain(); });
 	drains.set("reader0", drain);
-	accept(...Array.from({ length: MAX_RESIDENT_WORKERS }, (_, i) => member("reader" + i)));
+	accept(...Array.from({ length: FIXTURE_CONCURRENCY }, (_, i) => member("reader" + i)));
 	await tick();
-	for (let i = 0; i < MAX_RESIDENT_WORKERS; i++) finish("reader" + i, { status: "waiting", text: "receipt-" + i });
+	for (let i = 0; i < FIXTURE_CONCURRENCY; i++) finish("reader" + i, { status: "waiting", text: "receipt-" + i });
 	await team.waitForIdle();
 	assert.equal(team.resident, 4);
 	team.selectTask("next investigation");
@@ -1785,24 +1886,32 @@ test("a full team drains just one safe waiter before reuse and keeps its handoff
 	await team.waitForIdle();
 });
 
-test("a full set of blocked workers reports a stall once, a disconnect frees capacity", async () => {
-	const { team, accept, finish } = fixture();
-	accept(...Array.from({ length: MAX_RESIDENT_WORKERS + 1 }, (_, i) => member("reader" + i)));
+test("blocked workers yield processes to queued work without losing their blockers or repeating their tasks", async t => {
+	const { team, accept, finish, events, prompts } = fixture();
+	t.after(() => team.drain());
+	accept(...Array.from({ length: FIXTURE_CONCURRENCY + 1 }, (_, i) => member("reader" + i)));
 	await tick();
-	for (let i = 0; i < MAX_RESIDENT_WORKERS; i++) finish("reader" + i, { status: "blocked", text: "needs approval" });
-	await team.waitForIdle();
-	assert.equal(team.queued, 1);
-	assert.equal(team.active(), 0);
-	assert.equal(team.summary().stall, "resident_limit");
-	assert.deepEqual(team.wake.snapshot().map(x => x.kind), ["quiet"]);
-	team.wake.acknowledge(team.wake.snapshot());
-	assert.equal(team.requestWait(), "queue_blocked");
-	team.lost("id-reader0");
+	for (let i = 0; i < FIXTURE_CONCURRENCY; i++) finish("reader" + i, { status: "blocked", text: "needs approval" });
 	await tick();
-	assert.equal(team.active(), 1);
-	assert.equal(team.status("reader0").state, "failed");
 	assert.equal(team.queued, 0);
-	await team.drain();
+	assert.equal(team.active(), 1);
+	assert.equal(team.status("reader4").state, "working");
+	assert.equal(team.summary().stall, undefined);
+	assert.equal(team.status("reader0").state, "hibernated");
+	assert.equal(team.status("reader0").reason, "blocked");
+	assert.equal(team.summary().waiting, 4);
+	assert.equal(team.size, 1);
+	finish("reader4");
+	await team.waitForIdle();
+	assert.equal(team.size, 0);
+	assert.equal(events.filter(e => e === "turn reader0").length, 1);
+	team.post({ to: "reader0", kind: "work", text: "review only" });
+	await tick();
+	assert.ok(events.includes("renew reader0"));
+	assert.match(prompts.at(-1)!, /needs approval/);
+	finish("reader0");
+	await team.waitForIdle();
+	assert.equal(team.size, 0);
 });
 
 test("report previews preserve both edges and page only after reveal", () => {

@@ -39,7 +39,8 @@ import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
 import { assertProjectAgentAccess, buildChildEnvironment, canonicalWorkspace } from "./child-security.ts";
 import { assertBackgroundWorkspace, consumeDelegatedTaskPolicies, type DelegatedTaskPolicy } from "./delegation.ts";
-import { BACKGROUND_SUBAGENT_GUIDANCE, DELEGATION_GUIDANCE, describeSubagentLimits, loadSubagentLimits, SUBAGENT_LIMITS_PATH, type SubagentLimits } from "./limits.ts";
+import { BACKGROUND_SUBAGENT_GUIDANCE, DEFAULT_PENDING_CALLS, DEFAULT_TASK_HISTORY, HARD_MAX_TASKS, MAX_LIVE_TASK_RECORDS,
+	DELEGATION_GUIDANCE, describeSubagentLimits, loadSubagentLimits, SUBAGENT_LIMITS_PATH, type SubagentLimits } from "./limits.ts";
 import { SubagentScheduler } from "./scheduler.ts";
 import { SubagentTasks, WORKER_REFRESH_MS, type ManagedSubagentTask } from "./tasks.ts";
 import { ForegroundTask } from "./foreground.ts";
@@ -65,9 +66,6 @@ import {
 const PER_TASK_OUTPUT_CAP = 50 * 1024;
 const MAX_STDERR_BYTES = 32 * 1024;
 const MAX_JSON_LINE_BYTES = 8 * 1024 * 1024;
-const MAX_JSON_TRANSPORT_BYTES = 128 * 1024 * 1024;
-const MAX_JSON_TRANSPORT_EVENTS = 500_000;
-const MAX_RETAINED_JSON_EVENTS = 100_000;
 const MAX_MESSAGES = 3;
 const MAX_MESSAGE_BYTES = 32 * 1024;
 const MAX_RETAINED_TEXT_BYTES = 24 * 1024;
@@ -225,7 +223,7 @@ export interface SingleResult {
 	completedAt?: number;
 	stopReason?: string;
 	errorMessage?: string;
-	handoff?: string;
+	checkpointWarning?: string;
 	step?: number;
 	recentTool?: string;
 }
@@ -248,7 +246,7 @@ export function snapshotSubagentDetails(mode: SubagentDetails["mode"], agentScop
 			exitCode: result.exitCode, usage: { ...result.usage }, model: result.model, startedAt: result.startedAt,
 			completedAt: result.completedAt, step: result.step, stopReason: result.stopReason,
 			errorMessage: result.errorMessage ? "Subagent failed" : undefined,
-			handoff: result.handoff ? "Checkpoint handoff" : undefined,
+			checkpointWarning: result.checkpointWarning,
 			recentTool: result.recentTool,
 		};
 	}
@@ -280,7 +278,7 @@ export class NativeSubagentProgress {
 			agent: names[i], agentSource: "unknown", task: "", messages: EMPTY_MESSAGES, stderr: "", exitCode: -1,
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 			model: undefined, startedAt: undefined, completedAt: undefined, stopReason: undefined, errorMessage: undefined,
-			handoff: undefined, step: mode === "chain" ? i + 1 : undefined, recentTool: undefined,
+			checkpointWarning: undefined, step: mode === "chain" ? i + 1 : undefined, recentTool: undefined,
 		};
 		this.details = { mode, agentScope, projectAgentsDir, results };
 	}
@@ -291,7 +289,7 @@ export class NativeSubagentProgress {
 function copyNativeProgress(target: SingleResult, source: SingleResult): void {
 	target.agentSource = source.agentSource; target.exitCode = source.exitCode; target.model = source.model;
 	target.startedAt = source.startedAt; target.completedAt = source.completedAt; target.stopReason = source.stopReason;
-	target.errorMessage = source.errorMessage ? "Subagent failed" : undefined; target.handoff = source.handoff ? "Checkpoint handoff" : undefined;
+	target.errorMessage = source.errorMessage ? "Subagent failed" : undefined; target.checkpointWarning = source.checkpointWarning;
 	target.recentTool = source.recentTool;
 	const to = target.usage, from = source.usage;
 	to.input = from.input; to.output = from.output; to.cacheRead = from.cacheRead; to.cacheWrite = from.cacheWrite;
@@ -437,16 +435,8 @@ function boundedTextContent(content: unknown): Array<{ type: "text"; text: strin
 	return retained;
 }
 
-export function jsonEventLimitReason(eventBytes: number, retainedEventCount: number): string | undefined {
+function jsonEventLimitReason(eventBytes: number): string | undefined {
 	if (eventBytes > MAX_JSON_LINE_BYTES) return "Subagent JSON event exceeded 8 MiB.";
-	if (retainedEventCount > MAX_RETAINED_JSON_EVENTS) return "Subagent emitted too many retained completion events.";
-	return undefined;
-}
-
-export function jsonTransportLimitReason(totalBytes: number, eventCount: number): string | undefined {
-	if (totalBytes > MAX_JSON_TRANSPORT_BYTES || eventCount > MAX_JSON_TRANSPORT_EVENTS) {
-		return "Subagent JSON transport exceeded its bounded budget.";
-	}
 	return undefined;
 }
 
@@ -602,11 +592,12 @@ function isFailedResult(result: SingleResult): boolean {
 }
 
 function getResultOutput(result: SingleResult): string {
-	if (isFailedResult(result)) {
-		return failureDisplayText(result) ?? "(no output)";
-	}
-	const output = getFinalOutput(result.messages) || "(no output)";
-	return result.handoff ? `${result.handoff}\n\n${output}` : output;
+	const output = (isFailedResult(result) ? failureDisplayText(result) : getFinalOutput(result.messages)) || "(no output)";
+	return result.checkpointWarning ? `${result.checkpointWarning}\n\n${output}` : output;
+}
+
+function chainWarning(steps: string, warning: string | undefined): string {
+	return warning ? `Incomplete snapshot at step ${steps}. ${warning}\n\n` : "";
 }
 
 export function subagentCleanupError(primary: unknown, ownedPath: string, cleanupError: unknown): Error {
@@ -666,14 +657,12 @@ export function formatParallelResultText(results: SingleResult[], externallyAbor
 		if (succeeded === 0) throw new Error(capText(`Parallel subagents failed: ${failures.join("; ")}`, 4096));
 	}
 	const summaries: string[] = [];
-	let handoffs = 0;
 	for (const result of results) {
 		const resultFailed = isFailedResult(result);
-		if (!resultFailed && result.handoff) handoffs++;
 		const output = resultFailed ? capText(getResultOutput(result), 1024) : truncateParallelOutput(getResultOutput(result));
-		summaries.push(`### [${result.agent}] ${resultFailed ? "failed" : result.handoff ? "handoff" : "completed"}\n\n${output}`);
+		summaries.push(`### [${result.agent}] ${resultFailed ? "failed" : "completed"}\n\n${output}`);
 	}
-	return `Parallel: ${handoffs ? `${succeeded - handoffs} completed; ${handoffs} handed off` : `${succeeded}/${results.length} succeeded`}${failed > 0 ? `; ${failed} failed` : ""}\n\n${summaries.join("\n\n---\n\n")}`;
+	return `Parallel: ${succeeded}/${results.length} succeeded${failed > 0 ? `; ${failed} failed` : ""}\n\n${summaries.join("\n\n---\n\n")}`;
 }
 
 export function firstTextLines(value: string, maxLines: number): string {
@@ -988,8 +977,8 @@ export class SubagentProcessRun {
 		const lineBytes = Buffer.byteLength(line, "utf8");
 		this.jsonTransportBytes += lineBytes + 1;
 		this.jsonTransportEventCount++;
-		let limitReason = jsonEventLimitReason(lineBytes, 0)
-			?? jsonTransportLimitReason(this.jsonTransportBytes, this.jsonTransportEventCount);
+		// Bound each buffered frame. Cumulative traffic is telemetry, not retained memory.
+		const limitReason = jsonEventLimitReason(lineBytes);
 		if (limitReason) {
 			this.result.errorMessage = limitReason;
 			this.requestProcessTreeKill();
@@ -1002,14 +991,6 @@ export class SubagentProcessRun {
 		const eventType = event.type;
 		if (eventType === "message_end" && event.message) {
 			this.retainedJsonEventCount++;
-			limitReason = jsonEventLimitReason(0, this.retainedJsonEventCount);
-			if (limitReason) {
-				this.result.errorMessage = limitReason;
-				this.requestProcessTreeKill();
-				return false;
-			}
-		}
-		if (eventType === "message_end" && event.message) {
 			if (this.appendUsage && event.message.usage) {
 				const msg = event.message;
 				if (msg.role === "assistant") this.observeUsage("subagent", msg.provider, msg.responseModel ?? msg.model, msg.usage);
@@ -1053,7 +1034,7 @@ export class SubagentProcessRun {
 			lineStart = newline + 1;
 		}
 		if (lineStart > 0) this.buffer = this.buffer.slice(lineStart);
-		const limitReason = jsonEventLimitReason(Buffer.byteLength(this.buffer, "utf8"), 0);
+		const limitReason = jsonEventLimitReason(Buffer.byteLength(this.buffer, "utf8"));
 		if (limitReason) {
 			this.result.errorMessage = limitReason;
 			this.requestProcessTreeKill();
@@ -1276,7 +1257,7 @@ async function runSingleAgent(
 
 		currentResult.exitCode = exitCode;
 		currentResult.completedAt = Date.now();
-		currentResult.handoff = control.handoffReason;
+		currentResult.checkpointWarning = control.checkpointWarning;
 		emitSingleResultUpdate(onUpdate, makeDetails, currentResult);
 		if (processRun.cleanupError) throw new SubagentProcessCleanupError(processRun.cleanupError);
 		if (processRun.wasAborted) {
@@ -1338,10 +1319,10 @@ export function subagentParameters(limits: SubagentLimits) { return Type.Object(
 	stopCondition: Type.Optional(assignmentProperties.stopCondition),
 	agent: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$", description: `Single-mode ${AGENT_ROLE_DESCRIPTION}` })),
 	task: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_TASK_CHARS, description: "Task for single mode" })),
-	tasks: Type.Optional(Type.Array(TaskItem, { minItems: 1, maxItems: limits.maxTasks, description: `Independent parallel tasks; at most ${limits.maxConcurrent} running, remainder queued` })),
-	chain: Type.Optional(Type.Array(ChainItem, { minItems: 1, maxItems: limits.maxTasks, description: "Dependent sequential tasks" })),
+	tasks: Type.Optional(Type.Array(TaskItem, { minItems: 1, maxItems: limits.maxTasks ?? HARD_MAX_TASKS, description: `Independent parallel tasks; at most ${limits.maxConcurrent} running, remainder queued` })),
+	chain: Type.Optional(Type.Array(ChainItem, { minItems: 1, maxItems: limits.maxTasks ?? HARD_MAX_TASKS, description: "Dependent sequential tasks" })),
 	background: Type.Optional(Type.Boolean({ description: `Omit for foreground execution and a final result. Set true only in a live TUI/RPC session with the built-in tasks or subagent_tasks control active. ${DISCOVER_TASK_CONTROL} Accepted tasks return IDs and notify on completion. Tasks stop when the session closes.` })),
-	checkpoint: Type.Optional(Type.Boolean({ description: "Opt in to completed context including prompts/tool arguments: 1 MiB / 128 messages, early handoff at 768 KiB / 96 messages. Plan bounded phases before delegation. Persistent session required; no images or hidden reasoning. Storage/corruption errors still stop the task." })),
+	checkpoint: Type.Optional(Type.Boolean({ description: "Save completed context including prompts and tool arguments. Work continues if the 1 MiB snapshot fills. Persistent session required; no images or hidden reasoning. Storage/corruption errors still stop the task." })),
 	resumeTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "Single mode only: continue a terminal task's checkpoint as a NEW task with a fresh instruction. Requires the same role/workspace identity and current authorization. Does not replay unfinished tools; inspect current files first." })),
 	agentScope: Type.Optional(AgentScopeSchema),
 	confirmProjectAgents: Type.Optional(
@@ -1352,11 +1333,12 @@ export function subagentParameters(limits: SubagentLimits) { return Type.Object(
 }, { additionalProperties: false }); }
 
 export function assertTaskCount(input: unknown, limits: SubagentLimits): void {
+	const maximum = limits.maxTasks ?? HARD_MAX_TASKS;
 	if (!input || typeof input !== "object") return;
 	const params = input as { tasks?: unknown; chain?: unknown };
 	for (const items of [params.tasks, params.chain]) {
-		if (Array.isArray(items) && items.length > limits.maxTasks) {
-			throw new Error(`Subagent task limit exceeded: requested ${items.length}, maximum ${limits.maxTasks}. Split into smaller batches; no task was started.`);
+		if (Array.isArray(items) && items.length > maximum) {
+			throw new Error(`Subagent task limit exceeded: requested ${items.length}, maximum ${maximum}. Split into smaller batches; no task was started.`);
 		}
 	}
 }
@@ -1396,7 +1378,7 @@ async function executePreparedBatch(batch: PreparedBatch): Promise<AgentToolResu
 				step: i + 1,
 			};
 		}
-		let previousOutput = "";
+		let previousOutput = "", incompleteSteps = "", warning: string | undefined;
 
 		for (let i = 0; i < params.chain.length; i++) {
 			const step = params.chain[i];
@@ -1419,13 +1401,17 @@ async function executePreparedBatch(batch: PreparedBatch): Promise<AgentToolResu
 			results.push(result);
 			chainResults[i] = result;
 
-			const isError = isFailedResult(result);
-			if (isError) throw new Error(`Chain stopped at step ${i + 1} (${step.agent}): ${capText(getResultOutput(result), PER_TASK_OUTPUT_CAP)}`);
-			if (result.handoff) return { content: [{ type: "text", text: `Chain paused after step ${i + 1}; dependent steps were not started.\n${getResultOutput(result)}` }], details: chainDetails(results) };
+			if (isFailedResult(result)) {
+				throw new Error(`${chainWarning(incompleteSteps, warning)}Chain stopped at step ${i + 1} (${step.agent}): ${capText(getResultOutput(result), PER_TASK_OUTPUT_CAP)}`);
+			}
+			if (result.checkpointWarning) {
+				incompleteSteps += (incompleteSteps ? ", " : "") + (i + 1);
+				warning = result.checkpointWarning;
+			}
 			previousOutput = getFinalOutput(result.messages);
 		}
 		return {
-			content: [{ type: "text", text: getFinalOutput(results[results.length - 1].messages) || "(no output)" }],
+			content: [{ type: "text", text: chainWarning(incompleteSteps, warning) + (previousOutput || "(no output)") }],
 			details: chainDetails(results),
 		};
 	}
@@ -1514,7 +1500,8 @@ export default function (pi: ExtensionAPI) {
 	}
 	const limits = loadSubagentLimits();
 	const scheduler = new SubagentScheduler(limits);
-	const tasks = new SubagentTasks(limits.maxTasks);
+	const historySize = limits.maxTasks ?? DEFAULT_TASK_HISTORY;
+	const tasks = new SubagentTasks(historySize, "Subagent", limits.maxTasks ?? MAX_LIVE_TASK_RECORDS);
 	const pending = new Set<Promise<unknown>>();
 	// Only live checkpoint children; bounded by scheduler capacity and removed on every exit.
 	const controls = new Map<string, SubagentControl>();
@@ -1565,11 +1552,11 @@ export default function (pi: ExtensionAPI) {
 		if (cleanupFailure) throw new Error(cleanupFailure);
 	});
 	pi.registerCommand("subagent-limits", {
-		description: "Show effective subagent limits, hard ceilings and configuration path",
+		description: "Show subagent scheduling and configuration path",
 		handler: async (_args, ctx) => ctx.ui.notify(`${describeSubagentLimits(limits)}\nConfig: ${SUBAGENT_LIMITS_PATH}; reload after editing.`, "info"),
 	});
 	const listTasks = (): string => {
-		let text = `${scheduler.active}/${limits.maxConcurrent} running · ${scheduler.outstanding}/${limits.maxTasks} active/queued · ${scheduler.reserved}/${limits.maxTasks} reserved`;
+		let text = `${scheduler.active}/${limits.maxConcurrent} running · ${scheduler.outstanding}${limits.maxTasks === undefined ? "" : "/" + limits.maxTasks} active/queued`;
 		for (const task of tasks.values()) text += `\n${taskStatus(task)}${foreground.has(task.id) ? " · foreground single" : ""}`;
 		return text;
 	};
@@ -1626,7 +1613,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.registerTool(parentExecutionTool({
 		name: "subagent_tasks", label: "Subagent tasks",
-		description: `Manage session subagent tasks and saved history: list, status, wait, cancel, or steer one ID. Steer requires a running checkpoint task and text within its existing assignment: one pending correction, 4096 characters, at most 8 per task. It is delivered after a complete turn, without interrupting tools or granting permissions; acceptance is not consumption. Waiting (0–60000ms, at most 64 pending waits) never cancels execution. Prefer completion notifications to polling. Keep the latest ${limits.maxTasks} terminal tasks, at most 12000 characters per result. Persistent sessions restore historical results and mark unfinished work interrupted; memory-only sessions lose history on close. No replay, new permissions or current verification evidence.`,
+		description: `Manage session subagent tasks and saved history: list, status, wait, cancel, or steer one ID. Steer requires a running checkpoint task and text within its existing assignment: one pending correction, 4096 characters. It is delivered after a complete turn, without interrupting tools or granting permissions; acceptance is not consumption. Waiting (0–60000ms, at most 64 pending waits) never cancels execution. Prefer completion notifications to polling. Keep the latest ${historySize} terminal tasks, at most 12000 characters per result. Persistent sessions restore historical results and mark unfinished work interrupted; memory-only sessions lose history on close. No replay, new permissions or current verification evidence.`,
 		modelOnly: true,
 		parameters: controlParameters,
 		async execute(_id, params, signal, _onUpdate, ctx): Promise<AgentToolResult<Record<string, unknown>>> {
@@ -1753,7 +1740,7 @@ export default function (pi: ExtensionAPI) {
 			assertAssignments(params);
 			signal?.throwIfAborted();
 			if (params.background) assertBackgroundContext(ctx, "launch");
-			if (pending.size >= limits.maxTasks) throw new Error("Subagent preparation capacity exceeded; wait for an admitted call to finish.");
+			if (pending.size >= (limits.maxTasks ?? DEFAULT_PENDING_CALLS)) throw new Error("Subagent preparation capacity exceeded; wait for an admitted call to finish.");
 			// One admission deferred, replaced by the existing batch operation before handoff.
 			let finishPreparation: (() => void) | undefined;
 			let preparing: Promise<void> | undefined = new Promise<void>(resolve => { finishPreparation = resolve; });
@@ -2005,7 +1992,6 @@ export default function (pi: ExtensionAPI) {
 				return component;
 			}
 			const live = liveProgress.get(context.toolCallId) ?? state.live;
-			// Final receipts may intentionally omit unstarted chain steps after a checkpoint handoff.
 			const details = !context.isPartial && incoming ? incoming
 				: live?.details ?? (incoming && incoming.results.length > 0 ? incoming : state.latestDetails ?? state.finalErrorDetails);
 			state.finalErrorDetails = !context.isPartial && !incoming ? details : undefined;

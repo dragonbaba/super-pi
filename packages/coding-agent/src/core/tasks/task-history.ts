@@ -6,6 +6,7 @@ import { dirname, resolve, toNamespacedPath } from "node:path";
 import type { DatabaseSync, SQLOutputValue, StatementSync } from "node:sqlite";
 import { readShellExecution, type ShellExecutionFacts } from "../tools/shell-execution.ts";
 import { CHECKPOINT_BYTES, decodeCheckpoint, type TaskCheckpoint } from "./checkpoints.ts";
+import { HARD_MAX_TASKS, MAX_LIVE_TASK_RECORDS } from "./assignment-limits.ts";
 
 export type TaskKind = "shell" | "subagent";
 export type TaskState = "queued" | "running" | "cancelling" | "completed" | "failed" | "cancelled" | "interrupted";
@@ -93,6 +94,7 @@ export class TaskHistory {
 	private readonly token = randomUUID();
 	private readonly session: TaskHistorySession;
 	private readonly capacity: number;
+	private readonly liveCapacity: number;
 	private readonly kind: TaskKind;
 	readonly path: string | undefined;
 	private identity: string | undefined;
@@ -100,8 +102,11 @@ export class TaskHistory {
 	private sequence = 0;
 	private closed = false;
 
-	constructor(session: TaskHistorySession, kind: TaskKind, capacity: number) {
-		if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 256) throw new Error("Task history capacity must be 1–256.");
+	constructor(session: TaskHistorySession, kind: TaskKind, capacity: number, liveCapacity = capacity) {
+		if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > HARD_MAX_TASKS) throw new Error("Invalid task history capacity.");
+		if (!Number.isSafeInteger(liveCapacity) || liveCapacity < 1 || liveCapacity > (kind === "shell" ? HARD_MAX_TASKS : MAX_LIVE_TASK_RECORDS))
+			throw new Error("Invalid active task capacity.");
+		this.liveCapacity = liveCapacity;
 		if (!text(session.id, 256) || !session.id || !text(session.cwd, 32768)) throw new Error("Invalid task history session.");
 		this.session = { file: session.file, id: session.id, cwd: resolve(session.cwd) };
 		this.kind = kind; this.capacity = capacity;
@@ -180,7 +185,7 @@ export class TaskHistory {
 				coalesce(max(length(CAST(result AS BLOB))),0) AS result, coalesce(max(length(CAST(cwd AS BLOB))),0) AS cwd, coalesce(max(length(CAST(branch AS BLOB))),0) AS branch,
 				coalesce(max(length(CAST(facts AS BLOB))),0) AS facts, coalesce(max(length(CAST(checkpoint AS BLOB))),0) AS checkpoint, coalesce(max(seq),0) AS seq FROM tasks`).get()!;
 			if ((bounds.checkpoint as number) > CHECKPOINT_BYTES) throw new Error("Checkpoint exceeds 1 MiB; preserved for inspection.");
-			if ((bounds.count as number) > 512 || (bounds.id as number) > 80 || (bounds.agent as number) > 1024 || (bounds.result as number) > TASK_RESULT_CHARS * 4 || (bounds.cwd as number) > 131072 || (bounds.branch as number) > 1024 || (bounds.facts as number) > FACT_BYTES || !timestamp(bounds.seq) || (bounds.seq as number) > Number.MAX_SAFE_INTEGER / 4) throw new Error("Task history exceeds its bounded schema.");
+			if ((bounds.count as number) > HARD_MAX_TASKS + (this.kind === "shell" ? HARD_MAX_TASKS : MAX_LIVE_TASK_RECORDS) || (bounds.id as number) > 80 || (bounds.agent as number) > 1024 || (bounds.result as number) > TASK_RESULT_CHARS * 4 || (bounds.cwd as number) > 131072 || (bounds.branch as number) > 1024 || (bounds.facts as number) > FACT_BYTES || !timestamp(bounds.seq) || (bounds.seq as number) > Number.MAX_SAFE_INTEGER / 4) throw new Error("Task history exceeds its bounded schema.");
 			if (db.prepare(`SELECT 1 FROM tasks WHERE state NOT IN ('queued','running','cancelling','completed','failed','cancelled','interrupted')
 				OR (state IN ('completed','failed','cancelled','interrupted')) != (completed IS NOT NULL)
 				OR created<0 OR started<0 OR completed<0 OR seq<0 LIMIT 1`).get()) throw new Error("Invalid task history state; preserved for inspection.");
@@ -225,7 +230,7 @@ export class TaskHistory {
 				record.result ?? null, record.cwd ?? null, record.branchId ?? null, facts, ++this.sequence);
 			this.pruneStatement!.run(this.capacity);
 			const counts = db.prepare("SELECT count(*) AS total, count(*) FILTER (WHERE completed IS NULL) AS active FROM tasks").get()!;
-			if ((counts.active as number) > this.capacity || (counts.total as number) > this.capacity * 2) throw new Error(`Task history capacity reached: ${this.capacity} active plus ${this.capacity} terminal records.`);
+			if ((counts.active as number) > this.liveCapacity || (counts.total as number) > this.capacity + this.liveCapacity) throw new Error(`Task history capacity reached: ${this.liveCapacity} active plus ${this.capacity} terminal records.`);
 			db.exec("COMMIT");
 			committed = true;
 			this.counters.rows = counts.total as number; this.counters.writes++;

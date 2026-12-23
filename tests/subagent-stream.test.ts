@@ -37,6 +37,22 @@ test("compaction publishes just its usage to the parent reader once across retry
     assert.equal(reader.retainedJsonEventCount, 0);
 });
 
+test("long-lived child streams keep processing complete frames across previous cumulative cutoffs", () => {
+    for (const [bytes, events, messages] of [[128 * 1024 * 1024, 0, 0], [0, 500_000, 0], [0, 0, 100_000]]) {
+        const reader = Object.create(SubagentProcessRun.prototype);
+        Object.assign(reader, { jsonTransportBytes: bytes, jsonTransportEventCount: events, retainedJsonEventCount: messages,
+            result: { messages: [], usage: { turns: 0 } }, requestProcessTreeKill() { assert.fail("no oversized frame"); } });
+        for (let i = 0; i < 5; i++) {
+            const line = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: String(i) }] } });
+            assert.equal(reader.processLine(line), true);
+        }
+        assert.equal(reader.result.usage.turns, 5);
+        assert.equal(reader.result.messages.length, 3);
+        assert.equal(reader.result.messages.at(-1).content[0].text, "4");
+        assert.equal(reader.retainedJsonEventCount, messages + 5);
+    }
+});
+
 test("child output shares backpressure and releases projections, callbacks and listeners", async t => {
     for (const outcome of ["complete", "failure", "dispose"]) {
         const callbacks: Array<(error?: Error | null) => void> = [], lines: string[] = [];

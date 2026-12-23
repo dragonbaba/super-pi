@@ -11,7 +11,7 @@ import { SubagentTasks } from "../packages/extensions/subagent/tasks.ts";
 import type { TaskCheckpoint } from "../packages/extensions/subagent/checkpoints.ts";
 
 test("parent corrections keep one bounded slot, persist only completed turns, and release on every exit", t => {
-	for (const mode of ["queued", "sent", "incomplete", "invalid", "handoff", "complete", "budget", "ordinary"]) {
+	for (const mode of ["queued", "sent", "incomplete", "invalid", "large", "complete", "budget", "snapshot-full", "ordinary"]) {
 		const cwd = realpathSync(mkdtempSync(join(tmpdir(), "sp-guidance-")));
 		const tasks = new SubagentTasks(2); tasks.configureHistory({ file: join(cwd, "session.jsonl"), id: mode, cwd }, "subagent");
 		const record = tasks.create("scout", cwd); tasks.start(record);
@@ -31,27 +31,26 @@ test("parent corrections keep one bounded slot, persist only completed turns, an
 		control.queueGuidance("\0".repeat(4096)); assert.throws(() => control.queueGuidance("overwrite"), /already pending/);
 		assert.equal(control.counters.guidanceSent, 0);
 		if (mode !== "queued") {
-			send("begin"); send("turn", mode === "handoff" ? { completed: true, message: { ...message, content: [{ type: "text", text: "x".repeat(800_000) }] }, results: [] } : { completed: true, message, results: [] });
-			assert.equal(checkpoint.messages.length, 2, "dispatch must not durably save an unconsumed correction");
-			if (mode === "handoff") { assert.equal(lastReply.guidance, undefined); assert.throws(() => control.queueGuidance("more"), /handoff/); }
-			else { assert.match(lastReply.guidance, /source=parent; user_input=false/); assert.throws(() => control.queueGuidance("more"), /already pending/); }
+			send("begin"); send("turn", mode === "snapshot-full" ? { completed: true, snapshotFull: true } : mode === "large" ? { completed: true, message: { ...message, content: [{ type: "text", text: "x".repeat(800_000) }] }, results: [] } : { completed: true, message, results: [] });
+			assert.equal(checkpoint.messages.length, mode === "snapshot-full" ? 1 : 2, "dispatch must not durably save an unconsumed correction");
+			assert.match(lastReply.guidance, /source=parent; user_input=false/);
+			assert.throws(() => control.queueGuidance("more"), /already pending/);
 		}
-		if (["incomplete", "invalid", "complete", "budget"].includes(mode)) {
+		if (["incomplete", "invalid", "complete", "budget", "snapshot-full"].includes(mode)) {
 			send("begin"); send("turn", { completed: mode !== "incomplete", message: mode === "invalid" ? { ...message, content: [{ type: "image" }] } : message, results: [] });
 		}
 		if (mode === "budget") {
-			for (let i = 1; i < 8; i++) {
+			for (let i = 1; i < 10; i++) {
 				control.queueGuidance(`correction ${i}`);
 				for (let turn = 0; turn < 2; turn++) { send("begin"); send("turn", { completed: true, message, results: [] }); }
 			}
-			assert.throws(() => control.queueGuidance("ninth"), /8 corrections/);
 		}
 		control.finish(); control.dispose(); tasks.finish(record, failure || "done", !!failure);
 		const saved = tasks.readCheckpoint(record.id);
-		assert.equal(saved.messages.filter(m => m.role === "user" && String(m.content).includes("PARENT TASK GUIDANCE")).length, mode === "budget" ? 8 : mode === "complete" ? 1 : 0);
-		assert.equal(saved.pending, mode === "incomplete" || mode === "invalid");
-		assert.equal(control.counters.guidanceSaved, mode === "budget" ? 8 : mode === "complete" ? 1 : 0);
-		if (mode === "complete" || mode === "budget") assert.equal(failure, ""); else assert.match(failure, /uncompleted parent correction|unsupported content/);
+		assert.equal(saved.messages.filter(m => m.role === "user" && String(m.content).includes("PARENT TASK GUIDANCE")).length, mode === "budget" ? 10 : mode === "complete" ? 1 : 0);
+		assert.equal(saved.pending, mode === "incomplete" || mode === "invalid" || mode === "snapshot-full");
+		assert.equal(control.counters.guidanceSaved, mode === "budget" ? 10 : mode === "complete" ? 1 : 0);
+		if (mode === "complete" || mode === "budget" || mode === "snapshot-full") assert.equal(failure, ""); else assert.match(failure, /uncompleted parent correction|unsupported content/);
 		assert.equal(channel.listenerCount("message"), 0);
 		for (const key of ["queuedGuidance", "pendingPrompt", "checkpoint", "proc", "tasks", "fail"]) assert.equal((control as any)[key], undefined);
 		assert.throws(() => control.queueGuidance("late"), /initialized/);
@@ -94,7 +93,7 @@ for (const mode of ["complete", "bad-checkpoint", "near", "resume-full", "large-
 	const checkpoint: TaskCheckpoint = { version: 1, id: record.id, agent: "scout", cwd, device: String(identity.dev), inode: String(identity.ino), turns: 1, updatedAt: 1, pending: false,
 		messages: [{ role: "user", content: "historical instruction", timestamp: 0 }] };
 	if (mode === "near") checkpoint.messages = new Array(96).fill(checkpoint.messages[0]);
-	if (mode === "resume-full") checkpoint.messages = new Array(127).fill(checkpoint.messages[0]);
+	if (mode === "resume-full") checkpoint.messages = new Array(137).fill(checkpoint.messages[0]);
 	const control = new SubagentControl(tasks, mode === "ordinary" ? undefined : checkpoint, mode === "ordinary" ? undefined : checkpoint.messages, false,
 		mode === "resume-full" ? { role: "user", content: "new instruction", timestamp: 3 } : undefined);
 	const proc = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("fixtures/subagent-control.mjs", import.meta.url)), mode], {
@@ -137,27 +136,27 @@ for (const mode of ["complete", "bad-checkpoint", "near", "resume-full", "large-
 		assert.equal(control.counters.received, 1); assert.equal(control.counters.checkpointWrites, 0);
 		assert.equal(failure, ""); return;
 	}
-	assert.deepEqual(summary.seedRoles, new Array(mode === "near" ? 98 : mode === "resume-full" ? 129 : 3).fill("user"));
+	assert.deepEqual(summary.seedRoles, new Array(mode === "near" ? 97 : mode === "resume-full" ? 138 : 2).fill("user"));
 	assert.match(summary.prompt, /historical context/);
-	assert.match(summary.prompt, /1048576.*128 messages/);
-	assert.match(summary.prompt, /786432.*96 messages/);
+	assert.match(summary.prompt, /1048576 bytes/);
+	assert.match(summary.prompt, /Work continues when the snapshot fills/);
 	tasks.finish(record, failure || "done", !!failure);
 	const saved = tasks.readCheckpoint(record.id);
 	if (mode === "bad-checkpoint") { assert.match(failure, /unsupported content/); assert.equal(saved.pending, true); assert.equal(saved.messages.length, 1); }
 	else {
 		assert.equal(failure, ""); assert.equal(summary.aborted, 0); assert.equal(control.counters.starts, 2);
-		const frozen = mode === "transport-overflow" || mode === "checkpoint-overflow" || mode === "resume-full";
+		const frozen = mode === "transport-overflow" || mode === "checkpoint-overflow";
 		assert.equal(saved.pending, frozen);
-		assert.equal(saved.messages.length, mode === "near" ? 98 : mode === "resume-full" ? 127 : mode === "large-tool-result" ? 4 : frozen ? 1 : 3);
+		assert.equal(saved.messages.length, mode === "near" ? 98 : mode === "resume-full" ? 140 : mode === "large-tool-result" ? 4 : frozen ? 1 : 3);
 		if (frozen) assert.equal(saved.turns, 1, "failed capacity admission must restore in-memory and durable completed-turn counts");
-		assert.equal(summary.toolsDisabled, mode === "complete" ? 0 : 1);
-		assert.equal(summary.startupDisabled, mode === "near" || mode === "resume-full" ? 1 : 0);
-		assert.equal(summary.followUps, mode === "large-turn" || mode === "checkpoint-overflow" || mode === "transport-overflow" ? 1 : 0, "a final text turn must get exactly one chance to return a concise handoff");
-		assert.equal(summary.toolBlocked, mode !== "complete");
+		assert.equal(summary.toolsDisabled, 0);
+		assert.equal(summary.startupDisabled, 0);
+		assert.equal(summary.followUps, 0);
+		assert.equal(summary.toolBlocked, false);
 		assert.equal(tasks.historyError, undefined);
-		if (mode !== "complete") {
-			assert.match(summary.capacityNotice, /HANDOFF NOW/); assert.match(control.handoffReason!, /fresh bounded assignment/);
-			assert.equal(control.counters.handoffs, 1);
-		}
+		assert.equal(control.counters.frozen, frozen ? 1 : 0);
+		if (frozen) {
+			assert.match(control.checkpointWarning!, /missing/);
+		} else assert.equal(control.checkpointWarning, undefined);
 	}
 });

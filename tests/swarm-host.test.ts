@@ -14,6 +14,8 @@ import { FILE_RESULT_INLINE_ITEMS } from "../packages/coding-agent/src/core/file
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
 import { Pending } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
+import { modelSelection } from "../packages/coding-agent/src/core/swarm/models.ts";
 import { createBashTool, type BashOperations } from "../packages/coding-agent/src/core/tools/bash.ts";
 import { registerLocalShellBackend } from "../packages/coding-agent/src/core/tools/shell-cwd.ts";
 import { windowsShellJobDiagnostics } from "../packages/coding-agent/src/utils/windows-shell-job.ts";
@@ -46,6 +48,35 @@ function provider(input: Record<string, unknown>) {
 		return finalStream(message);
 	});
 }
+
+test("native admission reuses a released slot while keeping the previous address and result", async t => {
+	let turn = 0;
+	const runtime = alphaModelRuntime(() => {
+		const name = turn < 2 ? "one" : "two";
+		if (turn++ % 2) return finalStream(alphaMessage([{ type: "text", text: "done" }]));
+		const message = alphaMessage([{ type: "toolCall", id: "spawn-" + name, name: "swarm",
+			arguments: { action: "spawn", continueTurn: true, members: [{ ...member, name, blindGroup: name }] } }]);
+		message.stopReason = "toolUse";
+		return finalStream(message);
+	});
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, undefined, (_grant, info) => ({
+		async start() {}, async submit() { return { status: "done", text: "result " + info.name }; },
+		cancel() {}, async close() {},
+	}));
+	await f.session.startSwarm(team);
+	for (const name of ["one", "two"]) {
+		await f.session.prompt("check " + name);
+		await team.waitForIdle();
+		assert.equal(team.summary().remaining, 1);
+		assert.equal(team.reveal(name)[0].text, "result " + name);
+	}
+	assert.equal(team.summary().done, 2);
+	assert.equal(team.outcome("one")?.text, "result one");
+	await f.session.stopSwarm();
+});
 
 test("idle team wake keeps the effective user prompt across coordinator tool turns only until the next user prompt", async t => {
 	const prompts: string[] = [];
@@ -523,6 +554,19 @@ test("model selection and both cycle paths preserve the active team until an exp
 	assert.equal(session.getToolDefinition("swarm"), undefined);
 });
 
+test("selector-created routes follow session concurrency and preserve explicit custom settings", t => {
+	const root = mkdtempSync(join(tmpdir(), "swarm-selector-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const runtime = alphaModelRuntime(() => { throw Error("no model call"); });
+	const select = () => modelSelection(root, ALPHA_MODEL, runtime, () => {});
+	select().save(null);
+	const saved = loadSwarmPool(root)!;
+	for (const limit of [2, 8, 16]) assert.equal(bindPool(ALPHA_MODEL, [ALPHA_MODEL], saved, limit)[0].maxConcurrent, limit);
+	saveSwarmPool(root, [{ ...saved[0], maxConcurrent: 1 }]);
+	select().save(null);
+	assert.equal(bindPool(ALPHA_MODEL, [ALPHA_MODEL], loadSwarmPool(root), 16)[0].maxConcurrent, 1);
+});
+
 test("pool saves only explicit policy and binds exact approved endpoints without falling back", t => {
 	const root = mkdtempSync(join(tmpdir(), "swarm-pool-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -845,7 +889,8 @@ test("native team reauthorizes every model request, executes in the parent and r
 	const team = await f.session.startSwarm();
 	await f.session.prompt("inspect");
 	await team.waitForIdle();
-	assert.equal(team.size, 1);
+	assert.equal(team.size, 0);
+	assert.equal(team.summary().waiting, 1);
 	assert.equal(team.status(member.name).reason, "normal");
 	assert.equal(team.resident, 1);
 	assert.equal(team.active(), 0);

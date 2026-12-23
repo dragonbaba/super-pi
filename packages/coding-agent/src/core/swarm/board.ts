@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ProviderFailure } from "@super-pi/ai";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
-import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, MAX_PEER_HANDOFFS, PAGE_BYTES, POST_BYTES, REPORT_BYTES, type Post } from "./protocol.ts";
+import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, PAGE_BYTES, POST_BYTES, REPORT_BYTES, type Post } from "./protocol.ts";
 import { excerpt } from "./reports.ts";
 import type { Member } from "./backend.ts";
 import type { VerificationRequest, VerificationResult } from "./verification.ts";
@@ -36,8 +36,10 @@ interface Letter {
 export interface BoardView {
 	notice(at: number, from: string, to: string, kind: string, text: string): void;
 }
+export type MemberIdentity = Pick<Member, "workerId" | "name" | "route" | "capability" | "visibility" |
+	"charter" | "thinkingLevel" | "blindGroup" | "after">;
 interface Inbox {
-	member?: Member;
+	member?: MemberIdentity;
 	letters: { letter: Letter; bytes: number; at: number }[];
 	workIssued: number;
 	workAcknowledged: number;
@@ -61,7 +63,7 @@ function measure(text: string, limit = POST_BYTES): number {
 	return bytes;
 }
 
-function createInbox(member?: Member): Inbox {
+function createInbox(member?: MemberIdentity): Inbox {
 	return { member, letters: [], workIssued: 0, workAcknowledged: 0, lastCoordinatorWork: 0 };
 }
 
@@ -78,7 +80,7 @@ export class Board {
 	readonly #groups = new Map<string, Group>();
 	readonly #handoffs = new Set<string>();
 	#view?: BoardView;
-	#stall?: "repeated_work" | "peer_limit";
+	#stall?: "repeated_work";
 	get stall() { return this.#stall; }
 	resetHandoffs(): void {
 		this.#handoffs.clear();
@@ -90,8 +92,11 @@ export class Board {
 	get bytes(): number { return this.#bytes; }
 	get records(): number { return this.#records; }
 
+	get availableSubmissions(): number {
+		return Math.min(BOARD_RECORDS - this.#records, Math.floor((BOARD_BYTES - this.#bytes) / POST_BYTES));
+	}
 	reserve(members: readonly Member[]): void {
-		if (this.#records + members.length > BOARD_RECORDS || this.#bytes + members.length * POST_BYTES > BOARD_BYTES)
+		if (members.length > this.availableSubmissions)
 			throw Error("No Swarm board capacity for final submissions");
 		const names = new Set<string>(), ids = new Set<string>();
 		for (const member of members) {
@@ -104,7 +109,8 @@ export class Board {
 		for (const member of members) {
 			this.#records++;
 			this.#bytes += POST_BYTES;
-			this.#inboxes.set(member.workerId, createInbox(member));
+			const { workerId, name, route, capability, visibility, charter, thinkingLevel, blindGroup, after } = member;
+			this.#inboxes.set(workerId, createInbox({ workerId, name, route, capability, visibility, charter, thinkingLevel, blindGroup, after }));
 			this.#addresses.set(addressKey(member.name), member.workerId);
 			if (member.blindGroup) {
 				let group = this.#groups.get(member.blindGroup);
@@ -113,6 +119,7 @@ export class Board {
 			}
 		}
 	}
+	identity(id: string): MemberIdentity { return this.#inboxes.get(id)!.member!; }
 	private shared(id: string): Inbox {
 		const inbox = this.#inboxes.get(id);
 		if (!inbox || inbox.member?.blindGroup || inbox.final) throw Error("Unavailable Swarm inbox");
@@ -144,14 +151,17 @@ export class Board {
 		if (post.kind === "work" && from.member) {
 			// Keep fixed-size fingerprints, never acknowledged message bodies. Only a host-directed task resets the chain.
 			handoff = createHash("sha256").update(sender).update("\0").update(target).update("\0").update(post.text.trim()).digest("hex");
-			if (this.#handoffs.size >= MAX_PEER_HANDOFFS) this.#stall ??= "peer_limit";
-			else if (this.#handoffs.has(handoff)) this.#stall ??= "repeated_work";
+			if (this.#handoffs.has(handoff)) this.#stall ??= "repeated_work";
 			if (this.#stall) throw new PeerWorkStalled(this.#stall);
 		}
 		const letter: Letter = { id: randomUUID(), source: from.member ? "worker" : "coordinator", user_input: false,
 			from: from.member?.name ?? coordinator, kind: post.kind, text: post.text };
 		this.enqueue(to, letter);
-		if (handoff) this.#handoffs.add(handoff);
+		if (handoff) {
+			// Keep recent duplicate evidence bounded without stopping unrelated assignments.
+			if (this.#handoffs.size >= BOARD_RECORDS) this.#handoffs.delete(this.#handoffs.values().next().value!);
+			this.#handoffs.add(handoff);
+		}
 		else if (post.kind === "work") this.resetHandoffs();
 		return { id: letter.id, target };
 	}

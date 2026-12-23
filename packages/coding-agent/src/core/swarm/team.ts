@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { isAbsolute, sep } from "node:path";
 import { getMutationQueueKey } from "../tools/file-mutation-queue.ts";
@@ -6,10 +7,10 @@ import type { ProviderFailure } from "@super-pi/ai";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import { canShareShellReadLease, findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
-import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit } from "./board.ts";
+import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit, type MemberIdentity } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
-import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, MAX_REPAIR_ROUNDS, MAX_RESIDENT_WORKERS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
+import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result } from "./protocol.ts";
 import { matchCommands, observation, requestFor, runChecks, type OpenVerification, type VerificationChannel,
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
@@ -58,7 +59,8 @@ interface Slot {
 	initialFailed?: boolean;
 	queueReason?: QueueReason;
 	startedWrite?: boolean;
-	member: Member;
+	member: MemberIdentity;
+	assignment?: Member;
 	grant?: WorkerGrant;
 	backend?: WorkerBackend;
 	resume?: Handoff;
@@ -92,6 +94,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	// At most one return per shared observer. Batch with the existing quiet wake after close.
 	readonly #returns = new Set<Slot>();
 	readonly #findings = new Set<string>();
+	#repairRounds = 0;
 	#repair?: { id: string; author: Slot; reviewer: Slot; epoch: number };
 	readonly #limits: SubagentLimits;
 	readonly #factory: Factory;
@@ -139,13 +142,19 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 
 	constructor(limits: SubagentLimits, deliver?: Deliver, factory: Factory = resident) {
 		this.#limits = limits;
-		this.activity = new WorkerActivity(limits.maxTasks);
+		this.activity = new WorkerActivity(BOARD_RECORDS);
 		this.#factory = factory;
 		this.wake = new WakeGate(deliver, this.acceptHandoff);
 	}
 	get resident(): number { return this.#hot; }
 	get epoch(): number { return this.#epoch; }
-	get size(): number { return this.#members.size; }
+	/** Only work that has not handed back its turn consumes admission capacity.
+	 * The board keeps identities and sealed outcomes separately from live assignments. */
+	get size(): number { return this.#members.size - this.#done - this.#failed - this.#stopped - this.#waiting; }
+	get remaining(): number {
+		const available = this.#board.availableSubmissions;
+		return this.#limits.maxTasks === undefined ? available : Math.min(available, Math.max(0, this.#limits.maxTasks - this.size));
+	}
 	get controls() { return this; }
 	attach(view: TeamView): void {
 		if (this.#closed || this.#view) throw Error("Swarm panel unavailable");
@@ -197,6 +206,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	selectTask(task: string): void {
 		this.activity.begin();
 		this.#board.resetHandoffs();
+		this.#findings.clear();
 		this.#build = buildTask.test(task);
 		this.#ordered = !singlePhaseTask.test(task);
 		this.#boost = boostTask.test(task) ? { revealed: false } : undefined;
@@ -204,14 +214,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	get root() { return this.#root; }
 	summary() {
 		return { epoch: this.#epoch, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
-			(!this.#running && !this.#draining && this.#pending.size && this.#hot === MAX_RESIDENT_WORKERS ? "resident_limit" : undefined),
-			members: this.size, working: this.#running - this.#verifying,
+			(!this.#running && !this.#draining && this.#pending.size && this.#hot === this.#limits.maxConcurrent ? "resident_limit" : undefined),
+			members: this.size, remaining: this.remaining, working: this.#running - this.#verifying,
 			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done,
 			failed: this.#failed, stopped: this.#stopped, resident: this.#hot, pending: this.wake.snapshot() };
 	}
 	repairStatus() {
 		const item = this.#repair;
-		return { rounds: this.#findings.size, limit: MAX_REPAIR_ROUNDS,
+		return { rounds: this.#repairRounds,
 			active: item && { author: item.author.member.name, reviewer: item.reviewer.member.name, epoch: item.epoch } };
 	}
 	get unfinished(): boolean {
@@ -279,8 +289,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#deadline = setTimeout(this.expireIdle, Math.max(1, Math.ceil(delay))).unref();
 	}
 	private armIdle(slot: Slot, text: string): void {
-		if (this.#closed || !slot.backend || slot.releasing || slot.state !== "waiting" || slot.reason !== "normal" || this.#repair?.reviewer === slot ||
+		if (this.#closed || !slot.backend || slot.releasing || slot.state !== "waiting" ||
 			!text || Buffer.byteLength(text) > POST_BYTES) return;
+		this.#idleWorkers.delete(slot);
 		this.#idleWorkers.set(slot, { at: performance.now() + IDLE_WORKER_MS, epoch: this.#epoch, text });
 		if (!this.#deadline) this.armDeadline(IDLE_WORKER_MS);
 	}
@@ -299,6 +310,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				break;
 			}
 			this.#idleWorkers.delete(slot);
+			if (slot === this.#repair?.reviewer) {
+				// The recheck is already assigned. Stay warm if possible, but yield under pressure.
+				handoff.at = now + IDLE_WORKER_MS;
+				this.#idleWorkers.set(slot, handoff);
+				continue;
+			}
 			void this.hibernate(slot, handoff);
 		}
 	};
@@ -346,7 +363,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (this.#root && (batch.root.canonical !== this.#root.canonical || batch.root.device !== this.#root.device ||
 			batch.root.inode !== this.#root.inode)) throw Error("Swarm workspace changed");
 		if (this.#closed || (this.#team && this.#team !== batch.teamId) || batch.signal.aborted ||
-			grants.length !== batch.members.length || !grants.length || grants.length + this.size > this.#limits.maxTasks)
+			grants.length !== batch.members.length || !grants.length || grants.length > this.remaining)
 			throw Error("Team unavailable or full");
 		for (let i = 0; i < grants.length; i++) {
 			const grant = grants[i];
@@ -362,14 +379,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 					throw Error("Start Boost with one fresh blind group in a single spawn");
 		}
 		const authors = this.#ordered && batch.members[0].capability === "implementer";
-		const ordered = authors && batch.members.length > 1;
-		if (ordered) {
-			// Ordinary idle workers can hand off their slots before a new phase starts.
-			let reserved = this.#hot - this.#idleWorkers.size;
-			for (const slot of this.#pending) if (!slot.backend) reserved++;
-			if (reserved + grants.length > MAX_RESIDENT_WORKERS)
-				throw Error("Build phase exceeds available resident slots. Split the batch or release waiting members.");
-		}
+		// Reserve team identities here. Only the pump needs a resident slot for a runnable member.
 		if (this.#factory === resident) workerRuntime();
 		this.#board.reserve(batch.members);
 		if (opening) opening.group = batch.members[0].blindGroup;
@@ -380,7 +390,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const member = batch.members[i];
 			const model = grants[i].model;
 			if (build && member.capability === "implementer") build.remaining++;
-			const slot: Slot = { member, grant: grants[i], clock: new WorkerClock(), model: model.provider + "/" + model.id, createdAt: Date.now(),
+			const slot: Slot = { member: this.#board.identity(member.workerId), assignment: member, grant: grants[i], clock: new WorkerClock(), model: model.provider + "/" + model.id, createdAt: Date.now(),
 				build, state: "created", epoch: this.#epoch, held: false,
 				killed: false, lost: false };
 			this.#members.set(member.workerId, slot);
@@ -389,7 +399,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.#view?.changed(member.name);
 		}
 		// A Build handoff is still owed when the coordinator keeps its turn for independent work.
-		if (ordered || this.#build) this.#wakeWhenQuiet = true;
+		if (this.#build || (authors && batch.members.length > 1)) this.#wakeWhenQuiet = true;
 		this.#pendingWork = true;
 		this.schedule();
 	}
@@ -574,7 +584,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			else if (this.#running >= this.#limits.maxConcurrent) reason = "capacity";
 			else if (slot.releasing) reason = "draining";
 			else if (count >= slot.grant!.maxConcurrent) reason = "route";
-			else if (!slot.backend && this.#hot >= MAX_RESIDENT_WORKERS) reason = "resident";
+			else if (!slot.backend && this.#hot >= this.#limits.maxConcurrent) reason = "resident";
 			if (reason) {
 				if (slot.queueReason !== reason) {
 					slot.queueReason = reason;
@@ -596,8 +606,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				slot.state = "waiting";
 				slot.reason = "blocked";
 				slot.blocker = "repair";
-				this.progress(slot, "blocked");
 				this.#waiting++;
+				this.progress(slot, "blocked");
+				this.armIdle(slot, "Repair withdrawn. Await fresh work.");
 				this.#view?.changed(slot.member.name);
 				continue;
 			}
@@ -647,7 +658,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#idle?.resolve(); this.#idle = undefined;
 	};
 	private async run(slot: Slot): Promise<void> {
-		const { member, resume } = slot;
+		const member = slot.assignment!, resume = slot.resume;
 		slot.resume = undefined;
 		let coveredWork = 0;
 		let result: Result = { status: "failed" };
@@ -777,15 +788,16 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		if (slot.backend) this.activity.setResident(--this.#hot);
 		slot.backend = slot.grant = undefined;
+		slot.assignment = undefined;
 		this.unlock(slot, !slot.killed && !slot.lost && result.status === "done");
 		this.#draining--;
 		const id = slot.member.workerId;
 		if (result.status === "quota" && !slot.member.blindGroup && !this.#closed && !slot.killed && !slot.lost) {
 			slot.state = "waiting"; slot.reason = "quota";
 			slot.quotaFailure = result.failure;
+			this.#waiting++;
 			this.progress(slot, "quota");
 			this.#view?.changed(slot.member.name);
-			this.#waiting++;
 			this.wake.raise("route", id);
 			this.schedule();
 			return;
@@ -799,10 +811,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		catch { exit = "failed"; group = this.#board.finish(id, slot.epoch, exit, ""); }
 		slot.state = exit;
-		this.progress(slot, exit === "completed" ? "done" : exit === "killed" ? "stopped" : "failed");
 		if (exit === "completed") this.#done++;
 		else if (exit === "failed") this.#failed++;
 		else this.#stopped++;
+		this.progress(slot, exit === "completed" ? "done" : exit === "killed" ? "stopped" : "failed");
 		slot.reason = undefined;
 		this.#view?.changed(slot.member.name);
 		if (group) this.wake.raise("barrier", group);
@@ -846,11 +858,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			reviewer.epoch !== this.#epoch || this.#dirty || this.#authors) throw Error("Repair needs fresh evidence and an available author");
 		for (const pending of this.#pending)
 			if (pending.member.capability === "implementer") throw Error("Another writer is queued");
-		const finding = post.evidence.trim();
-		if (this.#findings.size >= MAX_REPAIR_ROUNDS || this.#findings.has(finding))
-			throw Error("Repeated evidence or repair limit reached. Escalate to coordinator.");
+		const finding = createHash("sha256").update(author.member.workerId).update("\0").update(post.evidence.trim()).digest("hex");
+		if (this.#findings.has(finding)) throw Error("Repeated evidence. Escalate to coordinator.");
 		const id = this.#board.repair(sender, author.member.workerId, post.text, post.evidence, this.#epoch);
+		if (this.#findings.size >= BOARD_RECORDS) this.#findings.delete(this.#findings.values().next().value!);
 		this.#findings.add(finding);
+		this.#repairRounds++;
 		this.#repair = { id, reviewer, author, epoch: this.#epoch };
 		// The writer cannot acquire its lease until the reviewer and every other reader settle.
 		this.queue(author);
@@ -860,7 +873,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const { reviewer } = this.#repair!;
 		this.#repair = undefined;
 		this.#wakeWhenQuiet = true;
-		this.armIdle(reviewer, "Repair interrupted. Recheck the workspace before drawing conclusions.");
+		const text = "Repair interrupted. Recheck the workspace before drawing conclusions.";
+		if (reviewer.resume) reviewer.resume.text = text;
+		else this.armIdle(reviewer, text);
 	}
 	private returnRepair(author: Slot, summary: string): void {
 		const { reviewer, id, epoch } = this.#repair!;
@@ -1087,6 +1102,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#boost = undefined;
 		this.#handoffs.clear();
 		this.#members.clear();
+		this.#waiting = this.#done = this.#failed = this.#stopped = this.#repairRounds = 0;
 		this.#pending.clear();
 		this.#routes.clear();
 	}

@@ -109,7 +109,7 @@ export interface WorkerGrant {
 	recordUsage(sequence: number, usage: Usage): void;
 }
 export interface SwarmScheduler {
-	readonly controls?: Pick<SwarmTeam, "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readMember" | "post" | "reveal" | "kill" |
+	readonly controls?: Pick<SwarmTeam, "remaining" | "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readMember" | "post" | "reveal" | "kill" |
 		"checkStatus" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost">;
 	readonly queues?: boolean;
 	assertLease?(workerId: string): void;
@@ -219,7 +219,8 @@ export class SwarmHost {
 			const names = options.scheduler.names();
 			return { definition: this.definition, policy: this, teamId: this.#team, cwd: options.cwd, mode: options.mode, queues: options.scheduler.queues,
 				build: options.scheduler.controls?.ordered,
-				signal: this.#controller.signal, runtime: options.runtime, names, remaining: options.limits.maxTasks - names.length, tools: options.tools(),
+				signal: this.#controller.signal, runtime: options.runtime, names, remaining: options.scheduler.controls?.remaining ??
+					(options.limits.maxTasks === undefined ? HARD_MAX_TASKS : options.limits.maxTasks - names.length), tools: options.tools(),
 				routes: this.#routes.map(route => ({ ...route, active: options.scheduler.active(route.id) })) };
 		});
 	}

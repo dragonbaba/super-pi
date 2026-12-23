@@ -59,7 +59,7 @@ test("limits accept explicit capacity, reject invalid values, and bound file rea
 	assert.equal(SubagentTasks, (await import("@super-pi/coding-agent/internal/tasks/tasks")).SubagentTasks);
 	assert.equal(SubagentScheduler, (await import("@super-pi/coding-agent/internal/tasks/scheduler")).SubagentScheduler);
 	assert.equal(ForegroundTask, (await import("@super-pi/coding-agent/internal/tasks/foreground")).ForegroundTask);
-	assert.deepEqual(parseSubagentLimits("{}"), { maxConcurrent: 16, maxTasks: 64 });
+	assert.deepEqual(parseSubagentLimits("{}"), { maxConcurrent: 16 });
 	assert.deepEqual(parseSubagentLimits('{"maxConcurrent":64,"maxTasks":256}'), { maxConcurrent: 64, maxTasks: 256 });
 	for (const input of ["null", "[]", '{"maxConcurrent":null}', '{"maxConcurrent":65}', '{"maxTasks":257}', '{"maxConcurrent":2,"maxTasks":1}', '{"maxTasks":1.5}', '{"unexpected":1}']) assert.throws(() => parseSubagentLimits(input));
 	const path = join(fixtureRoot, "oversized.json");
@@ -103,7 +103,10 @@ test("shared FIFO handles multiple batches and releases cancelled queue entries"
 	finish[1](); finish[3](); await Promise.all([b, d]);
 	first.completed(); first.completed();
 	assert.equal(scheduler.outstanding, 2);
-	assert.throws(() => scheduler.reserve([readonlyWorkspace]), /4 reserved/, "completed siblings cannot accumulate in unbounded unfinished batches");
+	assert.equal(scheduler.reserved, 2);
+	const replacements = scheduler.reserve([readonlyWorkspace, readonlyWorkspace]);
+	assert.equal(scheduler.reserved, 4);
+	replacements.release();
 	first.release(); second.release();
 	assert.equal(scheduler.highWaterMark, 2);
 	assert.equal(scheduler.active + scheduler.queued + scheduler.outstanding + scheduler.reserved + scheduler.reservationCount, 0);
@@ -165,6 +168,34 @@ test("scheduler disposal rejects queued work and clears reservations", async () 
 	const rejected = assert.rejects(queued, /ended before launch/);
 	scheduler.dispose(); finish(); await active; await rejected; reservation.release();
 	assert.equal(scheduler.active + scheduler.queued + scheduler.outstanding + scheduler.reservationCount, 0);
+});
+
+test("default admission separates live assignments, one request and retained history", t => {
+	const limits = parseSubagentLimits("{}");
+	const scheduler = new SubagentScheduler(limits);
+	const registry = new SubagentTasks(64, "Subagent", 512);
+	const session = { file: join(fixtureRoot, "multi.jsonl"), id: "multi", cwd: fixtureRoot };
+	registry.configureHistory(session, "subagent");
+	t.after(() => { registry.dispose(); scheduler.dispose(); });
+	const batch = new Array(130).fill(readonlyWorkspace);
+	assertTaskCount({ tasks: batch }, limits);
+	const first = scheduler.reserve(batch), second = scheduler.reserve(batch);
+	const records = Array.from({ length: 260 }, () => registry.create("scout", fixtureRoot));
+	assert.equal(scheduler.outstanding, 260);
+	for (let i = 0; i < records.length; i++) {
+		registry.finish(records[i], "done", false);
+		(i < 130 ? first : second).completed();
+	}
+	assert.equal(scheduler.outstanding, 0);
+	assert.equal(registry.size, 64);
+	first.release(); second.release();
+	registry.dispose();
+	const reopened = new SubagentTasks(64);
+	try {
+		reopened.configureHistory(session, "subagent");
+		assert.equal(reopened.historyError, undefined);
+		assert.equal(reopened.size, 64);
+	} finally { reopened.dispose(); }
 });
 
 test("hard-ceiling batches run 64 of 256 admitted tasks and drain without oversubscription", async () => {
@@ -408,7 +439,7 @@ test("task steering targets the same live checkpoint child and refuses stale, un
 		if (kind === "permission") await h.hooks.get("session_before_tree")(); // Join the async permission listener's same pending owners.
 		assert.throws(() => process.kill(current.pid, 0), /ESRCH/);
 	}
-	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued · 0\/8 reserved/);
+	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued/);
 });
 
 test("responsibilities are required for every item before any child starts and reach its prompt", async t => {
@@ -430,10 +461,9 @@ test("responsibilities are required for every item before any child starts and r
 		}
 	}
 	assert.deepEqual(readdirSync(h.ctx.cwd), []);
-	assert.match(await h.control("list"), /0\/8 reserved/);
-	assert.match(tool.description, /Plan long work as bounded phases BEFORE delegation/);
-	assert.match(tool.description, /1048576.*128 messages/);
-	assert.match(tool.description, /786432.*96 messages/);
+	assert.match(await h.control("list"), /0\/8 active\/queued/);
+	assert.match(tool.description, /1048576 bytes/);
+	assert.doesNotMatch(tool.description, /128 messages|96 messages/);
 	assert.match(tool.description, /State whether the child's effective tools can run verification commands/);
 	assert.match(tool.description, /the default worker has no shell, so the parent owns command-based verification/);
 	assert.match(tool.description, /execution ending does not prove the deliverable is accepted/);
@@ -449,34 +479,34 @@ test("responsibilities are required for every item before any child starts and r
 	assert.doesNotMatch(started.systemPrompt, /Runtime limit:|runtime deadline/);
 });
 
-test("capacity handoff reaches foreground/background results and stops dependent chain launches", async t => {
+test("large checkpoints leave foreground, background and dependent chain execution enabled", async t => {
 	const h = harness(t, { persistent: true });
 	initTheme("dark"); const ui = new TuiAltScreen(new FakeTerminal(140, 24), false, undefined, { mouse: false });
 	const args = { checkpoint: true, chain: [
-		{ agent: "scout", task: "capacity-handoff", readOnly: true },
-		{ agent: "scout", task: "must-not-run", readOnly: true },
+		{ agent: "scout", task: "full-snapshot", readOnly: true },
+		{ agent: "scout", task: "follow-up", readOnly: true },
 	] };
 	const component = new ToolExecutionComponent("subagent", "call-1", args, {}, h.tools.get("subagent"), ui, h.ctx.cwd);
 	t.after(async () => { releaseComponentRenderCaches(component); await ui.dispose(); });
 	const chain = await h.run(args, update => { component.updateResult(update, true, false); component.render(140); });
 	component.updateResult(chain, false, false);
 	const rendered = stripVTControlCharacters(component.render(140).join("\n"));
-	assert.match(rendered, /1\/1 completed/); assert.doesNotMatch(rendered, /failed|#2/);
+	assert.match(rendered, /2\/2 completed/);
 	assert.equal((component as any).resultRendererComponent.getLifecycleCounts().timers, 0);
-	assert.match(chain.content[0].text, /Chain paused after step 1; dependent steps were not started/);
-	assert.match(chain.content[0].text, /before the hard limit/);
-	assert.equal(chain.details.results[0].handoff, "Checkpoint handoff");
-	assert.equal(readdirSync(h.ctx.cwd).filter(file => file.endsWith(".ready.json")).length, 1);
+	assert.equal(chain.details.results.length, 2);
+	assert.match(chain.content[0].text, /step 1.*Checkpoint storage filled.*follow-up/is);
+	assert.equal(chain.details.results[1].checkpointWarning, undefined);
+	assert.equal(readdirSync(h.ctx.cwd).filter(file => file.endsWith(".ready.json")).length, 2);
 	const parallel = await h.run({ checkpoint: true, tasks: [
-		{ agent: "scout", task: "capacity-handoff", readOnly: true },
+		{ agent: "scout", task: "large-snapshot", readOnly: true },
 		{ agent: "scout", task: "small-phase", readOnly: true },
 	] });
-	assert.match(parallel.content[0].text, /1 completed; 1 handed off/);
-	const background = await h.run({ checkpoint: true, agent: "scout", task: "capacity-handoff", readOnly: true, background: true });
+	assert.match(parallel.content[0].text, /2\/2 succeeded/);
+	assert.doesNotMatch(parallel.content[0].text, /Checkpoint storage filled/);
+	const background = await h.run({ checkpoint: true, agent: "scout", task: "full-snapshot", readOnly: true, background: true });
 	const id = ids(background)[0]; await h.notified();
-	assert.match(await h.control("status", id), /Checkpoint capacity handoff.*fresh bounded assignment/s);
-	assert.match(h.messages[0].content, /partial or capacity handoff/);
-	assert.match(h.messages[0].content, /Checkpoint capacity handoff/);
+	assert.match(await h.control("status", id), /completed/);
+	assert.match(h.messages[0].content, /Checkpoint storage filled/);
 	assert.ok(h.messages[0].content.includes(id));
 });
 
@@ -500,7 +530,7 @@ test("real completed checkpoint continues under a fresh ID and current authoriza
 		assert.equal(status.details.task.checkpointAvailable, true);
 		assert.equal(status.details.task.agent, "scout");
 		assert.equal(realpathSync.native(status.details.task.cwd), realpathSync.native(h.ctx.cwd));
-		assert.match(status.content[0].text, /new task ID.*near-capacity checkpoints/);
+		assert.match(status.content[0].text, /new task ID.*partial snapshot/);
 	}
 	await h.commands.get("tasks").handler(`status ${id}`, h.ctx);
 	assert.match(h.notices.at(-1)!.text, /Checkpoint available/);
@@ -525,12 +555,12 @@ test("foreground handoff retains the same child and slot, detaches parent abort 
 	const running = h.run({ agent: "scout", task: "slow-handoff", readOnly: true }, () => updates++, parent.signal);
 	const pid = await startedChild(h.ctx.cwd, "slow-handoff");
 	const listing = await h.control("list"); const id = listing.match(/[a-f0-9-]{36}-\d+/)![0];
-	assert.match(listing, /1\/2 running · 1\/8 active\/queued · 1\/8 reserved/);
+	assert.match(listing, /1\/2 running · 1\/8 active\/queued/);
 	await h.commands.get("tasks").handler(`background ${id}`, h.ctx);
 	assert.equal(h.notices.at(-1)?.level, "info");
 	const accepted = await running; assert.deepEqual(ids(accepted), [id]); assert.equal(accepted.details.backgroundCount, 1);
 	parent.abort(); assert.equal(process.kill(pid, 0), true);
-	assert.equal(updates, 1); assert.match(await h.control("list"), /1\/2 running · 1\/8 active\/queued · 1\/8 reserved/);
+	assert.equal(updates, 1); assert.match(await h.control("list"), /1\/2 running · 1\/8 active\/queued/);
 	await h.commands.get("tasks").handler(`background ${id}`, h.ctx); assert.equal(h.notices.at(-1)?.level, "error");
 	await h.notified(); assert.equal(h.messages.length, 1); assert.equal(updates, 1);
 	assert.ok(h.messages[0].content.includes(id)); assert.match(await h.control("status", id), /completed.*fixture result/s);
@@ -538,7 +568,7 @@ test("foreground handoff retains the same child and slot, detaches parent abort 
 	assert.deepEqual(h.usageRecords.map(record => record.usage.totalTokens), [3], "handoff and completion notification record once");
 	assert.equal(readdirSync(h.ctx.cwd).filter(file => file.endsWith(".ready.json")).length, 1);
 	assert.throws(() => process.kill(pid, 0), /ESRCH/);
-	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued · 0\/8 reserved/);
+	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued/);
 	await assert.rejects(h.tools.get("tasks").execute("control", { action: "background", id }, undefined, undefined, h.ctx), /Only a waiting/);
 });
 
@@ -572,15 +602,15 @@ test("foreground handoff supports queued work at full capacity and preserves ses
 	const running = h.run({ agent: "scout", task: "queued-handoff", readOnly: true });
 	await tick();
 	const listing = await h.control("list"); const id = listing.match(/[a-f0-9-]{36}-\d+/g)!.at(-1)!;
-	assert.match(listing, /8\/8 active\/queued · 8\/8 reserved/);
+	assert.match(listing, /8\/8 active\/queued/);
 	h.ctx.mode = "rpc";
 	await h.tools.get("tasks").execute("control", { action: "background", id }, undefined, undefined, h.ctx);
 	assert.deepEqual(ids(await running), [id]);
-	assert.match(await h.control("list"), /8\/8 active\/queued · 8\/8 reserved/);
+	assert.match(await h.control("list"), /8\/8 active\/queued/);
 	h.events.emit(SESSION_PERMISSION_EVENT, {});
 	await h.hooks.get("session_before_tree")();
 	assert.match(await h.control("status", id), /cancelled/); assert.equal(h.messages.length, 0);
-	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued · 0\/8 reserved/);
+	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued/);
 });
 
 test("foreground owner resolves completion races once and removes its parent listener", async () => {
@@ -639,8 +669,7 @@ async function startedChild(cwd: string, task: string, pause: (ms: number) => Pr
 
 test("effective limits are visible before first invocation and enforce preflight", async t => {
 	const h = harness(t); const tool = h.tools.get("subagent");
-	assert.match(tool.description, /2 running concurrently; 8 tasks/);
-	assert.match(tool.description, /Hard ceilings: 64 concurrent, 256 tasks/);
+	assert.match(tool.description, /2 running concurrently.*8 tasks across running and queued work/);
 	assert.match(tool.description, /fewest agents/);
 	assert.equal(tool.parameters.properties.tasks.maxItems, 8);
 	assert.throws(() => tool.prepareArguments({ tasks: new Array(9) }), /requested 9, maximum 8/);
@@ -669,7 +698,7 @@ test("foreground and background reject nested writers before launch while chains
 	for (const background of [false, true]) {
 		await assert.rejects(h.run({ tasks: batch, background }), /tasks 1 and 2.*overlapping.*no task was started/);
 		assert.doesNotMatch(await h.control("list"), /[a-f0-9-]{36}-\d+/, "rejected calls must not create task records");
-		assert.match(await h.control("list"), /0\/8 reserved/);
+		assert.match(await h.control("list"), /0\/8 active\/queued/);
 		assert.deepEqual(readdirSync(workspace), ["nested"]);
 		assert.deepEqual(readdirSync(nested), []);
 	}
@@ -678,7 +707,7 @@ test("foreground and background reject nested writers before launch while chains
 	assert.ok(result.details.results[0].completedAt <= result.details.results[1].startedAt);
 	assert.equal(readdirSync(workspace).filter(file => file.endsWith(".ready.json")).length, 1);
 	assert.equal(readdirSync(nested).length, 1);
-	assert.match(await h.control("list"), /0\/8 reserved/);
+	assert.match(await h.control("list"), /0\/8 active\/queued/);
 });
 
 for (const background of [false, true]) test(`${background ? "background" : "foreground"} child survives former wall-clock deadlines and still cancels before the next task`, { timeout: 10_000 }, async t => {
@@ -710,7 +739,7 @@ for (const background of [false, true]) test(`${background ? "background" : "for
 	const next = await h.run({ agent: "scout", task: "next-after-cancel", readOnly: true });
 	assert.equal(next.details.results[0].exitCode, 0);
 	assert.equal(readdirSync(h.ctx.cwd).filter(file => file.endsWith(".ready.json")).length, 2, "only explicitly assigned work starts");
-	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued · 0\/8 reserved/);
+	assert.match(await h.control("list"), /0\/2 running · 0\/8 active\/queued/);
 });
 
 test("background returns IDs, cancellation isolates one child, and notification arrives once", { timeout: 10_000 }, async t => {

@@ -104,14 +104,15 @@ test("compiled worker boots with one lazy adapter, no CLI, extensions, local too
 	}
 });
 
-test("compiled worker delivers long UTF-8 reports and signals capacity before a follow-up", { timeout: 45_000 }, async t => {
+test("compiled worker retains long UTF-8 reports and only releases oversized idle history", { timeout: 45_000 }, async t => {
 	const owned = createOwnedTaskFixture("swarm-handoff-");
 	t.after(() => owned.cleanup());
-	for (const scenario of ["report", "bytes", "messages", "limit", "approval"]) {
+	for (const scenario of ["report", "bytes", "messages", "long", "approval"]) {
+		const posts = scenario === "report" ? 0 : scenario === "bytes" ? 58 : scenario === "messages" ? 63 : 65;
 		const hook = `
 			let n = 0;
 			globalThis.fetch = async () => {
-				const posts = ${scenario === "report" ? 0 : scenario === "bytes" ? 58 : scenario === "messages" ? 63 : 64};
+				const posts = ${posts};
 				const tool = n++ < posts;
 				const delta = tool ? { content: "x".repeat(${scenario === "bytes" ? 19000 : 1}), tool_calls: [
 					{ index: 0, id: "id"+n, type: "function", function: { name: "board_post",
@@ -122,18 +123,13 @@ test("compiled worker delivers long UTF-8 reports and signals capacity before a 
 				return new Response("data: " + JSON.stringify(data) + "\\n\\ndata: [DONE]\\n\\n",
 					{ headers: {"content-type":"text/event-stream"} });
 			};`;
-		const result = await runWorker(t.signal, owned.root, hook);
+		const result = await runWorker(t.signal, owned.root, hook, "openai-completions", posts);
 		assert.ok("text" in result);
-		if (scenario === "limit" || scenario === "approval") {
-			assert.equal(result.status, "blocked");
-			assert.equal(result.cold, true);
-			assert.equal(result.contextLimit, scenario === "limit" ? true : undefined);
-			continue;
-		}
 		assert.equal(result.contextLimit, undefined);
-		assert.equal(result.status, scenario === "report" ? "done" : "waiting");
+		assert.equal(result.status, scenario === "approval" ? "blocked" :
+			scenario === "bytes" || scenario === "messages" ? "waiting" : "done");
 		assert.equal(Buffer.byteLength(result.text), 5206);
-		assert.equal(result.cold, scenario === "report" ? undefined : true);
+		assert.equal(result.cold, scenario === "bytes" ? true : undefined);
 	}
 });
 

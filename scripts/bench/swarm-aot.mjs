@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { isMainThread, Worker, workerData } from "node:worker_threads";
 import { SubprocessWorker } from "../../packages/coding-agent/dist/core/swarm/backend.js";
-import { MAX_RESIDENT_WORKERS, READY_MS } from "../../packages/coding-agent/dist/core/swarm/protocol.js";
+import { READY_MS } from "../../packages/coding-agent/dist/core/swarm/protocol.js";
 import { workerRuntime } from "../../packages/coding-agent/dist/core/swarm/worker-runtime.js";
 import { createOwnedTaskFixture } from "../../tests/helpers/owned-task-fixture.ts";
 import { Host } from "./native-swarm/backend.mjs";
@@ -64,7 +64,7 @@ function createWorker(host, baseUrl, states, index) {
 			assert.equal(usage.input, 7);
 			assert.equal(usage.output, 4);
 		},
-	}, { name: id, capability: "observer", visibility: "shared", thinkingLevel: "off", commands: "none" }, {
+	}, { workerId: id, name: id, capability: "observer", visibility: "shared", thinkingLevel: "off", tools: ["read"], commands: "none" }, {
 		board(workerId, action) {
 			assert.equal(workerId, id);
 			assert.deepEqual(action, { op: "post", post: { to: "coordinator", kind: "note", text: "note-" + ++state.notes } });
@@ -153,7 +153,8 @@ if (isMainThread) {
 	}
 } else {
 	const meter = process.platform === "win32" && process.arch === "x64" ? await windowsMeter() : undefined;
-	for (const count of [1, MAX_RESIDENT_WORKERS]) {
+	// Keep the historical workloads comparable across scheduler configurations.
+	for (const count of [1, 4]) {
 		const samples = { node: [], "bun-aot": [] };
 		const rounds = count === 1 ? 16 : 6;
 		for (let round = 0; round < rounds; round++) {

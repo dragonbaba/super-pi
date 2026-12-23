@@ -5,7 +5,8 @@ import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { verificationSchema } from "./verification-schema.ts";
 import { conclusion } from "./reports.ts";
-import { assertCheckpointJson, CHECKPOINT_MESSAGES, CheckpointCapacityError } from "../tasks/checkpoints.ts";
+import { isContextOverflow } from "@super-pi/ai/utils/overflow";
+import { assertCheckpointJson, CheckpointCapacityError } from "../tasks/checkpoints.ts";
 import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, boardRejectionMessage, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
 
 // A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
@@ -46,14 +47,10 @@ function report(event: AgentEvent): void {
 		send({ op: "usage", id: ++usage, usage: event.message.usage });
 }
 
-let shared = false, contextFull = false;
+let shared = false;
 let readyNote: string | undefined;
 const stream: StreamFn = async (model: Model<Api>, context, options) => {
 	if (closing || auth || !working || !adapter) throw Error("No active Swarm turn");
-	if (context.messages.length >= CHECKPOINT_MESSAGES) {
-		contextFull = true;
-		throw Error("Worker context requires a fresh handoff");
-	}
 	options?.signal?.throwIfAborted();
 	const pending = auth = new Pending<ModelAuth>();
 	send({ op: "auth", id: ++sequence });
@@ -137,18 +134,18 @@ function handoff(current: Agent, result: Extract<Result, { text: string }>): Res
 		if (!(error instanceof CheckpointCapacityError)) throw error;
 		result.cold = true;
 	}
-	// A subsequent prompt itself adds a message before the stream guard.
-	if (current.state.messages.length + 1 >= CHECKPOINT_MESSAGES) result.cold = true;
 	return result;
 }
 
 function finish(current: Agent): Result {
-	if (contextFull && shared) {
+	const last = current.state.messages.at(-1);
+	// Only the provider response can establish overflow. A checkpoint size
+	// affects idle retention, never the number of live tool exchanges.
+	if (shared && last?.role === "assistant" && isContextOverflow(last, current.state.model?.contextWindow)) {
 		return { status: waiting && !blocked ? "waiting" : "blocked", cold: true,
 			contextLimit: !waiting && !blocked ? true : undefined,
 			text: readyNote ?? "Context full before a final answer. Inspect the workspace and pending checks before continuing." };
 	}
-	const last = current.state.messages.at(-1);
 	if (repairing && last?.role === "toolResult" && last.toolName === "board_post") {
 		return handoff(current, { status: "waiting", text: "Awaiting repair" });
 	}
@@ -169,11 +166,11 @@ function finish(current: Agent): Result {
 
 async function submit(id: number, prompt: string) {
 	const current = agent;
-	if (!current || working || id !== ++turn || current.state.messages.length >= CHECKPOINT_MESSAGES)
+	if (!current || working || id !== ++turn)
 		throw Error("Invalid worker turn");
 	working = true;
 	readyNote = undefined;
-	contextFull = waiting = blocked = repairing = false;
+	waiting = blocked = repairing = false;
 	await current.prompt(prompt);
 	await current.waitForIdle();
 	working = false;

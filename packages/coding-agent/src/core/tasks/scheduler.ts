@@ -17,11 +17,13 @@ function workspacesConflict(left: TaskWorkspace, right: TaskWorkspace): boolean 
 /** One reservation per accepted call; no credentials, prompts or results live here. */
 export class TaskReservation {
 	readonly workspaces: readonly TaskWorkspace[];
+	readonly writable: boolean;
 	private remaining: number;
 	private released = false;
 	private readonly owner: SubagentScheduler;
 
-	constructor(owner: SubagentScheduler, workspaces: readonly TaskWorkspace[]) {
+	constructor(owner: SubagentScheduler, workspaces: readonly TaskWorkspace[], writable: boolean) {
+		this.writable = writable;
 		this.owner = owner;
 		this.workspaces = workspaces;
 		this.remaining = workspaces.length;
@@ -88,7 +90,7 @@ export class SubagentScheduler {
 	private resolveIdle?: () => void;
 	active = 0;
 	outstanding = 0;
-	reserved = 0;
+	get reserved(): number { return this.outstanding; }
 	highWaterMark = 0;
 	queueHighWaterMark = 0;
 
@@ -99,15 +101,19 @@ export class SubagentScheduler {
 	reserve(workspaces: readonly TaskWorkspace[], mode: "parallel" | "chain" = "parallel"): TaskReservation {
 		if (this.disposed) throw new Error(`${this.label} scheduler is closed.`);
 		const count = workspaces.length;
-		if (count < 1 || count > this.limits.maxTasks) {
-			throw new Error(`${this.label} task limit exceeded: requested ${count}, per-call maximum ${this.limits.maxTasks}. Split into batches.`);
+		const maximum = this.limits.maxTasks;
+		if (count < 1) throw new Error("Empty task reservation.");
+		if (maximum !== undefined && count > maximum) {
+			throw new Error(`${this.label} task limit exceeded: requested ${count}, per-call maximum ${maximum}. Split into batches.`);
 		}
-		if (this.reserved + count > this.limits.maxTasks) {
-			throw new Error(`${this.label} capacity exceeded: ${this.reserved} reserved by unfinished calls + ${count} requested; maximum ${this.limits.maxTasks}. Wait for a call to finish or submit fewer.`);
+		if (maximum !== undefined && this.reserved + count > maximum) {
+			throw new Error(`${this.label} capacity exceeded: ${this.reserved} reserved by unfinished calls + ${count} requested; maximum ${maximum}. Wait for a call to finish or submit fewer.`);
 		}
 		// Chain steps cannot overlap in time; parallel tasks must also be checked
 		// against each other before creating any reservation or child record.
-		if (mode === "parallel") {
+		let writable = false;
+		for (const workspace of workspaces) if (workspace.allowMutation) { writable = true; break; }
+		if (writable && mode === "parallel") {
 			for (let left = 0; left < count; left++) {
 				for (let right = left + 1; right < count; right++) {
 					if (workspacesConflict(workspaces[left], workspaces[right])) {
@@ -117,6 +123,7 @@ export class SubagentScheduler {
 			}
 		}
 		for (const reservation of this.reservations) {
+			if (!writable && !reservation.writable) continue;
 			for (const current of reservation.workspaces) {
 				for (const requested of workspaces) {
 					if (workspacesConflict(current, requested)) {
@@ -125,10 +132,9 @@ export class SubagentScheduler {
 				}
 			}
 		}
-		const reservation = new TaskReservation(this, workspaces);
+		const reservation = new TaskReservation(this, workspaces, writable);
 		this.reservations.add(reservation);
 		this.outstanding += count;
-		this.reserved += count;
 		return reservation;
 	}
 
@@ -185,7 +191,7 @@ export class SubagentScheduler {
 	}
 	releaseCount(count: number): void { this.outstanding -= count; }
 	releaseReservation(reservation: TaskReservation): void {
-		if (this.reservations.delete(reservation)) this.reserved -= reservation.workspaces.length;
+		this.reservations.delete(reservation);
 	}
 
 	dispose(): void {
