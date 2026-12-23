@@ -454,8 +454,9 @@ ${chalk.bold("Built-in Tool Names:")}
   powershell - Execute PowerShell commands on Windows (enabled by default on Windows)
   edit       - Edit files with find/replace
   write      - Write files (creates/overwrites)
-  grep       - Search file contents (read-only, off by default)
-  find       - Find files by glob pattern (read-only, off by default)
-  ls         - List directory contents (read-only, off by default)
+  grep       - Search file contents (includeIgnored also searches ignored files on host)
+  ast_search - Search source code by syntax
+  find       - Find files by glob pattern (includeIgnored also searches ignored files on host)
+  ls         - List directory contents
 `);
 }

@@ -95,10 +95,12 @@ import { createPowerShellTool, createPowerShellToolDefinition, type PowerShellTo
 import { createReadTool, createReadToolDefinition, type ReadToolOptions } from "./read.ts";
 import { createReadMediaTool, createReadMediaToolDefinition, type MediaUsage } from "./read-media.ts";
 export { createReadMediaTool, createReadMediaToolDefinition, type ReadMediaInput } from "./read-media.ts";
+import { INVESTIGATION_TOOLS } from "../files/investigation.ts";
 import { createWriteTool, createWriteToolDefinition, type WriteToolOptions } from "./write.ts";
 
 export type Tool = AgentTool<any>;
 export type ToolDef = ToolDefinition<any, any>;
+
 export type ToolName = "read" | "read_media" | "bash" | "powershell" | "edit" | "write" | "grep" | "find" | "ls" | "ask_user" | "ast_search";
 export const allToolNames: Set<ToolName> = new Set([
 	"ask_user",
@@ -115,7 +117,7 @@ export const allToolNames: Set<ToolName> = new Set([
 ]);
 
 export function getDefaultToolNames(platform: NodeJS.Platform = process.platform): ToolName[] {
-	return ["read", "bash", ...(platform === "win32" ? (["powershell"] as const) : []), "edit", "write", "ask_user"];
+	return [...INVESTIGATION_TOOLS, "bash", ...(platform === "win32" ? (["powershell"] as const) : []), "edit", "write", "ask_user"];
 }
 
 export interface ToolsOptions {

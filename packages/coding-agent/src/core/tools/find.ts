@@ -31,6 +31,7 @@ const findSchema = Type.Object({
 		description: "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'",
 	}),
 	path: Type.Optional(Type.String({ description: "Directory to search in (default: current directory)" })),
+	includeIgnored: Type.Optional(Type.Boolean({ description: "Include files skipped by ignore rules, e.g. generated reports (default: false)" })),
 	limit: Type.Optional(Type.Number({ description: "Maximum number of results (default: 1000)" })),
 });
 
@@ -114,12 +115,12 @@ export function createFindToolDefinition(
 	return {
 		name: "find",
 		label: "find",
-		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
+		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Includes hidden files. Respects ignore rules unless includeIgnored is true. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
 		promptSnippet: findToolSystemPromptContribution.snippet,
 		parameters: findSchema,
 		async execute(
 			_toolCallId,
-			input: { pattern: string; path?: string; limit?: number },
+			input: FindToolInput,
 			signal?: AbortSignal,
 			_onUpdate?,
 			_ctx?,
@@ -154,7 +155,7 @@ export function createFindToolDefinition(
 							checkPathSignal(signal);
 							authorization?.assertCurrent();
 							const results = await customOps.glob(pattern, searchPath, {
-								ignore: ["**/node_modules/**", "**/.git/**"],
+								ignore: input.includeIgnored ? [] : ["**/node_modules/**", "**/.git/**"],
 								limit: effectiveLimit,
 							});
 							if (signal?.aborted) {
@@ -216,7 +217,8 @@ export function createFindToolDefinition(
 
 						const inRepo = await insideGitRepo(searchPath, signal);
 						checkPathSignal(signal);
-						if (!inRepo) args.push("--no-require-git");
+						if (input.includeIgnored) args.push("--no-ignore");
+						else if (!inRepo) args.push("--no-require-git");
 						args.push("--max-results", String(effectiveLimit));
 
 						// fd --glob matches against the basename unless --full-path is set; in --full-path

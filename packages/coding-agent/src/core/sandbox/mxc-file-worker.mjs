@@ -115,8 +115,12 @@ function grepRows(source, pattern, name, rows, state) {
         state.observedRecords++;
         if (rows.length === SEARCH_ROWS) { stopSearch(state, 'row-limit', true); return; }
         const clipped = end - start > SEARCH_EXCERPT;
-        const excerptEnd = clipped ? safeTextEnd(source, start + SEARCH_EXCERPT - SEARCH_CLIPPED_MARK.length) : end;
-        if (!appendSearchRow(rows, name + ':' + line + ':' + source.slice(start, excerptEnd)
+        const width = SEARCH_EXCERPT - SEARCH_CLIPPED_MARK.length;
+        const before = Math.max(0, Math.min(width >> 2, width - pattern.length));
+        const offset = clipped ? Math.max(start, Math.min(match - before, end - width)) : start;
+        const excerptStart = safeTextEnd(source, offset) === offset ? offset : offset + 1;
+        const excerptEnd = clipped ? safeTextEnd(source, offset + width) : end;
+        if (!appendSearchRow(rows, name + ':' + line + ':' + source.slice(excerptStart, excerptEnd)
           + (clipped ? SEARCH_CLIPPED_MARK : ''), state)) return;
         if (clipped) state.excerptTruncated = true;
       }
@@ -211,7 +215,7 @@ function search(root, operation, scope, pattern, outputMode, excludedPaths) {
          + (!state.scanComplete ? ' Narrow the search scope to continue.' : '')
          + (skippedFiles ? ' Inspect known skipped paths with a reader suited to their size or encoding.' : '')
          + (state.outputTruncated ? ' Results truncated.' : '')
-         + (state.excerptTruncated ? SEARCH_CLIPPED_MARK + ' marks a clipped line prefix; the match may follow it.' : '') + ']\n' : '';
+         + (state.excerptTruncated ? SEARCH_CLIPPED_MARK + ' marks a clipped excerpt around the first match.' : '') + ']\n' : '';
     return { text: summary + (rows.join('\n') || (state.coverageComplete ? '(no matches)' : '(no matches in scanned content; unchecked content remains)')), search: state };
   } finally { pending.length = 0; rows.length = 0; exFiles.length = 0; exParents.length = 0; exBases.length = 0; activeBases.length = 0; }
 }
