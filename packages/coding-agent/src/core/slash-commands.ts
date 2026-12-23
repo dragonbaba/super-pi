@@ -29,6 +29,7 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "thinking", description: "Set thinking level", argumentHint: "<level>" },
 	{ name: "scoped-models", description: "Enable/disable models for Ctrl+P cycling" },
 	{ name: "swarm", description: "管理团队和成员模型，或直接输入任务", argumentHint: "[任务]" },
+	{ name: "swarm models", description: "选择团队成员可用的模型" },
 	{ name: "swarm stop", description: "停止并清理 Swarm 团队" },
 	{ name: "export", description: "Export session (HTML default, or specify path: .html/.jsonl)" },
 	{ name: "import", description: "Import and resume a session from a JSONL file" },
