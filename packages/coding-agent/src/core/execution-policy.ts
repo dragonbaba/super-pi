@@ -393,10 +393,9 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         }
         return { paths: output, workspaces, outside, metadataWrite };
     }
-    // Full host already allows file output. A variable redirect alone does not
-    // require a second grant, unless an explicit path restriction may apply.
+    // An unresolved operand must not silently skip a user-defined path restriction.
     private requiresShellConfirmation(tool: string, command: string, shell: NativeShellMutations): boolean {
-        if (!shell.variableOutputOnly) return true;
+        if (!shell.ordinaryWriteOnly) return true;
         for (let index = 0; index < this.rules.length; index++) {
             const rule = this.rules[index]!;
             if (rule.path !== undefined && rule.decision !== "allow" && this.ruleMatches(index, tool, undefined)
@@ -434,7 +433,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             : { ask: false, details: "" };
         check();
         if (contentsAsk) { host.ask = true; host.details += "会删除目录中的文件：目标是工作区根目录、包含或位于 .git/.sp，或在工作区外。\n"; }
-        if (shell.uncertain) { host.ask = true; host.details += "已识别变更，但既有分析结果不能确认全部目标；请核对原命令。\n"; }
+        if (shell.scanIncomplete) { host.ask = true; host.details += "无法确认命令中的所有操作。请核对原命令。\n"; }
+        else if (shell.uncertain) { host.ask = true; host.details += "已识别变更，但既有分析结果不能确认全部目标；请核对原命令。\n"; }
         return host;
     }
     private async decision(tool: string, command: unknown, paths: readonly string[], cwd: string, fallback?: PermissionDecision, mcp?: McpRuleIdentity, recursiveScope = false, exclusions?: string[], canonicalWorkspace?: string): Promise<PermissionDecision> {

@@ -61,7 +61,7 @@
 
 ## 工具、权限和项目上下文
 
-- [宿主机跨工作区写入和 Auto 审核](execution-environments.md)涵盖完全权限下的日志重定向、相邻 worktree、Git 操作及显式元数据文件编辑。
+- [宿主机跨工作区写入和 Auto 审核](execution-environments.md)涵盖完全权限下的脚本写入和日志重定向、相邻 worktree、Git 操作及显式元数据文件编辑。
 - [批量编辑和写入示例](codemode.md#批量编辑和写入)说明 `edit`、`write` 的两种模式和沙箱快照。[权限与批量写入回归](evidence/host-output-and-batch-guidance.md)记录验证结果。
 
 - [Codemode 使用说明](codemode.md)涵盖脚本变量作用域与结果恢复、中文联网主题与不联网查询的工具选择、可选工具与媒体格式发现、运行前提与文件版本检查、长输出保存和分页、顶层任务工具、树状卡片、图片、[音频引用](codemode.md#音频引用)与[本地 WAV 读取验证](evidence/astra-local-media.md)、[Windows 解码器查找](codemode.md#音频引用)、[压缩音频与轨道探测验证](evidence/astra-local-decoder.md)、[视频片段](codemode.md#视频片段)和[音画时间验证](evidence/astra-timed-frames.md)、批处理核验和分支存储。

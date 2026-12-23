@@ -170,6 +170,34 @@ const buildLog = 'dotnet build Demo.csproj --no-restore -v:q; if($LASTEXITCODE){
   + '*> "$env:PROOF.log"; $rc=$LASTEXITCODE; Select-String -Path "$env:PROOF.log" -Pattern "WARNING:|ERROR:" '
   + '| ForEach-Object {$_.Line} | Select-Object -First 26; exit $rc';
 
+const sourceScript = `cat > feature.cs <<'EOF'
+class Example { int Value() => 1; }
+EOF
+${process.platform === "win32" ? "python" : "python3"} -X utf8 - <<'PY'
+from pathlib import Path
+p=Path('other.cs')
+p.write_text(p.read_text().replace('old', 'new'))
+PY`;
+
+test("full host accepts compound source scripts without an extra approval in direct and CodeMode calls", async t=>{
+  const f=await fixture(t,true,"host-write",undefined,{});
+  f.select("cancel");
+  for(const direct of [true,false]){
+    await fs.writeFile(join(f.cwd,"other.cs"),"old");
+    const result=direct ? await f.call("bash",sourceScript) :
+      await f.callInput("codemode",{code:`text(await tools.bash({command:${JSON.stringify(sourceScript)}}))`});
+    assert.equal(result.isError,false,text(result));
+    assert.equal(f.dialogs.length,0);
+    assert.equal(await fs.readFile(join(f.cwd,"other.cs"),"utf8"),"new");
+    assert.match(await fs.readFile(join(f.cwd,"feature.cs"),"utf8"),/class Example/);
+  }
+  const restricted=await fixture(t,false,"host-restricted",undefined,{});
+  await restricted.authorize("bash",sourceScript);
+  assert.equal(restricted.dialogs.length,1);
+  const ruled=await fixture(t,false,"host-write",undefined,{rules:[{tool:"bash",path:"feature.cs",decision:"deny"}]});
+  await assert.rejects(ruled.authorize("bash",sourceScript),/Explicitly denied/);
+});
+
 test("full host variable log redirection does not prompt across builds or shell tools",async t=>{
   const f=await fixture(t,false,"host-write",undefined,{});
   f.select("cancel");
@@ -179,11 +207,12 @@ test("full host variable log redirection does not prompt across builds or shell 
   assert.equal(f.dialogs.length,0);
 });
 
-test("incomplete shell scans retain confirmation even with only variable output observed",async t=>{
+test("incomplete shell scans retain confirmation even with only ordinary output observed",async t=>{
   const f=await fixture(t,false,"host-write",undefined,{});
   const output='echo ok > "$LOG"';
   const commands=[
     output+'; '+ 'echo ok; '.repeat(70),
+    'echo ok > audit.log; '+'echo ok; '.repeat(70),
     output+'; '+ '$('.repeat(6)+'echo ok'+')'.repeat(6),
     '$('.repeat(6)+'echo ok'+')'.repeat(6)+'; '+output,
   ];
@@ -196,6 +225,41 @@ test("incomplete shell scans retain confirmation even with only variable output 
       assert.equal(f.dialogs.length,before+1,tool+" fresh request");
     }
   }
+});
+
+test("uncertain executable methods do not qualify as plain output in full host mode",async t=>{
+  const f=await fixture(t,false,"host-write",undefined,{});
+  const dynamic='node -e \'const suffix="Text"; writer[`write${suffix}`](target)\'';
+  for(const command of [dynamic, dynamic+' > "$LOG"', 'echo ok > "$LOG"; '+dynamic]) {
+    const before=f.dialogs.length;
+    await f.authorize("bash",command);
+    assert.equal(f.dialogs.length,before+1,command);
+    await f.authorize("bash",sourceScript);
+    assert.equal(f.dialogs.length,before+1);
+  }
+});
+
+test("full host preserves recognized deletion without a literal target across authorizations",async t=>{
+  const f=await fixture(t,false,"host-write",undefined,{});
+  for(const command of [
+    'node -e \'require("fs").unlinkSync(target)\'',
+    'node -e \'fs.rmSync(folder, {recursive:true})\' > "$LOG"',
+    "python -c 'shutil.rmtree(directory)'",
+    "python -c 'path.unlink()'",
+    "printf '%s' name | xargs rm",
+    "find -name '*.tmp' -delete",
+  ]) {
+    const before=f.dialogs.length;
+    await f.authorize("bash",command);
+    assert.equal(f.dialogs.length,before+1,command);
+    await f.authorize("bash",'echo ok > "$LOG"');
+    assert.equal(f.dialogs.length,before+1,"fresh write after "+command);
+  }
+  const before=f.dialogs.length;
+  await f.authorize("powershell","Get-ChildItem *.tmp | Remove-Item");
+  assert.equal(f.dialogs.length,before+1);
+  await f.authorize("powershell",buildLog);
+  assert.equal(f.dialogs.length,before+1);
 });
 
 test("variable log redirection keeps restricted, explicit and mixed-operation decisions",async t=>{
@@ -214,16 +278,17 @@ test("variable log redirection keeps restricted, explicit and mixed-operation de
   await ruled.authorize("bash",'echo y > "$LOG"');
   assert.equal(ruled.dialogs.length,2);
   const f=await fixture(t);
-  for (const command of ['Remove-Item $path; '+buildLog,buildLog+'; Move-Item $source $target','echo x > $(Get-Location)']) {
+  for (const command of ['Remove-Item $path; '+buildLog,buildLog+'; Move-Item $source $target']) {
     const before=f.dialogs.length;
     await f.authorize("powershell",command);
     assert.equal(f.dialogs.length,before+1,command);
   }
   await f.authorize("bash",'rm "$file"; echo x > "$LOG"');
-  assert.equal(f.dialogs.length,4);
+  assert.equal(f.dialogs.length,3);
   await assert.rejects(f.authorize("bash",'rm -rf .git; echo x > "$LOG"'),/敏感目标禁止删除/);
+  await f.authorize("powershell",'echo x > $(Get-Location)');
   await f.authorize("powershell",buildLog);
-  assert.equal(f.dialogs.length,4);
+  assert.equal(f.dialogs.length,3);
 });
 
 test("direct and CodeMode variable log redirection write real output without approval",async t=>{

@@ -399,7 +399,7 @@ function inspectOutputRedirections(tokens: ShellSegment, cwd: string, builder: S
 		const target = index + 1 === redirections[position + 1] ? undefined : tokens[index + 1];
 		const descriptorFd = tokens.redirectionFds?.[position];
 		const writesFile = isShellOutputFileRedirection(operator, target, descriptorFd);
-		if (writesFile && target !== "/dev/null") addMutationPrimitive(builder, "output_redirection", tokens.expansions?.[index + 1]);
+		if (writesFile && target !== "/dev/null") addMutationPrimitive(builder, "output_redirection");
 		if (descriptorFd && isShellDynamicDescriptor(descriptorFd)) {
 			addPrimitive(builder, "unverifiable_redirection");
 			markUnverifiable(builder, writesFile && target !== "/dev/null");
@@ -423,8 +423,7 @@ function inspectOutputRedirections(tokens: ShellSegment, cwd: string, builder: S
 		}
 		if (target === "/dev/null") continue;
 		if (!target || tokens.expansions?.[index + 1] || hasDynamicSyntax(target)) {
-			// Only this unresolved operand may account for the full-host exception.
-			markUnverifiable(builder, true, "output");
+			markUncertainScope(builder, true);
 			continue;
 		}
 		addTarget(builder, target, cwd, 0, false);
@@ -468,7 +467,7 @@ function inspectShellScript(script: string, initialCwd: string, depth: number, b
 		}
 		// Bodies are inspected apart from outer execution order. Keep compound
 		// commands and evaluator wrappers uncertain instead of assuming initialCwd.
-		if (prepared.heredocLanguages && (segments.length !== 1 || segments[0]!.includes("-c") || segments[0]!.includes("eval"))) markUnverifiable(builder);
+		if (prepared.heredocLanguages && (segments.length !== 1 || segments[0]!.includes("-c") || segments[0]!.includes("eval"))) markUncertainScope(builder);
 		for (const document of analysis.hereDocuments) {
 			if (prepared.heredocLanguages && document.expanded) { addPrimitive(builder, "heredoc_expanded_source"); markUnverifiable(builder); }
 			if (prepared.heredocLanguages & 1) inspectShellScript(document.body, initialCwd, depth + 1, builder, "bash");
@@ -966,7 +965,7 @@ function collectPositionalTargets(
 function addTarget(builder: ScanBuilder, rawTarget: string, cwd: string, expansion = 0, destructive: boolean | "find" = true): void {
 	const target = staticMutationTarget(rawTarget, cwd, expansion);
 	builder.analysisOwner?.observeMutationTarget(rawTarget, cwd, expansion, target, destructive === "find" ? "contents" : destructive ? "delete" : "write", builder.bashOperand);
-	if (target === undefined) { builder.dynamicScope = true; markUnverifiable(builder, true); return; }
+	if (target === undefined) { markUncertainScope(builder, true); return; }
 	addResolvedTarget(builder, target);
 	if (destructive && builder.targetSet.has(target)) {
 		// find's search scope describes its contents, not an operand being removed.
@@ -985,8 +984,10 @@ function addResolvedTarget(builder: ScanBuilder, target: string): void {
 	builder.targets.push(target);
 }
 
-function addMutationPrimitive(builder: ScanBuilder, primitive: string, expansion?: number): void {
-	builder.analysisOwner?.observeMutation(primitive, expansion);
+function addMutationPrimitive(builder: ScanBuilder, primitive: string): void {
+	// Only redirection is plain output in the high-risk scan. An indirect call
+	// can be recorded without any operand or even a resolved method name.
+	builder.analysisOwner?.observeMutation(primitive === "output_redirection");
 	builder.mutationDetected = true;
 	if (builder.unverifiableScope) builder.unverifiableMutation = true;
 	addPrimitive(builder, primitive);
@@ -1224,8 +1225,13 @@ function addPrimitive(builder: ScanBuilder, primitive: string): void {
 	builder.primitives.push(primitive);
 }
 
-function markUnverifiable(builder: ScanBuilder, mutation = false, operand?: "output"): void {
-	if (operand !== "output") builder.analysisOwner?.markScanIncomplete();
+function markUnverifiable(builder: ScanBuilder, mutation = false): void {
+	builder.analysisOwner?.markScanIncomplete();
+	markUncertainScope(builder, mutation);
+}
+
+/** Scope uncertainty alone (such as a dynamic output path) does not imply skipped operations. */
+function markUncertainScope(builder: ScanBuilder, mutation = false): void {
 	builder.dynamicScope = true;
 	builder.unverifiableScope = true;
 	if (mutation) builder.unverifiableMutation = true;
