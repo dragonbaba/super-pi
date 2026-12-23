@@ -343,6 +343,7 @@ export function inspectHighRiskBashMutation(input: unknown, cwd: string, shellOp
 	const command = (input as { command?: unknown }).command;
 	if (typeof command !== "string" || command.length === 0) return undefined;
 	if (command.length > MAX_INSPECTED_COMMAND_CHARS) {
+		analysisOwner?.markScanIncomplete();
 		return {
 			risk: "HIGH",
 			mutationDetected: false,
@@ -433,7 +434,7 @@ function inspectOutputRedirections(tokens: ShellSegment, cwd: string, builder: S
 
 function inspectShellScript(script: string, initialCwd: string, depth: number, builder: ScanBuilder, shellOperation: "bash" | "powershell"): void {
 	if (depth > MAX_WRAPPER_DEPTH) {
-		markUnverifiable(builder, builder.mutationDetected);
+		markIncomplete(builder, builder.mutationDetected);
 		return;
 	}
 	const prepared = builder.analysisOwner ? builder.analysisOwner.get(script) : analyzeShellSource(script);
@@ -449,13 +450,13 @@ function inspectShellScript(script: string, initialCwd: string, depth: number, b
 	}
 	if (analysis.uncertain) {
 		addPrimitive(builder, "shell_context_uninspectable");
-		markUnverifiable(builder);
+		markIncomplete(builder);
 	}
 	const trapScripts = literalStoredScripts(analysis.command, builder.analysisOwner);
-	if (trapScripts === null) markUnverifiable(builder, true);
+	if (trapScripts === null) markIncomplete(builder, true);
 	if (trapScripts) for (const source of trapScripts) { markUnverifiable(builder); inspectShellScript(source, initialCwd, depth + 1, builder, shellOperation); }
 	const processScripts = literalProcessSources(analysis.command, builder.analysisOwner);
-	if (processScripts === null) markUnverifiable(builder, true);
+	if (processScripts === null) markIncomplete(builder, true);
 	if (processScripts === false) markUnverifiable(builder);
 	if (processScripts) for (const source of processScripts) { markUnverifiable(builder); inspectShellScript(source, initialCwd, depth + 1, builder, shellOperation); }
 	const segments = parseShellSegments(analysis.command, true, builder.analysisOwner);
@@ -478,7 +479,7 @@ function inspectShellScript(script: string, initialCwd: string, depth: number, b
 	const substitutions = prepared.substitutions;
 	if (substitutions.uncertain) {
 		addPrimitive(builder, "uninspectable_command_substitution");
-		markUnverifiable(builder);
+		markIncomplete(builder);
 	}
 	for (const nested of substitutions.scripts) inspectShellScript(nested, initialCwd, depth + 1, builder, shellOperation);
 	const loopReason = unsafeBashLoopHeaders(segments);
@@ -490,7 +491,7 @@ function inspectShellScript(script: string, initialCwd: string, depth: number, b
 		}
 		builder.segmentsVisited++;
 		if (builder.segmentsVisited > MAX_SCRIPT_SEGMENTS) {
-			markUnverifiable(builder, builder.mutationDetected);
+			markIncomplete(builder, builder.mutationDetected);
 			return;
 		}
 		const tokens = segment;
@@ -516,7 +517,7 @@ function inspectShellScript(script: string, initialCwd: string, depth: number, b
 		const executableIndex = tokens[commandIndex] === "do" || tokens[commandIndex] === "{" ? commandIndex + 1 : commandIndex;
 		if (executableIndex >= tokens.length) continue;
 		const inspectedIndex = shellOperation === "bash" ? bashPipelinePrefixEnd(tokens, executableIndex) : executableIndex;
-		if (inspectedIndex < 0) { addPrimitive(builder, "unverifiable_launcher"); markUnverifiable(builder); continue; }
+		if (inspectedIndex < 0) { addPrimitive(builder, "unverifiable_launcher"); markIncomplete(builder); continue; }
 		if (inspectedIndex >= tokens.length) continue;
 		const command = commandName(tokens[inspectedIndex]!);
 		// Only the bare, unlaunched builtin changes this shell's cwd; `./cd` or `env cd` cannot.
@@ -543,7 +544,7 @@ function inspectShellScript(script: string, initialCwd: string, depth: number, b
 function inspectWindowsShellScript(script: string, initialCwd: string, depth: number, builder: ScanBuilder, dialect: number): void {
 	builder.bashOperand = false;
 	if (depth > MAX_WRAPPER_DEPTH) {
-		markUnverifiable(builder, builder.mutationDetected);
+		markIncomplete(builder, builder.mutationDetected);
 		return;
 	}
 	const table = builder.analysisOwner ? builder.analysisOwner.windowsTable(script, dialect) : lexWindowsScript(script, dialect);
@@ -556,7 +557,7 @@ function inspectWindowsShellScript(script: string, initialCwd: string, depth: nu
 	for (let segment = 0; segment < table.segmentCount; segment++) {
 		builder.segmentsVisited++;
 		if (builder.segmentsVisited > MAX_SCRIPT_SEGMENTS) {
-			markUnverifiable(builder, builder.mutationDetected);
+			markIncomplete(builder, builder.mutationDetected);
 			return;
 		}
 		fillWindowsSegment(table, segment, tokens);
@@ -592,15 +593,15 @@ function inspectCommand(
 	shellOperation: "bash" | "powershell",
 ): void {
 	if (command === "command" || command === "exec" || (shellOperation === "bash" && command === "builtin")) {
-		if (tokens[commandIndex] !== command) { addPrimitive(builder, "unverifiable_launcher"); markUnverifiable(builder); return; }
-		if (depth >= MAX_WRAPPER_DEPTH) { addPrimitive(builder, "unverifiable_launcher"); markUnverifiable(builder); return; }
+		if (tokens[commandIndex] !== command) { addPrimitive(builder, "unverifiable_launcher"); markIncomplete(builder); return; }
+		if (depth >= MAX_WRAPPER_DEPTH) { addPrimitive(builder, "unverifiable_launcher"); markIncomplete(builder); return; }
 		if (command === "command" && (tokens[commandIndex + 1] === "-v" || tokens[commandIndex + 1] === "-V")) {
 			if (hasUnsafeCommandQueryOperand(tokens, commandIndex + 2)) { addPrimitive(builder, "unverifiable_command_query"); markUnverifiable(builder); }
 			return;
 		}
 		const nextIndex = command === "builtin" && tokens[commandIndex + 1] === "--" ? commandIndex + 2 : commandIndex + 1;
 		const next = tokens[nextIndex];
-		if (!next || next.startsWith("-")) { addPrimitive(builder, "unverifiable_launcher"); markUnverifiable(builder); return; }
+		if (!next || next.startsWith("-")) { addPrimitive(builder, "unverifiable_launcher"); markIncomplete(builder); return; }
 		inspectCommand(tokens, nextIndex, commandName(next), cwd, depth + 1, builder, shellOperation);
 		return;
 	}
@@ -619,7 +620,7 @@ function inspectCommand(
 	if (shellOperation === "bash" && command === "eval" && tokens[commandIndex] === "eval") {
 		const source = literalEvalScript(tokens, commandIndex + 1);
 		if (depth >= MAX_WRAPPER_DEPTH || source === undefined) {
-			addPrimitive(builder, "unverifiable_eval"); markUnverifiable(builder);
+			addPrimitive(builder, "unverifiable_eval"); markIncomplete(builder);
 		} else inspectShellScript(source, cwd, depth + 1, builder, "bash");
 		return;
 	}
@@ -733,7 +734,7 @@ function inspectCodeCall(
 	try {
 		let calls = 0;
 		for (let match = pattern.exec(masked); match; match = pattern.exec(masked)) {
-			if (++calls > MAX_SCRIPT_SEGMENTS) { markUnverifiable(builder, true); return; }
+			if (++calls > MAX_SCRIPT_SEGMENTS) { markIncomplete(builder, true); return; }
 			const open = pattern === PYTHON_UNLINK_PATTERN ? pythonPathArgumentOpen(masked, match.index) : pattern.lastIndex - 1;
 			const indirect = (pattern === NODE_RM_CALL_PATTERN || pattern === NODE_UNLINK_PATTERN) && nodeIndirectCall(masked, open);
 			const recursive = indirect ? -1 : pattern === NODE_RM_CALL_PATTERN ? nodeHasRecursiveOption(masked, open) : 1;
@@ -1221,6 +1222,11 @@ function addPrimitive(builder: ScanBuilder, primitive: string): void {
 		return;
 	}
 	builder.primitives.push(primitive);
+}
+
+function markIncomplete(builder: ScanBuilder, mutation = false): void {
+	builder.analysisOwner?.markScanIncomplete();
+	markUnverifiable(builder, mutation);
 }
 
 function markUnverifiable(builder: ScanBuilder, mutation = false): void {

@@ -433,7 +433,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             : { ask: false, details: "" };
         check();
         if (contentsAsk) { host.ask = true; host.details += "会删除目录中的文件：目标是工作区根目录、包含或位于 .git/.sp，或在工作区外。\n"; }
-        if (shell.uncertain) { host.ask = true; host.details += "已识别变更，但既有分析结果不能确认全部目标；请核对原命令。\n"; }
+        if (shell.scanIncomplete) { host.ask = true; host.details += "命令分析提前结束，未能检查所有操作。请核对原命令。\n"; }
+        else if (shell.uncertain) { host.ask = true; host.details += "已识别变更，但既有分析结果不能确认全部目标；请核对原命令。\n"; }
         return host;
     }
     private async decision(tool: string, command: unknown, paths: readonly string[], cwd: string, fallback?: PermissionDecision, mcp?: McpRuleIdentity, recursiveScope = false, exclusions?: string[], canonicalWorkspace?: string): Promise<PermissionDecision> {
@@ -826,7 +827,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         // complete metadata inventory; ready/effects still require the final grant.
         const describePreparation = fileMutation ? await prepareFiles?.(paths) : undefined; check();
         if (this.mode === "host-auto" && (reviewGit || resolved?.metadataWrite || host?.externalOverwrite || resolved?.outside && reviewRisk)) decision = "ask";
-        if (host?.ask && (this.mode !== "host-write" || deletes(event.toolName, input, shell)
+        if (host?.ask && (this.mode !== "host-write" || shell?.scanIncomplete || deletes(event.toolName, input, shell)
             || shell?.uncertain && this.hasShellPathRestriction(event.toolName, input.command))) decision = "ask";
         // Like Codex, a declared destructive MCP tool asks even when its other hints look harmless.
         // A rule naming the tool or its server is the user's explicit standing approval.

@@ -55,6 +55,9 @@ export class ShellAnalysisOwner {
   private readonly collectGitBashTemp: boolean;
   nativePathUncertain = false;
   nativeDestructiveMutation = false;
+  // Both scanners can encounter a cutoff before the first observed write.
+  nativeScanIncomplete = false;
+  markScanIncomplete(): void { this.nativeScanIncomplete = true; }
 
   constructor(command: string, cwd: string, generation: number, nativeShell?: "bash" | "powershell", collectGitBashTemp = false) {
     this.collectGitBashTemp = collectGitBashTemp;

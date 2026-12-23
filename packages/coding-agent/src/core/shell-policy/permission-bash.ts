@@ -173,6 +173,11 @@ function markOpaque(builder: ScopeBuilder, primitive: string): void {
   addClass(builder, `opaque:${primitive}`);
 }
 
+function markIncomplete(builder: ScopeBuilder, primitive: string): void {
+  builder.analysisOwner?.markScanIncomplete();
+  markOpaque(builder, primitive);
+}
+
 function markUncertainContext(builder: ScopeBuilder, primitive: string): void {
   builder.uncertainContext = true;
   markOpaque(builder, primitive);
@@ -706,7 +711,7 @@ function runnerClass(command: string, tokens: readonly string[], start: number):
 function inspectSegment(tokens: PermissionTokens, cwd: string, depth: number, builder: ScopeBuilder, start = 0): string {
   const index = commandIndex(tokens, start);
   if (index < 0) {
-    markOpaque(builder, "unverifiable_launcher");
+    markIncomplete(builder, "unverifiable_launcher");
     return cwd;
   }
   if (index >= tokens.length) return cwd;
@@ -751,7 +756,7 @@ function inspectSegment(tokens: PermissionTokens, cwd: string, depth: number, bu
     if (command === "command" && tokens[nextIndex] === "-p") nextIndex++;
     if (tokens[nextIndex] === "--") nextIndex++;
     if (depth >= MAX_DEPTH || !tokens[nextIndex] || tokens[nextIndex]!.startsWith("-")) {
-      markOpaque(builder, "unverifiable_launcher");
+      markIncomplete(builder, "unverifiable_launcher");
       return cwd;
     }
     return inspectSegment(tokens, cwd, depth + 1, builder, nextIndex);
@@ -792,7 +797,7 @@ function inspectSegment(tokens: PermissionTokens, cwd: string, depth: number, bu
     return cwd;
   }
   const testOpen = bashPipelinePrefixEnd(tokens, index);
-  if (testOpen < 0) { markOpaque(builder, "unverifiable_launcher"); return cwd; }
+  if (testOpen < 0) { markIncomplete(builder, "unverifiable_launcher"); return cwd; }
   if (testOpen >= 0 && tokens[testOpen] === "[[" && tokens.bashTestOpenAt === testOpen && tokens.bashTestClosed) {
     addClass(builder, "read:bash-test");
     return cwd;
@@ -807,7 +812,7 @@ function inspectSegment(tokens: PermissionTokens, cwd: string, depth: number, bu
       && inspectNativeCmdWrapper(tokens, index + 1, cwd, depth, builder)) return cwd;
     const source = wrapperScript(tokens, index + 1, command === "bash" || command === "bash.exe" || command === "sh" || command === "zsh");
     if (!source || depth >= MAX_DEPTH) {
-      markOpaque(builder, "opaque_shell_wrapper");
+      markIncomplete(builder, "opaque_shell_wrapper");
       addResolvedTarget(builder, cwd);
       return cwd;
     }
@@ -894,7 +899,7 @@ function inspectTokenBuffer(tokens: PermissionTokens, cwd: string, depth: number
   if (builder.segmentCount > MAX_SEGMENTS) {
     // Later segments are not scanned, so a recognized mutation's full target set is unknown.
     if (builder.mutationDetected) builder.unverifiableMutation = true;
-    markOpaque(builder, "too_many_segments");
+    markIncomplete(builder, "too_many_segments");
     return cwd;
   }
   if (tokens.bashTestProcessSubstitution) {
@@ -944,11 +949,11 @@ function inspectTokenBuffer(tokens: PermissionTokens, cwd: string, depth: number
  */
 function inspectWindowsScript(source: string, dialect: number, initialCwd: string, depth: number, builder: ScopeBuilder): void {
   if (depth > MAX_DEPTH) {
-    markOpaque(builder, "command_substitution_depth");
+    markIncomplete(builder, "command_substitution_depth");
     return;
   }
   const table = builder.analysisOwner ? builder.analysisOwner.windowsTable(source, dialect) : lexWindowsScript(source, dialect);
-  if (table.unterminated) markOpaque(builder, "unterminated_shell_syntax");
+  if (table.unterminated) markIncomplete(builder, "unterminated_shell_syntax");
   for (let nested = 0; nested < table.nestedCount; nested++) {
     inspectWindowsScript(source.slice(table.nestedStarts[nested]!, table.nestedEnds[nested]!), DIALECT_POWERSHELL, initialCwd, depth + 1, builder);
   }
@@ -962,7 +967,7 @@ function inspectWindowsScript(source: string, dialect: number, initialCwd: strin
 
 function inspectScript(command: string, initialCwd: string, depth: number, builder: ScopeBuilder): void {
   if (depth > MAX_DEPTH) {
-    markOpaque(builder, "command_substitution_depth");
+    markIncomplete(builder, "command_substitution_depth");
     return;
   }
   const prepared = builder.analysisOwner ? builder.analysisOwner.get(command) : analyzeShellSource(command);
@@ -987,7 +992,7 @@ function inspectScript(command: string, initialCwd: string, depth: number, build
   if (processScripts) for (const source of processScripts) { markUncertainContext(builder, "resolved_process_source"); inspectScript(source, initialCwd, depth + 1, builder); }
   for (const nested of analysis.substitutions) inspectScript(nested, initialCwd, depth + 1, builder);
   const substitutions = prepared.substitutions;
-  if (substitutions.uncertain) markOpaque(builder, "uninspectable_command_substitution");
+  if (substitutions.uncertain) markIncomplete(builder, "uninspectable_command_substitution");
   for (const nested of substitutions.scripts) inspectScript(nested, initialCwd, depth + 1, builder);
   command = analysis.command;
   const loopReason = unsafeBashLoopHeaderReason(command, builder.analysisOwner);
@@ -1009,7 +1014,7 @@ function inspectScript(command: string, initialCwd: string, depth: number, build
     if (analysis.hereDocuments && (++heredocSegments > 1 || tokens.includes("-c") || tokens.includes("eval"))) heredocUncertainContext = true;
     cwd = inspectTokenBuffer(tokens, cwd, depth, builder);
   }
-  if (table.unterminated) markOpaque(builder, "unterminated_shell_syntax");
+  if (table.unterminated) markIncomplete(builder, "unterminated_shell_syntax");
   if (analysis.hereDocuments) {
     prepared.heredocLanguages = heredocLanguages;
     if (heredocLanguages & 1) for (const document of analysis.hereDocuments) {
@@ -1055,7 +1060,7 @@ export function inspectBashPermissionScope(input: unknown, cwd: string, analysis
     nestedShell: 0,
   };
   if (command.length > MAX_COMMAND_CHARS) {
-    markOpaque(builder, "oversized_command");
+    markIncomplete(builder, "oversized_command");
     return publicScope(builder);
   }
   if (analysisOwner?.nativeTool === "powershell") {

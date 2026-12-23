@@ -207,11 +207,12 @@ test("full host variable log redirection does not prompt across builds or shell 
   assert.equal(f.dialogs.length,0);
 });
 
-test("full host does not treat an incomplete scan of output redirection as an approval request",async t=>{
+test("incomplete shell scans retain confirmation even with only ordinary output observed",async t=>{
   const f=await fixture(t,false,"host-write",undefined,{});
   const output='echo ok > "$LOG"';
   const commands=[
     output+'; '+ 'echo ok; '.repeat(70),
+    'echo ok > audit.log; '+'echo ok; '.repeat(70),
     output+'; '+ '$('.repeat(6)+'echo ok'+')'.repeat(6),
     '$('.repeat(6)+'echo ok'+')'.repeat(6)+'; '+output,
   ];
@@ -219,9 +220,9 @@ test("full host does not treat an incomplete scan of output redirection as an ap
     for(const command of commands) {
       const before=f.dialogs.length;
       await f.authorize(tool,command);
-      assert.equal(f.dialogs.length,before,tool+" incomplete scan");
+      assert.equal(f.dialogs.length,before+1,tool+" incomplete scan");
       await f.authorize(tool,output);
-      assert.equal(f.dialogs.length,before,tool+" fresh request");
+      assert.equal(f.dialogs.length,before+1,tool+" fresh request");
     }
   }
 });
