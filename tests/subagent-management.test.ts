@@ -351,7 +351,7 @@ for (const source of ["user", "project"] as const) {
 			assert.equal(markers.length, 1);
 			const started = JSON.parse(readFileSync(join(h.ctx.cwd, markers[0]), "utf8"));
 			assert.equal(realpathSync.native(started.tmpdir), realpathSync.native(fixtureRoot));
-			assert.equal(started.tools, readOnly ? "read,grep,find,ls" : "read,grep,find,ls,write,edit");
+			assert.equal(started.tools, readOnly ? "read,grep,find,ls,ast_search" : "read,grep,find,ls,ast_search,write,edit");
 			assert.equal(started.allowBash, "0");
 			assert.match(started.systemPrompt, /Give the parent any required verification commands and clearly mark them as not run/);
 		});

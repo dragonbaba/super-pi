@@ -186,7 +186,7 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 	}
 	const firstReview = requests.at(-7);
 	assert.match(JSON.stringify(firstReview.messages[0]), /empty inbox.*code proves.*waiting author.*first review.*repair directly/i);
-	assert.match(JSON.stringify(firstReview.messages[0]), /needs execution.*verification_request/i);
+	assert.match(JSON.stringify(firstReview.messages[0]), /side-effecting checks.*verification_request/i);
 	assert.match(firstReview.tools.find((tool: any) => tool.function.name === "board_read").function.description, /cursor.*remaining=0/);
 	assert.match(JSON.stringify(requests.at(-5).messages.at(-1)), /source.txt:1/);
 	assert.match(JSON.stringify(requests.at(-2).messages.at(-1)), /private-repair-summary/);
@@ -1072,7 +1072,10 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	assert.equal(result?.endEpoch, build ? 2 : 1);
 	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim(), "checked");
 	assert.equal(requests.length, build ? 6 : 4);
-	assert.doesNotMatch(JSON.stringify(requests.at(-4).tools), /"name":"bash"|"name":"powershell"/);
+	const tools = requests.at(-4).tools.map((tool: any) => tool.function.name);
+	assert.equal(tools.includes("bash"), build);
+	if (!build) assert.ok(!tools.includes("powershell"));
+	assert.match(JSON.stringify(requests.at(-4).tools), /"name":"codemode"/);
 	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /proof-from-parent/);
 	assert.equal(team.outcome(member.name)?.text, "private-conclusion");
 	assert.equal(f.internal.footerDataProvider.getExtensionStatuses().get("swarm"), undefined);

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { SessionExecutionBoundary } from "../execution-boundary.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
+import { CODEMODE_NAME } from "../codemode-constants.ts";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import { primaryDelegationRoot } from "../files/native-delegation.ts";
 import { allowsDelegatedTool } from "../files/subagent-execution.ts";
@@ -33,20 +34,21 @@ function planMembers(view: SwarmHostView, members: readonly SwarmMember[]) {
 		const member = members[i], key = addressKey(member.name);
 		if (names.has(key)) throw Error("Swarm duplicate member name");
 		names.add(key);
-		const writable = member.capability === "implementer";
-		if (writable && view.mode === "read-only") throw Error("Swarm write access denied");
+		const investigation = member.capability !== "implementer";
+		const writable = bindings[i].canImplement && view.mode !== "read-only";
+		if (!investigation && !writable) throw Error("Swarm write access denied");
 		const tools: string[] = [];
 		let writes = false, shell = false;
 		for (const name of view.tools) {
 			// Only mutations create pageable journals. SubagentExecution verifies the exact owner on every page.
-			if ((!writable && name === "file_result") || tools.includes(name) || !allowsDelegatedTool(name, view.mode, writable)) continue;
+			if (tools.includes(name) || (name !== CODEMODE_NAME &&
+				!allowsDelegatedTool(name, view.mode, writable, investigation))) continue;
 			if (isFileMutationOperation(name)) writes = true;
 			if (name === "bash" || name === "powershell") shell = true;
 			tools.push(name);
 		}
-		if (writable && !writes) throw Error("No authorized write tools");
-		// No isolated command executor exists in this phase. A tool description cannot prove isolation.
-		const commands = shell ? "parent-policy" : member.capability === "observer" ? "none" : "parent-request";
+		if (!investigation && !writes) throw Error("No authorized write tools");
+		const commands = shell ? "parent-policy" : member.capability === "verifier" ? "parent-request" : "none";
 		result.push(Object.freeze({ ...member, thinkingLevel: bindings[i].thinking, tools: Object.freeze(tools), commands }));
 	}
 	return { members: Object.freeze(result), bindings };
@@ -163,7 +165,8 @@ export class SwarmAdmission {
 		for (let i = 0; i < next.members.length; i++) {
 			const current = next.members[i], previous = prepared.plan.members[i];
 			const route = next.bindings[i], original = prepared.plan.bindings[i];
-			if (route.model !== original.model || route.key !== original.key) throw Error("Swarm route changed");
+			if (route.model !== original.model || route.key !== original.key || route.canImplement !== original.canImplement)
+				throw Error("Swarm route changed");
 			for (const name of current.tools) if (!previous.tools.includes(name)) throw Error("Swarm tools changed");
 			members.push(Object.freeze({ ...current, workerId: randomUUID() }));
 		}

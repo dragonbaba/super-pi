@@ -46,11 +46,12 @@ test("MXC entry budget stops without claiming an observed omitted match", t => {
   assert.equal(consumed, SEARCH_ENTRIES + 1); assert.equal(closed, 1);
 });
 
-test("MXC marks long prefixes, preserves Unicode boundaries and budgets serialized JSON", t => {
+test("MXC shows late matches, preserves Unicode boundaries and budgets serialized JSON", t => {
   const f = mxcFileFixture(t);
   for (const prefixLength of [251, 255]) {
     fs.writeFileSync(path.join(f.input, "late"), "a".repeat(prefixLength) + "😀" + "needle");
     const result = f.invoke("grep", { path: "late", pattern: "needle" });
+    assert.match(result.text.split("\n")[1]!, /😀needle/);
     assert.equal(result.search.excerptTruncated, true); assert.equal(result.search.scanComplete, true);
     assert.equal(result.search.outputTruncated, false); assert.ok(result.text.split("\n")[1]?.endsWith(SEARCH_CLIPPED_MARK));
     assert.equal(result.text.isWellFormed(), true);

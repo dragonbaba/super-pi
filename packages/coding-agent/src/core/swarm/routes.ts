@@ -70,7 +70,8 @@ export function checkRoutes(host: SwarmRoutes, members: readonly SwarmMember[]) 
 			throw Error("Unsupported or unauthorized thinking level");
 		if (!host.queues && --entry.remaining < 0) throw Error("Swarm route capacity exceeded");
 		const model = entry.route.model;
-		bindings.push(Object.freeze({ model, thinking, key: routeKey(model), maxConcurrent: entry.route.maxConcurrent }));
+		bindings.push(Object.freeze({ model, thinking, key: routeKey(model), maxConcurrent: entry.route.maxConcurrent,
+			canImplement: entry.route.allowedUses.includes("implementer") }));
 	}
 	return Object.freeze(bindings);
 }

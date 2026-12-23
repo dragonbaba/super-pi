@@ -26,13 +26,13 @@ import {
 	GREP_MAX_LINE_LENGTH,
 	type TruncationResult,
 	truncateHead,
-	truncateLine,
 } from "./truncate.ts";
 
 const grepSchema = Type.Object({
 	pattern: Type.String({ description: "Search pattern (regex or literal string)" }),
 	path: Type.Optional(Type.String({ description: "Directory or file to search (default: current directory)" })),
 	glob: Type.Optional(Type.String({ description: "Filter files by glob pattern, e.g. '*.ts' or '**/*.spec.ts'" })),
+	includeIgnored: Type.Optional(Type.Boolean({ description: "Include files skipped by ignore rules, e.g. generated reports (default: false)" })),
 	ignoreCase: Type.Optional(Type.Boolean({ description: "Case-insensitive search (default: false)" })),
 	literal: Type.Optional(
 		Type.Boolean({ description: "Treat pattern as literal string instead of regex (default: false)" }),
@@ -217,13 +217,51 @@ interface RipgrepText {
 
 interface RipgrepEvent {
 	type?: string;
-	data?: { path?: RipgrepText; lines?: RipgrepText; line_number?: number };
+	data?: { path?: RipgrepText; lines?: RipgrepText; line_number?: number; submatches?: RipgrepMatch[] };
 }
 
 function decodeRipgrepText(value: RipgrepText | undefined): string | undefined {
 	if (typeof value?.text === "string") return value.text;
 	if (typeof value?.bytes === "string") return Buffer.from(value.bytes, "base64").toString("utf8");
 	return undefined;
+}
+
+interface RipgrepMatch { start: number; end: number; match: RipgrepText; }
+
+// rg uses UTF-8 bytes. Advance at most once over the line, without encoding another copy.
+function matchIndex(value: string, bytes: number, index = 0): number {
+	while (bytes > 0 && index < value.length) {
+		const point = value.codePointAt(index)!;
+		bytes -= point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+		index += point > 0xffff ? 2 : 1;
+	}
+	return index;
+}
+
+function excerpt(value: string, length: number, hit: number, hitLength: number, width: number): string {
+	const before = Math.max(0, Math.min(width >> 2, width - hitLength));
+	let start = Math.max(0, Math.min(hit - before, length - width));
+	let end = start + width;
+	if (start > 0 && value.charCodeAt(start) >= 0xdc00 && value.charCodeAt(start) <= 0xdfff) start++;
+	if (end < length && value.charCodeAt(end) >= 0xdc00 && value.charCodeAt(end) <= 0xdfff) end--;
+	// Retaining a slice in the result array would pin an entire JSON record.
+	return Buffer.from(value.slice(start, end), "utf16le").toString("utf16le");
+}
+
+function matchingExcerpt(value: string, length: number, hits: RipgrepMatch[] | undefined): string {
+	if (!hits?.length) return excerpt(value, length, 0, 0, GREP_MAX_LINE_LENGTH);
+	const first = hits[0]!, last = hits[hits.length - 1]!;
+	const start = matchIndex(value, first.start);
+	const final = matchIndex(value, last.start - first.start, start);
+	const lastSize = last.match.text?.length ?? last.end - last.start;
+	const span = final - start + lastSize;
+	if (hits.length > 1 && span > GREP_MAX_LINE_LENGTH) {
+		const width = GREP_MAX_LINE_LENGTH >> 1;
+		const firstSize = first.match.text?.length ?? first.end - first.start;
+		return `[${hits.length} hits, first byte ${first.start}] ` + excerpt(value, length, start, firstSize, width)
+			+ ` … [last byte ${last.start}] ` + excerpt(value, length, final, lastSize, width);
+	}
+	return `[byte ${first.start}] ` + excerpt(value, length, start, span, GREP_MAX_LINE_LENGTH);
 }
 
 /** Per-search prefix only: output bytes plus one complete overflow line. */
@@ -234,16 +272,9 @@ class GrepContextBuffer {
 	bytes = 0;
 	cursor = 0;
 	outputBytes = 0;
-	linesTruncated = false;
 
-	append(file: string, displayPath: string, lineNumber: number, value: string): void {
+	append(file: string, displayPath: string, lineNumber: number, text: string): void {
 		if (this.bytes > DEFAULT_MAX_BYTES) return;
-		let text = value.replace(GREP_CARRIAGE_RETURN_PATTERN, "").replace(GREP_TRAILING_LINE_FEED_PATTERN, "");
-		if (text.length > GREP_MAX_LINE_LENGTH) {
-			// Copy only the small prefix; a sliced string can retain a giant JSON record.
-			text = Buffer.from(text.slice(0, GREP_MAX_LINE_LENGTH), "utf16le").toString("utf16le") + GREP_LINE_TRUNCATION_SUFFIX;
-			this.linesTruncated = true;
-		}
 		const bytes = Buffer.byteLength(displayPath) + String(lineNumber).length + 3 + Buffer.byteLength(text) + (this.text.length > 0 ? 1 : 0);
 		this.text.push(text);
 		this.files.push(file);
@@ -317,7 +348,7 @@ class GrepFileContext {
 		return this.pathBytes + String(line).length + 4 + Buffer.byteLength(text) + (truncated ? GREP_SUFFIX_BYTES : 0);
 	}
 
-	format(path: string, match: number, context: number, output: string[]): void {
+	format(path: string, match: number, context: number, output: string[], needle?: string): void {
 		const source = this.source;
 		if (source === undefined) {
 			this.single(path, match, "(unable to read file)", output);
@@ -357,8 +388,20 @@ class GrepFileContext {
 			let text = source.slice(offset, truncated ? offset + GREP_MAX_LINE_LENGTH : end);
 			const bytes = this.rowBytes(text, line, truncated);
 			if (this.totalBytes <= DEFAULT_MAX_BYTES) {
-				// A retained substring must not pin an entire backend response.
-				if (source.length > DEFAULT_MAX_BYTES && text.length > 0)
+				// Custom content may differ from rg's input. Locate the actual matched text
+				// again on this row. The sliding window still counts ordinary context prefixes.
+				let detached = false;
+				if (truncated && line === match && needle) {
+					const row = source.slice(offset, end);
+					const hit = row.indexOf(needle);
+					if (hit !== -1) {
+						const centered = excerpt(row, row.length, hit, needle.length, GREP_MAX_LINE_LENGTH);
+						this.totalBytes += Buffer.byteLength(centered) - Buffer.byteLength(text);
+						text = centered;
+						detached = true;
+					}
+				}
+				if (!detached && source.length > DEFAULT_MAX_BYTES && text.length > 0)
 					text = Buffer.from(text, "utf16le").toString("utf16le");
 				if (truncated) text += GREP_LINE_TRUNCATION_SUFFIX;
 				output.push(line === match ? `${path}:${line}: ${text}` : `${path}-${line}- ${text}`);
@@ -546,20 +589,12 @@ export function createGrepToolDefinition(
 	return {
 		name: "grep",
 		label: "grep",
-		description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
+		description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Includes hidden files. Respects ignore rules unless includeIgnored is true. Output is truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines show up to ${GREP_MAX_LINE_LENGTH} chars around matches with zero-based UTF-8 byte positions within the line.`,
 		promptSnippet: grepToolSystemPromptContribution.snippet,
 		parameters: grepSchema,
 		async execute(
 			_toolCallId,
-			input: {
-				pattern: string;
-				path?: string;
-				glob?: string;
-				ignoreCase?: boolean;
-				literal?: boolean;
-				context?: number;
-				limit?: number;
-			},
+			input: GrepToolInput,
 			signal?: AbortSignal,
 			_onUpdate?,
 			_ctx?,
@@ -618,7 +653,8 @@ export function createGrepToolDefinition(
 						const args: string[] = ["--no-config", "--json", "--line-number", "--color=never", "--hidden"];
 						const inRepo = await insideGitRepo(isDirectory ? searchPath : path.dirname(searchPath), signal);
 						checkPathSignal(signal);
-						if (!inRepo) args.push("--no-require-git");
+						if (input.includeIgnored) args.push("--no-ignore");
+						else if (!inRepo) args.push("--no-require-git");
 						if (ignoreCase) args.push("--ignore-case");
 						if (literal) args.push("--fixed-strings");
 						if (glob) args.push("--glob", glob);
@@ -668,8 +704,26 @@ export function createGrepToolDefinition(
 							} else if (currentExcluded) {
 								return;
 							}
-							const lineText = streamedContext || contextValue === 0 ? decodeRipgrepText(event.data?.lines) : undefined;
+							let lineText: string | undefined;
+							if (streamedContext ? streamedContext.bytes <= DEFAULT_MAX_BYTES : contextValue === 0) {
+								lineText = decodeRipgrepText(event.data?.lines);
+								if (lineText !== undefined) {
+									let length = lineText.length;
+									if (lineText.charCodeAt(length - 1) === 10) length--;
+									if (lineText.charCodeAt(length - 1) === 13) length--;
+									if (length > GREP_MAX_LINE_LENGTH) {
+										lineText = matchingExcerpt(lineText, length, event.data?.submatches) + GREP_LINE_TRUNCATION_SUFFIX;
+										linesTruncated = true;
+									}
+									lineText = lineText.replace(GREP_CRLF_PATTERN, "\n").replace(GREP_CARRIAGE_RETURN_PATTERN, "").replace(GREP_TRAILING_LINE_FEED_PATTERN, "");
+								}
+							}
 							if (streamedContext && lineText !== undefined) streamedContext.append(currentFile, currentDisplayPath, lineNumber, lineText);
+							if (customOps && contextValue > 0 && event.type === "match") {
+								const hit = event.data?.submatches?.[0]?.match.text;
+								if (hit) lineText = hit.length <= GREP_MAX_LINE_LENGTH ? hit :
+									Buffer.from(hit.slice(0, GREP_MAX_LINE_LENGTH), "utf16le").toString("utf16le");
+							}
 							if (event.type === "match" && matchCount < effectiveLimit) {
 								matchCount++;
 								matches.push({ filePath, displayPath: currentDisplayPath, lineNumber, lineText: streamedContext ? undefined : lineText });
@@ -711,14 +765,7 @@ export function createGrepToolDefinition(
 								if (streamedContext) {
 									streamedContext.format(match.filePath, match.displayPath, match.lineNumber, contextValue, outputLines);
 								} else if (contextValue === 0 && match.lineText !== undefined) {
-									const relativePath = match.displayPath;
-									const sanitized = match.lineText
-										.replace(GREP_CRLF_PATTERN, "\n")
-										.replace(GREP_CARRIAGE_RETURN_PATTERN, "")
-										.replace(GREP_TRAILING_LINE_FEED_PATTERN, "");
-									const { text: truncatedText, wasTruncated } = truncateLine(sanitized);
-									if (wasTruncated) linesTruncated = true;
-									outputLines.push(`${relativePath}:${match.lineNumber}: ${truncatedText}`);
+									outputLines.push(`${match.displayPath}:${match.lineNumber}: ${match.lineText}`);
 								} else {
 									const view = fileContext ??= new GrepFileContext();
 									if (view.select(match.filePath, match.displayPath)) {
@@ -726,10 +773,10 @@ export function createGrepToolDefinition(
 										catch { /* Preserve the per-match read failure diagnostic. */ }
 										if (signal?.aborted) throw new Error("Operation aborted", { cause: cleanupError });
 									}
-									view.format(match.displayPath, match.lineNumber, contextValue, outputLines);
+									view.format(match.displayPath, match.lineNumber, contextValue, outputLines, match.lineText);
 								}
 							}
-							if (streamedContext?.linesTruncated || fileContext?.linesTruncated) linesTruncated = true;
+							if (fileContext?.linesTruncated) linesTruncated = true;
 
 							const rawOutput = outputLines.join("\n");
 							// Apply byte truncation. There is no line limit here because the match limit already capped rows.
@@ -762,7 +809,7 @@ export function createGrepToolDefinition(
 							}
 							if (linesTruncated) {
 								notices.push(
-									`Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`,
+									`Long lines clipped to ${GREP_MAX_LINE_LENGTH} chars. Byte positions are zero-based within the line. For exact fields use a script or read windows`,
 								);
 								details.linesTruncated = true;
 							}

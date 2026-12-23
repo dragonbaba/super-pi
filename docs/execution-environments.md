@@ -44,7 +44,7 @@
 | --- | --- |
 | 文本读取 | 单文件 2 MiB（字节）；单次至多 2,000 行和 32,768 UTF-16 code units 正文；返回完整文件字节的 SHA-256 snapshot |
 | 图片读取 | 按签名识别 JPEG、PNG、GIF、WebP、BMP；单图 16 MiB，独立字节附件，不放进 stdout/base64 文本窗口 |
-| 搜索 | `ls` 列路径，`find` / `grep` 为字面子串；200 条记录、32,768 UTF-16 code units 正文（含路径与分隔符）、20,000 遍历项；grep 单行前缀最多 256 UTF-16 code units；完整 JSON 加换行在 256 KiB 字节内；达到预算应缩小范围 |
+| 搜索 | `ls` 列路径，`find` / `grep` 为字面子串；200 条记录、32,768 UTF-16 code units 正文（含路径与分隔符）、20,000 遍历项；grep 单行命中片段最多 256 UTF-16 code units；完整 JSON 加换行在 256 KiB 字节内；达到预算应缩小范围 |
 | 文本修改 | 单次调用写入/编辑正文合计 1 MiB；覆盖和编辑需要读取或干净自提交返回的 SHA-256 snapshot；成功后返回新哈希；原子替换前后校验版本 |
 | 复制/删除/移动/批量 | 不设目标数量上限；全调用预检和一次授权后逐项执行。copy/move 支持文件与目录、不同授权工作区；move 使用校验复制后删源。目录不覆盖或合并；失败可能已有部分操作完成 |
 | 文件操作传输与查询 | 内部分块请求最多 4 MiB、回复最多 256 KiB（实际 JSON 字节）。`file_result` 每页最多 128 条、64 KiB；这些预算不限制原调用的目标总数 |
@@ -78,9 +78,11 @@ copy/delete/move 数组在明确的 `failed_no_change` 或 `partial` 后继续�
 
 POSIX 复制候选在填充时保持私有：目录 0700、文件 0600，内容验证后恢复源 rwx。目录移动采用验证复制和逐文件删源，在文件写完、目录填充结束后通过已打开句柄恢复原修改时间；保留精度受 Node 与文件系统支持约束，不克隆 ACL、属主或 ctime。中途失败时保留候选并要求核验。
 
-成功返回只表示调用正常结束。`details.search` 的版本为 1，区分 `scanComplete`（当前模式的扫描自然结束）、`coverageComplete`（范围完整覆盖）、`outputTruncated`（已观察记录未全部显示）、`excerptTruncated`（显示了行首片段）。`stopReason` 为 `none`、`row-limit`、`text-limit` 或 `entry-limit`。过大、非 UTF-8、含 NUL 的候选文件分别计入 `skippedTooLarge`、`skippedNonUtf8`、`skippedNul`；目录扫描结束也可能存在这些覆盖缺口。`.git/.sp` 子项和链接的既有遍历排除独立计数，不当成覆盖异常；显式读取规则不变。I/O 错误仍返回失败。
+成功返回只表示调用正常结束。`details.search` 的版本为 1，区分 `scanComplete`（当前模式的扫描自然结束）、`coverageComplete`（范围完整覆盖）、`outputTruncated`（已观察记录未全部显示）、`excerptTruncated`（只显示命中附近的片段）。`stopReason` 为 `none`、`row-limit`、`text-limit` 或 `entry-limit`。过大、非 UTF-8、含 NUL 的候选文件分别计入 `skippedTooLarge`、`skippedNonUtf8`、`skippedNul`；目录扫描结束也可能存在这些覆盖缺口。`.git/.sp` 子项和链接的既有遍历排除独立计数，不当成覆盖异常；显式读取规则不变。I/O 错误仍返回失败。
 
-MXC `grep` 的 `outputMode` 为 `content`（默认，每条匹配行的有界前缀）、`files`（每个匹配文件一个路径）或 `count`（`路径:匹配行数`）。一行重复出现模式仍只计一行。files 在完整文件的 UTF-8/NUL 检查后确认首个匹配即可停止匹配扫描；count 完整统计该文件后才返回数值。`observedRecords/returnedRecords` 在 content 中以匹配行为单位，在 files/count 中以匹配文件为单位。没有完整项目总量或搜索游标；200 条上限按当前模式的记录单位计算。宿主 grep 的既有语义不变。缩小范围可以处理遍历或输出早停。过大、非 UTF-8 或含 NUL 的文件需要适合其容量和编码的读取方式。
+MXC `grep` 的 `outputMode` 为 `content`（默认，每行首次命中附近的片段）、`files`（每个匹配文件一个路径）或 `count`（每个匹配文件的匹配行数）。一行多次命中只计一行。files 在完整文件的 UTF-8/NUL 检查后确认首个匹配即可结束该文件的匹配扫描。count 完整统计该文件后才返回数值。`observedRecords/returnedRecords` 在 content 中以匹配行为单位，在 files/count 中以匹配文件为单位。200 条上限按当前模式计数。没有完整项目总量或搜索游标。遍历或输出早停时可缩小范围。
+
+宿主机的 `grep` 和 `find` 默认包含隐藏文件，遵守忽略规则。调查生成文件时可指定 `includeIgnored: true`，已授权的目录范围和受保护路径排除规则仍然有效。原生 `grep` 的长行返回最多 500 个 UTF-16 代码单元的正文和从零开始的行内 UTF-8 字节位置。首尾命中相距较远时显示两个片段，匹配行仍计一次。MXC 使用自己的遍历规则和上限。
 
 `visitedEntries` 沿用遍历计数：不计初始范围本身及受保护/链接排除项；`scannedFiles` 是 grep 实际检查资格的普通文件候选数，含容量/编码跳过项。`excludedProtected/excludedLinks` 只计实际遇到的排除项，不估计其子树。`outputUnits` 是正文预算占用，每条记录保守预留一个分隔符，不含状态前缀，也不是 JSON 字节数。
 

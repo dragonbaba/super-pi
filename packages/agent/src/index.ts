@@ -44,6 +44,7 @@ export * from "./agent.ts";
 export * from "./event-delivery.ts";
 // Loop functions
 export * from "./agent-loop.ts";
+export { NestedToolDispatch } from "./nested-tool-dispatch.ts";
 // Experimental orchestration: not production ready; no compatibility guarantee.
 // Root visibility does not imply implemented run/restore behavior; see README.
 export * from "./harness/agent-harness.ts";

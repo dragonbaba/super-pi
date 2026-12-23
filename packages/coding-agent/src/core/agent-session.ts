@@ -6022,10 +6022,16 @@ export class AgentSession {
 		const localShell = !this._workspaceSandbox && (tool.name === "bash" || tool.name === "powershell");
 		tool.execute = async (id, input, signal, onUpdate, context) => {
 			const host = this._swarm?.host;
-			const release = host?.enterParent(id, tool.name, input,
-				tool.name === "bash" && !!this.settingsManager.getShellCommandPrefix());
+			const access = host?.acquireTool(id, tool.name, input,
+				tool.name === "bash" && !!this.settingsManager.getShellCommandPrefix(), signal);
+			const waited = access instanceof Promise;
+			const release = waited ? await access : access;
 			let family: ShellFamilyOwner | undefined;
 			try {
+				if (waited) {
+					signal?.throwIfAborted();
+					host!.assertActive();
+				}
 				if (host && localShell) family = bindShellFamily(input);
 				const result = await execute(id, input, signal, onUpdate, context);
 				if (family?.unconfirmed) throw Error("[SHELL_CLEANUP_UNCONFIRMED] Swarm shell cleanup failed. Inspect prior effects.");
@@ -6387,7 +6393,7 @@ export class AgentSession {
 		let dispatched = false;
 		try {
 			const prefix = this.settingsManager.getShellCommandPrefix();
-			release = swarm?.enterParent(undefined, "bash", { command }, !!prefix || !!options?.operations);
+			release = swarm?.enterParent("bash", { command }, !!prefix || !!options?.operations);
 			if (this._evidenceLedger) this._invalidateEvidenceWorkspace();
 			const resolvedCommand = prefix ? `${prefix}\n${command}` : command;
 			dispatched = true;
@@ -6437,7 +6443,7 @@ export class AgentSession {
 			const permission = await runtime.nativePermissions!.authorize({ type: "tool_call", toolName: "powershell", toolCallId: id, input }, ctx, definition, true);
 			try {
 				permission.consume(input, id, "powershell", controller.signal);
-				release = this._swarm?.host.enterParent(undefined, "powershell", input);
+				release = this._swarm?.host.enterParent("powershell", input);
 				const toolResult = await definition.execute(id, input, controller.signal, undefined, ctx);
 				const facts = readShellExecution(toolResult.details); let output = "";
 				for (const block of toolResult.content) if (block.type === "text") output += block.text;

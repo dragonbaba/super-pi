@@ -8,6 +8,40 @@ import { createGrepToolDefinition, formatGrepPath } from "../packages/coding-age
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 import { DEFAULT_MAX_BYTES, truncateHead, truncateLine } from "../packages/coding-agent/src/core/tools/truncate.ts";
 
+test("literal and regex search show the hit instead of a line prefix, including ignored generated data on request", async t => {
+  const fixture = createOwnedTaskFixture("grep-late-");
+  t.after(fixture.cleanup);
+  const oldPath = process.env.PATH;
+  process.env.PATH = path.dirname(rgPath) + path.delimiter + (oldPath ?? "");
+  t.after(() => { if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; });
+  const root = fixture.root;
+  mkdirSync(path.join(root, ".generated"));
+  writeFileSync(path.join(root, ".gitignore"), ".generated/\n");
+  const prefix = "abc😀語".repeat(24000);
+  const line = prefix + "door-42" + "😀語".repeat(1000);
+  const file = path.join(root, ".generated", "fixture.json");
+  writeFileSync(file, "start\r\n" + line + "\nend");
+  const tool = createGrepToolDefinition(root);
+  const run = (pattern: string, context: number, includeIgnored: boolean, literal = false) =>
+    tool.execute("late", { pattern, context, includeIgnored, literal }, undefined, undefined, undefined!);
+  assert.deepEqual((await run("door-", 1, false)).content, [{ type: "text", text: "No matches found" }]);
+  for (const context of [0, 1]) {
+    const result = await run("door-[0-9]+", context, true);
+    const text = result.content[0]!;
+    assert.ok(text.type === "text" && text.text.includes("fixture.json:2: [byte " + Buffer.byteLength(prefix) + "]"));
+    assert.match(text.text, /door-42/);
+    assert.ok(!/[\uD800-\uDFFF]/u.test(text.text) && text.text.length < 900);
+    if (context) assert.match(text.text, /-1- start[\s\S]*-3- end/);
+    assert.equal(result.details?.linesTruncated, true);
+  }
+  writeFileSync(file, "first-door-42" + prefix + "last-door-42");
+  const result = await run("door-42", 0, true, true);
+  const text = result.content[0]!;
+  assert.ok(text.type === "text" && !/[\uD800-\uDFFF]/u.test(text.text));
+  assert.match(text.text, /2 hits, first byte 6.*first-door-42.*last byte .*last-door-42/);
+  assert.equal(result.details?.matchCount, 1);
+});
+
 test("custom context scans requested ranges once per file without splitting the source or spreading blocks", async t => {
   const fixture = createOwnedTaskFixture("grep-custom-");
   t.after(fixture.cleanup);
@@ -40,6 +74,9 @@ test("custom context scans requested ranges once per file without splitting the 
   const long = await run(1, 1);
   assert.equal(long.details?.linesTruncated, true);
   assert.ok(long.content[0]?.type === "text" && long.content[0].text.includes("长".repeat(500) + "... [truncated]\ncustom.txt:2: second"));
+  source = "first\n" + "x".repeat(90000) + "HIT matched\nlast";
+  const centered = await run(1, 1);
+  assert.ok(centered.content[0]?.type === "text" && centered.content[0].text.includes("HIT matched"));
   const hits = [110, 126, 185, 700, 799];
   const rows = Array.from({ length: 800 }, (_, i) => i % 11 ? "字".repeat(130) : "x".repeat(510));
   source = rows.join("\r\n");

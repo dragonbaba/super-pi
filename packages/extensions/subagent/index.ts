@@ -45,7 +45,7 @@ import { SubagentTasks, WORKER_REFRESH_MS, type ManagedSubagentTask } from "./ta
 import { ForegroundTask } from "./foreground.ts";
 import { CHECKPOINT_PLANNING, type TaskCheckpoint } from "./checkpoints.ts";
 import { SubagentControl } from "./control.ts";
-import { parentExecutionTool, SubagentExecutionServer, type SubagentExecution } from "@super-pi/coding-agent/internal/files/subagent-execution";
+import { INVESTIGATION_TOOLS, parentExecutionTool, SubagentExecutionServer, type SubagentExecution } from "@super-pi/coding-agent/internal/files/subagent-execution";
 import { assignmentProperties, assertAssignments, formatAssignment, CHILD_RESPONSIBILITIES, MAX_TASK_CHARS } from "./assignments.ts";
 import { SESSION_PERMISSION_EVENT } from "../resource-lifecycle-guard/permission-contract.ts";
 import {
@@ -72,8 +72,7 @@ const MAX_MESSAGES = 3;
 const MAX_MESSAGE_BYTES = 32 * 1024;
 const MAX_RETAINED_TEXT_BYTES = 24 * 1024;
 const MAX_PREVIOUS_CHARS = 50 * 1024;
-const DEFAULT_AGENT_TOOLS = Object.freeze(["read", "grep", "find", "ls"] as const);
-const BUILTIN_AGENT_TOOLS = new Set(["read", "write", "edit", "copy", "delete", "move", "file_batch", "file_result", "ast_search", "grep", "find", "ls", "bash", "powershell"]);
+const BUILTIN_AGENT_TOOLS = new Set(["write", "edit", "copy", "delete", "move", "file_batch", "file_result", ...INVESTIGATION_TOOLS, "bash", "powershell"]);
 const MUTATING_AGENT_TOOLS = new Set(["write", "edit", "copy", "delete", "move", "file_batch", "bash", "powershell"]);
 const CHILD_GUARD_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "child-guard.ts");
 
@@ -533,7 +532,7 @@ function appendBoundedMessage(messages: Message[], message: Message, encodedByte
 }
 
 export function effectiveTools(agent: AgentConfig, allowMutation: boolean, mode?: SubagentExecution["profile"]["mode"]): { tools: string[]; allowBash: boolean } {
-	const requested = agent.tools ?? DEFAULT_AGENT_TOOLS;
+	const requested = agent.tools ?? INVESTIGATION_TOOLS;
 	const sandbox = mode === "read-only" || mode === "sandbox-write";
 	const allowBash =
 		!sandbox && allowMutation && agent.source === "user" && agent.tools !== undefined && agent.tools.includes("bash");
