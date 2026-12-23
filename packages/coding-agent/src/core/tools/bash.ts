@@ -41,6 +41,8 @@ import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
+// A shell can exit before its last writer. EOF still completes immediately on both pipes.
+const SHELL_POST_EXIT_IDLE_MS = 1_000;
 const OUTPUT_FAILURE_ABORT = Symbol("shell-output-failure-abort");
 const SHELL_START_ERROR_CODES = new Set(["ENOENT", "EACCES", "EPERM", "ENOEXEC", "EINVAL"]);
 
@@ -78,7 +80,7 @@ const bashSchema = Type.Object({
 	background: Type.Optional(Type.Boolean({ description: `Run as a session-owned background task in TUI/RPC. Requires explicit cwd and active tasks management. Read tasks tool limits before launching; wait for completion before claiming success. Default timeout ${DEFAULT_BACKGROUND_SHELL_TIMEOUT}s, maximum ${MAX_BACKGROUND_SHELL_TIMEOUT}s. Stops on session close or permission changes.` })),
 	cwd: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "Literal directory for this call; relative to Session cwd. No shell or home expansion. Does not change Session cwd." })),
 	command: Type.String({ description: "Shell command to execute" }),
-	timeout: Type.Optional(Type.Number({ description: `Shell timeout in seconds (40 minutes = 2400). Foreground: omit for no timeout, maximum ${MAX_TIMEOUT_SECONDS}. Background: default ${DEFAULT_BACKGROUND_SHELL_TIMEOUT}, maximum ${MAX_BACKGROUND_SHELL_TIMEOUT}.` })),
+	timeout: Type.Optional(Type.Number({ description: `Omit timeout by default for foreground work. An explicit deadline limits the whole command in seconds, including time spent producing output. Foreground maximum ${MAX_TIMEOUT_SECONDS}. Background: default ${DEFAULT_BACKGROUND_SHELL_TIMEOUT}, maximum ${MAX_BACKGROUND_SHELL_TIMEOUT}.` })),
 });
 
 export const bashToolSystemPromptContribution = {
@@ -222,6 +224,7 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				if (timeoutMs !== undefined) {
 					timeoutHandle = setTimeout(() => {
 						if (outputSettled) return;
+						if (!stopReason && (observation.exitCode !== null || observation.signal !== null)) observation.timedOutDraining = true;
 						stopReason ??= "timeout";
 						stopChild();
 					}, timeoutMs);
@@ -237,7 +240,7 @@ export function createLocalShellOperations(shellName: string, resolveShellConfig
 				}
 				// Handle shell spawn errors and wait for the process to terminate without hanging
 				// on inherited stdio handles held by detached descendants.
-				const exitCode = await waitForChildProcess(child, observation);
+				const exitCode = await waitForChildProcess(child, observation, SHELL_POST_EXIT_IDLE_MS);
 				outputSettled = true;
 				if (windowsJob) processCleanup ??= windowsJob.stop();
 				else if (managedBackground && process.platform !== "win32" && child.pid) processCleanup ??= stopOwnedProcessGroup(child.pid);
@@ -1143,15 +1146,24 @@ export function createShellToolDefinition(
 					facts.observationError = "Backend returned inconsistent process observations; completion and effects are unknown.";
 				}
 				if (facts.started === false) details.executionStatus = "not_executed";
-				if (executionError) {
-					if (facts.termination === "timeout") failure = `[SHELL_INTERRUPTED] Command timed out after ${timeout ?? "requested"} seconds`;
-					else if (facts.termination === "cancelled") failure = "[SHELL_INTERRUPTED] Command aborted";
+				if (facts.termination === "timeout") {
+					const source = input.timeout !== undefined ? "explicit command deadline" : input.background ? "default background deadline" : "backend deadline";
+					if (local && observation?.timedOutDraining && timeout !== undefined) {
+						const exit = facts.exitCode === null ? `exited on signal ${facts.signal}` : `exited with code ${facts.exitCode}`;
+						failure = `[SHELL_INTERRUPTED] Shell ${exit}, but output was still pending at ${timeout} seconds (${source}). Inspect state before retrying.`;
+					} else {
+						failure = `[SHELL_INTERRUPTED] Command timed out${timeout === undefined ? "" : ` after ${timeout} seconds`} (${source}). Inspect state before retrying.`;
+					}
+				} else if (executionError) {
+					if (facts.termination === "cancelled") failure = "[SHELL_INTERRUPTED] Command aborted";
 					else failure = `[${facts.started === false || !observation && SHELL_START_ERROR_CODES.has((executionError as NodeJS.ErrnoException).code ?? "") ? "SHELL_START_FAILED" : "SHELL_EXECUTION_FAILED"}] ${errorMessage}`;
 				} else if (facts.started === false) failure = "[SHELL_START_FAILED] Backend reports that the process did not start";
 				else if (facts.termination === "signal") failure = `[SHELL_INTERRUPTED] Command terminated by ${facts.signal ?? "an unobserved signal"}`;
 				else if (facts.exitCode === null) failure = "[SHELL_EXECUTION_FAILED] Command termination is unknown (null exit code)";
-				else if (observation && !observation.outputDrained) failure = "[SHELL_OUTPUT_INCOMPLETE] Process exited but output streams did not finish before the drain boundary";
-				else if (facts.termination !== "exit") failure = `[SHELL_EXECUTION_FAILED] Command completion is ${facts.termination}; inspect state before retrying`;
+				else if (observation && !observation.outputDrained) {
+					const stream = local && observation.incompleteStream || "captured output";
+					failure = `[SHELL_OUTPUT_INCOMPLETE] Process exited with code ${facts.exitCode}. No end of stream on ${stream}. Output may be partial. Inspect state before retrying.`;
+				} else if (facts.termination !== "exit") failure = `[SHELL_EXECUTION_FAILED] Command completion is ${facts.termination}; inspect state before retrying`;
 				// A numeric exit is a command outcome, not a transport failure. Keep it visible even alongside incomplete execution facts.
 				if (facts.exitCode !== null && facts.exitCode !== 0) outputText = appendShellStatus(outputText, `Command exited with code ${facts.exitCode}`);
 				if (facts.observationError !== undefined) failure = appendShellStatus(failure ?? "", `[SHELL_OBSERVATION_FAILED] ${facts.observationError}`);
@@ -1189,7 +1201,7 @@ export function createShellToolDefinition(
 	return {
 		name: config.name,
 		label: config.label,
-		description: `Execute a ${config.shellName} command in the current working directory. Returns combined stdout/stderr as display text plus execution details. In CodeMode, foreground results also expose outputs:[{ref,format,complete}]; use readOutput(ref,{format:"json",path:["field"],offset:0,limit:20}) for complete JSON fields/pages, or format:"text" for captured text. Do not parse content: it may include display notices or a truncated tail. Outside CodeMode, recover from details.fullOutputPath without repeating the command; details.spillFileCapped means that file is also partial. Normal completion returns the actual exit code, including nonzero; tool completion alone does not mean the command succeeded. Output is truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Foreground truncated output is saved to a temp file, capped at 5 MiB. Background mode returns a task ID, retains bounded result text and removes its temporary log on completion. Optionally provide a timeout in seconds.`,
+		description: `Execute a ${config.shellName} command in the current working directory. Returns combined stdout/stderr as display text plus execution details. In CodeMode, foreground results also expose outputs:[{ref,format,complete}]; use readOutput(ref,{format:"json",path:["field"],offset:0,limit:20}) for complete JSON fields/pages, or format:"text" for captured text. Do not parse content: it may include display notices or a truncated tail. Outside CodeMode, recover from details.fullOutputPath without repeating the command; details.spillFileCapped means that file is also partial. Normal completion returns the actual exit code, including nonzero; tool completion alone does not mean the command succeeded. Output is truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Foreground truncated output is saved to a temp file, capped at 5 MiB. Background mode returns a task ID, retains bounded result text and removes its temporary log on completion. Omit timeout by default for foreground commands. Set it only for an explicit deadline in seconds or planned top-level handoff.`,
 		promptSnippet: config.promptSnippet,
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters,

@@ -20,6 +20,52 @@ import type { ChildProcess } from "node:child_process";
 
 const operations = createLocalShellOperations("fixture", () => ({ shell: process.execPath, args: ["-e"] }));
 
+for (const scenario of ["delayed tail", "inherited stream", "deadline during drain"]) test(`shell exit with ${scenario}`, async t => {
+  const lateTail = scenario === "delayed tail";
+  const deadline = scenario === "deadline during drain";
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), signalCode: null });
+  let ready!: () => void;
+  const spawned = new Promise<void>(resolve => { ready = resolve; });
+  t.mock.method(childProcess, "spawn", () => { setImmediate(() => { child.emit("spawn"); ready(); }); return child; });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tool = createBashTool(process.cwd(), { operations });
+  const outcome = tool.execute("drain", { command: "fixture", timeout: deadline ? 0.5 : undefined }).then(
+    result => ({ result, failed: false }), error => ({ result: toolResultFromError(error)!, failed: true }));
+  await spawned;
+  if (!deadline) t.mock.timers.tick(600_000); // Quiet foreground work has no implicit command deadline.
+  child.emit("exit", 23, null);
+  child.stdout.write("first\n");
+  if (lateTail) {
+    t.mock.timers.tick(650);
+    child.stderr.write("delayed\n");
+    child.stdout.end("last\n");
+    child.stderr.end();
+  } else {
+    child.stdout.end();
+  }
+  await tick();
+  assert.equal(child.listenerCount("close"), lateTail ? 0 : 1, "EOF releases immediately, an open pipe waits");
+  t.mock.timers.tick(2000);
+  const { result, failed } = await outcome;
+  assert.equal(failed, !lateTail);
+  const facts = readShellExecution(result.details)!;
+  assert.equal(facts.exitCode, 23);
+  assert.equal(facts.termination, deadline ? "timeout" : "exit");
+  assert.equal(facts.output.complete, lateTail);
+  const text = JSON.stringify(result.content);
+  if (lateTail) assert.match(text, /first.*delayed.*last/);
+  else if (deadline) assert.match(text, /SHELL_INTERRUPTED.*exited with code 23.*output.*0\.5 seconds.*first/);
+  else assert.match(text, /SHELL_OUTPUT_INCOMPLETE.*code 23.*stderr.*first/);
+  for (const event of ["error", "spawn", "exit", "close"]) assert.equal(child.listenerCount(event), 0);
+  for (const stream of [child.stdout, child.stderr]) {
+    assert.equal(stream.listenerCount("data"), 0);
+    assert.equal(stream.listenerCount("end"), 0);
+    assert.equal(stream.destroyed, true);
+  }
+});
+
 test("foreground shell closes handoff on child exit before output drains and releases its listener", async t => {
   const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), signalCode: null });
   let ready!: () => void, settled = false;
@@ -237,6 +283,17 @@ for (const code of [0, 23]) test(`N3 local process observes actual start/exit/dr
 test("N3 native signal with null exit cannot become observed exit success", { skip: process.platform === "win32" }, async () => {
   const result = await operations.exec("process.kill(process.pid,'SIGTERM')", process.cwd(), { onData() {} });
   assert.equal(result.exitCode, null); assert.equal(result.termination, "signal"); assert.equal(result.observation?.signal, "SIGTERM");
+});
+
+test("explicit shell deadline identifies the call and keeps interruption facts", async () => {
+  const tool = createBashTool(process.cwd(), { operations });
+  await assert.rejects(tool.execute("bounded", { command: "setInterval(() => {}, 1000)", timeout: 0.1 }), error => {
+    const result = toolResultFromError(error);
+    assert.match(JSON.stringify(result?.content), /SHELL_INTERRUPTED.*0\.1 seconds.*explicit command deadline/);
+    assert.doesNotMatch(JSON.stringify(result?.content), /output was still pending/i);
+    assert.equal(readShellExecution(result?.details)?.termination, "timeout");
+    return true;
+  });
 });
 
 for (const kind of ["timeout", "cancelled"]) test(`N3 ${kind} retains observed process facts in its thrown error`, async () => {

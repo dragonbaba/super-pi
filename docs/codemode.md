@@ -57,10 +57,12 @@ Bash 的 `${n}` 应在 Shell 中展开。外层 JavaScript 模板（包括 `Stri
 
 ```js
 const command = ['n=demo', 'echo "${n}_end"'].join("\n");
-await show((await tools.bash({ command, timeout: 2400 })).ref);
+await show((await tools.bash({ command })).ref);
 ```
 
-这里的 `timeout: 2400` 是 Shell 命令的 40 分钟。Bash 和 PowerShell 的 `timeout` 以秒计；省略时前台 Shell 没有默认超时。CodeMode 的 `timeout_ms` 以毫秒计，等待子工具的时间不计入其中。`SHELL_START_FAILED` 若提示 `Invalid timeout`，说明参数在进程启动前被拒绝。
+在宿主机上执行普通前台 Bash 或 PowerShell 命令时，默认省略 `timeout`。构建和测试也一样。只有任务明确要求到时停止时才指定秒数。该期限覆盖整条命令，持续输出不会重置计时。CodeMode 的 `timeout_ms` 以毫秒计，等待子工具的时间不计入其中。[后台命令和移交](background-tasks.md)及沙箱有各自的时限。
+
+`SHELL_START_FAILED` 若提示 `Invalid timeout`，说明参数在进程启动前被拒绝。若遇到 `SHELL_INTERRUPTED`，先查看中断原因和已经产生的结果。如果本地 Shell 在截止前已经退出，提示会注明退出码或信号，以及到期时仍在等待输出的情况。若显示 `SHELL_OUTPUT_INCOMPLETE`，进程已有退出码，但输出流没有正常结束。检查 `details.shellExecution.exitCode` 和 `details.shellExecution.output.complete`，核实实际状态后再决定是否重试。
 
 遇到 `unexpected end of string` 时，先检查外层 JavaScript 字符串的起止符。模板中 `${value}` 的右花括号只结束插值，整个模板仍需一个反引号闭合。报出的字节列可能落在插值末尾。若报错行较长，展开详情可同时看到报错位置附近和该行末尾的源码，中间省略处用 `…` 标记。
 

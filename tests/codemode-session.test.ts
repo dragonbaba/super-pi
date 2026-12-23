@@ -260,7 +260,7 @@ test("an ordinary JavaScript string leaves braced variable expansion to Bash", a
 	const f = await fixture(t, { tools: ["bash"] });
 	const { results } = await f.run([
 		'await tools.bash({command: `n=demo; echo "${n}_end"`});',
-		'const command = [\'n=demo\', \'echo "${n}_end"\'].join("\\n"); await show((await tools.bash({command, timeout: 2400})).ref);',
+		'const command = [\'n=demo\', \'echo "${n}_end"\'].join("\\n"); await show((await tools.bash({command})).ref);',
 	], undefined, true);
 	const [failed, corrected] = results;
 	assert.deepEqual((failed!.details as any).codemode.calls, []);
@@ -331,7 +331,10 @@ test("mixed shell and small reads expose independent script details on the first
 	`]);
 	assert.equal(wires.length, 2);
 	assert.match(wires[0]!.systemPrompt!, /Skip startup tool inventories/);
-	assert.match(wires[0]!.tools!.find(tool => tool.name === "codemode")!.description, /Do not spend a turn listing ALL_TOOLS/);
+	const description = wires[0]!.tools!.find(tool => tool.name === "codemode")!.description;
+	assert.match(description, /Do not spend a turn listing ALL_TOOLS/);
+	assert.match(description, /omit timeout by default for foreground Bash and PowerShell/i);
+	assert.doesNotMatch(description, /\btimeout:\s*\d/);
 	const result = results[0]!;
 	const text = result.content.filter(block => block.type === "text").map(block => block.text).join("\n");
 	assert.equal(result.isError, false, text);

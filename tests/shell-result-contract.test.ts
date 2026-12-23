@@ -78,6 +78,24 @@ for (const [args, finish, marker] of [
     assert.equal(agent.state.pendingToolCalls.size, 0);
   } finally { agent.abort(); }
 });
+test("foreground shell deadline guidance and optional seconds agree for both shells", async () => {
+  for (const create of [createBashTool, createPowerShellTool]) {
+    const deadlines: (number | undefined)[] = [];
+    const tool = create(process.cwd(), { operations: { async exec(_command, _cwd, options) {
+      deadlines.push(options.timeout);
+      return { exitCode: 0 };
+    } } });
+    assert.match(tool.description, /omit timeout by default/i);
+    const { description: hint } = tool.parameters.properties.timeout as { description?: string };
+    assert.ok(hint);
+    assert.match(hint, /whole command.*seconds/i);
+    assert.doesNotMatch(hint, /40 minutes/);
+    await tool.execute("ordinary", { command: "fixture" });
+    await tool.execute("bounded", { command: "fixture", timeout: 0.5 });
+    assert.deepEqual(deadlines, [undefined, 0.5]);
+  }
+});
+
 async function run(command: string, operations = local) {
   const agent = new Agent({ convertToLlm: () => [], streamFn: () => { throw new Error("offline host execution"); } });
   agent.state.tools = [createBashTool(process.cwd(), { operations })];
@@ -96,6 +114,7 @@ for (const name of ["bash", "powershell"] as const) for (const exitCode of [0, 2
   const result = await agent.dispatchHostTool({ type: "toolCall", name, id: "resolved-failure", arguments: { command: "fixture" } });
   assert.equal(result.isError, true); const facts = readShellExecution(result.details)!;
   assert.equal(facts.exitCode, exitCode); assert.equal(facts.termination, termination);
+  if (reason === "timeout") assert.match(JSON.stringify(result.content), /SHELL_INTERRUPTED.*backend deadline/);
   assert.equal(facts.observationError, reason === "observation" ? "fixture observation failure" : undefined);
   assert.equal(shellExecutionSucceeded(facts), false); assert.equal(agent.state.pendingToolCalls.size, 0);
 });

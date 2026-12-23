@@ -53,9 +53,16 @@ export interface ChildProcessObservation {
 	exitCode: number | null;
 	signal: NodeJS.Signals | null;
 	outputDrained: boolean;
+	incompleteStream?: "stdout" | "stderr" | "stdout and stderr";
+	/** Root exit was observed before the command deadline fired, not caused by it. */
+	timedOutDraining?: true;
 }
 
-export function waitForChildProcess(child: ChildProcess, observation?: ChildProcessObservation): Promise<number | null> {
+export function waitForChildProcess(
+	child: ChildProcess,
+	observation?: ChildProcessObservation,
+	postExitIdleMs = EXIT_STDIO_GRACE_MS,
+): Promise<number | null> {
 	return new Promise((resolve, reject) => {
 		let settled = false;
 		let exited = false;
@@ -86,6 +93,9 @@ export function waitForChildProcess(child: ChildProcess, observation?: ChildProc
 				observation.exitCode = code;
 				observation.signal = child.signalCode;
 				observation.outputDrained = stdoutEnded && stderrEnded;
+				if (!observation.outputDrained) {
+					observation.incompleteStream = stdoutEnded ? "stderr" : stderrEnded ? "stdout" : "stdout and stderr";
+				}
 			}
 			cleanup();
 			child.stdout?.destroy();
@@ -103,7 +113,7 @@ export function waitForChildProcess(child: ChildProcess, observation?: ChildProc
 		const onIdle = () => finalize(exitCode);
 		const armIdleTimer = () => {
 			if (postExitTimer) postExitTimer.refresh();
-			else postExitTimer = setTimeout(onIdle, EXIT_STDIO_GRACE_MS);
+			else postExitTimer = setTimeout(onIdle, postExitIdleMs);
 		};
 
 		const onData = () => {
