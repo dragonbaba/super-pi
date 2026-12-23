@@ -179,6 +179,25 @@ test("full host variable log redirection does not prompt across builds or shell 
   assert.equal(f.dialogs.length,0);
 });
 
+test("incomplete shell scans retain confirmation even with only variable output observed",async t=>{
+  const f=await fixture(t,false,"host-write",undefined,{});
+  const output='echo ok > "$LOG"';
+  const commands=[
+    output+'; '+ 'echo ok; '.repeat(70),
+    output+'; '+ '$('.repeat(6)+'echo ok'+')'.repeat(6),
+    '$('.repeat(6)+'echo ok'+')'.repeat(6)+'; '+output,
+  ];
+  for(const tool of ["bash","powershell"]) {
+    for(const command of commands) {
+      const before=f.dialogs.length;
+      await f.authorize(tool,command);
+      assert.equal(f.dialogs.length,before+1,tool+" incomplete scan");
+      await f.authorize(tool,output);
+      assert.equal(f.dialogs.length,before+1,tool+" fresh request");
+    }
+  }
+});
+
 test("variable log redirection keeps restricted, explicit and mixed-operation decisions",async t=>{
   const restricted=await fixture(t,false,"host-restricted");
   await restricted.authorize("powershell",buildLog);

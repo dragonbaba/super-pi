@@ -54,6 +54,9 @@ export class ShellAnalysisOwner {
   private nativeShell?: "bash" | "powershell";
   private readonly collectGitBashTemp: boolean;
   nativePathUncertain = false;
+  // Sticky across both scans, including a nested cutoff before the first redirect.
+  nativeScanIncomplete = false;
+  markScanIncomplete(): void { this.nativeScanIncomplete = true; }
   // Per invocation, before bounded primitive lists can truncate evidence. Any
   // other mutation permanently disqualifies this command, in either scanner.
   variableOutputOnly?: boolean;

@@ -343,6 +343,7 @@ export function inspectHighRiskBashMutation(input: unknown, cwd: string, shellOp
 	const command = (input as { command?: unknown }).command;
 	if (typeof command !== "string" || command.length === 0) return undefined;
 	if (command.length > MAX_INSPECTED_COMMAND_CHARS) {
+		analysisOwner?.markScanIncomplete();
 		return {
 			risk: "HIGH",
 			mutationDetected: false,
@@ -422,7 +423,8 @@ function inspectOutputRedirections(tokens: ShellSegment, cwd: string, builder: S
 		}
 		if (target === "/dev/null") continue;
 		if (!target || tokens.expansions?.[index + 1] || hasDynamicSyntax(target)) {
-			markUnverifiable(builder, true);
+			// Only this unresolved operand may account for the full-host exception.
+			markUnverifiable(builder, true, "output");
 			continue;
 		}
 		addTarget(builder, target, cwd, 0, false);
@@ -1222,7 +1224,8 @@ function addPrimitive(builder: ScanBuilder, primitive: string): void {
 	builder.primitives.push(primitive);
 }
 
-function markUnverifiable(builder: ScanBuilder, mutation = false): void {
+function markUnverifiable(builder: ScanBuilder, mutation = false, operand?: "output"): void {
+	if (operand !== "output") builder.analysisOwner?.markScanIncomplete();
 	builder.dynamicScope = true;
 	builder.unverifiableScope = true;
 	if (mutation) builder.unverifiableMutation = true;

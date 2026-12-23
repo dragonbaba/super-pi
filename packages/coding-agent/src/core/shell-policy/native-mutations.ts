@@ -22,7 +22,7 @@ export function inspectNativeShellMutations(tool: "bash" | "powershell", input: 
     // Reconcile only move operands. A separate write to the same path stays a write.
     for (const target of targets) if (target.kind === "move")
       target.kind = scope?.destructiveTargets?.includes(target.target) ? "delete" : "write";
-    if (!targets.length && owner.nativePathUncertain && owner.variableOutputOnly)
+    if (!targets.length && owner.nativePathUncertain && owner.variableOutputOnly && !owner.nativeScanIncomplete)
       return { targets, uncertain: true, variableOutputOnly: true };
     return targets.length || uncertain ? { targets, uncertain } : undefined;
   } finally { if (owner !== analysisOwner) owner.release(); }
