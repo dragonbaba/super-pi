@@ -47,6 +47,40 @@ function provider(input: Record<string, unknown>) {
 	});
 }
 
+test("idle team wake keeps the effective user prompt across coordinator tool turns only until the next user prompt", async t => {
+	const prompts: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		prompts.push(context.systemPrompt ?? "");
+		if (prompts.length === 2 || prompts.length === 3) {
+			const message = alphaMessage([{ type: "toolCall", id: "wake-" + prompts.length, name: "swarm", arguments: { action: "status" } }]);
+			message.stopReason = "toolUse";
+			return finalStream(message);
+		}
+		return finalStream(alphaMessage([{ type: "text", text: "done" }]));
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true, extensions: [
+		(pi: any) => pi.on("before_agent_start", (event: any) => event.prompt === "task"
+			? { systemPrompt: event.systemPrompt + "\nTASK_MARKER" } : undefined),
+	] });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = await f.session.enableInteractiveSwarm();
+	await f.session.prompt("task");
+	await f.session.waitForIdle();
+	team.wake.raise("quiet", "batch");
+	await nextTask();
+	await team.wake.drain();
+	await f.session.waitForIdle();
+	assert.equal(team.wake.hasPending, false);
+	assert.equal(prompts.length, 4);
+	assert.match(prompts[0], /TASK_MARKER/);
+	for (const prompt of prompts) assert.equal(prompt, f.session.systemPrompt);
+	await f.session.prompt("other");
+	assert.equal(prompts.length, 5);
+	assert.doesNotMatch(prompts[4], /TASK_MARKER/);
+	await f.session.stopSwarm();
+});
+
 test("native control delivers exact model grants and hides only host successes in live, expanded and persisted history", async t => {
 	const root = mkdtempSync(join(tmpdir(), "swarm-session-"));
 	const manager = SessionManager.create(root, join(root, "sessions"));

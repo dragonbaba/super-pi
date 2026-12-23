@@ -1572,7 +1572,10 @@ export class AgentSession {
 				context: {
 					...previousContext,
 					messages,
-					systemPrompt: this._systemPromptOverride ?? this._baseSystemPrompt,
+					// An idle wake has no new user prompt. Its first request and compaction
+					// preview both use the effective session prompt, even after settlement
+					// cleared the transient override used for rebuilding the prompt.
+					systemPrompt: this.systemPrompt,
 					tools: getModelCapabilities(this.agent.state.model).toolCalling
 						? this.agent.state.tools.slice()
 						: [],
