@@ -11,6 +11,7 @@ import { createBashTool } from "../packages/coding-agent/src/core/tools/bash.ts"
 import { getShellConfig } from "../packages/coding-agent/src/utils/shell.ts";
 import { createPowerShellTool } from "../packages/coding-agent/src/core/tools/powershell.ts";
 import { getShellCwdBinding } from "../packages/coding-agent/src/core/tools/shell-cwd.ts";
+import { shellAnalysisOwnership } from "../packages/coding-agent/src/core/shell-policy/shell-analysis.ts";
 import { inspectBashPermissionScope } from "../packages/coding-agent/src/core/shell-policy/permission-bash.ts";
 import { canonicalizeProspectivePath } from "../packages/coding-agent/src/core/files/protected-path-policy.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
@@ -79,7 +80,7 @@ function quote(tool:string,value:string):string {return tool==="bash"?"'"+value.
 function text(result:any):string {return result.content.filter((block:any)=>block.type==="text").map((block:any)=>block.text).join("\n");}
 
 test("native shell approval precedes actual deletion, cancellation retries, and added cwd stays workspace-bound",async t=>{
-  const f=await fixture(t);
+  const f=await fixture(t,false,"host-restricted");
   const shells=process.platform==="win32"?["bash","powershell"]:["bash"];
   for(const shell of shells) {
     const target=join(f.outside,shell+".txt"), rel=relative(f.root,target);assert.ok(!isAbsolute(rel)&&!rel.startsWith(".."));
@@ -114,7 +115,7 @@ test("existing mutation evidence distinguishes external writes from reads and re
 });
 
 test("PowerShell backslash paths keep their separators before native authorization",{skip:process.platform!=="win32"},async t=>{
-  const f=await fixture(t);
+  const f=await fixture(t,false,"host-restricted");
   // Unquoted Windows paths are the common PowerShell spelling; a backslash is not a Bash escape there.
   await f.authorize("powershell","Remove-Item -Recurse -Force ..\\outside\\x");
   assert.equal(f.dialogs.length,1);assert.match(f.dialogs[0]!,/工作区外/);assert.ok(f.dialogs[0]!.includes(join(f.outside,"x")));
@@ -207,8 +208,45 @@ test("full host variable log redirection does not prompt across builds or shell 
   assert.equal(f.dialogs.length,0);
 });
 
-test("incomplete shell scans retain confirmation even with only ordinary output observed",async t=>{
-  const f=await fixture(t,false,"host-write",undefined,{});
+test("full host skips effect analysis for every command shape, including uncertain and destructive operations",async t=>{
+  const f=await fixture(t,false,"host-write",undefined,{approval:"never"});
+  const before=shellAnalysisOwnership.created;
+  for(const command of [
+    "mkdir -p Reports/Model; cd Reports/Model; cat > index.html <<'EOF'\n<script>render()</script>\nEOF",
+    "cd Reports/Model; rm -rf .testedge check.png small.jpg; cat > README.md <<'EOF'\n# Demo\nEOF\nls -a; git status --short --",
+    "rm -rf .git", 'rm "$file"; echo x > "$LOG"', "rm -f /tmp/log; rm -rf ../outside", sourceScript,
+    "echo ok; ".repeat(70)+"rm ../outside/result",
+  ]) await f.authorize("bash",command);
+  for(const command of [buildLog, 'Remove-Item $path; '+buildLog, 'Move-Item $source $target', 'echo x > $(Get-Location)'])
+    await f.authorize("powershell",command);
+  assert.equal(shellAnalysisOwnership.created,before);
+  assert.equal(f.dialogs.length,0);
+});
+
+test("full host direct and CodeMode run directory changes, cleanup and heredocs in a temporary project",async t=>{
+  const f=await fixture(t,true,"host-write",undefined,{});
+  f.select("cancel");
+  const setup="mkdir -p Reports/Model; cd Reports/Model; cat > index.html <<'EOF'\n<section>example</section>\nEOF";
+  const cleanup="cd Reports/Model; rm -f check.png small.jpg; cat > README.md <<'EOF'\n# Demo\nEOF\nls -a";
+  const dir=join(f.cwd,"Reports","Model");
+  for (const direct of [true,false]) {
+    for (const command of [setup,cleanup]) {
+      const result=direct ? await f.call("bash",command) :
+        await f.callInput("codemode",{code:`text(await tools.bash({command:${JSON.stringify(command)}}))`});
+      assert.equal(result.isError,false,text(result));
+      if (command===setup) {
+        assert.equal(await fs.readFile(join(dir,"index.html"),"utf8"),"<section>example</section>\n");
+        await fs.writeFile(join(dir,"check.png"),"fixture");
+      }
+    }
+    await assert.rejects(fs.stat(join(dir,"check.png")),{code:"ENOENT"});
+    assert.equal(await fs.readFile(join(dir,"README.md"),"utf8"),"# Demo\n");
+  }
+  assert.equal(f.dialogs.length,0);
+});
+
+test("incomplete shell scans retain confirmation for restricted writes",async t=>{
+  const f=await fixture(t,false,"host-restricted");
   const output='echo ok > "$LOG"';
   const commands=[
     output+'; '+ 'echo ok; '.repeat(70),
@@ -221,26 +259,26 @@ test("incomplete shell scans retain confirmation even with only ordinary output 
       const before=f.dialogs.length;
       await f.authorize(tool,command);
       assert.equal(f.dialogs.length,before+1,tool+" incomplete scan");
-      await f.authorize(tool,output);
+      await f.authorize(tool,"echo ok > local.log");
       assert.equal(f.dialogs.length,before+1,tool+" fresh request");
     }
   }
 });
 
-test("uncertain executable methods do not qualify as plain output in full host mode",async t=>{
-  const f=await fixture(t,false,"host-write",undefined,{});
+test("restricted mode confirms uncertain executable methods",async t=>{
+  const f=await fixture(t,false,"host-restricted");
   const dynamic='node -e \'const suffix="Text"; writer[`write${suffix}`](target)\'';
   for(const command of [dynamic, dynamic+' > "$LOG"', 'echo ok > "$LOG"; '+dynamic]) {
     const before=f.dialogs.length;
     await f.authorize("bash",command);
     assert.equal(f.dialogs.length,before+1,command);
-    await f.authorize("bash",sourceScript);
+    await f.authorize("bash","echo ok > local.log");
     assert.equal(f.dialogs.length,before+1);
   }
 });
 
-test("full host preserves recognized deletion without a literal target across authorizations",async t=>{
-  const f=await fixture(t,false,"host-write",undefined,{});
+test("restricted mode preserves recognized deletion without a literal target across authorizations",async t=>{
+  const f=await fixture(t,false,"host-restricted");
   for(const command of [
     'node -e \'require("fs").unlinkSync(target)\'',
     'node -e \'fs.rmSync(folder, {recursive:true})\' > "$LOG"',
@@ -252,13 +290,13 @@ test("full host preserves recognized deletion without a literal target across au
     const before=f.dialogs.length;
     await f.authorize("bash",command);
     assert.equal(f.dialogs.length,before+1,command);
-    await f.authorize("bash",'echo ok > "$LOG"');
+    await f.authorize("bash","echo ok > local.log");
     assert.equal(f.dialogs.length,before+1,"fresh write after "+command);
   }
   const before=f.dialogs.length;
   await f.authorize("powershell","Get-ChildItem *.tmp | Remove-Item");
   assert.equal(f.dialogs.length,before+1);
-  await f.authorize("powershell",buildLog);
+  await f.authorize("powershell","echo ok > local.log");
   assert.equal(f.dialogs.length,before+1);
 });
 
@@ -277,7 +315,11 @@ test("variable log redirection keeps restricted, explicit and mixed-operation de
   await assert.rejects(ruled.authorize("bash",'echo x > "$LOG"'),/Explicitly denied/);
   await ruled.authorize("bash",'echo y > "$LOG"');
   assert.equal(ruled.dialogs.length,2);
-  const f=await fixture(t);
+  assert.match(ruled.dialogs[1]!,/路径规则/);
+  await ruled.authorize("bash","rm -f ../outside/file.txt");
+  await assert.rejects(ruled.authorize("bash","rm -f private/file.txt"),/Explicitly denied/);
+  assert.equal(ruled.dialogs.length,2);
+  const f=await fixture(t,false,"host-restricted");
   for (const command of ['Remove-Item $path; '+buildLog,buildLog+'; Move-Item $source $target']) {
     const before=f.dialogs.length;
     await f.authorize("powershell",command);
@@ -286,9 +328,8 @@ test("variable log redirection keeps restricted, explicit and mixed-operation de
   await f.authorize("bash",'rm "$file"; echo x > "$LOG"');
   assert.equal(f.dialogs.length,3);
   await assert.rejects(f.authorize("bash",'rm -rf .git; echo x > "$LOG"'),/敏感目标禁止删除/);
-  await f.authorize("powershell",'echo x > $(Get-Location)');
   await f.authorize("powershell",buildLog);
-  assert.equal(f.dialogs.length,3);
+  assert.equal(f.dialogs.length,4);
 });
 
 test("direct and CodeMode variable log redirection write real output without approval",async t=>{
@@ -310,7 +351,7 @@ test("direct and CodeMode variable log redirection write real output without app
 });
 
 test("only recognized uncertain mutations ask; ordinary shell paths, recovery and npm keep actual runtime semantics",async t=>{
-  const f=await fixture(t);
+  const f=await fixture(t,false,"host-restricted");
   await f.authorize("bash",'rm -rf "$X"');assert.equal(f.dialogs.length,1);assert.match(f.dialogs[0]!,/不能确认全部目标/);
   if(process.platform==="win32") {
     await f.authorize("bash","rm -rf /unmapped/example");assert.equal(f.dialogs.length,2);
@@ -345,10 +386,11 @@ test("full host Bash creates, overwrites and deletes actual Git Bash /tmp files 
     assert.equal((removed.details as any)?.shellExecution?.exitCode,0,text(removed));
     await assert.rejects(fs.stat(file),{code:"ENOENT"});
     const alias=join(f.outside,"protected-root");
-    await fs.symlink(f.cwd,alias,"junction");
+    const ruled=await fixture(t,false,"host-write",undefined,{rules:[{tool:"bash",decision:"deny",path:"."}]});
+    await fs.symlink(ruled.cwd,alias,"junction");
     try {
       const source="/tmp/"+relative(owned.root,alias).replaceAll("\\","/");
-      await assert.rejects(f.authorize("bash","rm -rf -- "+quote("bash",source)),/敏感目标禁止删除/);
+      await assert.rejects(ruled.authorize("bash","rm -rf -- "+quote("bash",source)),/Explicitly denied/);
     } finally { await fs.unlink(alias); }
     t.diagnostic("Real Git Bash create, overwrite and unlink verified");
   } else t.diagnostic("Shared /tmp is outside this fixture; exercised authorization only");
@@ -356,7 +398,7 @@ test("full host Bash creates, overwrites and deletes actual Git Bash /tmp files 
   assert.equal(f.dialogs.length,0);
   for(const command of ["rm -rf /tmp", "rm -rf /tmp/../other", "rm -f /tmp/a "+quote("bash",join(f.outside,"other")),
     'rm -rf /tmp/"$dynamic"', 'pwsh -Command "Remove-Item /tmp/unmapped"', "node -e 'require(\"fs\").unlinkSync(\"/tmp/unmapped\")'"]) {
-    const before: number=f.dialogs.length;await f.authorize("bash",command);assert.equal(f.dialogs.length,before+1,command);
+    await f.authorize("bash",command);assert.equal(f.dialogs.length,0,command);
   }
   const restricted=await fixture(t,false,"host-restricted");
   await restricted.authorize("bash","rm -f /tmp/existing");assert.equal(restricted.dialogs.length,1);
@@ -364,7 +406,7 @@ test("full host Bash creates, overwrites and deletes actual Git Bash /tmp files 
 
 test("configured Git Bash resolves temp operands when default discovery cannot find Bash", {skip:process.platform!=="win32"}, async t=>{
   const configured=getShellConfig().shell;
-  const f=await fixture(t,false,"host-write",configured);
+  const f=await fixture(t,false,"host-write",configured,{rules:[{tool:"bash",path:"private",decision:"deny"}]});
   const keys=["PATH","ProgramFiles","ProgramFiles(x86)"];
   const previous=keys.map(key=>process.env[key]);
   try {
@@ -380,7 +422,7 @@ test("configured Git Bash resolves temp operands when default discovery cannot f
 });
 
 test("CodeMode children and managed background commands share the same native approval before effects",async t=>{
-  const f=await fixture(t,true);
+  const f=await fixture(t,true,"host-restricted");
   for(const mode of ["codemode","background"]) {
     const file=join(f.outside,mode+".txt");await fs.writeFile(file,"owned");
     const input={command:"rm -f -- "+quote("bash",file),...(mode==="background"?{cwd:f.cwd,background:true}:{})};
@@ -417,7 +459,7 @@ test("native evidence preserves independent writes and does not treat search sco
 });
 
 test("deleting files inside a workspace directory runs like other workspace deletes; the root, .git and outside ask",async t=>{
-  const f=await fixture(t);await fs.mkdir(join(f.cwd,"dist"));await fs.mkdir(join(f.cwd,".git"));
+  const f=await fixture(t,false,"host-restricted");await fs.mkdir(join(f.cwd,"dist"));await fs.mkdir(join(f.cwd,".git"));
   for(const command of ["rsync -a --delete src/ dist/","find dist -name '*.map' -delete","find dist -name '-L' -delete"]) {
     const before=f.dialogs.length;await f.authorize("bash",command);assert.equal(f.dialogs.length,before,command);
   }

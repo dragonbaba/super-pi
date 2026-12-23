@@ -34,7 +34,7 @@ import {
 	WINDOWS_WAIT_PATTERN,
 } from "./regex.ts";
 import { commandSubstitutionEnd, MAX_SUBSTITUTIONS } from "./shell-substitution.ts";
-import { analyzeShellSource, ShellAnalysisOwner } from "./shell-analysis.ts";
+import { analyzeShellSource, MAX_SCRIPT_SEGMENTS, ShellAnalysisOwner } from "./shell-analysis.ts";
 import { parseTimeoutInvocation } from "./timeout-wrapper.ts";
 import { findFollowsLinks, findPredicateHasOperand, isFindSearchRoot, isReadOnlyFindTail, isReadOnlySortTail } from "./readonly-find.ts";
 import { isReadOnlyFindLoop } from "./readonly-find-loop.ts";
@@ -57,7 +57,6 @@ export function isBlockingLifecycleReason(reason: string): boolean {
 }
 const MAX_MUTATION_PRIMITIVES = 16;
 const MAX_MUTATION_TARGETS = 16;
-const MAX_SCRIPT_SEGMENTS = 64;
 const MAX_WRAPPER_DEPTH = 4;
 const SCRIPT_WRAPPERS = new Set(["bash", "bash.exe", "sh", "sh.exe", "zsh", "zsh.exe", "dash", "dash.exe", "ksh", "ksh.exe", "fish", "fish.exe"]);
 const POWERSHELL_WRAPPERS = new Set(["powershell", "powershell.exe", "pwsh", "pwsh.exe"]);
@@ -987,7 +986,6 @@ function addResolvedTarget(builder: ScanBuilder, target: string): void {
 function addMutationPrimitive(builder: ScanBuilder, primitive: string): void {
 	// Only redirection is plain output in the high-risk scan. An indirect call
 	// can be recorded without any operand or even a resolved method name.
-	builder.analysisOwner?.observeMutation(primitive === "output_redirection");
 	builder.mutationDetected = true;
 	if (builder.unverifiableScope) builder.unverifiableMutation = true;
 	addPrimitive(builder, primitive);

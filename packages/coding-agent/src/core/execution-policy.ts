@@ -12,7 +12,7 @@ import { assessHostMutations } from "./files/host-mutation-policy.ts";
 import { inspectNativeShellMutations, type NativeShellMutations } from "./shell-policy/native-mutations.ts";
 import { resolveGitBashTempTargets } from "./shell-policy/git-bash-temp.ts";
 import { classifyHostShellCommand, findNonReadOnlyShellSegment, HOST_SHELL_FILE_COMMANDS, HOST_SHELL_OTHER, HOST_SHELL_READ_ONLY,
-    HOST_SHELL_RULE_ALLOWED, type HostShellCommandClass, shellRuleVerdict, suggestShellRules } from "./shell-policy/readonly-command.ts";
+    HOST_SHELL_RULE_ALLOWED, HOST_SHELL_UNVERIFIED_FILE, type HostShellCommandClass, shellRuleVerdict, suggestShellRules } from "./shell-policy/readonly-command.ts";
 import { type ProjectPermissionRule, type ProjectPermissionStore, RULE_ALLOW, RULE_ASK, RULE_DENY,
     ProjectRuleSet, RULE_NONE } from "./project-permissions.ts";
 import { ShellAnalysisOwner } from "./shell-policy/shell-analysis.ts";
@@ -173,22 +173,24 @@ function describeRules(rules: readonly ProjectPermissionRule[]): string {
     return text;
 }
 
-/** A delete (or a move, which deletes its source) by a file tool, a batch item or a recognized shell target. */
-function deletes(tool: string, input: Record<string, any>, shell: NativeShellMutations | undefined): boolean {
+/** Moves delete their source, including individual moves in a batch. */
+function deletes(tool: string, input: Record<string, any>): boolean {
     if (tool === "delete" || tool === "move") return true;
     if (tool === "file_batch") {
         for (const item of input.operations) if (item.operation === "delete" || item.operation === "move") return true;
         return false;
     }
-    if (shell) for (const target of shell.targets) if (target.kind !== "write") return true;
     return false;
 }
 
 /** The request as the approval dialog and the Auto reviewer both show it. */
 function askDetails(input: Record<string, any>, shell: NativeShellMutations | undefined, shellCwd: string | undefined,
     host: { details: string } | undefined, mutation: boolean, paths: readonly string[], destructiveMcp: boolean, preparedDetails?: string): string {
-    return shell ? (shellCwd === undefined ? "" : `cwd: ${shellCwd}\n`) + `command: ${input.command}\n${host!.details}`
-        : mutation ? (host?.details || paths.join("\n")) + (preparedDetails ? "\n" + preparedDetails : "")
+    if (shell) {
+        const details = host?.details ?? (shell.uncertain ? "无法确定变更目标是否命中你配置的路径规则。\n" : paths.join("\n"));
+        return (shellCwd === undefined ? "" : `cwd: ${shellCwd}\n`) + `command: ${input.command}\n${details}`;
+    }
+    return mutation ? (host?.details || paths.join("\n")) + (preparedDetails ? "\n" + preparedDetails : "")
         : (destructiveMcp ? "MCP 工具声明了 destructiveHint，可能产生破坏性副作用。\n" : "") + JSON.stringify(input, null, 2);
 }
 
@@ -393,9 +395,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         }
         return { paths: output, workspaces, outside, metadataWrite };
     }
-    // An unresolved operand must not silently skip a user-defined path restriction.
-    private requiresShellConfirmation(tool: string, command: string, shell: NativeShellMutations): boolean {
-        if (!shell.ordinaryWriteOnly) return true;
+    // In full host mode only an explicit path restriction needs mutation targets.
+    private hasShellPathRestriction(tool: string, command: unknown): boolean {
         for (let index = 0; index < this.rules.length; index++) {
             const rule = this.rules[index]!;
             if (rule.path !== undefined && rule.decision !== "allow" && this.ruleMatches(index, tool, undefined)
@@ -403,14 +404,11 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         }
         return false;
     }
-    private async assessShellMutations(ctx: ExtensionContext, resolved: ResolvedPolicyPaths, shell: NativeShellMutations, tempRoot?: string) {
-        const check = this.guard(ctx), operations: { operation: string; gitBashTemp: boolean }[] = [];
+    private async assessShellMutations(ctx: ExtensionContext, resolved: ResolvedPolicyPaths, shell: NativeShellMutations) {
+        const check = this.guard(ctx), operations: { operation: string }[] = [];
         let metadata: string[] | undefined, contentsAsk = false;
         for (let index = 0; index < shell.targets.length; index++) {
             const kind = shell.targets[index]!.kind, target = resolved.paths[index]!;
-            const mapped = tempRoot !== undefined && shell.targets[index]!.gitBashPath !== undefined;
-            const gitBashTemp = mapped && relative(tempRoot, target) !== "" && inside(tempRoot, target);
-            if (mapped && !gitBashTemp) shell.uncertain = true;
             if (kind === "delete") {
                 metadata ??= await canonicalWorkspaceMetadata(resolved.workspaces); check();
                 const assessment = assessCanonicalMutationPath(resolved.workspaces, target, metadata);
@@ -422,11 +420,11 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
                 // and anything outside the workspace ask.
                 metadata ??= await canonicalWorkspaceMetadata(resolved.workspaces); check();
                 const violations = assessCanonicalMutationPath(resolved.workspaces, target, metadata).violations;
-                let ask = violations.length !== 0 && !(gitBashTemp && violations.length === 1 && violations[0] === "workspace_escape");
+                let ask = violations.length !== 0;
                 for (let slot = 0; !ask && slot < metadata.length; slot++) if (inside(target, metadata[slot]!)) ask = true;
                 if (ask) contentsAsk = true;
             }
-            operations.push({ operation: kind, gitBashTemp });
+            operations.push({ operation: kind });
         }
         // Existing directory markers (e.g. git's .git) are not evidence of an existing-file overwrite.
         const host = operations.length ? await assessHostMutations(resolved.workspaces, resolved.paths, "file_batch", { operations }, true)
@@ -674,28 +672,29 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         const shellBinding = hostShell ? await prepareShellCwd(input, ctx.cwd) : undefined; check();
         const shellCwd = hostShell ? shellBinding?.canonical ?? await realpath(ctx.cwd) : undefined; check();
         let shell: NativeShellMutations | undefined, shellClass: HostShellCommandClass = HOST_SHELL_OTHER;
-        let gitBashTempRoot: string | undefined;
-        const shellRules = shellTool && typeof input?.command === "string" && project?.hasShellRules(event.toolName === "powershell") ? project : undefined;
+        const pathRestriction = this.mode === "host-write" && shellTool && this.hasShellPathRestriction(event.toolName, input.command);
+        const restrictiveRules = shellTool && project?.hasRestrictiveShellRules(event.toolName === "powershell") ? project : undefined;
         let reviewGit = false;
         let projectVerdict = project ? project.toolDecision(event.toolName) : RULE_NONE;
-        if (hostShell) {
+        // Full host authorizes the command as supplied. Do not infer effects or invoke
+        // external path converters unless an explicit path rule needs the operands.
+        if (shellTool && typeof input.command === "string" && (restricted || pathRestriction || restrictiveRules)) {
             const tool = event.toolName as "bash" | "powershell";
-            // Host-restricted classification and project rules read the mutation analysis's token table.
-            const tempOperands = this.mode === "host-write" && this.gitBashShell !== false && tool === "bash" && process.platform === "win32"
-                && typeof input.command === "string" && input.command.includes("/tmp/");
-            const owner = (restricted || shellRules || tempOperands) && typeof input.command === "string" ? new ShellAnalysisOwner(input.command, shellCwd!, this.epoch, tool, tempOperands) : undefined;
+            const tempOperands = pathRestriction && this.gitBashShell !== false && tool === "bash" && process.platform === "win32"
+                && input.command.includes("/tmp/");
+            const owner = restricted || pathRestriction ? new ShellAnalysisOwner(input.command, shellCwd!, this.epoch, tool, tempOperands) : undefined;
             try {
-                shell = inspectNativeShellMutations(tool, input, shellCwd!, this.epoch, owner);
-                if (restricted && owner) shellClass = classifyHostShellCommand(tool, input.command, owner, shellRules);
+                if (owner) shell = inspectNativeShellMutations(tool, input, shellCwd!, this.epoch, owner);
+                if (restricted) shellClass = classifyHostShellCommand(tool, input.command, owner, project);
                 if (this.mode === "host-auto" && shellClass !== HOST_SHELL_READ_ONLY && shellClass !== HOST_SHELL_RULE_ALLOWED)
                     reviewGit = shellRuleVerdict(tool, input.command, AUTO_GIT_OPERATIONS, owner) === RULE_ASK;
-                if (shellRules) projectVerdict = Math.max(projectVerdict, shellRuleVerdict(tool, input.command, shellRules, owner));
+                if (restrictiveRules) projectVerdict = Math.max(projectVerdict, shellRuleVerdict(tool, input.command, restrictiveRules, owner));
             } finally { owner?.release(); }
             if (shell && tempOperands) {
-                gitBashTempRoot = await resolveGitBashTempTargets(shell, this.gitBashShell, ctx.cwd, this.directories, ctx.signal);
+                await resolveGitBashTempTargets(shell, this.gitBashShell, ctx.cwd, this.directories, ctx.signal);
                 check();
             }
-        } else if (shellRules) projectVerdict = Math.max(projectVerdict, shellRuleVerdict(event.toolName as "bash" | "powershell", input.command, shellRules));
+        }
         if (shell) for (const target of shell.targets) targets.push(target.target);
         if (fileMutation) {
             const target = mutationPathOf(definition);
@@ -731,14 +730,15 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         const delegated = delegation && (this.environment === "sandbox" || restricted) ? await this.paths(ctx, delegation.paths, false) : undefined; check();
         const resolved = delegation ? undefined : await this.paths(ctx, targets, mutation || shell !== undefined, event.toolName, shell === undefined, targetRoles); check();
         const paths = delegation?.paths ?? resolved!.paths;
-        const host = shell ? await this.assessShellMutations(ctx, resolved!, shell, gitBashTempRoot)
+        const host = restricted && shell ? await this.assessShellMutations(ctx, resolved!, shell)
             : mutation && isHostPermissionMode(this.mode) ? await assessHostMutations(resolved!.workspaces, paths, event.toolName, input) : undefined; check();
         if (host?.forbidden) this.refuse(ctx, BLOCKED, `敏感目标禁止删除或移出：${host.forbidden}\n操作未执行，请明确告知用户。`);
         const projectToolAllow = project?.toolDecision(event.toolName) === RULE_ALLOW;
         const session = ctx.sessionManager.getSessionId();
         const invocationKey = this.autoReview && !mutation ? fingerprint([session, event.toolName, invocationFingerprint(event.toolName, input)]) : undefined;
         const externalRead = resolved?.outside === true && (isFileRead(event.toolName) || SEARCHES.has(event.toolName));
-        let reviewRisk = externalRead || reviewGit || mutation || shell !== undefined || definition?.mcpDestructive === true || event.review === true;
+        let reviewRisk = externalRead || reviewGit || mutation || shell !== undefined || shellClass === HOST_SHELL_UNVERIFIED_FILE
+            || definition?.mcpDestructive === true || event.review === true;
         // Remember selected risk through the existing bounded denial/retry owners. Dropping only
         // review metadata must not make the same rejected call ordinary or bypass a reviewed retry.
         if (!reviewRisk && invocationKey !== undefined) {
@@ -827,8 +827,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         // complete metadata inventory; ready/effects still require the final grant.
         const describePreparation = fileMutation ? await prepareFiles?.(paths) : undefined; check();
         if (this.mode === "host-auto" && (reviewGit || resolved?.metadataWrite || host?.externalOverwrite || resolved?.outside && reviewRisk)) decision = "ask";
-        if (host?.ask && (this.mode !== "host-write" || deletes(event.toolName, input, shell)
-            || shell?.uncertain && this.requiresShellConfirmation(event.toolName, input.command, shell))) decision = "ask";
+        if (pathRestriction && shell?.uncertain) decision = "ask";
+        if (host?.ask && (this.mode !== "host-write" || deletes(event.toolName, input))) decision = "ask";
         // Like Codex, a declared destructive MCP tool asks even when its other hints look harmless.
         // A rule naming the tool or its server is the user's explicit standing approval.
         const destructiveMcp = decision === "allow" && definition?.mcpDestructive === true && !explicitUserCommand && !this.namedAllow(event.toolName, definition)

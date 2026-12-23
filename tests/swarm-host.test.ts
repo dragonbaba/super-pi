@@ -873,6 +873,30 @@ test("investigation-only routes cannot invoke host shells directly or through Co
 	await f.session.stopSwarm();
 });
 
+test("full host implementers inherit shell access for compound CodeMode writes and cleanup", { timeout: 20_000 }, async t => {
+	const writer = { ...member, name: "writer", capability: "implementer", visibility: "shared", blindGroup: undefined };
+	const f = await alphaSession({ settings: { ...settings, executionPermissions: { approval: "never" } }, permissionMode: "host-write",
+		mediaReader: true, runtime: provider({ action: "spawn", members: [writer] }) });
+	t.after(() => f.release());
+	await f.mode.init();
+	const scheduler = new Scheduler();
+	await f.session.startSwarm(scheduler);
+	await f.session.prompt("write");
+	const grant = scheduler.grants![0];
+	const worker = new SwarmWorkspace(await grant.open(), grant);
+	t.after(() => worker.dispose());
+	const setup = "mkdir -p output; cd output; cat > check.txt <<'EOF'\nfixture\nEOF";
+	const cleanup = "cd output; rm -f check.txt; cat > README.md <<'EOF'\n# Example\nEOF";
+	const created = await worker.execute("bash", { command: setup });
+	assert.equal(created.isError, false, JSON.stringify(created.content));
+	assert.equal(readFileSync(join(f.root, "output", "check.txt"), "utf8"), "fixture\n");
+	const written = await worker.execute("codemode", { code: `text(await tools.bash({command:${JSON.stringify(cleanup)}}))` });
+	assert.equal(written.isError, false, JSON.stringify(written.content));
+	assert.equal(readFileSync(join(f.root, "output", "README.md"), "utf8"), "# Example\n");
+	assert.throws(() => readFileSync(join(f.root, "output", "check.txt")), { code: "ENOENT" });
+	await f.session.stopSwarm();
+});
+
 test("investigation scripts honor deny rules, private stores, cancellation and revocation", async t => {
 	const f = await alphaSession({ settings: { ...settings, executionPermissions: { rules: [
 		{ tool: "bash", decision: "deny" }, { tool: "*", decision: "allow" },
