@@ -395,6 +395,40 @@ test("shown compatible read sends its exact spelling and paired snapshot into th
 	assert.equal(readFileSync(join(f.cwd, "@a b.txt"), "utf8"), "after\n");
 });
 
+test("the advertised file_batch example edits, overwrites and creates only its stated targets", async t => {
+	const f = await fixture(t, { tools: ["read", "file_batch"] });
+	writeFileSync(join(f.cwd, "guide.txt"), "status: draft\n");
+	writeFileSync(join(f.cwd, "summary.txt"), "previous summary");
+	const example = CODEMODE_DESCRIPTION.split("\n").find(line => line.startsWith("await tools.file_batch("));
+	assert.ok(example);
+	const { wires, results } = await f.run([
+		'await tools.read({path:"guide.txt"}); await tools.read({path:"summary.txt"})',
+		example,
+	]);
+	assert.ok(wires[0]!.tools!.find(tool => tool.name === "codemode")!.description!.includes(example));
+	assert.equal(results.length, 2);
+	for (const result of results) assert.equal(result.isError, false, JSON.stringify(result.content));
+	assert.equal(readFileSync(join(f.cwd, "guide.txt"), "utf8"), "status: ready\n");
+	assert.equal(readFileSync(join(f.cwd, "summary.txt"), "utf8"), "ready");
+	assert.equal(readFileSync(join(f.cwd, "new.txt"), "utf8"), "new");
+});
+
+test("a prior read never supplies mode for a batch write, including in CodeMode", async t => {
+	const f = await fixture(t, { tools: ["read", "file_batch"] });
+	const { results } = await f.run([
+		'await tools.read({path:"file.txt"}); await tools.file_batch({operations:[{operation:"write",path:"new.txt",content:"new"},{operation:"edit",path:"file.txt",edits:[{oldText:"hello",newText:"edited"}]}]})',
+		'await callTool("file_batch",{operations:[{operation:"write",path:"file.txt",content:"replacement"}]})',
+	]);
+	assert.equal(results.length, 2);
+	for (const result of results) {
+		assert.equal(result.isError, true);
+		const message = JSON.stringify(result.content);
+		assert.match(message, /TOOL_ARGS_INVALID.*mode:'overwrite'.*mode:'create'/);
+	}
+	assert.equal(readFileSync(join(f.cwd, "file.txt"), "utf8"), "hello\nworld\n");
+	assert.throws(() => readFileSync(join(f.cwd, "new.txt")), { code: "ENOENT" });
+});
+
 test("native file_batch uses the prior script's reads for exact edits of multiple files", async t => {
 	const f = await fixture(t, { tools: ["read", "file_batch"] });
 	writeFileSync(join(f.cwd, "second.txt"), "hello again\n");

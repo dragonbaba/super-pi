@@ -9,7 +9,7 @@ export { assertIndependent } from "./file-path-conflicts.ts";
 const ItemParameters = Type.Object({
   operation: Type.String({ enum: ["edit", "write", "copy", "delete", "move"] }),
   path: Type.String({ minLength: 1, maxLength: 4096 }),
-  mode: Type.Optional(Type.String({ enum: ["create", "overwrite"], description: "Required for write: create refuses any existing target; overwrite requires a current read or clean own committed version." })),
+  mode: Type.Optional(Type.String({ enum: ["create", "overwrite"], description: "Required on each write item, even after read. Use overwrite for an existing current file or create for an absent path. Omit for edit, copy, move and delete." })),
   destination: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
   recursive: Type.Optional(Type.Boolean()),
   overwrite: Type.Optional(Type.Boolean()),
@@ -18,7 +18,7 @@ const ItemParameters = Type.Object({
   edits: Type.Optional(Type.Array(PublicEditOperationParameters, { minItems: 1, maxItems: 20 })),
 }, { additionalProperties: false });
 export const FileBatchParameters = Type.Object({
-  operations: Type.Array(ItemParameters, { minItems: 1, description: "Independent items in fixed order; ordinary failures do not stop the others. Confirm actual paths and unique oldText matches from current reads or clean own versions before assembling the batch; use dryRun when uncertain. Put all edits of one file in one item. No chains, aliases, overlap, automatic reorder or retry of successful items. Target count is unrestricted; mutation text and transport byte budgets still apply." }),
+  operations: Type.Array(ItemParameters, { minItems: 1, description: "Set mode on each write item: {operation:'write',mode:'overwrite',path,content} or {operation:'write',mode:'create',path,content}. Independent items run in fixed order. Ordinary failures do not stop the others. Confirm actual paths and unique oldText matches from current reads or clean own versions before assembling the batch; use dryRun when uncertain. Put all edits of one file in one item. No chains, aliases, overlap, automatic reorder or retry of successful items. Target count is unrestricted; mutation text and transport byte budgets still apply." }),
   dryRun: Type.Optional(Type.Boolean({ description: "Preflight only: no mutation, directory creation, evidence or approval token." })),
   purpose: Type.Optional(Type.String({ maxLength: 800 })),
 }, { additionalProperties: false });
@@ -48,7 +48,7 @@ function validateOrCopyBatchInput(value: unknown, allowWriteSnapshot: SnapshotIn
     }
     if (bytes > FILE_MUTATION_TEXT_BYTES) throw new Error("[MUTATION_BUDGET_EXCEEDED] Batch input exceeds 1 MiB of mutation text.");
     if (item.operation === "write") {
-      if (item.mode !== "create" && item.mode !== "overwrite") throw new Error("[TOOL_ARGS_INVALID] Batch write requires explicit create or overwrite mode.");
+      if (item.mode !== "create" && item.mode !== "overwrite") throw new Error("[TOOL_ARGS_INVALID] Each batch write needs mode on the item, e.g. {operation:'write',mode:'overwrite',path,content} for an existing current file or mode:'create' for an absent path. Use edit for a partial change.");
       if (item.snapshot !== undefined && (!allowWriteSnapshot || item.mode !== "overwrite")) throw new Error("[TOOL_ARGS_INVALID] Explicit write snapshot requires overwrite mode.");
       const write = { path: item.path, content: item.content, ...(item.snapshot !== undefined ? { snapshot: item.snapshot } : {}) };
       if (!Value.Check(sandbox ? SandboxWriteParameters : NativeWriteParameters, write)) throw new Error("[TOOL_ARGS_INVALID] Invalid write item fields.");
