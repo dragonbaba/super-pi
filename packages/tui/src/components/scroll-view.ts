@@ -195,6 +195,11 @@ export class ScrollView extends Container {
 	}
 
 	updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void): void {
+		// Equal-height replacement can rebuild the index. Retire stale positions now,
+		// while the next width measurement can still capture the current reading row.
+		if (this.anchored && isLineViewportComponent(this.child) && this.child.isViewportAnchorCurrent?.(this.anchor) === false) {
+			this.anchored = false;
+		}
 		// A taller window can also clamp the reading position without changing the line widths.
 		if (!this.followingEnd && !this.anchored && this.measuredWidth === this.layoutWidth &&
 			viewportHeight > this.currentViewportHeight && this.currentScrollTop + viewportHeight >= contentHeight &&

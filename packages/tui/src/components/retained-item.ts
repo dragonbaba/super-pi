@@ -1127,6 +1127,10 @@ export class RetainedContainer extends Container implements LineViewportComponen
 		return true;
 	}
 
+	isViewportAnchorCurrent(anchor: ViewportAnchor): boolean {
+		return this.itemRevision === anchor.itemRevision && !!this.viewportRecords[anchor.item]?.height;
+	}
+
 	resolveViewportAnchor(anchor: ViewportAnchor): number | undefined {
 		const height = this.viewportRecords[anchor.item]?.height;
 		if (this.itemRevision !== anchor.itemRevision || !height) return undefined;

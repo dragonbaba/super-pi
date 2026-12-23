@@ -46,6 +46,7 @@ export function reflowOffset(anchor: ViewportAnchor, height: number): number {
 export interface LineViewportComponent extends Component {
 	readonly [LINE_VIEWPORT_COMPONENT]: true;
 	captureViewportAnchor?(row: number, anchor: ViewportAnchor): boolean;
+	isViewportAnchorCurrent?(anchor: ViewportAnchor): boolean;
 	resolveViewportAnchor?(anchor: ViewportAnchor): number | undefined;
 	/**
 	 * Returns indexed document height for the requested width.
@@ -267,6 +268,13 @@ export class ViewportContainer extends Container implements LineViewportComponen
 			row -= height;
 		}
 		return false;
+	}
+
+	isViewportAnchorCurrent(anchor: ViewportAnchor): boolean {
+		if (this.sectionRevision !== anchor.sectionRevision || !this.childHeights[anchor.section]) return false;
+		if (anchor.item < 0) return true;
+		const child = this.children[anchor.section]!;
+		return isLineViewportComponent(child) && child.isViewportAnchorCurrent?.(anchor) !== false;
 	}
 
 	resolveViewportAnchor(anchor: ViewportAnchor): number | undefined {

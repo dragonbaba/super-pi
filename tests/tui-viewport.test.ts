@@ -377,6 +377,26 @@ test("stack measurement preserves the old width and explicit scrolling overrides
 	assert.match(render(40, 10).at(-2)!, /m79 /);
 });
 
+test("replacing an equal-height tool placeholder refreshes the anchor before the next resize", () => {
+	const document = new ViewportContainer();
+	const chat = new RetainedContainer();
+	document.addChild(chat);
+	const message = (id: number) => new Text("m" + id + " " + "abc ".repeat(16), 0, 0);
+	for (let i = 0; i < 120; i++) chat.addChild(message(i));
+	const view = new ScrollView(document, { follow: "end" });
+	const render = (width: number) => renderLayoutFrame(view, width, 10, () => {}).lines;
+	render(80);
+	view.scrollTo(60);
+	assert.match(render(40)[0], /m60 /);
+	chat.children[119] = message(120);
+	chat.notifyChildrenChanged();
+	assert.match(render(40)[0], /m60 /);
+	assert.match(render(80)[0], /m60 /);
+	assert.equal(view.isFollowingEnd, false);
+	chat.addChild(message(121));
+	assert.match(render(40)[0], /m60 /);
+});
+
 test("a removed transcript cannot reactivate an anchor when a different document reuses its slots", () => {
 	const chat = new RetainedContainer();
 	const view = new ScrollView(chat, { follow: "end" });
