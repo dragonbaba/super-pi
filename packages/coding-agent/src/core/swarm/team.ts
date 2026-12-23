@@ -16,6 +16,8 @@ import { WorkerActivity, WorkerClock, type WorkerBlocker, type WorkerPhase } fro
 import { addressKey } from "./members.ts";
 import { workerRuntime } from "./worker-runtime.ts";
 
+type Release = () => void;
+interface ToolTicket { serial: boolean; investigation: boolean; ready: Pending<Release> }
 type Factory = (grant: WorkerGrant, member: Member, events: WorkerEvents) => WorkerBackend;
 function resident(grant: WorkerGrant, member: Member, events: WorkerEvents) {
 	return new SubprocessWorker(grant, member, events);
@@ -104,6 +106,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	#deadline?: NodeJS.Timeout;
 	#draining = 0;
 	#readers = 0;
+	#activeTools = 0;
+	#serialTool = false;
+	// At most one request per worker IPC channel plus the parent dispatcher’s active calls.
+	readonly #waitingTools = new Set<ToolTicket>();
 	#writer = false;
 	#dirty = false;
 	#closed = false;
@@ -381,6 +387,69 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		for (const slot of this.#pending) if (slot.member.capability === "implementer") return true;
 		return false;
 	}
+	/** An investigation lasts a model turn. Only the actual workspace calls need
+	 * to drain before an arbitrary foreground command can run. An author or an
+	 * approved verification already owns the whole turn exclusively. */
+	acquireTool(name: string, input: unknown, exclusive: boolean, investigation: boolean, signal?: AbortSignal): Release | Promise<Release> {
+		signal?.throwIfAborted();
+		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
+		if (this.#writer || (!investigation && this.blocksParentReads)) throw this.busy();
+		if (isFileMutationOperation(name)) {
+			if (investigation) throw Error("A file mutation requires an author lease");
+			return this.enterParent(name, input);
+		}
+		const shell = name === "bash" || name === "powershell";
+		const args = input as { command?: unknown; background?: boolean } | undefined;
+		if (shell && args?.background) throw Error("Background commands cannot share a Swarm workspace");
+		const serial = shell && (exclusive || typeof args?.command !== "string" || !canShareShellReadLease(name, args.command));
+		// Count queued calls as readers too, so an author cannot overtake their admission.
+		this.#readers++;
+		if (!this.#waitingTools.size && !this.#serialTool && (!serial || !this.#activeTools))
+			return this.startTool(serial, investigation);
+		return this.waitTool(serial, investigation, signal);
+	}
+	private startTool(serial: boolean, investigation: boolean): Release {
+		this.#activeTools++;
+		if (!serial) return this.releaseTool;
+		this.#serialTool = true;
+		// Workers have a read-only assignment. Arbitrary coordinator commands may change the candidate.
+		if (investigation) return this.releaseTool;
+		this.#dirty = true;
+		return this.releaseCommand;
+	}
+	private readonly releaseCommand = (): void => {
+		this.#dirty = false;
+		this.invalidate();
+		this.releaseTool();
+	};
+	private readonly releaseTool = (): void => {
+		this.#activeTools--;
+		this.#serialTool = false;
+		this.releaseRead();
+		this.resumeTools();
+	};
+	private async waitTool(serial: boolean, investigation: boolean, signal?: AbortSignal): Promise<Release> {
+		const ticket = { serial, investigation, ready: new Pending<Release>() };
+		this.#waitingTools.add(ticket);
+		const abort = () => {
+			if (!this.#waitingTools.delete(ticket)) return;
+			this.releaseRead();
+			ticket.ready.reject(Error("Operation aborted"));
+			this.resumeTools();
+		};
+		signal?.addEventListener("abort", abort, { once: true });
+		try { return await ticket.ready.promise; }
+		finally { signal?.removeEventListener("abort", abort); }
+	}
+	private resumeTools(): void {
+		if (this.#serialTool || !this.#waitingTools.size || this.#closed) return;
+		for (const ticket of this.#waitingTools) {
+			if (ticket.serial && this.#activeTools) break;
+			this.#waitingTools.delete(ticket);
+			ticket.ready.resolve(this.startTool(ticket.serial, ticket.investigation));
+			if (ticket.serial) break;
+		}
+	}
 	enterParent(name: string, input: unknown, exclusive = false): () => void {
 		const shell = name === "bash" || name === "powershell";
 		const command = (input as { command?: unknown } | undefined)?.command;
@@ -389,10 +458,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (shell && (input as { background?: boolean } | undefined)?.background)
 			throw Error("Background commands cannot share a Swarm workspace");
 		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
-		if ((write && (this.#readers || this.#pending.size)) || this.blocksParentReads) throw this.busy();
+		if (this.#serialTool || this.#waitingTools.size || (write && (this.#readers || this.#pending.size)) || this.blocksParentReads) throw this.busy();
 		if (write) { this.#writer = this.#dirty = true; return this.releaseWrite; }
 		this.#readers++;
-		return this.releaseRead;
+		return this.startTool(false, false);
 	}
 	private busy(): Error {
 		const prefix = "Swarm workspace is busy. ";
@@ -882,6 +951,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	revoke(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		for (const ticket of this.#waitingTools) {
+			this.#readers--;
+			ticket.ready.reject(Error("Swarm team closed"));
+		}
+		this.#waitingTools.clear();
 		this.activity.close();
 		this.#view?.close();
 		clearTimeout(this.#deadline);

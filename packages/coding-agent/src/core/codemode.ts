@@ -751,7 +751,7 @@ export class CodemodeController {
 		] });
 		return this.sandbox;
 	}
-	private async execute(code: string, context: AgentToolExecutionContext | undefined, signal?: AbortSignal, extensionContext?: ExtensionContext) {
+	async execute(code: string, context: AgentToolExecutionContext | undefined, signal?: AbortSignal, extensionContext?: ExtensionContext) {
 		if (!context || this.current || this.closed) throw new Error("Codemode requires an idle live orchestration context");
 		if (this.restoreError) {
 			const reason = this.restoreError;

@@ -3,7 +3,9 @@ import { getEventListeners, once } from "node:events";
 import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { rgPath } from "@vscode/ripgrep";
+import { SwarmWorkspace } from "../packages/coding-agent/src/core/swarm/workspace.ts";
 import test from "node:test";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { Type } from "typebox";
@@ -640,6 +642,100 @@ test("credential changes during authorization retire the worker before dispatch"
 	assert.equal(team.resident + team.active(), 0);
 	assert.equal(f.sessionManager.getBranch().filter(e => e.type === "usage").length, 0);
 	assert.doesNotMatch(JSON.stringify(f.sessionManager.getBranch()), /stale-fixture/);
+	await f.session.stopSwarm();
+});
+
+test("investigation scripts honor deny rules, private stores, cancellation and revocation", async t => {
+	const f = await alphaSession({ settings: { ...settings, executionPermissions: { rules: [
+		{ tool: "bash", decision: "deny" }, { tool: "*", decision: "allow" },
+	] } }, permissionMode: "host-write", mediaReader: true,
+		runtime: provider({ action: "spawn", members: [member, { ...member, name: "other" }] }) });
+	t.after(() => f.release());
+	await f.mode.init();
+	const scheduler = new Scheduler();
+	await f.session.startSwarm(scheduler);
+	await f.session.prompt("inspect");
+	const [a, b] = scheduler.grants!;
+	const first = new SwarmWorkspace(await a.open(), a), second = new SwarmWorkspace(await b.open(), b);
+	t.after(async () => { await first.dispose(); await second.dispose(); });
+	const command = "echo forbidden";
+	const denied = await first.execute("bash", { command });
+	assert.equal(denied.isError, true);
+	const nested = await first.execute("codemode", { code: 'text(await tools.bash({command:"echo forbidden"}))' });
+	assert.equal(nested.isError, true);
+	assert.match(JSON.stringify(nested.content), /POLICY_BLOCKED/);
+	const success = await first.execute("codemode", { code: 'store("id", "private-first"); text("ok")' });
+	assert.equal(success.isError, false);
+	const other = await second.execute("codemode", { code: 'text(load("id") ?? "isolated")' });
+	assert.match(JSON.stringify(other.content), /isolated/);
+	const cancelled = first.execute("codemode", { code: "while(true){}" });
+	first.cancelRequest();
+	assert.equal((await cancelled).isError, true);
+	const resumed = await first.execute("codemode", { code: 'text(load("id"))' });
+	assert.match(JSON.stringify(resumed.content), /private-first/);
+	await f.session.stopSwarm();
+	assert.throws(() => first.execute("codemode", { code: "text(1)" }));
+});
+
+test("compiled observer uses the parent search scope, foreground shell and isolated CodeMode on a single long line", { timeout: 30_000 }, async t => {
+	const requests: any[] = [];
+	const oldPath = process.env.PATH;
+	process.env.PATH = dirname(rgPath) + delimiter + (oldPath ?? "");
+	t.after(() => { if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; });
+	const command = "node -p \"require('./story.json').entry.value\"";
+	const script = `const [a,b] = await Promise.all([tools.grep({pattern:"anchor",path:"story.json"}),tools.ls({})]);
+		text([a.content[0].text.includes("final-anchor"),b.content[0].text.includes("story.json")]);
+		const shell = await tools.bash({command:${JSON.stringify(command)}});
+		store("private",shell.content[0].text.trim()); text("via-script:"+load("private"));`;
+	const steps = [
+		["grep", { pattern: "anchor", path: "story.json" }],
+		["bash", { command }],
+		["codemode", { code: script }],
+		["codemode", { code: 'text([load("private"), "write" in tools, "swarm" in tools, "board_post" in tools])' }],
+	];
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const index = requests.push(JSON.parse(body)) - 1;
+		const step = steps[index];
+		const delta = step ? { tool_calls: [{ index: 0, id: "i" + index, type: "function",
+			function: { name: step[0], arguments: JSON.stringify(step[1]) } }] } : { content: "inspection complete" };
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "turn-" + index, choices: [{ index: 0, delta,
+			finish_reason: step ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, api: "openai-completions" as const, id: "worker", provider: "openai",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const runtime = provider({ action: "spawn", members: [{ ...member, route: "inspector", visibility: "shared", blindGroup: undefined }] });
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	const source = JSON.stringify({ index: "first-anchor", pad: "語😀".repeat(68000), entry: { name: "final-anchor", value: 7182 } });
+	writeFileSync(join(f.root, "story.json"), source);
+	saveSwarmPool(join(f.root, "agent"), [{ id: "inspector", identity: modelIdentity(model), allowedUses: ["observer"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	const team = await f.session.startSwarm();
+	await f.session.prompt("inspect");
+	await team.waitForIdle();
+	assert.equal(requests.length, 5, JSON.stringify(team.status(member.name)));
+	const names = new Set(requests[0].tools.map((item: any) => item.function.name));
+	for (const name of ["read", "grep", "find", "ast_search", "ls", "bash", "codemode"]) assert.ok(names.has(name), name);
+	assert.ok(!names.has("write") && !names.has("subagent"));
+	assert.match(JSON.stringify(requests[0].messages), /Investigate read-only/);
+	assert.match(requests[1].messages.at(-1).content, /first-anchor.*final-anchor/);
+	assert.match(requests[2].messages.at(-1).content, /7182/);
+	assert.match(requests[3].messages.at(-1).content, /true,\s*true[\s\S]*via-script:7182/);
+	assert.match(requests[4].messages.at(-1).content, /7182[\s\S]*false,\s*false,\s*false/);
+	assert.equal(team.outcome(member.name)?.text, "inspection complete");
+	assert.equal(team.resident, 0);
+	assert.equal(readFileSync(join(f.root, "story.json"), "utf8"), source);
+	assert.doesNotMatch(JSON.stringify(f.sessionManager.getBranch()), /via-script:7182/);
 	await f.session.stopSwarm();
 });
 

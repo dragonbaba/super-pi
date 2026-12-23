@@ -53,7 +53,7 @@ test("only a live host registration can prepare or consume the exact immutable b
 	raw.capability = "implementer";
 	await assert.rejects(f.gate.consume(f.definition, "call", { ...ticket }), /invalid|expired/);
 	const batch = await f.gate.consume(f.definition, "call", ticket);
-	assert.deepEqual(batch.members[0].tools, ["read", "grep"]);
+	assert.deepEqual(batch.members[0].tools, ["read", "grep", "bash", "powershell"]);
 	assert.equal(batch.members[0].name, "tui-auditor");
 	assert.ok(Object.isFrozen(batch.members[0].tools) && Object.isFrozen(batch.members[0]) && Object.isFrozen(batch.members));
 	assert.ok(Object.isFrozen(batch.root));
@@ -192,18 +192,20 @@ test("only a host-selected ordered queue admits authors followed by shared reade
 	await assert.rejects(f.prepare(a, b, v), /write access denied/);
 });
 
-test("readers cannot run unisolated shell or take a writer lease by role name", async t => {
+test("investigators share parent shells and search tools without a file writer lease", async t => {
 	const f = fixture(t);
 	const ticket = await f.prepare(member("worker", "observer-shell"), member("judge", "verifier"));
 	const { members } = await f.gate.consume(f.definition, "call", ticket);
-	for (const m of members) assert.deepEqual(m.tools, ["read", "grep"]);
-	assert.equal(members[1].commands, "parent-request");
+	for (const m of members) assert.deepEqual(m.tools, ["read", "grep", "bash", "powershell"]);
+	assert.equal(members[1].commands, "parent-policy");
 	assert.notEqual(members[0].workerId, members[1].workerId);
 	await assert.rejects(f.prepare(member("owner", "implementer"), member("reader")), /exclusive/);
 	const write = await f.prepare(member("owner", "implementer"));
 	f.change({ mode: "read-only" });
 	await assert.rejects(f.gate.consume(f.definition, "call", write), /write|changed/);
 	await assert.rejects(f.prepare(member("owner", "implementer")), /write/);
+	const readers = await f.gate.consume(f.definition, "call", await f.prepare(member()));
+	assert.deepEqual(readers.members[0].tools, ["read", "grep", "powershell"]);
 	f.change({ mode: "sandbox-write" });
 	const batch = await f.gate.consume(f.definition, "call", await f.prepare(member("owner", "implementer")));
 	assert.deepEqual(batch.members[0].tools, ["read", "grep", "write", "powershell"]);
@@ -211,7 +213,7 @@ test("readers cannot run unisolated shell or take a writer lease by role name", 
 	f.change({ tools: [...f.view.tools, "find"] });
 	await assert.rejects(f.gate.consume(f.definition, "call", ticket2), /tools changed/);
 	const next = await f.gate.consume(f.definition, "call", await f.prepare(member()));
-	assert.deepEqual(next.members[0].tools, ["read", "grep", "find"]);
+	assert.deepEqual(next.members[0].tools, ["read", "grep", "powershell", "find"]);
 });
 
 test("model views strip transport data and admissions recheck route identity, use and quota", async t => {

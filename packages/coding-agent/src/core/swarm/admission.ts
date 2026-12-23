@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { SessionExecutionBoundary } from "../execution-boundary.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
+import { CODEMODE_NAME } from "../codemode-constants.ts";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import { primaryDelegationRoot } from "../files/native-delegation.ts";
 import { allowsDelegatedTool } from "../files/subagent-execution.ts";
@@ -39,14 +40,14 @@ function planMembers(view: SwarmHostView, members: readonly SwarmMember[]) {
 		let writes = false, shell = false;
 		for (const name of view.tools) {
 			// Only mutations create pageable journals. SubagentExecution verifies the exact owner on every page.
-			if ((!writable && name === "file_result") || tools.includes(name) || !allowsDelegatedTool(name, view.mode, writable)) continue;
+			if ((!writable && name === "file_result") || tools.includes(name) ||
+				(name !== CODEMODE_NAME && !allowsDelegatedTool(name, view.mode, writable, true))) continue;
 			if (isFileMutationOperation(name)) writes = true;
 			if (name === "bash" || name === "powershell") shell = true;
 			tools.push(name);
 		}
 		if (writable && !writes) throw Error("No authorized write tools");
-		// No isolated command executor exists in this phase. A tool description cannot prove isolation.
-		const commands = shell ? "parent-policy" : member.capability === "observer" ? "none" : "parent-request";
+		const commands = shell ? "parent-policy" : member.capability === "verifier" ? "parent-request" : "none";
 		result.push(Object.freeze({ ...member, thinkingLevel: bindings[i].thinking, tools: Object.freeze(tools), commands }));
 	}
 	return { members: Object.freeze(result), bindings };

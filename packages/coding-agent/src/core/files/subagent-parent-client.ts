@@ -1,12 +1,13 @@
 import type { AgentTool, NestedToolResultMessage } from "@super-pi/agent-core";
 import type { ToolDefinition } from "../extensions/types.ts";
 import { assertPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
+import { INVESTIGATION_TOOLS } from "./investigation.ts";
 import { assertCheckpointJson } from "../tasks/checkpoints.ts";
 
 // This module is also loaded by the lightweight worker. Keep parent executors out of its dependencies.
 export const WORKSPACE_MESSAGE_PREFIX = "sp-workspace-v1:";
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
-export const WORKSPACE_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls", "write", "edit", "copy", "delete", "move", "file_batch", "file_result", "bash", "powershell"]);
+export const WORKSPACE_TOOLS = new Set([...INVESTIGATION_TOOLS, "write", "edit", "copy", "delete", "move", "file_batch", "file_result", "bash", "powershell"]);
 const READY_TIMEOUT_MS = 30_000;
 export interface Descriptor { name: string; label: string; description: string; parameters: ToolDefinition["parameters"]; }
 export interface SubagentExecutionProfile {
@@ -64,18 +65,19 @@ export class SubagentParentClient {
         // Keep the pending result until the parent has joined the bounded native cleanup.
     };
     private readonly sent = (error: Error | null): void => { if (error) this.stop(error); };
-    constructor() { process.on("message", this.message); process.on("disconnect", this.disconnected); }
+    private readonly workerScripts: boolean;
+    constructor(workerScripts = false) { this.workerScripts = workerScripts; process.on("message", this.message); process.on("disconnect", this.disconnected); }
     async initialize(): Promise<void> {
         const packet = await this.request("ready");
         assertPermissionMode(packet.profile?.mode);
-        if (!Array.isArray(packet.tools) || packet.tools.length > WORKSPACE_TOOLS.size || typeof packet.profile.cwd !== "string") throw new Error("Invalid parent execution profile");
+        if (!Array.isArray(packet.tools) || packet.tools.length > WORKSPACE_TOOLS.size + Number(this.workerScripts) || typeof packet.profile.cwd !== "string") throw new Error("Invalid parent execution profile");
         this.profile = packet.profile; this.descriptors = packet.tools;
     }
     definitions(): Record<string, AgentTool & ToolDefinition> {
         const output: Record<string, AgentTool & ToolDefinition> = {};
         for (const descriptor of this.descriptors) {
             const name = descriptor.name;
-            if (!WORKSPACE_TOOLS.has(name)) throw new Error("Unexpected delegated tool: " + name);
+            if (!WORKSPACE_TOOLS.has(name) && !(this.workerScripts && name === "codemode")) throw new Error("Unexpected delegated tool: " + name);
             output[name] = { ...descriptor, execute: async (_id, args, signal) => {
                 const packet = await this.request("tool", { name, input: args }, signal);
                 const result = packet.result as NestedToolResultMessage;

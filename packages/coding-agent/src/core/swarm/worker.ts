@@ -114,7 +114,7 @@ const readTool: AgentTool<typeof readParameters> = {
 
 async function start(packet: Extract<ParentPacket, { op: "start" }>) {
 	if (client) throw Error("Duplicate start");
-	const proxy = client = new SubagentParentClient();
+	const proxy = client = new SubagentParentClient(true);
 	const [provider] = await Promise.all([load(packet.model.api), proxy.initialize()]);
 	if (closing) { if ("dispose" in provider) await provider.dispose(); return; }
 	// This process cannot switch models. The adapter was selected by this exact model's api.

@@ -518,6 +518,60 @@ test("writer owns the entire phase through cancellation, new readers cannot jump
 	await team.drain();
 });
 
+test("model shells wait for active tools, never for a reasoning reader or their own turn", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(member("a"), member("b"));
+	await tick();
+	const first = await team.acquireTool("grep", {}, false, true);
+	const second = await team.acquireTool("ls", {}, false, false);
+	const command = { command: "node -p 'require(\"./story.json\").value'" };
+	const pending = team.acquireTool("bash", command, false, true);
+	assert.ok(pending instanceof Promise);
+	const coordinator = team.acquireTool("powershell", { command: "ConvertFrom-Json (Get-Content story.json -Raw)" }, false, false);
+	const after = team.acquireTool("read", {}, false, true);
+	assert.ok(after instanceof Promise && coordinator instanceof Promise);
+	const abort = new AbortController();
+	const cancelled = team.acquireTool("bash", command, false, true, abort.signal);
+	assert.ok(cancelled instanceof Promise);
+	abort.abort();
+	await assert.rejects(cancelled, /aborted/);
+	first();
+	second();
+	const release = await pending;
+	assert.equal(team.active(), 2);
+	assert.throws(() => team.enterParent("edit", {}), /busy/);
+	assert.throws(() => team.acquireTool("write", {}, false, true), /author/);
+	assert.throws(() => team.acquireTool("bash", { ...command, background: true }, false, true), /Background/);
+	release();
+	const parentDone = await coordinator;
+	assert.equal(team.evidence(0), "stale");
+	parentDone();
+	(await after)();
+	assert.equal(team.epoch, 1);
+	accept(member("author", undefined, true));
+	assert.throws(() => team.acquireTool("read", {}, false, false), /queued/);
+	(await team.acquireTool("bash", command, false, true))();
+	finish("a");
+	finish("b");
+	await tick();
+	assert.equal(team.status("author").state, "working");
+	assert.throws(() => team.acquireTool("bash", command, false, false), /exclusive/);
+	finish("author");
+	await team.waitForIdle();
+});
+
+test("team shutdown rejects queued commands and joins the current workspace operation", async () => {
+	const { team } = fixture();
+	const release = await team.acquireTool("read", {}, false, false);
+	const waiting = team.acquireTool("bash", { command: "node -p 42" }, false, false);
+	assert.ok(waiting instanceof Promise);
+	const drained = team.drain();
+	await assert.rejects(waiting, /closed/);
+	release();
+	await drained;
+});
+
 test("two live readers share a parent search over Bash path lists without advancing the workspace", async t => {
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());

@@ -17,8 +17,11 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ReadonlySessionManager } from "../session-manager.ts";
 import { parseFileResultReference } from "./file-result-protocol.ts";
 
-const FILE_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls", "write", "edit", "copy", "delete", "move", "file_batch"]);
-const READ_TOOLS = new Set(["read", "ast_search", "grep", "find", "ls"]);
+import { INVESTIGATION_TOOLS } from "./investigation.ts";
+export { INVESTIGATION_TOOLS };
+
+const FILE_TOOLS = new Set([...INVESTIGATION_TOOLS, "write", "edit", "copy", "delete", "move", "file_batch"]);
+const READ_TOOLS = new Set<string>(INVESTIGATION_TOOLS);
 const SEARCH_TOOLS = new Set(["grep", "find", "ls"]);
 // Matches NESTED_CANCEL_GRACE_MS in packages/agent/src/nested-tool-dispatch.ts.
 const DISPOSE_CANCEL_GRACE_MS = 5_000;
@@ -134,6 +137,8 @@ export function isParentExecutionTool(definition: ToolDefinition): boolean {
 type NestedToolDispatch = ReturnType<Agent["createDelegatedToolDispatch"]>;
 export interface SubagentExecutionOptions {
     verification?: boolean;
+    /** A Swarm investigation may run the parent's active foreground shells without a file writer lease. */
+    investigation?: boolean;
 	/** Exact nested invocations already covered by a team workspace lease. */
 	delegated?: Set<string>;
     profile: SubagentExecutionProfile;
@@ -146,9 +151,11 @@ export interface SubagentExecutionOptions {
 export type OpenSubagentExecution = (options: SubagentExecutionOptions) => SubagentExecution;
 
 /** Shared upper bound for parent-routed tools. The parent still authorizes every actual invocation. */
-export function allowsDelegatedTool(name: string, mode: SessionPermissionMode, writable: boolean): boolean {
-    if (!WORKSPACE_TOOLS.has(name) || !writable && !READ_TOOLS.has(name) && name !== "file_result") return false;
-    return name !== "bash" || mode !== "read-only" && mode !== "sandbox-write";
+export function allowsDelegatedTool(name: string, mode: SessionPermissionMode, writable: boolean, investigation = false): boolean {
+    if (!WORKSPACE_TOOLS.has(name)) return false;
+    if (name === "bash" || name === "powershell")
+        return (writable || investigation) && (name !== "bash" || mode !== "read-only" && mode !== "sandbox-write");
+    return writable || READ_TOOLS.has(name) || name === "file_result";
 }
 
 function observeToolEvent(_event: AgentEvent): void { /* Completion is returned to the task, never to a parent provider turn. */ }
@@ -201,7 +208,7 @@ export class SubagentExecution {
         const parentId = options.toolCallId.length <= 128 ? options.toolCallId : createHash("sha256").update(options.toolCallId).digest("hex");
         this.delegationPrefix = `${parentId}:delegated:${randomUUID()}:`;
         for (const name of options.tools) {
-            if (!allowsDelegatedTool(name, options.profile.mode, options.profile.writable)) continue;
+            if (!allowsDelegatedTool(name, options.profile.mode, options.profile.writable, options.investigation)) continue;
             const definition = definitions.get(name);
             const tool = tools.get(name);
             if (!definition || !tool) throw new Error(`Parent tool is unavailable: ${name}`);
@@ -212,7 +219,7 @@ export class SubagentExecution {
         }
         this.parentSignal.addEventListener("abort", this.revoke, { once: true });
     }
-    execute(name: string, input: unknown): Promise<NestedToolResultMessage> {
+    execute(name: string, input: unknown, review = false): Promise<NestedToolResultMessage> {
         if (!this.agent || !this.check || this.pending) throw new Error("Subagent execution is closed or already busy");
         this.check(); this.controller.signal.throwIfAborted();
         if (!this.descriptors.some(tool => tool.name === name)) throw new Error("Tool is outside the delegated profile: " + name);
@@ -250,7 +257,7 @@ export class SubagentExecution {
         const scope = this.agent.createDelegatedToolDispatch(parentCallId, this.controller.signal, observeToolEvent, this.tools);
         this.requestController = requestController;
         this.scope = scope;
-        this.pending = this.run(name, args, scope, nestedToolCallId, requestController);
+        this.pending = this.run(name, args, scope, nestedToolCallId, requestController, review);
         return this.pending;
     }
     /** No result cache or parent-history scan: only a trusted nested-call source
@@ -396,7 +403,7 @@ export class SubagentExecution {
         if (state.exclude1 === undefined) return AUTH_CLEAR;
         return { blocked: false, exclude1: state.exclude1, exclude2: state.exclude2 };
     }
-    private async run(name: string, args: Record<string, unknown>, scope: NestedToolDispatch, toolCallId: string, requestController: AbortController): Promise<NestedToolResultMessage> {
+    private async run(name: string, args: Record<string, unknown>, scope: NestedToolDispatch, toolCallId: string, requestController: AbortController, review: boolean): Promise<NestedToolResultMessage> {
         let exclusionBound = false;
         const sandbox = name === "powershell" ? this.sandbox : undefined;
         let verified: NestedToolResultMessage | undefined;
@@ -432,7 +439,7 @@ export class SubagentExecution {
             }
             this.delegated?.add(toolCallId);
             sandbox?.beginVerification(toolCallId, args);
-            const result = await scope.callTool(name, args, { allowFailure: true });
+            const result = await scope.callTool(name, args, { allowFailure: true, review });
             if (sandbox) verified = result;
             if (result.isError) {
                 for (const part of result.content) if (part.type === "text" &&
@@ -480,10 +487,12 @@ export class SubagentExecution {
     }
 }
 
+export type WorkspaceEndpoint = Pick<SubagentExecution, "profile" | "descriptors" | "execute" | "failureReason" | "cancelRequest" | "dispose">;
+
 /** Exact ChildProcess IPC endpoint. No network channel and no messages for deltas/progress. */
 export class SubagentExecutionServer {
     private proc?: ChildProcess;
-    private owner?: SubagentExecution;
+    private owner?: WorkspaceEndpoint;
     private fail?: (reason: string) => void;
     private sequence = 0;
     private ready = false;
@@ -494,7 +503,7 @@ export class SubagentExecutionServer {
     };
     private readonly failed = (error: unknown): void => { this.fail?.("Subagent workspace channel stopped: " + errorText(error)); };
     private readonly sent = (error: Error | null): void => { if (error) this.failed(error); };
-    constructor(owner: SubagentExecution) { this.owner = owner; }
+    constructor(owner: WorkspaceEndpoint) { this.owner = owner; }
     attach(proc: ChildProcess, fail: (reason: string) => void): void {
         if (this.proc || !this.owner) throw new Error("Workspace channel is already attached or closed");
         this.proc = proc; this.fail = fail; proc.on("message", this.message);
