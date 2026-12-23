@@ -522,6 +522,35 @@ test("ordinary work can join a running researcher but cannot start during a stab
 	assert.equal(team.epoch, 2);
 });
 
+test("concurrent authors reserve the first missing ancestor until creation finishes", { timeout: 5000 }, async t => {
+	const { team, accept, finish } = fixture();
+	const files = createOwnedTaskFixture("swarm-create-");
+	t.after(async () => { files.cleanup(); await team.drain(); });
+	team.selectTask("implement independent files");
+	accept(member("one", undefined, true), member("two", undefined, true), member("three", undefined, true));
+	await tick();
+	const write = (path: string) => team.acquireTool("write", { path }, false, "author");
+	const first = await write(join(files.root, "module", "a", "one"));
+	const queued = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) queued.resolve(); };
+	const second = write(join(files.root, "module", "b", "two"));
+	const early = await Promise.race([queued.promise, second]);
+	team.activity.changed = undefined;
+	// Another missing subtree can still progress while the sibling waits.
+	(await write(join(files.root, "other", "three")))();
+	mkdirSync(join(files.root, "module"));
+	first();
+	(await second)();
+	assert.equal(team.activity.toolWait, undefined);
+	// Once the parent exists, siblings no longer contend for it.
+	const left = await write(join(files.root, "module", "one"));
+	(await write(join(files.root, "module", "two")))();
+	left();
+	for (const name of ["one", "two", "three"]) finish(name);
+	await team.waitForIdle();
+	assert.equal(early, undefined, "sibling creation was admitted before the shared parent existed");
+});
+
 test("concurrent authors share distinct writes, serialize aliases and drain on cancellation", { timeout: 5000 }, async t => {
 	const { team, accept, finish } = fixture();
 	const files = createOwnedTaskFixture("swarm-writes-");

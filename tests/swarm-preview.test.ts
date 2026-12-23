@@ -37,7 +37,7 @@ async function startTeam(ui: any) {
 }
 test("interactive four-member batch overlaps two compiled authors and a researcher before review", { timeout: 30000 }, async t => {
 	const roster = ["melon", "service", "rosa", "audit"];
-	const members = roster.map((name, i) => ({ name, brief: "fixture-" + name, route: "local", scope: name + ".txt",
+	const members = roster.map((name, i) => ({ name, brief: "fixture-" + name, route: "local", scope: i < 2 ? "new-module/" + name + ".txt" : name + ".txt",
 		visibility: "shared", deliverable: "report", stopCondition: "evidence",
 		capability: i < 2 ? "implementer" : i === 2 ? "observer-shell" : "verifier" }));
 	const started = new Set<string>();
@@ -56,10 +56,10 @@ test("interactive four-member batch overlaps two compiled authors and a research
 			started.add(name);
 			if (started.size === 3) ready.resolve();
 			await go.promise;
-			const tool = name === "melon" ? ["write", { path: "melon.txt", content: "first-output" }] :
-				name === "service" ? ["codemode", { code: 'text(await tools.write({path:"service.txt", content:"second-output"}))' }] :
+			const tool = name === "melon" ? ["write", { path: "new-module/melon.txt", content: "first-output" }] :
+				name === "service" ? ["codemode", { code: 'text(await tools.write({path:"new-module/service.txt", content:"second-output"}))' }] :
 				name === "rosa" ? ["read", { path: "independent.txt" }] :
-				["codemode", { code: 'for (const path of ["melon.txt", "service.txt"]) text((await tools.read({path})).content[0].text)' }];
+				["codemode", { code: 'for (const path of ["new-module/melon.txt", "new-module/service.txt"]) text((await tools.read({path})).content[0].text)' }];
 			delta = { tool_calls: [{ index: 0, id: "tool-" + name, type: "function",
 				function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] };
 		} else {

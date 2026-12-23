@@ -434,7 +434,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private async acquireFile(path: string, signal?: AbortSignal): Promise<Release> {
 		let key: string | undefined;
 		try {
-			const canonical = await getMutationQueueKey(path);
+			const canonical = await getMutationQueueKey(path, "first-missing");
 			// Hard links may name one object through unrelated paths.
 			let single: boolean;
 			try { single = (await stat(canonical)).nlink === 1; }
