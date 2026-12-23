@@ -1,7 +1,7 @@
 import { borrowResultInputs } from "./tool-render-lifecycle.ts";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
-import { formatReadPathNotice } from "@super-pi/agent-core/path-spellings";
+import { formatReadImageHeader, formatReadPathNotice } from "@super-pi/agent-core/path-spellings";
 import type { AgentTool } from "@super-pi/agent-core";
 import type { Api, ImageContent, InputContent, Model, TextContent } from "@super-pi/ai";
 import { Text } from "@super-pi/tui";
@@ -236,7 +236,7 @@ export function createReadToolDefinition(
 	const definition: ToolDefinition<typeof readSchema, ReadToolDetails | undefined> & { [READ_EVIDENCE_CAPTURE]?: () => boolean } = {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. Recognized audio and video files report the format and size without returning their contents. For local recordings discover read_media via tool_search if available. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. Large local files return bounded windows; use the returned cursor with the same path to continue, including partial lines.`,
+		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Image results name the requested path before the attachment. Recognized audio and video files report the format and size without returning their contents. For local recordings discover read_media via tool_search if available. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. Large local files return bounded windows; use the returned cursor with the same path to continue, including partial lines.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,
@@ -309,11 +309,11 @@ export function createReadToolDefinition(
 								const buffer = await ops.readFile(absolutePath);
 								const processed = await processImage(buffer, mimeType, { autoResizeImages });
 								if (!processed.ok) {
-									let textNote = `Read image file [${mimeType}]\n${processed.message}`;
+									let textNote = `${formatReadImageHeader(path, mimeType)}\n${processed.message}`;
 									if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
 									content = [{ type: "text", text: textNote }];
 								} else {
-									let textNote = `Read image file [${processed.mimeType}]`;
+									let textNote = formatReadImageHeader(path, processed.mimeType);
 									if (processed.hints.length > 0) textNote += `\n${processed.hints.join("\n")}`;
 									if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
 									content = [

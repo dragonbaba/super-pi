@@ -39,6 +39,8 @@ for (const mode of ["read-only", "sandbox-write"] as const) test(`sandbox ${mode
   fs.writeFileSync(path.join(f.input, "notes.png"), "first\nsecond\nthird");
   for (const file of ["picture.dat", path.join(f.additional, "picture.txt")]) {
     const result = await f.read({ path: file, offset: 999, limit: 1 });
+    assert.equal(result.content[0].type === "text" && result.content[0].text.split("\n")[0],
+      "Read image file " + JSON.stringify(file) + " [image/png]");
     const image = result.content.find(block => block.type === "image");
     assert.ok(image); assert.equal(image.mimeType, "image/png");
     assert.deepEqual(Buffer.from(image.data, "base64"), png);

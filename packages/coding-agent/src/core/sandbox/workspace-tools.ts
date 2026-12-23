@@ -1,4 +1,5 @@
 import path from "node:path";
+import { formatReadImageHeader } from "@super-pi/agent-core/path-spellings";
 import { Type } from "typebox";
 import type { ExtensionContext, ExtensionRuntime, ToolDefinition } from "../extensions/types.ts";
 import { HOST_PATH_HOST_ONLY, HOST_PATH_TOOL, WorkspaceSandboxBackend, WorkspaceOperationError, type WorkspaceReply,
@@ -119,7 +120,7 @@ export class WorkspaceSandboxTools {
           : name === "read_media" ? readMediaDescription + workspace
           : name === "grep" ? "Search sandbox UTF-8 files using a literal substring. outputMode: content (default, excerpts around the first match on each line), files (one path per matching file), count (path:matching-line-count, one record per file). Repeated occurrences on one line count once. At most 200 records and 32,768 UTF-16 code units of body. Status prefixes and details.search report scan stops, skipped files and clipped excerpts." + workspace
           : name === "find" || name === "ls" ? "List sandbox paths; find filters file paths by a literal substring. At most 200 records and 32,768 UTF-16 code units of body. Check details.search and status prefixes for scan/output limits." + workspace
-          : name === "read" ? "Read UTF-8 text (files up to 2 MiB; at most 2000 lines and 32,768 UTF-16 code units of body per call) or JPEG, PNG, GIF, WebP, BMP images (up to 16 MiB) by file signature. Recognized audio and video report format and size without a snapshot. Discover read_media via tool_search if available. details.read distinguishes windowComplete, hasMore and lineTruncated; nextOffset is safe only at a complete line boundary. A clipped line suffix cannot be recovered with line offsets. Images return native image attachments, resized to inline limits; offset/limit apply only to text. In CodeMode use await show(result.ref) to display the image; do not print shell base64. For text writes/edits pass snapshot: result.details.snapshot (the SHA-256 hash); result.ref is only a display reference, never a file snapshot." + workspace
+          : name === "read" ? "Read UTF-8 text (files up to 2 MiB; at most 2000 lines and 32,768 UTF-16 code units of body per call) or JPEG, PNG, GIF, WebP, BMP images (up to 16 MiB) by file signature. Recognized audio and video report format and size without a snapshot. Discover read_media via tool_search if available. details.read distinguishes windowComplete, hasMore and lineTruncated; nextOffset is safe only at a complete line boundary. A clipped line suffix cannot be recovered with line offsets. Images identify the requested path and return native image attachments, resized to inline limits; offset/limit apply only to text. In CodeMode use await show(result.ref) to display the image; do not print shell base64. For text writes/edits pass snapshot: result.details.snapshot (the SHA-256 hash); result.ref is only a display reference, never a file snapshot." + workspace
           : "Operate directly inside the authorized sandbox workspace. Existing-file write/edit requires snapshot: result.details.snapshot from a read or clean own write/edit; each successful mutation returns the next SHA-256 for continuation without a reread. New-file write omits snapshot and returns one. Never pass result.ref. A stale hash requires read and reconciliation. file_batch details.items preserves individual verified snapshots and partial effects; failed/unknown items have no successor. Protected .git and .sp metadata remain read-only." + workspace,
         async execute(id, args, signal, _update, ctx) {
           const excludedPaths = name === "grep" ? consumeSearchExclusions(id, args as object | undefined) : undefined;
@@ -203,7 +204,7 @@ export class WorkspaceSandboxTools {
         check();
       }
     }
-    if (reply.image !== undefined) return this.readImage(name, reply, ctx, check);
+    if (reply.image !== undefined) return this.readImage(name, input.path, reply, ctx, check);
     check();
     const note = reply.execution && reply.execution.exitCode !== 0 ? await this.failureNote(reply, ctx) : "";
     return { isError: !reply.ok, content: [{ type: "text" as const, text: (reply.text || "(no output)") + note }],
@@ -249,11 +250,11 @@ export class WorkspaceSandboxTools {
     }
     return "";
   }
-  private async readImage(name: string, reply: WorkspaceReply, ctx: ExtensionContext, check: () => void) {
+  private async readImage(name: string, requestedPath: unknown, reply: WorkspaceReply, ctx: ExtensionContext, check: () => void) {
     try {
       check();
       const image = reply.image, artifact = image?.artifact;
-      needImage(name === "read" && !reply.execution && artifact
+      needImage(name === "read" && typeof requestedPath === "string" && !reply.execution && artifact
         && typeof image.mimeType === "string" && typeof artifact.sha256 === "string" && BASELINE_PATTERN.test(artifact.sha256)
         && Number.isSafeInteger(artifact.bytes) && artifact.bytes > 0 && artifact.bytes <= IMAGE_LIMIT, "Invalid read image envelope");
       const bytes = (await this.backend.candidate(artifact))!; check();
@@ -263,7 +264,7 @@ export class WorkspaceSandboxTools {
       const processed = await processImage(bytes, image.mimeType, { autoResizeImages }); check();
       await this.backend.releaseArtifact(artifact); check();
       const note = ctx.model && !ctx.model.input.includes("image") ? "\n[Current model does not support images. The image will be omitted from this request.]" : "";
-      const text = "Read image file [" + (processed.ok ? processed.mimeType : image.mimeType) + "]"
+      const text = formatReadImageHeader(requestedPath, processed.ok ? processed.mimeType : image.mimeType)
         + (processed.ok ? processed.hints.length ? "\n" + processed.hints.join("\n") : "" : "\n" + processed.message) + note;
       return { content: processed.ok ? [{ type: "text" as const, text }, processedImage(processed.data, processed.mimeType, autoResizeImages)]
         : [{ type: "text" as const, text }], details: { sandbox: true, snapshot: reply.snapshot } };
