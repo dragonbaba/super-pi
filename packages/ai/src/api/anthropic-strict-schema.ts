@@ -14,3 +14,9 @@ export function isAnthropicStrictUnsupportedKeyword(key: string, value: unknown)
 	if (key === "format") return typeof value !== "string" || !STRING_FORMATS.has(value);
 	return false;
 }
+
+// Only inspect schema node keys. A tool argument named "nullable" is an ordinary property.
+// https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules
+export function isClaude56StrictUnsupportedKeyword(key: string, value: unknown): boolean {
+	return key === "nullable" || key.startsWith("x-") || isAnthropicStrictUnsupportedKeyword(key, value);
+}

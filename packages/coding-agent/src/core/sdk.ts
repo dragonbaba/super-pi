@@ -508,6 +508,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		try {
 			const stream = modelRuntime.streamSimple(model, context, {
 				...options,
+				anthropicSchemaRetry: !request && model.api === "anthropic-messages" && model.provider === "anthropic" &&
+					session.anthropicSchemaRetryModel === model.id,
 				transport: configuredTransport,
 				codexRemoteCompaction,
 				timeoutMs,

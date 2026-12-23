@@ -13,6 +13,7 @@ import {
 } from "./catalog-pricing.ts";
 import { getEffortThinkingLevelMap, type ModelsDevReasoningOption, qwenPlanReasoning } from "./models-dev-reasoning-options.ts";
 import { ensureHaiku55CatalogModel } from "./haiku-55-catalog.ts";
+import { ensureClaude56CatalogModels } from "./claude-56-catalog.ts";
 import { addAzureFoundryModels } from "./azure-foundry-catalog.ts";
 import { HAIKU_55_THINKING_LEVEL_MAP, isHaiku55Model, profileHaiku55Model } from "../src/providers/haiku-55-profile.ts";
 import {
@@ -2544,6 +2545,7 @@ async function generateModels() {
 	}
 
 	addAzureFoundryModels(allModels);
+	ensureClaude56CatalogModels(allModels);
 
 	// Group by provider and deduplicate by model ID
 	const providers: Record<string, Record<string, Model<any>>> = {};

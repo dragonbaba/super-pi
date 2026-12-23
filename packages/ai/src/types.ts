@@ -370,6 +370,8 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 }
 
 export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
+	/** @internal AgentSession is retrying a rejected Claude strict-tool response. */
+	anthropicSchemaRetry?: boolean;
 	/**
 	 * Optional callback invoked after an HTTP response is received and before
 	 * its body stream is consumed.
