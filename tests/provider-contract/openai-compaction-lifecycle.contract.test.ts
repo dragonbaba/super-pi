@@ -981,9 +981,10 @@ async function fixture(codex = false, fail?: "remote" | "summary", modelId = "gp
   const root = mkdtempSync(join(tmpdir(), "compaction-lifecycle-"));
   const settings = SettingsManager.inMemory({ compaction: { enabled: false, keepRecentTokens: 128, reserveTokens: 128 },
     retry: { enabled: false }, transport: "sse", providerRetry: { maxRetries: 0 } } as any);
-  const model: any = { id: codex ? "gpt-5.1-codex" : modelId, name: "fixture", api: codex ? "openai-codex-responses" : "openai-responses",
+  const astra = codex && modelId === "gpt-6.3-astra";
+  const model: any = { id: codex && !astra ? "gpt-5.1-codex" : modelId, name: "fixture", api: codex ? "openai-codex-responses" : "openai-responses",
     provider: codex ? "openai-codex" : "openai", baseUrl: codex ? "https://chatgpt.com/backend-api" : "https://api.openai.com/v1",
-    reasoning: false, input: ["text"], cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64000, maxTokens: 512 };
+    reasoning: astra, input: ["text"], cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64000, maxTokens: 512 };
   let key = codex ? token() : "sk-offline-one", endpoint = model.baseUrl;
   const requests: Array<{ payload: any; url: string; authorization: string | null; headers: Headers }> = [];
   let callTool = false, headerCalls = 0;
@@ -2705,6 +2706,112 @@ test("manifest-loaded compaction packages preserve selection and configuration i
     names.forEach((name, index) => { if (previous[index] === undefined) delete process.env[name]; else process.env[name] = previous[index]; });
     rmSync(root, { recursive: true, force: true }); assert.equal(existsSync(root), false);
   }
+});
+
+test("Astra keeps wake instructions through tools, threshold compaction and checkpoint replay", async () => {
+  const originalWebSocket = globalThis.WebSocket;
+  const prompts: string[] = [];
+  let executed = 0, calls = 0;
+  const f = await fixture(true, undefined, "gpt-6.3-astra", {
+    previewHooks(pi) {
+      pi.on("before_agent_start", (event: any) => ({ systemPrompt: event.systemPrompt + "\nOVERRIDE_" + event.prompt }));
+      pi.on("before_provider_request", (event: any) => {
+        const first = event.payload.input?.[0];
+        const marker = first?.role === "developer" && first.content.includes("OVERRIDE_FIRST") ? "first" : "other";
+        prompts.push((event.dryRun ? "preview-" : "dispatch-") + marker);
+      });
+    },
+    tool: async () => { executed++; },
+  });
+  FakeCodexWebSocket.mode = "success";
+  FakeCodexWebSocket.sentBodies = [];
+  FakeCodexWebSocket.replies = body => {
+    if (body.input.some((item: any) => item.type === "compaction_trigger")) return [
+      { type: "response.output_item.done", output_index: 0, item: artifact },
+      { type: "response.completed", response: { id: "compact-wake", status: "completed", output: [artifact],
+        usage: { input_tokens: 10, output_tokens: 2 } } },
+    ];
+    const turn = ++calls;
+    if (turn !== 2 && turn !== 3) return textEvents();
+    const item = { type: "function_call", name: "note", id: "fc_wake" + turn, call_id: "call_wake" + turn,
+      arguments: "{}", status: "completed" };
+    const tokens = turn === 3 ? 55000 : 1000;
+    return [
+      { type: "response.output_item.added", output_index: 0, item },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: { id: "wake-" + turn, status: "completed", output: [item],
+        usage: { input_tokens: tokens, output_tokens: 6, total_tokens: tokens + 6 } } },
+    ];
+  };
+  globalThis.WebSocket = FakeCodexWebSocket as any;
+  try {
+    f.session.agent.transport = "websocket-cached";
+    await f.session.prompt("FIRST");
+    f.settings.setCompactionEnabled(true);
+    await f.session.sendCustomMessage({ customType: "swarm-coordinator", display: false, details: undefined,
+      content: "Offline handoff" }, { triggerTurn: true });
+    const frames = FakeCodexWebSocket.sentBodies;
+    const last = f.session.messages.at(-1) as any;
+    assert.equal(executed, 2);
+    assert.deepEqual(prompts.slice(0, 4), ["dispatch-first", "dispatch-first", "dispatch-first", "preview-first"]);
+    assert.equal(last.stopReason, "stop", last.errorMessage);
+    assert.equal(frames.length, 5);
+    assert.equal(frames[0].input[0].role, "developer");
+    assert.match(frames[0].input[0].content, /OVERRIDE_FIRST/);
+    assert.equal(frames[2].previous_response_id, "wake-2");
+    assert.equal(frames[3].previous_response_id, "wake-3");
+    assert.deepEqual(frames[3].input.map((item: any) => item.type), ["function_call_output", "compaction_trigger"]);
+    assert.equal(frames[3].input[0].call_id, "call_wake3");
+    assert.equal(frames[4].input.filter((item: any) => item.type === "compaction").length, 1);
+    assert.equal(f.manager.getEntries().filter(entry => entry.type === "compaction").length, 1);
+    await f.session.prompt("NEXT");
+    assert.match(frames[5].input[0].content, /OVERRIDE_NEXT/);
+    assert.doesNotMatch(frames[5].input[0].content, /OVERRIDE_FIRST/);
+    assert.equal(executed, 2);
+    assert.equal(f.requests.length, 0);
+  } finally {
+    try { await f.release(); }
+    finally { globalThis.WebSocket = originalWebSocket; FakeCodexWebSocket.replies = undefined; FakeCodexWebSocket.sentBodies = []; }
+  }
+});
+
+test("Codex SSE preserves wake instructions for manual compaction and rejects actual preview drift", async () => {
+  let drift = false, executed = 0;
+  const f = await fixture(true, undefined, undefined, {
+    tool: async () => { executed++; },
+    previewHooks(pi) {
+      pi.on("before_agent_start", (event: any) => event.prompt === "SCOPED"
+        ? { systemPrompt: event.systemPrompt + "\nSCOPED_MARKER" } : undefined);
+      pi.on("before_provider_request", (event: any) => {
+        if (drift && event.dryRun) event.payload.instructions += "\nCHANGED_IN_PREVIEW";
+      });
+    },
+  });
+  try {
+    await f.session.prompt("SCOPED");
+    f.requestTool();
+    await f.session.sendCustomMessage({ customType: "completion", content: "Ready", display: false, details: undefined },
+      { triggerTurn: true });
+    assert.equal(executed, 1);
+    assert.equal(f.requests.length, 3);
+    assert.match(f.requests[0].payload.instructions, /SCOPED_MARKER/);
+    assert.equal(f.requests[2].payload.instructions, f.requests[0].payload.instructions);
+    drift = true;
+    await assert.rejects(f.session.compact(), /Compaction cancelled/);
+    const telemetry = f.manager.getEntries().find(entry => entry.type === "custom" && entry.customType === "compaction-telemetry-v1");
+    assert.ok(telemetry?.type === "custom");
+    assert.equal((telemetry.data as { failureClass: string }).failureClass, "request_shape_drift");
+    assert.equal(f.requests.length, 3);
+    assert.equal(f.manager.getEntries().filter(entry => entry.type === "compaction").length, 0);
+    drift = false;
+    await f.session.compact();
+    assert.equal(f.requests.length, 4);
+    assert.equal(f.requests[3].payload.instructions, f.requests[2].payload.instructions);
+    assert.equal(f.requests[3].payload.input.at(-1).type, "compaction_trigger");
+    await f.session.prompt("UNRELATED");
+    assert.doesNotMatch(f.requests[4].payload.instructions, /SCOPED_MARKER/);
+    assert.equal(executed, 1);
+  } finally { await f.release(); }
 });
 
 test("Codex post-compaction boundary rejection preserves evidence and allows explicit recovery", async () => {
