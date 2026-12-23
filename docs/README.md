@@ -208,6 +208,7 @@
 
 - 历史对照包括 [OMP 工具清点](evidence/omp-super-pi-tool-inventory.md)、[OMP 19.4.11 本机审查](evidence/omp-19.4.11-local-audit.md)、[结构改写与行为检索评估](evidence/omp-rewrite-behavior-evaluation.md)和 [Astra 6.3 运行性能审查](evidence/super-pi-63-astra-runtime-audit.md)。结论仅适用于各自标明的基线。
 
+- [Pi 1.11.0 吸收计划](upstream-pi-1.11.0-implementation-plan.md) 按六个独立 PR 记录复现、性能验证与交付顺序，Claude 5.6 最后处理。
 - [Pi 1.9.0 吸收计划](upstream-pi-1.9.0-implementation-plan.md) 给出五个串行 PR 的范围、复现条件、订阅验证和逐项合并门禁。
 
 - [Pi 历史修复补漏实施与收尾（2026-11-04）](upstream-pi-history-followup-plan.md)：H00–H10 已合并，记录独立 PR、审查/CI、性能与资源回执；历史来源覆盖不等于全部语义审计，V/F 条目继续按证据处理。

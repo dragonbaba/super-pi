@@ -83,11 +83,22 @@ export interface ProviderRequestContext {
 }
 
 interface ModelRuntimeSnapshot {
-	all: readonly Model<Api>[];
 	available: readonly Model<Api>[];
 	configuredProviders: ReadonlySet<string>;
 	storedProviders: ReadonlySet<string>;
 	auth: ReadonlyMap<string, AuthCheck | undefined>;
+}
+
+function indexAvailable(ids: Map<string, Set<string>>, models: readonly Model<Api>[], except?: string): void {
+	for (const model of models) {
+		if (model.provider === except) continue;
+		let group = ids.get(model.provider);
+		if (!group) {
+			group = new Set();
+			ids.set(model.provider, group);
+		}
+		group.add(model.id);
+	}
 }
 
 export interface CreateModelRuntimeOptions {
@@ -152,7 +163,6 @@ export class ModelRuntime implements Models {
 	private readonly modelNetworkEnabled: boolean;
 	private config: ModelConfig;
 	private snapshot: ModelRuntimeSnapshot = {
-		all: [],
 		available: [],
 		configuredProviders: new Set(),
 		storedProviders: new Set(),
@@ -337,16 +347,31 @@ export class ModelRuntime implements Models {
 		this.models.clearProviders();
 		this.compositionErrors.clear();
 		for (const providerId of this.providerIds()) this.recomposeProvider(providerId);
-		this.updateModelSnapshot();
 	}
 
-	private updateModelSnapshot(): void {
-		const all = [...this.models.getModels()];
-		this.snapshot = {
-			...this.snapshot,
-			all,
-			available: all.filter((model) => this.snapshot.configuredProviders.has(model.provider)),
-		};
+	// Eligibility belongs to provider/ID. Catalog publication can replace the object,
+	// even if cancellation prevents the subsequent availability check.
+	private currentAvailable(
+		approved: readonly Model<Api>[],
+		replaceProvider?: string,
+		includeConfigured = false,
+	): Model<Api>[] {
+		const ids = new Map<string, Set<string>>();
+		if (replaceProvider !== undefined) indexAvailable(ids, this.snapshot.available, replaceProvider);
+		indexAvailable(ids, approved);
+		const available: Model<Api>[] = [];
+		for (const model of this.models.getModels()) {
+			if (ids.get(model.provider)?.has(model.id) ||
+				(includeConfigured && this.snapshot.configuredProviders.has(model.provider) &&
+					!this.models.getProvider(model.provider)?.filterModels)) {
+				available.push(model);
+			}
+		}
+		return available;
+	}
+
+	private updateModelSnapshot(includeConfigured = false): void {
+		this.snapshot = { ...this.snapshot, available: this.currentAvailable(this.snapshot.available, undefined, includeConfigured) };
 	}
 
 	private async runAvailabilityRefresh(seq: number, errorSeq: number, signal: AbortSignal): Promise<void> {
@@ -363,7 +388,7 @@ export class ModelRuntime implements Models {
 			),
 			this.credentials.list({ signal }),
 		]);
-		if (seq !== this.availabilityRefreshSeq) return;
+		if (seq !== this.availabilityRefreshSeq || signal.aborted) return;
 		const auth = new Map(checks);
 		const configuredProviders = new Set(
 			checks
@@ -371,8 +396,7 @@ export class ModelRuntime implements Models {
 				.map(([providerId]) => providerId),
 		);
 		this.snapshot = {
-			all: [...this.models.getModels()],
-			available: [...available],
+			available: this.currentAvailable(available),
 			configuredProviders,
 			storedProviders: new Set(credentials.map((entry) => entry.providerId)),
 			auth,
@@ -421,16 +445,8 @@ export class ModelRuntime implements Models {
 			}
 			if (credential) storedProviders.add(providerId);
 			else storedProviders.delete(providerId);
-			const all = [...this.models.getModels()];
-			const availableById = new Map(
-				[...this.snapshot.available.filter((model) => model.provider !== providerId), ...available].map((model) => [
-					`${model.provider}\0${model.id}`,
-					model,
-				]),
-			);
 			this.snapshot = {
-				all,
-				available: all.flatMap((model) => availableById.get(`${model.provider}\0${model.id}`) ?? []),
+				available: this.currentAvailable(available, providerId),
 				configuredProviders,
 				storedProviders,
 				auth: authByProvider,
@@ -759,10 +775,10 @@ export class ModelRuntime implements Models {
 			const compositionError = this.compositionErrors.get(providerId);
 			if (compositionError) throw new Error(compositionError);
 			const result = await this.models.refresh({ allowNetwork: false, providers: [providerId], signal });
+			this.updateModelSnapshot();
 			if (result.aborted) signal.throwIfAborted();
 			const refreshError = result.errors.get(providerId);
 			if (refreshError) throw refreshError;
-			this.updateModelSnapshot();
 			await this.refreshProviderAvailability(providerId, signal);
 		} catch (cause) {
 			throw new CredentialSynchronizationError(providerId, operation, credential, { cause });
@@ -978,7 +994,6 @@ export class ModelRuntime implements Models {
 		this.configureRadiusProviders();
 		if (options.providers) {
 			for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);
-			this.updateModelSnapshot();
 		} else {
 			this.rebuildProviders();
 		}
@@ -994,8 +1009,10 @@ export class ModelRuntime implements Models {
 			errors: new Map(),
 		};
 		const errors = new Map(result.errors);
+		// Network-only refreshes discover new models without rechecking every account.
+		// Providers with a credential-specific filter still need an explicit check.
+		this.updateModelSnapshot(!options.providers && refreshOptions.allowNetwork && !signal.aborted && !result.aborted);
 		if (signal.aborted) return { aborted: true, errors };
-		this.updateModelSnapshot();
 		if (options.providers) {
 			await Promise.all(
 				[...new Set(options.providers)].map(async (providerId) => {
@@ -1009,10 +1026,6 @@ export class ModelRuntime implements Models {
 				}),
 			);
 		} else if (!refreshOptions.allowNetwork) {
-			// A global network pass refreshes catalogs above and updateModelSnapshot()
-			// projects them through the existing configured-provider snapshot. Re-running
-			// every auth/availability check here couples unrelated credential latency to
-			// catalog refresh and can consume the caller's aggregate timeout.
 			try {
 				await this.queueAvailabilityRefresh(signal);
 			} catch {
@@ -1045,7 +1058,6 @@ export class ModelRuntime implements Models {
 		}
 		this.extensionProviders.set(providerId, effective);
 		this.recomposeProvider(providerId);
-		this.updateModelSnapshot();
 		if (
 			this.snapshot.storedProviders.has(providerId) ||
 			configuredRequestAuthStatus(this.config.getProvider(providerId), effective)?.configured
@@ -1063,9 +1075,11 @@ export class ModelRuntime implements Models {
 				...this.snapshot,
 				auth,
 				configuredProviders,
-				available: this.snapshot.all.filter((model) => configuredProviders.has(model.provider)),
+				available: this.models.getProvider(providerId)?.filterModels
+					? this.currentAvailable(this.snapshot.available)
+					: this.currentAvailable(this.models.getModels(providerId), providerId),
 			};
-		}
+		} else this.updateModelSnapshot();
 		void this.refresh({ allowNetwork: false });
 	}
 
