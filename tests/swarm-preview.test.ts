@@ -1073,8 +1073,8 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim(), "checked");
 	assert.equal(requests.length, build ? 6 : 4);
 	const tools = requests.at(-4).tools.map((tool: any) => tool.function.name);
-	assert.ok(tools.includes(mxc ? "powershell" : "bash"));
-	if (mxc) assert.ok(!tools.includes("bash"));
+	assert.equal(tools.includes("bash"), build);
+	if (!build) assert.ok(!tools.includes("powershell"));
 	assert.match(JSON.stringify(requests.at(-4).tools), /"name":"codemode"/);
 	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /proof-from-parent/);
 	assert.equal(team.outcome(member.name)?.text, "private-conclusion");

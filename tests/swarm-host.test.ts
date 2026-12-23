@@ -645,6 +645,33 @@ test("credential changes during authorization retire the worker before dispatch"
 	await f.session.stopSwarm();
 });
 
+test("investigation-only routes cannot invoke host shells directly or through CodeMode", async t => {
+	const f = await alphaSession({ settings, permissionMode: "host-restricted", mediaReader: true,
+		runtime: provider({ action: "spawn", members: [member] }) });
+	t.after(() => f.release());
+	writeFileSync(join(f.root, "proof.txt"), "visible evidence");
+	saveSwarmPool(join(f.root, "agent"), [{ id: "primary", identity: modelIdentity(ALPHA_MODEL), allowedUses: ["observer"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	const scheduler = new Scheduler();
+	await f.session.startSwarm(scheduler);
+	await f.session.prompt("inspect");
+	const grant = scheduler.grants![0];
+	const channel = await grant.open();
+	const worker = new SwarmWorkspace(channel, grant);
+	t.after(() => worker.dispose());
+	assert.equal(channel.profile.writable, false);
+	for (const name of ["bash", "powershell", "write"]) {
+		assert.ok(!worker.descriptors.some(tool => tool.name === name), name);
+		assert.throws(() => worker.execute(name, {}), /outside the delegated profile/);
+	}
+	const result = await worker.execute("codemode", { code:
+		'text(["bash" in tools, "powershell" in tools, "write" in tools]); text((await tools.read({ path: "proof.txt" })).content[0].text)' });
+	assert.equal(result.isError, false);
+	assert.match(JSON.stringify(result.content), /false,\s*false,\s*false[\s\S]*visible evidence/);
+	await f.session.stopSwarm();
+});
+
 test("investigation scripts honor deny rules, private stores, cancellation and revocation", async t => {
 	const f = await alphaSession({ settings: { ...settings, executionPermissions: { rules: [
 		{ tool: "bash", decision: "deny" }, { tool: "*", decision: "allow" },
@@ -717,7 +744,7 @@ test("compiled observer uses the parent search scope, foreground shell and isola
 	t.after(() => f.release());
 	const source = JSON.stringify({ index: "first-anchor", pad: "語😀".repeat(68000), entry: { name: "final-anchor", value: 7182 } });
 	writeFileSync(join(f.root, "story.json"), source);
-	saveSwarmPool(join(f.root, "agent"), [{ id: "inspector", identity: modelIdentity(model), allowedUses: ["observer"],
+	saveSwarmPool(join(f.root, "agent"), [{ id: "inspector", identity: modelIdentity(model), allowedUses: ["observer", "implementer"],
 		allowedThinking: ["off"], maxConcurrent: 1 }]);
 	await f.mode.init();
 	const team = await f.session.startSwarm();

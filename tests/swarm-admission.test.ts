@@ -192,6 +192,25 @@ test("only a host-selected ordered queue admits authors followed by shared reade
 	await assert.rejects(f.prepare(a, b, v), /write access denied/);
 });
 
+test("investigation-only routes keep search and CodeMode without inheriting writable shells", async t => {
+	const f = fixture(t);
+	const allowedUses = ["observer", "observer-shell", "verifier"] as const;
+	const routes = [{ ...f.route, allowedUses, maxConcurrent: 3 }];
+	const ticket = await f.prepare(member());
+	f.change({ routes });
+	await assert.rejects(f.gate.consume(f.definition, "call", ticket), /route changed/);
+	for (const mode of ["host-restricted", "host-auto", "host-write", "sandbox-write"] as const) {
+		f.change({ mode, tools: [...f.view.tools, "codemode", "file_result"] });
+		const prepared = await f.prepare(member(), member("legacy", "observer-shell"), member("judge", "verifier"));
+		const { members } = await f.gate.consume(f.definition, "call", prepared);
+		for (const m of members) assert.deepEqual(m.tools, ["read", "grep", "codemode"]);
+		assert.equal(members[2].commands, "parent-request");
+	}
+	f.change({ mode: "read-only" });
+	const guest = await f.gate.consume(f.definition, "call", await f.prepare(member()));
+	assert.deepEqual(guest.members[0].tools, ["read", "grep", "powershell", "codemode"]);
+});
+
 test("investigators share parent shells and search tools without a file writer lease", async t => {
 	const f = fixture(t);
 	const ticket = await f.prepare(member("worker", "observer-shell"), member("judge", "verifier"));

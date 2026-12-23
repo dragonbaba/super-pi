@@ -137,7 +137,7 @@ export function isParentExecutionTool(definition: ToolDefinition): boolean {
 type NestedToolDispatch = ReturnType<Agent["createDelegatedToolDispatch"]>;
 export interface SubagentExecutionOptions {
     verification?: boolean;
-    /** A Swarm investigation may run the parent's active foreground shells without a file writer lease. */
+    /** Swarm duty restricts file tools independently of the route's authority to run writable shells. */
     investigation?: boolean;
 	/** Exact nested invocations already covered by a team workspace lease. */
 	delegated?: Set<string>;
@@ -153,9 +153,12 @@ export type OpenSubagentExecution = (options: SubagentExecutionOptions) => Subag
 /** Shared upper bound for parent-routed tools. The parent still authorizes every actual invocation. */
 export function allowsDelegatedTool(name: string, mode: SessionPermissionMode, writable: boolean, investigation = false): boolean {
     if (!WORKSPACE_TOOLS.has(name)) return false;
-    if (name === "bash" || name === "powershell")
-        return (writable || investigation) && (name !== "bash" || mode !== "read-only" && mode !== "sandbox-write");
-    return writable || READ_TOOLS.has(name) || name === "file_result";
+    if (name === "bash" || name === "powershell") {
+        // Only a read-only MXC guest can run an investigation shell without write authority.
+        if (mode === "read-only") return investigation && name === "powershell";
+        return writable && (mode !== "sandbox-write" || name === "powershell");
+    }
+    return READ_TOOLS.has(name) || (!investigation && (writable || name === "file_result"));
 }
 
 function observeToolEvent(_event: AgentEvent): void { /* Completion is returned to the task, never to a parent provider turn. */ }
