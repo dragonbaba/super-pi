@@ -7,7 +7,7 @@ import type { SwarmTeam, TeamView } from "../../../core/swarm/team.ts";
 import { POST_BYTES } from "../../../core/swarm/protocol.ts";
 import { theme } from "../theme/theme.ts";
 import { menuHeight, panelRule } from "./menu-panel.ts";
-import { blockerLabels } from "./worker-dock.ts";
+import { blockerLabels, queueLabels } from "./worker-dock.ts";
 
 type Screen = "members" | "timeline" | "steer" | "kill";
 type Row = ReturnType<SwarmTeam["inspect"]>;
@@ -23,6 +23,7 @@ function summary(row: Row, recent?: string): string {
 }
 
 function label(row: Row): string {
+	if (row.queueReason) return queueLabels[row.queueReason];
 	if (row.slow) return "slow";
 	if (row.failure) return row.failure;
 	if (row.reason === "handed_off") return "已交回·未交卷";

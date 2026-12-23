@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 import { setImmediate as tick } from "node:timers/promises";
 import type { WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
 import type { Member } from "../packages/coding-agent/src/core/swarm/backend.ts";
@@ -181,7 +184,7 @@ test("round counts exclude old members and worker clocks exclude queue and waiti
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
 	team.selectTask("build two");
-	accept(member("a", undefined, true), member("b", undefined, true), { ...member("review"), capability: "verifier" });
+	accept(member("a", undefined, true), { ...member("b", undefined, true), after: "a" }, { ...member("review"), capability: "verifier" });
 	await tick();
 	assert.equal(team.activity.running, 1);
 	assert.equal(team.activity.counts.queued, 2);
@@ -385,8 +388,10 @@ test("four resident processes, route slots and team size are independent, slots 
 	assert.equal(team.queued, 2);
 	drain.resolve();
 	await tick();
-	assert.equal(team.active(), 3);
+	assert.equal(team.active(), 4);
 	assert.equal(team.resident, 4);
+	assert.equal(team.status("m1").state, "hibernated");
+	assert.equal(team.queued, 0);
 	team.kill("m1");
 	await tick();
 	assert.equal(team.queued, 0);
@@ -421,12 +426,192 @@ test("status uses disjoint counters and never publishes on pure reads", async ()
 	assert.equal(activity.rows.size, 0);
 });
 
+test("two independent authors and an observer start together, review waits for both drains", async t => {
+	const { team, accept, finish, events, drains } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("implement two independent modules");
+	accept(member("melon", undefined, true), { ...member("service", undefined, true), route: "second" },
+		{ ...member("rosa"), capability: "observer-shell" }, reviewer);
+	await tick();
+	assert.deepEqual(events.filter(e => e.startsWith("turn")), ["turn melon", "turn service", "turn rosa"]);
+	assert.deepEqual([team.active(), team.resident, team.queued], [3, 3, 1]);
+	assert.equal(team.status("review").queueReason, "dependency");
+	assert.equal(team.evidence(0), "stale");
+	finish("service", { status: "waiting", text: "service ready" });
+	await tick();
+	assert.equal(team.epoch, 1);
+	assert.equal(team.evidence(1), "stale");
+	assert.equal(team.status("review").state, "created");
+	const drain = new Pending<void>();
+	drains.set("melon", drain);
+	finish("melon");
+	await tick();
+	assert.equal(team.status("review").state, "created");
+	drain.resolve();
+	await tick();
+	assert.equal(team.status("review").state, "working");
+	assert.equal(team.status("review").epoch, 2);
+	assert.equal(team.evidence(2), "unverified");
+	assert.equal(team.status("rosa").state, "working");
+	finish("rosa"); finish("review");
+	await team.waitForIdle();
+	assert.equal(team.queued, 0);
+});
+
+test("failed prerequisites stop only their dependents and review, independent work can still finish", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build two");
+	accept(member("one", undefined, true), member("other", undefined, true), { ...member("dependent"), after: "one" }, reviewer);
+	await tick();
+	finish("one", { status: "failed" });
+	await tick();
+	assert.equal(team.status("other").state, "working");
+	assert.equal(team.status("dependent").state, "killed");
+	assert.equal(team.status("review").state, "killed");
+	finish("other");
+	await team.waitForIdle();
+	assert.equal(team.epoch, 2);
+	assert.equal(team.evidence(2), "unverified");
+});
+
+test("route pressure does not stop an independent observer on another route", async t => {
+	const { team, accept, finish } = fixture(3, 1);
+	t.after(() => team.drain());
+	team.selectTask("build two");
+	accept(member("one", undefined, true), member("two", undefined, true), { ...member("third"), route: "second" }, reviewer);
+	await tick();
+	assert.equal(team.status("two").queueReason, "route");
+	assert.equal(team.status("review").queueReason, "dependency");
+	assert.equal(team.active(), 2);
+	finish("one");
+	await tick();
+	assert.equal(team.status("two").state, "working");
+	assert.equal(team.status("two").queueReason, undefined);
+	finish("two");
+	await tick();
+	finish("review"); finish("third");
+	await team.waitForIdle();
+});
+
+test("ordinary work can join a running researcher but cannot start during a stable review", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("implement independent files");
+	accept(member("search"));
+	await tick();
+	accept(member("writer", undefined, true));
+	await tick();
+	assert.equal(team.active(), 2);
+	const release = await team.acquireTool("read", {}, false, "coordinator");
+	release();
+	accept(reviewer);
+	await tick();
+	assert.equal(team.status("review").queueReason, "workspace");
+	finish("writer");
+	await tick();
+	assert.equal(team.status("review").state, "working");
+	accept(member("later", undefined, true));
+	await tick();
+	assert.equal(team.status("later").queueReason, "workspace");
+	finish("review");
+	await tick();
+	assert.equal(team.status("later").state, "working");
+	finish("later"); finish("search");
+	await team.waitForIdle();
+	assert.equal(team.epoch, 2);
+});
+
+test("concurrent authors reserve the first missing ancestor until creation finishes", { timeout: 5000 }, async t => {
+	const { team, accept, finish } = fixture();
+	const files = createOwnedTaskFixture("swarm-create-");
+	t.after(async () => { files.cleanup(); await team.drain(); });
+	team.selectTask("implement independent files");
+	accept(member("one", undefined, true), member("two", undefined, true), member("three", undefined, true));
+	await tick();
+	const write = (path: string) => team.acquireTool("write", { path }, false, "author");
+	const first = await write(join(files.root, "module", "a", "one"));
+	const queued = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) queued.resolve(); };
+	const second = write(join(files.root, "module", "b", "two"));
+	const early = await Promise.race([queued.promise, second]);
+	team.activity.changed = undefined;
+	// Another missing subtree can still progress while the sibling waits.
+	(await write(join(files.root, "other", "three")))();
+	mkdirSync(join(files.root, "module"));
+	first();
+	(await second)();
+	assert.equal(team.activity.toolWait, undefined);
+	// Once the parent exists, siblings no longer contend for it.
+	const left = await write(join(files.root, "module", "one"));
+	(await write(join(files.root, "module", "two")))();
+	left();
+	for (const name of ["one", "two", "three"]) finish(name);
+	await team.waitForIdle();
+	assert.equal(early, undefined, "sibling creation was admitted before the shared parent existed");
+});
+
+test("concurrent authors share distinct writes, serialize aliases and drain on cancellation", { timeout: 5000 }, async t => {
+	const { team, accept, finish } = fixture();
+	const files = createOwnedTaskFixture("swarm-writes-");
+	team.selectTask("build parallel files");
+	accept(member("one", undefined, true), member("two", undefined, true), member("three", undefined, true), member("reader"));
+	await tick();
+	const dir = join(files.root, "src"), link = join(files.root, "alias");
+	mkdirSync(dir);
+	symlinkSync(dir, link, process.platform === "win32" ? "junction" : "dir");
+	t.after(async () => {
+		unlinkSync(link);
+		files.cleanup();
+		await team.drain();
+	});
+	const write = (path: string, signal?: AbortSignal) => team.acquireTool("write", { path }, false, "author", signal);
+	const first = await write(join(dir, "a"));
+	const abort = new AbortController();
+	let waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
+	const cancelled = write(join(link, "a"), abort.signal);
+	assert.ok(cancelled instanceof Promise);
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "file");
+	const second = await write(join(dir, "b"));
+	abort.abort();
+	await assert.rejects(cancelled, /aborted/);
+	assert.equal(team.activity.toolWait, undefined);
+	waiting = new Pending<void>();
+	const alias = write(join(link, "a"));
+	await waiting.promise;
+	team.activity.changed = undefined;
+	assert.equal(team.activity.toolWait, "file");
+	first();
+	const held = await alias;
+	second();
+	assert.equal(team.activity.toolWait, undefined);
+	const read = team.acquireTool("grep", {}, false, "investigation");
+	assert.equal(team.activity.toolWait, "file");
+	held();
+	const releaseRead = await read;
+	const cmd = team.acquireTool("bash", { command: "node -p 42" }, false, "author");
+	assert.equal(team.activity.toolWait, "command");
+	releaseRead();
+	const releaseCommand = await cmd;
+	const batch = team.acquireTool("file_batch", {}, false, "author");
+	assert.ok(batch instanceof Promise);
+	releaseCommand();
+	(await batch)();
+	assert.equal(team.activity.toolWait, undefined);
+	for (const name of ["one", "two", "three", "reader"]) finish(name);
+	await team.waitForIdle();
+	assert.equal(team.epoch, 3);
+	assert.equal(team.evidence(3), "unverified");
+});
+
 for (const task of ["build two modules", "implement two modules"]) for (const reason of ["blocked", "failed", "killed", "quota"] as const)
 	test(task + " skips dependent authors and review on " + reason, async () => {
 		const { team, accept, finish, events } = fixture();
 		team.selectTask(task);
 		assert.equal(team.ordered, true);
-		accept(member("a", undefined, true), member("b", undefined, true), reviewer);
+		accept(member("a", undefined, true), { ...member("b", undefined, true), after: "a" }, reviewer);
 		await tick();
 		team.selectTask("verify");
 		assert.equal(team.ordered, false);
@@ -523,16 +708,16 @@ test("model shells wait for active tools, never for a reasoning reader or their 
 	t.after(() => team.drain());
 	accept(member("a"), member("b"));
 	await tick();
-	const first = await team.acquireTool("grep", {}, false, true);
-	const second = await team.acquireTool("ls", {}, false, false);
+	const first = await team.acquireTool("grep", {}, false, "investigation");
+	const second = await team.acquireTool("ls", {}, false, "coordinator");
 	const command = { command: "node -p 'require(\"./story.json\").value'" };
-	const pending = team.acquireTool("bash", command, false, true);
+	const pending = team.acquireTool("bash", command, false, "investigation");
 	assert.ok(pending instanceof Promise);
-	const coordinator = team.acquireTool("powershell", { command: "ConvertFrom-Json (Get-Content story.json -Raw)" }, false, false);
-	const after = team.acquireTool("read", {}, false, true);
+	const coordinator = team.acquireTool("powershell", { command: "ConvertFrom-Json (Get-Content story.json -Raw)" }, false, "coordinator");
+	const after = team.acquireTool("read", {}, false, "investigation");
 	assert.ok(after instanceof Promise && coordinator instanceof Promise);
 	const abort = new AbortController();
-	const cancelled = team.acquireTool("bash", command, false, true, abort.signal);
+	const cancelled = team.acquireTool("bash", command, false, "investigation", abort.signal);
 	assert.ok(cancelled instanceof Promise);
 	abort.abort();
 	await assert.rejects(cancelled, /aborted/);
@@ -541,8 +726,8 @@ test("model shells wait for active tools, never for a reasoning reader or their 
 	const release = await pending;
 	assert.equal(team.active(), 2);
 	assert.throws(() => team.enterParent("edit", {}), /busy/);
-	assert.throws(() => team.acquireTool("write", {}, false, true), /author/);
-	assert.throws(() => team.acquireTool("bash", { ...command, background: true }, false, true), /Background/);
+	assert.throws(() => team.acquireTool("write", {}, false, "investigation"), /author/);
+	assert.throws(() => team.acquireTool("bash", { ...command, background: true }, false, "investigation"), /Background/);
 	release();
 	const parentDone = await coordinator;
 	assert.equal(team.evidence(0), "stale");
@@ -550,21 +735,21 @@ test("model shells wait for active tools, never for a reasoning reader or their 
 	(await after)();
 	assert.equal(team.epoch, 1);
 	accept(member("author", undefined, true));
-	assert.throws(() => team.acquireTool("read", {}, false, false), /queued/);
-	(await team.acquireTool("bash", command, false, true))();
+	assert.throws(() => team.acquireTool("read", {}, false, "coordinator"), /queued/);
+	(await team.acquireTool("bash", command, false, "investigation"))();
 	finish("a");
 	finish("b");
 	await tick();
 	assert.equal(team.status("author").state, "working");
-	assert.throws(() => team.acquireTool("bash", command, false, false), /exclusive/);
+	assert.throws(() => team.acquireTool("bash", command, false, "coordinator"), /exclusive/);
 	finish("author");
 	await team.waitForIdle();
 });
 
 test("team shutdown rejects queued commands and joins the current workspace operation", async () => {
 	const { team } = fixture();
-	const release = await team.acquireTool("read", {}, false, false);
-	const waiting = team.acquireTool("bash", { command: "node -p 42" }, false, false);
+	const release = await team.acquireTool("read", {}, false, "coordinator");
+	const waiting = team.acquireTool("bash", { command: "node -p 42" }, false, "coordinator");
 	assert.ok(waiting instanceof Promise);
 	const drained = team.drain();
 	await assert.rejects(waiting, /closed/);
@@ -1689,7 +1874,7 @@ test("capacity handoff drains before re-entry, preserves repair and never replay
 	team.selectTask("build test");
 	accept({ ...member("author", undefined, true), brief: "original write" }, reviewer);
 	await tick();
-	assert.throws(() => team.enterParent("read", {}), /exclusive.*wait/);
+	assert.throws(() => team.enterParent("read", {}), /Authors are working.*wait/);
 	finish("author", { status: "waiting", text: "done", cold: true });
 	await tick();
 	assert.throws(() => team.enterParent("powershell", { command: "npm test" }), /read leases.*read-only.*wait/);

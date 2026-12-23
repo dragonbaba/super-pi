@@ -35,6 +35,74 @@ async function startTeam(ui: any) {
 	ui.extensionSelector.handleInput("\r");
 	await pending;
 }
+test("interactive four-member batch overlaps two compiled authors and a researcher before review", { timeout: 30000 }, async t => {
+	const roster = ["melon", "service", "rosa", "audit"];
+	const members = roster.map((name, i) => ({ name, brief: "fixture-" + name, route: "local", scope: i < 2 ? "new-module/" + name + ".txt" : name + ".txt",
+		visibility: "shared", deliverable: "report", stopCondition: "evidence",
+		capability: i < 2 ? "implementer" : i === 2 ? "observer-shell" : "verifier" }));
+	const started = new Set<string>();
+	const ready = new Pending<void>(), go = new Pending<void>();
+	const replies = new Map<string, string>();
+	let beforeAudit = 0;
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const request = JSON.parse(body);
+		const name = roster.find(n => JSON.stringify(request.messages).includes("fixture-" + n))!;
+		const first = !started.has(name);
+		let delta;
+		if (first) {
+			if (name === "audit") beforeAudit = Number(replies.has("melon")) + Number(replies.has("service"));
+			started.add(name);
+			if (started.size === 3) ready.resolve();
+			await go.promise;
+			const tool = name === "melon" ? ["write", { path: "new-module/melon.txt", content: "first-output" }] :
+				name === "service" ? ["codemode", { code: 'text(await tools.write({path:"new-module/service.txt", content:"second-output"}))' }] :
+				name === "rosa" ? ["read", { path: "independent.txt" }] :
+				["codemode", { code: 'for (const path of ["new-module/melon.txt", "new-module/service.txt"]) text((await tools.read({path})).content[0].text)' }];
+			delta = { tool_calls: [{ index: 0, id: "tool-" + name, type: "function",
+				function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] };
+		} else {
+			replies.set(name, JSON.stringify(request.messages.at(-1).content));
+			delta = { content: "finished " + name };
+		}
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "turn-" + name, choices: [{ index: 0, delta,
+			finish_reason: first ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { go.resolve(); server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "concurrent",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	let turn = 0;
+	const runtime = alphaModelRuntime(() => ++turn === 1 ? call(1, { action: "spawn", members }) : response("final report"));
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	writeFileSync(join(f.root, "independent.txt"), "independent input");
+	saveSwarmPool(join(f.root, "agent"), [{ id: "local", identity: modelIdentity(model),
+		allowedUses: ["implementer", "observer-shell", "verifier"], allowedThinking: ["off"], maxConcurrent: 4 }]);
+	await f.mode.init();
+	await f.internal.defaultEditor.onSubmit("/swarm implement two independent features and inspect data");
+	const team = f.session.interactiveSwarm!;
+	await ready.promise;
+	assert.deepEqual(started, new Set(["melon", "service", "rosa"]));
+	assert.match(f.internal.workerDock.render(120)[0], /3\/4 工作中.*驻留 3.*排队 1.*audit 等待前置任务/);
+	go.resolve();
+	await team.waitForIdle();
+	assert.equal(beforeAudit, 2);
+	assert.equal(team.epoch, 2);
+	assert.equal(team.status("audit").epoch, 2);
+	assert.match(replies.get("rosa")!, /independent input/);
+	assert.match(replies.get("audit")!, /first-output[\s\S]*second-output/);
+	assert.equal(team.resident, 0);
+	assert.equal(team.queued, 0);
+	await f.internal.defaultEditor.onSubmit("/swarm stop");
+});
+
 for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"]) test("compiled shared workers hand off under " + strategy, { timeout: 30_000 }, async t => {
 	const cold = strategy === "hibernation";
 	const build = strategy === "build" || strategy === "automatic";
@@ -100,7 +168,7 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 			routes = JSON.stringify(context.messages.at(-1));
 			const provider = { ...author, name: "provider", scope: "formats.ts" };
 			if (strategy === "automatic") Reflect.deleteProperty(provider, "charter");
-			return call(turn, { action: "spawn", members: [provider, author, verifier] });
+			return call(turn, { action: "spawn", members: [provider, { ...author, after: "provider" }, verifier] });
 		}
 		if (turn === 1) return call(turn, { action: "spawn", members: [author], continueTurn: true });
 		if (turn === 2) return call(turn, { action: "spawn", members: [verifier] });
@@ -161,9 +229,9 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 		assert.equal(team.ordered, true);
 		assert.equal(team.build, strategy === "build");
 		if (team.build) {
-			assert.match(routes, /Build:.*interfaces.*dependency order.*one at a time.*cross-family/);
+			assert.match(routes, /Build:.*interfaces.*parallel.*after.*cross-family/);
 			assert.match(routes, /repair on first review.*recheck.*final checks/i);
-			assert.match(routes, /one initial spawn.*all shared implementers.*shared verifier.*host.*one at a time/i);
+			assert.match(routes, /one initial spawn.*all shared implementers.*shared verifier.*review waits for all authors/i);
 			assert.match(routes, /board_post.*coordinator.*note.*wait:true/);
 		}
 		assert.match(handoff, /quiet.*read.*inbox.*status once.*wait only.*in flight.*quiet/i);
@@ -353,7 +421,7 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	assert.doesNotMatch(ui.chatContainer.render(100).join("\n"), /Build: agree|Boost: open/);
 	for (const description of descriptions) assert.equal(description, descriptions[0]);
 	// No models action after switching strategies. The active tool must still explain batching.
-	assert.match(descriptions[1], /swarm build.*one initial spawn.*dependency order.*shared verifier.*host.*one at a time.*cross-family/i);
+	assert.match(descriptions[1], /swarm build.*one initial spawn.*shared verifier.*parallel.*after.*cross-family/i);
 	const guidance = descriptions[0];
 	assert.ok(guidance.length < 1800);
 	assert.match(guidance, /normal task.*shared implementers/);

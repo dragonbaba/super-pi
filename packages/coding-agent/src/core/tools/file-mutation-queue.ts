@@ -13,18 +13,20 @@ function isMissingPathError(error: unknown): boolean {
 	);
 }
 
-async function getMutationQueueKey(filePath: string): Promise<string> {
-    const resolvedPath = resolve(filePath);
-    let probe = resolvedPath;
+export async function getMutationQueueKey(filePath: string, scope: "file" | "first-missing" = "file"): Promise<string> {
+    let target = resolve(filePath);
+    let probe = target;
     for (;;) {
         try {
             const ancestor = await realpath(probe);
-            const key = resolve(ancestor, relative(probe, resolvedPath));
+            const key = resolve(ancestor, relative(probe, target));
             return process.platform === "win32" ? key.toLowerCase() : key;
         } catch (error) {
             if (!isMissingPathError(error)) throw error;
             const parent = dirname(probe);
             if (parent === probe) throw error;
+            // Concurrent creates must take turns at the first directory both would mkdir.
+            if (scope === "first-missing") target = probe;
             probe = parent;
         }
     }

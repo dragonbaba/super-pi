@@ -1,3 +1,6 @@
+import { stat } from "node:fs/promises";
+import { isAbsolute, sep } from "node:path";
+import { getMutationQueueKey } from "../tools/file-mutation-queue.ts";
 import type { Usage } from "@super-pi/ai";
 import type { ProviderFailure } from "@super-pi/ai";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
@@ -12,12 +15,12 @@ import { matchCommands, observation, requestFor, runChecks, type OpenVerificatio
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
 import { excerpt } from "./reports.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
-import { WorkerActivity, WorkerClock, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
+import { WorkerActivity, WorkerClock, type QueueReason, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
 import { addressKey } from "./members.ts";
 import { workerRuntime } from "./worker-runtime.ts";
 
 type Release = () => void;
-interface ToolTicket { serial: boolean; investigation: boolean; ready: Pending<Release> }
+interface ToolTicket { serial: boolean; coordinator: boolean; key?: string; ready: Pending<Release> }
 type Factory = (grant: WorkerGrant, member: Member, events: WorkerEvents) => WorkerBackend;
 function resident(grant: WorkerGrant, member: Member, events: WorkerEvents) {
 	return new SubprocessWorker(grant, member, events);
@@ -40,6 +43,10 @@ export interface TeamView extends BoardView {
 	changed(name?: string): void;
 	close(): void;
 }
+interface Build {
+	remaining: number;
+	interrupted: boolean;
+}
 interface Slot {
 	clock: WorkerClock;
 	model: string;
@@ -47,7 +54,10 @@ interface Slot {
 	tokens?: number;
 	cacheRead?: number;
 	cost?: number;
-	build?: { interrupted: boolean };
+	build?: Build;
+	initialFailed?: boolean;
+	queueReason?: QueueReason;
+	startedWrite?: boolean;
 	member: Member;
 	grant?: WorkerGrant;
 	backend?: WorkerBackend;
@@ -105,8 +115,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #idleWorkers = new Map<Slot, Handoff>();
 	#deadline?: NodeJS.Timeout;
 	#draining = 0;
+	// Shared leases protect against verification, exclusive repairs and direct user writes.
+	// Only verification readers and blind groups need a stable version for their entire turn.
 	#readers = 0;
+	#stableReaders = 0;
+	#authors = 0;
 	#activeTools = 0;
+	readonly #files = new Set<string>();
 	#serialTool = false;
 	// At most one request per worker IPC channel plus the parent dispatcher’s active calls.
 	readonly #waitingTools = new Set<ToolTicket>();
@@ -163,7 +178,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const { workerId, capability, charter, visibility, thinkingLevel } = slot.member;
 		const submission = this.#board.outcome(workerId);
 		return { name, capability, charter, visibility, thinkingLevel, model: slot.model,
-			state: this.stateOf(slot), reason: slot.reason, blocker: slot.blocker, epoch: slot.epoch, slow: slot.slow,
+			state: this.stateOf(slot), reason: slot.reason, queueReason: slot.queueReason, blocker: slot.blocker, epoch: slot.epoch, slow: slot.slow,
 			failure: slot.quotaFailure ?? submission?.failure,
 			createdAt: slot.createdAt, workMs: slot.clock.elapsed(performance.now()), submission, tokens: slot.tokens, cacheRead: slot.cacheRead, cost: slot.cost };
 	}
@@ -230,7 +245,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private progress(slot: Slot, phase: WorkerPhase): void {
 		const member = slot.member;
 		this.activity.update(member.workerId, member.visibility === "blind" ? "独立调查" : member.name,
-			phase, slot.slow, undefined, phase === "blocked" ? slot.blocker : undefined);
+			phase, slot.slow, undefined, phase === "blocked" ? slot.blocker : undefined, phase === "queued" ? slot.queueReason : undefined);
 	}
 	private stateOf(slot: Slot) {
 		return slot.state === "waiting" && slot.resume && !slot.backend ? "hibernated" as const : slot.state;
@@ -239,6 +254,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const slot = this.lookup(name);
 		const failure = slot.state === "failed" ? this.#board.outcome(slot.member.workerId)?.failure : slot.quotaFailure;
 		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch,
+			...(slot.queueReason ? { queueReason: slot.queueReason } : {}),
 			...(slot.blocker && slot.reason === "blocked" ? { blocker: slot.blocker } : {}),
 			...(failure ? { failure } : {}), ...(slot.slow ? { slow: true } : {}) };
 	}
@@ -323,7 +339,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	/** Without an isolated snapshot an unchanged in-process epoch is not positive proof. */
 	evidence(epoch: number): "stale" | "unverified" {
-		return this.#dirty || epoch !== this.#epoch ? "stale" : "unverified";
+		return this.#dirty || this.#authors || epoch !== this.#epoch ? "stale" : "unverified";
 	}
 	invalidate(): void { this.#epoch++; this.#revision++; this.#view?.changed(); }
 	accept(batch: SwarmBatch, grants: readonly WorkerGrant[]): void {
@@ -345,7 +361,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				if (!group || member.visibility !== "blind" || member.blindGroup !== group)
 					throw Error("Start Boost with one fresh blind group in a single spawn");
 		}
-		const ordered = this.#ordered && batch.members.length > 1 && batch.members[0].capability === "implementer";
+		const authors = this.#ordered && batch.members[0].capability === "implementer";
+		const ordered = authors && batch.members.length > 1;
 		if (ordered) {
 			// Ordinary idle workers can hand off their slots before a new phase starts.
 			let reserved = this.#hot - this.#idleWorkers.size;
@@ -358,10 +375,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (opening) opening.group = batch.members[0].blindGroup;
 		this.#team = batch.teamId;
 		this.#root = batch.root;
-		const build = ordered ? { interrupted: false } : undefined;
+		const build = authors ? { interrupted: false, remaining: 0 } : undefined;
 		for (let i = 0; i < grants.length; i++) {
 			const member = batch.members[i];
 			const model = grants[i].model;
+			if (build && member.capability === "implementer") build.remaining++;
 			const slot: Slot = { member, grant: grants[i], clock: new WorkerClock(), model: model.provider + "/" + model.id, createdAt: Date.now(),
 				build, state: "created", epoch: this.#epoch, held: false,
 				killed: false, lost: false };
@@ -380,40 +398,87 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (this.#closed || !slot?.held || slot.killed || slot.lost || (slot.state !== "working" && slot.state !== "starting"))
 			throw Error("Swarm workspace lease expired");
 	}
-	/** Use the same write fence for turn handoff and actual parent access, including the pre-pump queue. */
+	/** A writer still yields the coordinator turn and fences direct user commands.
+	 * Model tools that are already in flight go through the operation queue. */
 	get blocksParentReads(): boolean {
-		if (this.#writer) return true;
+		if (this.#writer || this.#authors) return true;
 		if (!this.#pending.size) return false;
 		for (const slot of this.#pending) if (slot.member.capability === "implementer") return true;
 		return false;
 	}
-	/** An investigation lasts a model turn. Only the actual workspace calls need
-	 * to drain before an arbitrary foreground command can run. An author or an
-	 * approved verification already owns the whole turn exclusively. */
-	acquireTool(name: string, input: unknown, exclusive: boolean, investigation: boolean, signal?: AbortSignal): Release | Promise<Release> {
+	/** A worker holds its role through handoff. The tool owns the shorter
+	 * conflict window, including cancellation and actual dispatch cleanup. */
+	acquireTool(name: string, input: unknown, exclusive: boolean, caller: "coordinator" | "investigation" | "author",
+		signal?: AbortSignal): Release | Promise<Release> {
 		signal?.throwIfAborted();
 		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
-		if (this.#writer || (!investigation && this.blocksParentReads)) throw this.busy();
-		if (isFileMutationOperation(name)) {
-			if (investigation) throw Error("A file mutation requires an author lease");
-			return this.enterParent(name, input);
+		const author = caller === "author";
+		if (author && !this.#authors && !this.#writer) throw Error("No active Swarm author");
+		if (!author && (this.#writer || (caller === "coordinator" && !this.#authors && this.blocksParentReads))) throw this.busy();
+		const mutation = isFileMutationOperation(name);
+		if (mutation) {
+			if (caller === "investigation") throw Error("A file mutation requires an author lease");
+			if (!author) return this.enterParent(name, input);
 		}
 		const shell = name === "bash" || name === "powershell";
-		const args = input as { command?: unknown; background?: boolean } | undefined;
+		const args = input as { command?: unknown; background?: boolean; path?: unknown } | undefined;
 		if (shell && args?.background) throw Error("Background commands cannot share a Swarm workspace");
-		const serial = shell && (exclusive || typeof args?.command !== "string" || !canShareShellReadLease(name, args.command));
-		// Count queued calls as readers too, so an author cannot overtake their admission.
+		const serial = mutation || shell && (exclusive || typeof args?.command !== "string" || !canShareShellReadLease(name, args.command));
+		// Include queued calls in the drain count. Only single-file host operations
+		// have a precise target; broad mutations and arbitrary shells take a turn.
 		this.#readers++;
-		if (!this.#waitingTools.size && !this.#serialTool && (!serial || !this.#activeTools))
-			return this.startTool(serial, investigation);
-		return this.waitTool(serial, investigation, signal);
+		if (author && this.#authors > 1 && !exclusive && (name === "write" || name === "edit") &&
+			typeof args?.path === "string" && isAbsolute(args.path)) return this.acquireFile(args.path, signal);
+		return this.admitTool(serial, caller === "coordinator", undefined, signal);
 	}
-	private startTool(serial: boolean, investigation: boolean): Release {
+	private async acquireFile(path: string, signal?: AbortSignal): Promise<Release> {
+		let key: string | undefined;
+		try {
+			const canonical = await getMutationQueueKey(path, "first-missing");
+			// Hard links may name one object through unrelated paths.
+			let single: boolean;
+			try { single = (await stat(canonical)).nlink === 1; }
+			catch (error) { single = (error as NodeJS.ErrnoException).code === "ENOENT"; }
+			if (single) key = canonical + sep;
+		} catch { /* Unknown identity: serialize and leave errors to the actual tool. */ }
+		if (signal?.aborted || this.#closed) {
+			this.releaseRead();
+			throw Error("Operation aborted");
+		}
+		return this.admitTool(true, false, key, signal);
+	}
+	private availableTool(serial: boolean, key?: string): boolean {
+		if (this.#serialTool) return false;
+		if (!this.#activeTools) return true;
+		if (!key) return !serial && !this.#files.size;
+		if (this.#activeTools !== this.#files.size) return false;
+		for (const path of this.#files) if (path.startsWith(key) || key.startsWith(path)) return false;
+		return true;
+	}
+	private admitTool(serial: boolean, coordinator: boolean, key?: string, signal?: AbortSignal): Release | Promise<Release> {
+		if (this.availableTool(serial, key)) {
+			// Independent files can pass a queued collision, never a command or a broad read.
+			if (!this.#waitingTools.size) return this.startTool(serial, coordinator, key);
+			if (key) {
+				let independent = true;
+				for (const ticket of this.#waitingTools) {
+					if (!ticket.key || ticket.key.startsWith(key) || key.startsWith(ticket.key)) { independent = false; break; }
+				}
+				if (independent) return this.startTool(serial, coordinator, key);
+			}
+		}
+		return this.waitTool(serial, coordinator, key, signal);
+	}
+	private startTool(serial: boolean, coordinator: boolean, key?: string): Release {
 		this.#activeTools++;
+		if (key) {
+			this.#files.add(key);
+			return () => { this.#files.delete(key); this.releaseTool(); };
+		}
 		if (!serial) return this.releaseTool;
 		this.#serialTool = true;
-		// Workers have a read-only assignment. Arbitrary coordinator commands may change the candidate.
-		if (investigation) return this.releaseTool;
+		// The author already invalidates its candidate on handoff.
+		if (!coordinator) return this.releaseTool;
 		this.#dirty = true;
 		return this.releaseCommand;
 	}
@@ -428,9 +493,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.releaseRead();
 		this.resumeTools();
 	};
-	private async waitTool(serial: boolean, investigation: boolean, signal?: AbortSignal): Promise<Release> {
-		const ticket = { serial, investigation, ready: new Pending<Release>() };
+	private async waitTool(serial: boolean, coordinator: boolean, key?: string, signal?: AbortSignal): Promise<Release> {
+		const ticket = { serial, coordinator, key, ready: new Pending<Release>() };
 		this.#waitingTools.add(ticket);
+		if (this.#waitingTools.size === 1) this.activity.setToolWait(key || this.#files.size ? "file" : "command");
 		const abort = () => {
 			if (!this.#waitingTools.delete(ticket)) return;
 			this.releaseRead();
@@ -442,13 +508,16 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		finally { signal?.removeEventListener("abort", abort); }
 	}
 	private resumeTools(): void {
-		if (this.#serialTool || !this.#waitingTools.size || this.#closed) return;
+		if (this.#closed || (!this.#waitingTools.size && !this.activity.toolWait)) return;
 		for (const ticket of this.#waitingTools) {
-			if (ticket.serial && this.#activeTools) break;
+			if (!this.availableTool(ticket.serial, ticket.key)) {
+				this.activity.setToolWait(ticket.key || this.#files.size ? "file" : "command");
+				return;
+			}
 			this.#waitingTools.delete(ticket);
-			ticket.ready.resolve(this.startTool(ticket.serial, ticket.investigation));
-			if (ticket.serial) break;
+			ticket.ready.resolve(this.startTool(ticket.serial, ticket.coordinator, ticket.key));
 		}
+		this.activity.setToolWait();
 	}
 	enterParent(name: string, input: unknown, exclusive = false): () => void {
 		const shell = name === "bash" || name === "powershell";
@@ -458,7 +527,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (shell && (input as { background?: boolean } | undefined)?.background)
 			throw Error("Background commands cannot share a Swarm workspace");
 		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
-		if (this.#serialTool || this.#waitingTools.size || (write && (this.#readers || this.#pending.size)) || this.blocksParentReads) throw this.busy();
+		if (this.#serialTool || this.#files.size || this.#waitingTools.size || (write && (this.#readers || this.#pending.size)) || this.blocksParentReads) throw this.busy();
 		if (write) { this.#writer = this.#dirty = true; return this.releaseWrite; }
 		this.#readers++;
 		return this.startTool(false, false);
@@ -467,6 +536,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const prefix = "Swarm workspace is busy. ";
 		const wait = "Handle ready events or use swarm wait for active work. Do not repeat the command.";
 		if (this.#writer) return Error(prefix + "An exclusive write or verification holds the workspace. " + wait);
+		if (this.#authors) return Error(prefix + "Authors are working. " + wait);
 		if (this.blocksParentReads) return Error(prefix + "A Swarm writer is queued. " + wait);
 		return Error(prefix + this.#readers + " active read leases, " + this.#pending.size +
 			" queued. Use available read-only file tools for independent investigation. " + wait);
@@ -486,16 +556,36 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private readonly pump = (): void => {
 		this.#scheduled = false;
-		if (!this.#closed && !this.#writer) for (const slot of this.#pending) {
-			if (slot.build?.interrupted) { this.stop(slot); continue; }
-			if (this.#running >= this.#limits.maxConcurrent) break;
+		// A batch shares the workspace while its authors work. Only declared
+		// dependencies and final review wait for author handoff (including drain).
+		let fence = this.#writer;
+		let needsResident = false;
+		if (!this.#closed) for (const slot of this.#pending) {
+			const build = slot.build;
 			const write = slot.member.capability === "implementer";
-			if (write && this.#readers) break;
+			const review = slot.member.capability === "verifier";
+			const prior = build && slot.member.after ? this.lookup(slot.member.after) : undefined;
+			if (prior?.initialFailed || (review && build?.interrupted)) { this.stop(slot); continue; }
 			const count = this.active(slot.member.route);
-			if (slot.releasing || count >= slot.grant!.maxConcurrent || (!slot.backend && this.#hot >= MAX_RESIDENT_WORKERS)) {
-				if (write) break;
+			let reason: QueueReason | undefined;
+			if (prior?.build || (review && build?.remaining)) reason = "dependency";
+			else if (fence || (write && (build ? this.#stableReaders : this.#readers))) reason = "workspace";
+			else if ((review || slot.member.blindGroup) && (this.#authors || this.#dirty)) reason = "workspace";
+			else if (this.#running >= this.#limits.maxConcurrent) reason = "capacity";
+			else if (slot.releasing) reason = "draining";
+			else if (count >= slot.grant!.maxConcurrent) reason = "route";
+			else if (!slot.backend && this.#hot >= MAX_RESIDENT_WORKERS) reason = "resident";
+			if (reason) {
+				if (slot.queueReason !== reason) {
+					slot.queueReason = reason;
+					this.progress(slot, "queued");
+					this.#view?.changed(slot.member.name);
+				}
+				if (reason === "resident") needsResident = true;
+				if (write && !build) fence = true;
 				continue;
 			}
+			slot.queueReason = undefined;
 			this.#pending.delete(slot);
 			const repair = this.#repair;
 			if (repair?.author === slot && (repair.epoch !== this.#epoch ||
@@ -512,26 +602,30 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				continue;
 			}
 			this.#pendingWork = true;
-			if (write) this.#writer = true;
-			else this.#readers++;
+			if (write && !build) this.#writer = true;
+			else {
+				if (write) this.#authors++;
+				else if (review || slot.member.blindGroup) this.#stableReaders++;
+				this.#readers++;
+			}
 			slot.held = true;
 			slot.epoch = this.#epoch;
 			this.#running++;
 			if (slot.member.capability === "verifier") this.#verifying++;
 			this.#routes.set(slot.member.route, count + 1);
 			void this.run(slot);
-			if (write) break;
+			if (write && !build) fence = true;
 		}
-		if (this.#running || this.#draining || (!this.#failure && (this.#readers || this.#writer))) return;
-		// With no remaining work able to free a slot, drain one safe waiter instead of
-		// stalling the queue for five minutes. Preserve the same handoff as idle expiry.
-		if (!this.#closed && this.#pending.size && this.#hot === MAX_RESIDENT_WORKERS && this.#idleWorkers.size) {
+		// A previous idle worker need not hold up an otherwise runnable peer.
+		// Reclaim one safe slot at a time, only on actual resident pressure.
+		if (needsResident && !this.#draining && this.#idleWorkers.size) {
 			for (const [slot, handoff] of this.#idleWorkers) {
 				this.forgetIdle(slot);
 				void this.hibernate(slot, handoff);
 				return;
 			}
 		}
+		if (this.#running || this.#draining || (!this.#failure && (this.#readers || this.#writer))) return;
 		// A check cannot run until every reader has handed back its lease. Send one batch at that boundary.
 		if (!this.#closed && this.#handoffs.size) {
 			for (const item of this.#handoffs) {
@@ -576,7 +670,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			grant.assertCurrent();
 			slot.state = "working";
 			this.#revision++;
-			if (member.capability === "implementer") this.#dirty = true;
+			if (member.capability === "implementer") {
+				if (slot.build) slot.startedWrite = true;
+				else this.#dirty = true;
+			}
 			this.#view?.changed(member.name);
 			// A follow-up already covers all work queued before it starts, even if the
 			// worker forgets to acknowledge it. The initial brief covers no board work.
@@ -592,9 +689,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		} catch { result = { status: "failed" }; }
 		slot.clock.pause(performance.now());
 		slot.slow = false;
-		if (slot.build && member.capability === "implementer" && (slot.killed || slot.lost ||
-			result.status !== "waiting" && result.status !== "done")) slot.build.interrupted = true;
-		slot.build = undefined;
 		this.#running--;
 		if (member.capability === "verifier") this.#verifying--;
 		const count = this.active(member.route) - 1;
@@ -616,7 +710,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				} else slot.blocker ??= "worker";
 			} else slot.blocker = undefined;
 			this.progress(slot, slot.reason === "blocked" ? "blocked" : "waiting");
-			this.unlock(slot);
+			this.unlock(slot, slot.reason === "normal");
 			const summary = excerpt(result.text);
 			// Set releasing synchronously, before any directed work can enqueue this member again.
 			// Keep checks and repair ownership on the host while the process drains.
@@ -631,19 +725,33 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.#view?.changed(member.name);
 		} else await this.finish(slot, result);
 	}
-	private unlock(slot: Slot): void {
+	private unlock(slot: Slot, success: boolean): void {
+		const build = slot.build;
+		slot.build = undefined;
+		const write = slot.member.capability === "implementer";
+		if (build && write) {
+			if (!success) {
+				build.interrupted = true;
+				slot.initialFailed = true;
+			}
+			build.remaining--;
+		}
 		if (!slot.held) return;
 		slot.held = false;
-		if (slot.member.capability === "implementer") this.releaseWrite();
-		else this.releaseRead();
+		if (write && !build) { this.releaseWrite(); return; }
+		if (write) {
+			this.#authors--;
+			if (slot.startedWrite) this.invalidate();
+			slot.startedWrite = false;
+		} else if (slot.member.capability === "verifier" || slot.member.blindGroup) this.#stableReaders--;
+		this.releaseRead();
 	}
 	private async finish(slot: Slot, result: Result): Promise<void> {
 		if (slot.state === "stopping") return;
 		this.forgetIdle(slot);
 		this.clearBlocker(slot);
 		slot.resume = undefined;
-		if (slot.build && slot.member.capability === "implementer") slot.build.interrupted = true;
-		slot.build = undefined;
+		slot.queueReason = undefined;
 		if (this.#repair?.author === slot) this.interruptRepair();
 		if (slot.state === "waiting") this.#waiting--;
 		if (slot.check) {
@@ -669,7 +777,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		if (slot.backend) this.activity.setResident(--this.#hot);
 		slot.backend = slot.grant = undefined;
-		this.unlock(slot);
+		this.unlock(slot, !slot.killed && !slot.lost && result.status === "done");
 		this.#draining--;
 		const id = slot.member.workerId;
 		if (result.status === "quota" && !slot.member.blindGroup && !this.#closed && !slot.killed && !slot.lost) {
@@ -706,6 +814,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.clearBlocker(slot);
 		if (slot.state === "waiting") this.#waiting--;
 		slot.state = "created";
+		if (this.#ordered && slot.member.capability === "implementer" && slot !== this.#repair?.author)
+			slot.build = { remaining: 1, interrupted: false };
 		this.progress(slot, "queued");
 		slot.reason = undefined;
 		this.#view?.changed(slot.member.name);
@@ -733,7 +843,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (!reviewer || !author || typeof post.evidence !== "string" || post.evidence.length > POST_BYTES ||
 			post.verification || reviewer.check ||
 			author.state !== "waiting" || author.reason !== "normal" || author.killed ||
-			reviewer.epoch !== this.#epoch || this.#dirty) throw Error("Repair needs fresh evidence and an available author");
+			reviewer.epoch !== this.#epoch || this.#dirty || this.#authors) throw Error("Repair needs fresh evidence and an available author");
 		for (const pending of this.#pending)
 			if (pending.member.capability === "implementer") throw Error("Another writer is queued");
 		const finding = post.evidence.trim();

@@ -34,7 +34,7 @@ function instructions(member: Member) {
 		member.capability === "implementer" ? "Make only assigned changes." :
 			"Investigate read-only. Do not modify files, run side effects or start background work. Use available search tools, CodeMode and foreground shells under parent policy. For long lines or structured data, extract the relevant fields in one script. Check ignored paths explicitly when in scope.",
 		member.capability === "implementer"
-			? "In an ordered batch the host automatically starts the next author or reviewer when your turn ends. Never use work to announce readiness to anyone. With a reviewer, call " + AUTHOR_READY +
+			? "Other authors may work in parallel. Keep edits within your file scope. The host starts dependents and review automatically. Never use work to announce readiness to anyone. With a reviewer, call " + AUTHOR_READY +
 				" once after implementation, then end your turn. On repair, check the evidence before editing. End with a concise change summary, tests and limitations. The host forwards it for recheck."
 			: member.capability === "verifier" && member.visibility === "shared"
 				? "Start the assigned review immediately. Build authors have already handed off. Do not poll an empty inbox or wait for a ready note. " +

@@ -1,5 +1,5 @@
 import { stripTerminalSequences, truncatePanelText, visibleWidth, type TUI } from "@super-pi/tui";
-import { executing, WORKER_REFRESH_MS as normalMs, type WorkerActivity, type WorkerBlocker, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
+import { executing, WORKER_REFRESH_MS as normalMs, type QueueReason, type WorkerActivity, type WorkerBlocker, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
 import { theme } from "../theme/theme.ts";
 
 const phases: Record<WorkerPhase, string> = {
@@ -9,6 +9,10 @@ const phases: Record<WorkerPhase, string> = {
 export const blockerLabels: Readonly<Record<WorkerBlocker, string>> = {
 	context_limit: "上下文已满", approval: "等待审批", dispute: "等待裁决", verification: "等待验证",
 	repair: "返修中断", peer_stall: "派工停滞", worker: "等待协调者",
+};
+export const queueLabels: Readonly<Record<QueueReason, string>> = {
+	dependency: "等待前置任务", workspace: "等待工作区", route: "模型并发已满",
+	capacity: "团队并发已满", resident: "驻留已满", draining: "等待进程退出",
 };
 const relaxedMs = 15_000, longRunMs = 300_000;
 const unsafe = /[\p{Cc}\p{Bidi_Control}]/gu;
@@ -145,7 +149,15 @@ export class WorkerDock {
 		if (this.team && (a.resident || this.work)) text += " · 驻留 " + a.resident;
 		if (c.failed) text += " · 失败 " + c.failed;
 		if (c.starting) text += " · 启动 " + c.starting;
-		if (c.queued) text += " · 排队 " + c.queued;
+		if (a.toolWait) text += a.toolWait === "file" ? " · 等待文件操作" : " · 等待命令";
+		if (c.queued) {
+			text += " · 排队 " + c.queued;
+			for (const row of a.rows.values()) {
+				if (row.phase !== "queued" || !row.queueReason) continue;
+				text += " · " + memberName(row) + " " + queueLabels[row.queueReason];
+				break;
+			}
+		}
 		if (this.work && c.waiting) text += " · 待命 " + c.waiting;
 		if (this.work && c.sleeping) text += " · 休眠 " + c.sleeping;
 		if (this.work && c.done) text += " · 完成 " + c.done;
