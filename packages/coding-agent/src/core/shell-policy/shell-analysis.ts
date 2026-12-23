@@ -54,7 +54,12 @@ export class ShellAnalysisOwner {
   private nativeShell?: "bash" | "powershell";
   private readonly collectGitBashTemp: boolean;
   nativePathUncertain = false;
-  nativeDestructiveMutation = false;
+  // A mixed or unclassified mutation permanently rules out ordinary output
+  // for this invocation, including evidence seen before a later redirection.
+  ordinaryWriteOnly?: boolean;
+  observeMutation(ordinaryWrite: boolean): void {
+    if (this.ordinaryWriteOnly !== false) this.ordinaryWriteOnly = ordinaryWrite;
+  }
   // Both scanners can encounter a cutoff before the first observed write.
   nativeScanIncomplete = false;
   markScanIncomplete(): void { this.nativeScanIncomplete = true; }
@@ -104,8 +109,7 @@ export class ShellAnalysisOwner {
   observeMutationTarget(raw: string, cwd: string, expansion: number, target: string | undefined, kind: "delete" | "write" | "move" | "contents", bashOperand = false): void {
     const targets = this.nativeTargets;
     if (!targets) return;
-    // Retain deletion evidence even when an operand cannot be resolved to a path.
-    if (kind !== "write") this.nativeDestructiveMutation = true;
+    if (kind !== "write") this.ordinaryWriteOnly = false;
     // A glob is not an exact operand. Shell-internal cwd and
     // Windows Bash roots/HOME cannot borrow the legacy Node path interpretation.
     let gitBashPath: string | undefined;

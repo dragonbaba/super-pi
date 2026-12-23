@@ -227,6 +227,18 @@ test("incomplete shell scans retain confirmation even with only ordinary output 
   }
 });
 
+test("uncertain executable methods do not qualify as plain output in full host mode",async t=>{
+  const f=await fixture(t,false,"host-write",undefined,{});
+  const dynamic='node -e \'const suffix="Text"; writer[`write${suffix}`](target)\'';
+  for(const command of [dynamic, dynamic+' > "$LOG"', 'echo ok > "$LOG"; '+dynamic]) {
+    const before=f.dialogs.length;
+    await f.authorize("bash",command);
+    assert.equal(f.dialogs.length,before+1,command);
+    await f.authorize("bash",sourceScript);
+    assert.equal(f.dialogs.length,before+1);
+  }
+});
+
 test("full host preserves recognized deletion without a literal target across authorizations",async t=>{
   const f=await fixture(t,false,"host-write",undefined,{});
   for(const command of [

@@ -158,7 +158,8 @@ function addResolvedTarget(builder: ScopeBuilder, target: string): void {
   builder.targets.push(target);
 }
 
-function markMutation(builder: ScopeBuilder, primitive: string): void {
+function markMutation(builder: ScopeBuilder, primitive: string, ordinaryWrite = false): void {
+  builder.analysisOwner?.observeMutation(ordinaryWrite);
   builder.mutationDetected = true;
   if (builder.uncertainContext || builder.dynamicScope) builder.unverifiableMutation = true;
   if (builder.kind === "read-only") builder.kind = "known-mutation";
@@ -180,7 +181,7 @@ function markIncomplete(builder: ScopeBuilder, primitive: string): void {
 
 function markUncertainContext(builder: ScopeBuilder, primitive: string): void {
   builder.uncertainContext = true;
-  markOpaque(builder, primitive);
+  markIncomplete(builder, primitive);
 }
 
 function addPositionalTargets(
@@ -257,7 +258,7 @@ function inspectRsync(tokens: PermissionTokens, start: number, cwd: string, buil
   }
   if (dryRun) return true;
   if (operands < 2 || isRemoteRsyncOperand(tokens[destination]!)) return false;
-  markMutation(builder, deletes ? "rsync_delete" : "rsync");
+  markMutation(builder, deletes ? "rsync_delete" : "rsync", !deletes);
   // `--delete` removes extraneous files inside the destination, not the directory itself (like `find -delete`).
   addTarget(builder, tokens[destination]!, cwd, true, tokens.expansions?.[destination], false, deletes ? "contents" : undefined);
   return true;
@@ -318,7 +319,7 @@ function inspectTarExtract(tokens: PermissionTokens, start: number, cwd: string,
   }
   if (!extract) return false;
   if (stdout) return true;
-  markMutation(builder, "tar_extract");
+  markMutation(builder, "tar_extract", true);
   if (missing) { builder.dynamicScope = true; builder.unverifiableMutation = true; markOpaque(builder, "missing_output_target"); }
   else addTarget(builder, directory || ".", cwd, true, expansion);
   return true;
@@ -336,7 +337,7 @@ function inspectKnownMutation(command: string, tokens: PermissionTokens, start: 
       if (!tokens.expansions?.[index] && (tokens[index] === "--help" || tokens[index] === "--version")) return true;
       if (findPredicateHasOperand(tokens[index]!)) { index++; continue; }
       if (tokens[index] === "-fprint" || tokens[index] === "-fprint0" || tokens[index] === "-fprintf" || tokens[index] === "-fls") {
-        markMutation(builder, "find_output");
+        markMutation(builder, "find_output", true);
         const target = tokens[++index];
         if (target) addTarget(builder, target, cwd, true, tokens.expansions?.[index]);
         else { builder.dynamicScope = true; builder.unverifiableMutation = true; markOpaque(builder, "missing_output_target"); }
@@ -389,7 +390,7 @@ function inspectKnownMutation(command: string, tokens: PermissionTokens, start: 
         target = outputFlag + 1 < token.length ? token.slice(outputFlag + 1) : tokens[++index];
       } else continue;
       output = true;
-      markMutation(builder, temporary ? "sort_temporary_directory" : "sort_output");
+      markMutation(builder, temporary ? "sort_temporary_directory" : "sort_output", true);
       // The value may share an option word or occupy the following word. Keep
       // its expansion flags: quoted/escaped backticks are literal path bytes.
       if (target) addTarget(builder, target, cwd, true, tokens.expansions?.[index]);
@@ -400,12 +401,13 @@ function inspectKnownMutation(command: string, tokens: PermissionTokens, start: 
   if (command === "rsync") return inspectRsync(tokens, start, cwd, builder);
   if (command === "tar" || command === "bsdtar") return inspectTarExtract(tokens, start, cwd, builder);
   if (SIMPLE_MUTATIONS.has(command)) {
-    markMutation(builder, command);
-    addPositionalTargets(tokens, start, builder, cwd, 0, false, SIMPLE_DELETIONS.has(command));
+    const deletes = SIMPLE_DELETIONS.has(command);
+    markMutation(builder, command, !deletes);
+    addPositionalTargets(tokens, start, builder, cwd, 0, false, deletes);
     return true;
   }
   if (COPY_COMMANDS.has(command)) {
-    markMutation(builder, command);
+    markMutation(builder, command, true);
     addPositionalTargets(tokens, start, builder, cwd, 0, true);
     return true;
   }
@@ -415,7 +417,7 @@ function inspectKnownMutation(command: string, tokens: PermissionTokens, start: 
     return true;
   }
   if (command === "tee") {
-    markMutation(builder, "tee");
+    markMutation(builder, "tee", true);
     addPositionalTargets(tokens, start, builder, cwd, 0, false);
     return true;
   }
@@ -426,7 +428,7 @@ function inspectKnownMutation(command: string, tokens: PermissionTokens, start: 
       if (token === "-i" || token.startsWith("-i")) inPlace = true;
     }
     if (!inPlace) return false;
-    markMutation(builder, "sed_in_place");
+    markMutation(builder, "sed_in_place", true);
     if (addPositionalTargets(tokens, start, builder, cwd, 1, false) < 2) markOpaque(builder, "sed_target_unverifiable");
     return true;
   }
@@ -466,9 +468,7 @@ function inspectPowerShellFileCmdlet(command: string, kind: number, tokens: Perm
     else if (name === "-variable") noFile = true; // Tee-Object -Variable writes no file.
   }
   if (whatIf) return;
-  // A pipeline can supply the source at execution time, without a Path operand.
-  if ((kind === CMDLET_DELETE || kind === CMDLET_MOVE) && builder.analysisOwner) builder.analysisOwner.nativeDestructiveMutation = true;
-  markMutation(builder, command);
+  markMutation(builder, command, kind === CMDLET_WRITE || kind === CMDLET_COPY);
   const positionalDestination = kind === CMDLET_COPY || kind === CMDLET_MOVE;
   for (let index = start; index < tokens.length && (pathIndex < 0 || positionalDestination && destinationIndex < 0); index++) {
     const token = tokens[index]!;
@@ -918,7 +918,7 @@ function inspectTokenBuffer(tokens: PermissionTokens, cwd: string, depth: number
       const target = index + 1 === redirections[position + 1] ? undefined : tokens[index + 1];
       const descriptorFd = tokens.redirectionFds?.[position];
       const writesFile = isShellOutputFileRedirection(operator, target, descriptorFd);
-      if (writesFile && target !== "/dev/null") markMutation(builder, "output_redirection");
+      if (writesFile && target !== "/dev/null") markMutation(builder, "output_redirection", true);
       if (isStaticDescriptorCopy(operator, target, descriptorFd)) continue;
       if (descriptorFd && isShellDynamicDescriptor(descriptorFd)) {
         if (writesFile) builder.unverifiableMutation = true;
@@ -1018,7 +1018,7 @@ function inspectScript(command: string, initialCwd: string, depth: number, build
   if (analysis.hereDocuments) {
     prepared.heredocLanguages = heredocLanguages;
     if (heredocLanguages & 1) for (const document of analysis.hereDocuments) {
-      if (heredocUncertainContext) markUncertainContext(builder, "heredoc_execution_context");
+      if (heredocUncertainContext) { builder.uncertainContext = true; markOpaque(builder, "heredoc_execution_context"); }
       if (document.expanded) markUncertainContext(builder, "heredoc_expanded_source");
       inspectScript(document.body, initialCwd, depth + 1, builder);
     }

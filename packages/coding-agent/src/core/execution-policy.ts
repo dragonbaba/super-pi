@@ -180,7 +180,6 @@ function deletes(tool: string, input: Record<string, any>, shell: NativeShellMut
         for (const item of input.operations) if (item.operation === "delete" || item.operation === "move") return true;
         return false;
     }
-    if (shell?.destructiveMutation) return true;
     if (shell) for (const target of shell.targets) if (target.kind !== "write") return true;
     return false;
 }
@@ -395,7 +394,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         return { paths: output, workspaces, outside, metadataWrite };
     }
     // An unresolved operand must not silently skip a user-defined path restriction.
-    private hasShellPathRestriction(tool: string, command: string): boolean {
+    private requiresShellConfirmation(tool: string, command: string, shell: NativeShellMutations): boolean {
+        if (!shell.ordinaryWriteOnly) return true;
         for (let index = 0; index < this.rules.length; index++) {
             const rule = this.rules[index]!;
             if (rule.path !== undefined && rule.decision !== "allow" && this.ruleMatches(index, tool, undefined)
@@ -433,7 +433,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             : { ask: false, details: "" };
         check();
         if (contentsAsk) { host.ask = true; host.details += "会删除目录中的文件：目标是工作区根目录、包含或位于 .git/.sp，或在工作区外。\n"; }
-        if (shell.scanIncomplete) { host.ask = true; host.details += "命令分析提前结束，未能检查所有操作。请核对原命令。\n"; }
+        if (shell.scanIncomplete) { host.ask = true; host.details += "无法确认命令中的所有操作。请核对原命令。\n"; }
         else if (shell.uncertain) { host.ask = true; host.details += "已识别变更，但既有分析结果不能确认全部目标；请核对原命令。\n"; }
         return host;
     }
@@ -827,8 +827,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         // complete metadata inventory; ready/effects still require the final grant.
         const describePreparation = fileMutation ? await prepareFiles?.(paths) : undefined; check();
         if (this.mode === "host-auto" && (reviewGit || resolved?.metadataWrite || host?.externalOverwrite || resolved?.outside && reviewRisk)) decision = "ask";
-        if (host?.ask && (this.mode !== "host-write" || shell?.scanIncomplete || deletes(event.toolName, input, shell)
-            || shell?.uncertain && this.hasShellPathRestriction(event.toolName, input.command))) decision = "ask";
+        if (host?.ask && (this.mode !== "host-write" || deletes(event.toolName, input, shell)
+            || shell?.uncertain && this.requiresShellConfirmation(event.toolName, input.command, shell))) decision = "ask";
         // Like Codex, a declared destructive MCP tool asks even when its other hints look harmless.
         // A rule naming the tool or its server is the user's explicit standing approval.
         const destructiveMcp = decision === "allow" && definition?.mcpDestructive === true && !explicitUserCommand && !this.namedAllow(event.toolName, definition)
