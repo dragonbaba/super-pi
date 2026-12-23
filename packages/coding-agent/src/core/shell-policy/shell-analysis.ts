@@ -1,7 +1,7 @@
 import { boundedShellInput } from "../tools/bounded-shell-input.ts";
 import { extractCommandSubstitutions, prepareShellAnalysis, type CommandSubstitutionScan, type ShellAnalysisView } from "./shell-substitution.ts";
 import { lexBash } from "./syntax/bash.ts";
-import { DIALECT_BASH } from "./syntax/token-table.ts";
+import { DIALECT_BASH, EXPANSION_QUOTED_VARIABLE, EXPANSION_VARIABLE } from "./syntax/token-table.ts";
 import { DIALECT_POWERSHELL, lexWindowsScript, type ShellTokenTable } from "./syntax/windows.ts";
 
 export const MAX_ANALYSIS_ENTRIES = 128;
@@ -54,6 +54,15 @@ export class ShellAnalysisOwner {
   private nativeShell?: "bash" | "powershell";
   private readonly collectGitBashTemp: boolean;
   nativePathUncertain = false;
+  // Per invocation, before bounded primitive lists can truncate evidence. Any
+  // other mutation permanently disqualifies this command, in either scanner.
+  variableOutputOnly?: boolean;
+
+  observeMutation(primitive: string, expansion?: number): void {
+    if (this.variableOutputOnly !== false)
+      this.variableOutputOnly = primitive === "output_redirection" &&
+        (expansion === EXPANSION_VARIABLE || expansion === EXPANSION_QUOTED_VARIABLE);
+  }
 
   constructor(command: string, cwd: string, generation: number, nativeShell?: "bash" | "powershell", collectGitBashTemp = false) {
     this.collectGitBashTemp = collectGitBashTemp;
@@ -106,7 +115,7 @@ export class ShellAnalysisOwner {
     if (this.nativeShell === "bash" && process.platform === "win32" && raw.startsWith("/")) {
       if (this.collectGitBashTemp && bashOperand && raw.startsWith("/tmp/") && !raw.includes("\\") && !raw.includes(":")
         && !raw.includes("/../") && !raw.endsWith("/..") && raw.length < MAX_NATIVE_TARGET_CHARS) gitBashPath = raw;
-      else { this.nativePathUncertain = true; return; }
+      else { this.nativePathUncertain = true; this.variableOutputOnly = false; return; }
     }
     if (target === undefined || target.length >= MAX_NATIVE_TARGET_CHARS || (expansion & LEGACY_GLOB_EXPANSION) !== 0 || cwd !== this.cwd
       || this.nativeShell === "bash" && process.platform === "win32" && (expansion & LEGACY_HOME_EXPANSION) !== 0) {

@@ -158,7 +158,8 @@ function addResolvedTarget(builder: ScopeBuilder, target: string): void {
   builder.targets.push(target);
 }
 
-function markMutation(builder: ScopeBuilder, primitive: string): void {
+function markMutation(builder: ScopeBuilder, primitive: string, expansion?: number): void {
+  builder.analysisOwner?.observeMutation(primitive, expansion);
   builder.mutationDetected = true;
   if (builder.uncertainContext || builder.dynamicScope) builder.unverifiableMutation = true;
   if (builder.kind === "read-only") builder.kind = "known-mutation";
@@ -911,7 +912,7 @@ function inspectTokenBuffer(tokens: PermissionTokens, cwd: string, depth: number
       const target = index + 1 === redirections[position + 1] ? undefined : tokens[index + 1];
       const descriptorFd = tokens.redirectionFds?.[position];
       const writesFile = isShellOutputFileRedirection(operator, target, descriptorFd);
-      if (writesFile && target !== "/dev/null") markMutation(builder, "output_redirection");
+      if (writesFile && target !== "/dev/null") markMutation(builder, "output_redirection", tokens.expansions?.[index + 1]);
       if (isStaticDescriptorCopy(operator, target, descriptorFd)) continue;
       if (descriptorFd && isShellDynamicDescriptor(descriptorFd)) {
         if (writesFile) builder.unverifiableMutation = true;

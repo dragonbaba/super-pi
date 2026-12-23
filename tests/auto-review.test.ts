@@ -216,6 +216,13 @@ async function fixture(t: TestContext, mode: "host-auto" | "host-restricted", an
   return { root, outside, requests, dialogs, notes, statuses, choices, decide, owner, ctx, store };
 }
 
+test("variable log redirection still goes through the Auto reviewer outside full host", async t => {
+  const f = await fixture(t, "host-auto", ["DENY: unknown destination"]);
+  assert.equal(await f.decide("powershell", { command: 'dotnet build *> "$env:BUILD_LOG"' }), "denied");
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.dialogs.length, 0);
+});
+
 test("risk-selective Auto does not review ordinary commands or unmarked MCP queries", async t => {
   const f = await fixture(t, "host-auto", ["DENY: this reviewer should not be called"]);
   assert.equal(await f.decide("bash", { command: "npm test" }), "allow");

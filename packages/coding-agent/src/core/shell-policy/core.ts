@@ -398,7 +398,7 @@ function inspectOutputRedirections(tokens: ShellSegment, cwd: string, builder: S
 		const target = index + 1 === redirections[position + 1] ? undefined : tokens[index + 1];
 		const descriptorFd = tokens.redirectionFds?.[position];
 		const writesFile = isShellOutputFileRedirection(operator, target, descriptorFd);
-		if (writesFile && target !== "/dev/null") addMutationPrimitive(builder, "output_redirection");
+		if (writesFile && target !== "/dev/null") addMutationPrimitive(builder, "output_redirection", tokens.expansions?.[index + 1]);
 		if (descriptorFd && isShellDynamicDescriptor(descriptorFd)) {
 			addPrimitive(builder, "unverifiable_redirection");
 			markUnverifiable(builder, writesFile && target !== "/dev/null");
@@ -983,7 +983,8 @@ function addResolvedTarget(builder: ScanBuilder, target: string): void {
 	builder.targets.push(target);
 }
 
-function addMutationPrimitive(builder: ScanBuilder, primitive: string): void {
+function addMutationPrimitive(builder: ScanBuilder, primitive: string, expansion?: number): void {
+	builder.analysisOwner?.observeMutation(primitive, expansion);
 	builder.mutationDetected = true;
 	if (builder.unverifiableScope) builder.unverifiableMutation = true;
 	addPrimitive(builder, primitive);

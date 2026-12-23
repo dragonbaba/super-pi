@@ -5,7 +5,7 @@ import ts from "typescript";
 
 test("authorization scanners and cache methods add no callbacks, promises or Buffer copies", () => {
   const targets = new Map([
-    ["shell-analysis.ts", new Set(["analyzeShellSource", "get", "assertCurrent", "release", "observeMutationTarget", "takeNativeTargets"])],
+    ["shell-analysis.ts", new Set(["analyzeShellSource", "get", "assertCurrent", "release", "observeMutation", "observeMutationTarget", "takeNativeTargets"])],
     ["native-mutations.ts", new Set(["inspectNativeShellMutations"])],
     ["shell-substitution.ts", new Set(["prepareShellAnalysis", "removeHeredocContinuations", "heredocDeclarationEnd", "collectHereDelimiters", "isShellWordBoundary", "isFunctionSubstitutionStart", "extractCommandSubstitutions", "commandSubstitutionEnd"])],
     ["core.ts", new Set(["inspectBashResourceLifecycle", "inspectLifecycleScript", "inspectHighRiskBashMutation", "inspectShellScript", "heredocScriptLanguages", "hasFunctionDeclaration", "shellHasAliasRisk", "hasUninspectableBashState", "uninspectableBashStateStart", "parseShellSegments", "literalProcessSources", "literalStoredScripts", "literalAdjacentSource", "literalPreviousAssignment", "literalEvalScript", "literalAliasSource", "addMutationPrimitive", "inspectEmbeddedCode", "inspectCodeCall", "inspectOutputRedirections", "inspectPowerShellRemove", "inspectWindowsRmdir", "inspectXargs", "collectPositionalTargets", "addPrimitive", "addTarget", "addResolvedTarget", "markUnverifiable", "maskCodeStringsAndComments", "literalFirstArgument", "inspectFind"])],
