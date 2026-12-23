@@ -4,6 +4,7 @@ import { RetainedContainer } from "../packages/tui/src/components/retained-item.
 import { ScrollView } from "../packages/tui/src/components/scroll-view.ts";
 import { Text } from "../packages/tui/src/components/text.ts";
 import { ViewportContainer } from "../packages/tui/src/components/viewport-container.ts";
+import { VStack } from "../packages/tui/src/components/v-stack.ts";
 import { renderLayoutFrame } from "../packages/tui/src/layout.ts";
 import { type Component, Container, CURSOR_MARKER } from "../packages/tui/src/tui.ts";
 import { TuiAltScreen } from "../packages/tui/src/tui-alt-screen.ts";
@@ -322,6 +323,94 @@ function createGoldenDocument(retained: boolean): { document: Component; scroll:
 	const scroll = new ScrollView(document, { follow: "end", primary: true });
 	return { document, scroll };
 }
+
+for (const indexed of [false, true]) test("width reflow keeps the same historical message and restores after clamping, indexed=" + indexed, () => {
+	const document = new ViewportContainer();
+	const transcript = indexed ? new RetainedContainer() : document;
+	if (indexed) {
+		document.addChild(new Text("header ".repeat(9), 0, 0));
+		document.addChild(transcript);
+	}
+	for (let i = 0; i < 120; i++) transcript.addChild(new Text("m" + i + " " + "abc ".repeat(16), 0, 0));
+	const view = new ScrollView(document, { follow: "end" });
+	const render = (width: number, height = 10) => renderLayoutFrame(view, width, height, () => {}).lines;
+	render(80);
+	view.scrollTo(indexed ? 61 : 60);
+	assert.match(render(80)[0], /m60 /);
+	for (let i = 0; i < 3; i++) {
+		view.invalidate();
+		assert.match(render(40)[0], /m60 /);
+		assert.match(render(80)[0], /m60 /);
+	}
+	render(40);
+	view.scrollBy(1);
+	const offset = view.scrollTop;
+	render(80, 150);
+	assert.equal(view.isFollowingEnd, false);
+	transcript.addChild(new Text("append", 0, 0));
+	render(80, 150);
+	assert.equal(view.isFollowingEnd, false);
+	render(40);
+	assert.equal(view.scrollTop, offset);
+	view.scrollToEnd();
+	assert.match(render(80).at(-1)!, /append/);
+	assert.equal(view.isFollowingEnd, true);
+});
+
+test("stack measurement preserves the old width and explicit scrolling overrides a temporarily clamped anchor", () => {
+	const chat = new RetainedContainer();
+	for (let i = 0; i < 80; i++) chat.addChild(new Text("m" + i + " " + "abc ".repeat(16), 0, 0));
+	const view = new ScrollView(chat, { follow: "end" });
+	const root = new VStack([{ component: view, grow: 1, shrink: 1 }]);
+	const render = (width: number, height: number) => renderLayoutFrame(root, width, height, () => {}).lines;
+	render(80, 10);
+	view.scrollTo(65);
+	assert.match(render(40, 10)[0], /m65 /);
+	assert.match(render(80, 10)[0], /m65 /);
+	view.scrollBy(-1);
+	render(80, 20);
+	assert.equal(view.isFollowingEnd, false);
+	assert.match(render(80, 10)[0], /m64 /);
+	render(80, 20);
+	view.scrollBy(1);
+	assert.equal(view.isFollowingEnd, true);
+	assert.match(render(40, 10).at(-2)!, /m79 /);
+});
+
+test("replacing an equal-height tool placeholder refreshes the anchor before the next resize", () => {
+	const document = new ViewportContainer();
+	const chat = new RetainedContainer();
+	document.addChild(chat);
+	const message = (id: number) => new Text("m" + id + " " + "abc ".repeat(16), 0, 0);
+	for (let i = 0; i < 120; i++) chat.addChild(message(i));
+	const view = new ScrollView(document, { follow: "end" });
+	const render = (width: number) => renderLayoutFrame(view, width, 10, () => {}).lines;
+	render(80);
+	view.scrollTo(60);
+	assert.match(render(40)[0], /m60 /);
+	chat.children[119] = message(120);
+	chat.notifyChildrenChanged();
+	assert.match(render(40)[0], /m60 /);
+	assert.match(render(80)[0], /m60 /);
+	assert.equal(view.isFollowingEnd, false);
+	chat.addChild(message(121));
+	assert.match(render(40)[0], /m60 /);
+});
+
+test("a removed transcript cannot reactivate an anchor when a different document reuses its slots", () => {
+	const chat = new RetainedContainer();
+	const view = new ScrollView(chat, { follow: "end" });
+	const render = (width: number) => renderLayoutFrame(view, width, 5, () => {}).lines;
+	for (let i = 0; i < 30; i++) chat.addChild(new Text("old" + i + " " + "a ".repeat(30), 0, 0));
+	render(80);
+	view.scrollTo(10);
+	assert.match(render(40)[0], /old10 /);
+	chat.clear();
+	render(40);
+	assert.equal(view.isFollowingEnd, true);
+	for (let i = 0; i < 30; i++) chat.addChild(new Text("new" + i, 0, 0));
+	assert.match(render(80).at(-1)!, /new29/);
+});
 
 test("fullscreen bottom and historical viewports are golden-equivalent to full layout", () => {
 	const retained = createGoldenDocument(true);

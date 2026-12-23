@@ -28,8 +28,26 @@ export interface LineViewportMutationObservation {
 	heightChanged?: boolean;
 }
 
+/** Owned by a ScrollView. A document section can contain an indexed transcript.
+ * No child, rendered line or previous layout survives through this position. */
+export interface ViewportAnchor {
+	section: number;
+	sectionRevision: number;
+	item: number;
+	itemRevision: number;
+	offset: number;
+	height: number;
+}
+
+export function reflowOffset(anchor: ViewportAnchor, height: number): number {
+	return Math.min(height - 1, Math.floor(anchor.offset * height / anchor.height));
+}
+
 export interface LineViewportComponent extends Component {
 	readonly [LINE_VIEWPORT_COMPONENT]: true;
+	captureViewportAnchor?(row: number, anchor: ViewportAnchor): boolean;
+	isViewportAnchorCurrent?(anchor: ViewportAnchor): boolean;
+	resolveViewportAnchor?(anchor: ViewportAnchor): number | undefined;
 	/**
 	 * Returns indexed document height for the requested width.
 	 *
@@ -148,6 +166,7 @@ export function renderComponentsViewport(
 /** Small composition root that preserves line ranges supplied by a retained transcript child. */
 export class ViewportContainer extends Container implements LineViewportComponent {
 	readonly [LINE_VIEWPORT_COMPONENT] = true as const;
+	private sectionRevision = 0;
 	private mutationGeneration = 0;
 	private childMutationTokens: unknown[] = [];
 	private readonly childMutationScratch: LineViewportMutationObservation = { token: 0, kind: "none" };
@@ -158,6 +177,7 @@ export class ViewportContainer extends Container implements LineViewportComponen
 	private tailChildLeadingKittyImages: Array<LineViewportRender["leadingKittyImage"]> = [];
 
 	[RELEASE_COMPONENT_RENDER_CACHE](): void {
+		this.sectionRevision++;
 		this.mutationGeneration++;
 		this.childMutationTokens = [];
 		this.childHeights = [];
@@ -211,12 +231,14 @@ export class ViewportContainer extends Container implements LineViewportComponen
 		const previousLength = this.children.length;
 		super.removeChild(component);
 		if (this.children.length !== previousLength) {
+			this.sectionRevision++;
 			this.markStructureMutation();
 		}
 	}
 
 	override clear(): void {
 		if (this.children.length > 0) {
+			this.sectionRevision++;
 			this.markStructureMutation();
 		}
 		super.clear();
@@ -226,6 +248,45 @@ export class ViewportContainer extends Container implements LineViewportComponen
 		this.mutationGeneration++;
 		this.childHeightWidth = undefined;
 		super.invalidate();
+	}
+
+	captureViewportAnchor(row: number, anchor: ViewportAnchor): boolean {
+		for (let index = 0; index < this.childHeights.length; index++) {
+			const height = this.childHeights[index]!;
+			if (row < height) {
+				anchor.section = index;
+				anchor.sectionRevision = this.sectionRevision;
+				const child = this.children[index]!;
+				if (isLineViewportComponent(child) && child.captureViewportAnchor && !(child instanceof ViewportContainer)) {
+					return child.captureViewportAnchor(row, anchor);
+				}
+				anchor.item = -1;
+				anchor.offset = row;
+				anchor.height = height;
+				return true;
+			}
+			row -= height;
+		}
+		return false;
+	}
+
+	isViewportAnchorCurrent(anchor: ViewportAnchor): boolean {
+		if (this.sectionRevision !== anchor.sectionRevision || !this.childHeights[anchor.section]) return false;
+		if (anchor.item < 0) return true;
+		const child = this.children[anchor.section]!;
+		return isLineViewportComponent(child) && child.isViewportAnchorCurrent?.(anchor) !== false;
+	}
+
+	resolveViewportAnchor(anchor: ViewportAnchor): number | undefined {
+		const height = this.childHeights[anchor.section];
+		if (this.sectionRevision !== anchor.sectionRevision || !height) return undefined;
+		const child = this.children[anchor.section]!;
+		const offset = anchor.item < 0 ? reflowOffset(anchor, height)
+			: isLineViewportComponent(child) ? child.resolveViewportAnchor?.(anchor) : undefined;
+		if (offset === undefined) return undefined;
+		let start = 0;
+		for (let i = 0; i < anchor.section; i++) start += this.childHeights[i]!;
+		return start + offset;
 	}
 
 	getContentHeight(width: number): number {

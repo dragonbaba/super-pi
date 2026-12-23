@@ -668,7 +668,10 @@ function measureNaturalHeight(context: LayoutContext, component: Component, widt
 	if (node === undefined) return measureHeight(context, component, safeWidth);
 	if (node.type === "scroll") {
 		const contentWidth = node.state.getContentWidth(safeWidth);
-		if (isLineViewportComponent(node.component)) return node.component.getContentHeight(contentWidth);
+		if (isLineViewportComponent(node.component)) {
+			node.state.prepareViewportMeasure?.(contentWidth);
+			return node.component.getContentHeight(contentWidth);
+		}
 		return measureNaturalHeight(context, node.component, contentWidth);
 	}
 	if (node.type === "hstack") return measureHeight(context, component, safeWidth);
@@ -765,6 +768,7 @@ function layoutComponent(
 		const previousScrollTop = node.state.scrollTop;
 		const contentWidth = node.state.getContentWidth(safeWidth);
 		if (isLineViewportComponent(node.component)) {
+			node.state.prepareViewportMeasure?.(contentWidth);
 			const contentHeight = node.component.getContentHeight(contentWidth);
 			const viewportHeight = height === undefined ? contentHeight : Math.max(0, Math.floor(height));
 			node.state.updateLayout(contentHeight, viewportHeight, context.requestRender);
