@@ -180,7 +180,7 @@ function deletes(tool: string, input: Record<string, any>, shell: NativeShellMut
         for (const item of input.operations) if (item.operation === "delete" || item.operation === "move") return true;
         return false;
     }
-    if (shell?.destructiveOperand) return true;
+    if (shell?.destructiveMutation) return true;
     if (shell) for (const target of shell.targets) if (target.kind !== "write") return true;
     return false;
 }

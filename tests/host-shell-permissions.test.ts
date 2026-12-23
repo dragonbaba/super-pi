@@ -226,6 +226,29 @@ test("full host does not treat an incomplete scan of output redirection as an ap
   }
 });
 
+test("full host preserves recognized deletion without a literal target across authorizations",async t=>{
+  const f=await fixture(t,false,"host-write",undefined,{});
+  for(const command of [
+    'node -e \'require("fs").unlinkSync(target)\'',
+    'node -e \'fs.rmSync(folder, {recursive:true})\' > "$LOG"',
+    "python -c 'shutil.rmtree(directory)'",
+    "python -c 'path.unlink()'",
+    "printf '%s' name | xargs rm",
+    "find -name '*.tmp' -delete",
+  ]) {
+    const before=f.dialogs.length;
+    await f.authorize("bash",command);
+    assert.equal(f.dialogs.length,before+1,command);
+    await f.authorize("bash",'echo ok > "$LOG"');
+    assert.equal(f.dialogs.length,before+1,"fresh write after "+command);
+  }
+  const before=f.dialogs.length;
+  await f.authorize("powershell","Get-ChildItem *.tmp | Remove-Item");
+  assert.equal(f.dialogs.length,before+1);
+  await f.authorize("powershell",buildLog);
+  assert.equal(f.dialogs.length,before+1);
+});
+
 test("variable log redirection keeps restricted, explicit and mixed-operation decisions",async t=>{
   const restricted=await fixture(t,false,"host-restricted");
   await restricted.authorize("powershell",buildLog);

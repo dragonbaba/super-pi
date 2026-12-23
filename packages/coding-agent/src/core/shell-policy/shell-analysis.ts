@@ -54,7 +54,7 @@ export class ShellAnalysisOwner {
   private nativeShell?: "bash" | "powershell";
   private readonly collectGitBashTemp: boolean;
   nativePathUncertain = false;
-  nativeDestructiveOperand = false;
+  nativeDestructiveMutation = false;
 
   constructor(command: string, cwd: string, generation: number, nativeShell?: "bash" | "powershell", collectGitBashTemp = false) {
     this.collectGitBashTemp = collectGitBashTemp;
@@ -102,7 +102,7 @@ export class ShellAnalysisOwner {
     const targets = this.nativeTargets;
     if (!targets) return;
     // Retain deletion evidence even when an operand cannot be resolved to a path.
-    if (kind !== "write") this.nativeDestructiveOperand = true;
+    if (kind !== "write") this.nativeDestructiveMutation = true;
     // A glob is not an exact operand. Shell-internal cwd and
     // Windows Bash roots/HOME cannot borrow the legacy Node path interpretation.
     let gitBashPath: string | undefined;

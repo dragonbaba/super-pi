@@ -461,6 +461,8 @@ function inspectPowerShellFileCmdlet(command: string, kind: number, tokens: Perm
     else if (name === "-variable") noFile = true; // Tee-Object -Variable writes no file.
   }
   if (whatIf) return;
+  // A pipeline can supply the source at execution time, without a Path operand.
+  if ((kind === CMDLET_DELETE || kind === CMDLET_MOVE) && builder.analysisOwner) builder.analysisOwner.nativeDestructiveMutation = true;
   markMutation(builder, command);
   const positionalDestination = kind === CMDLET_COPY || kind === CMDLET_MOVE;
   for (let index = start; index < tokens.length && (pathIndex < 0 || positionalDestination && destinationIndex < 0); index++) {

@@ -738,7 +738,7 @@ function inspectCodeCall(
 			const indirect = (pattern === NODE_RM_CALL_PATTERN || pattern === NODE_UNLINK_PATTERN) && nodeIndirectCall(masked, open);
 			const recursive = indirect ? -1 : pattern === NODE_RM_CALL_PATTERN ? nodeHasRecursiveOption(masked, open) : 1;
 			if (!recursive) continue;
-			addMutationPrimitive(builder, primitive);
+			addMutationPrimitive(builder, primitive, true);
 			const literal = open >= 0 && recursive > 0 ? literalFirstArgument(source, open, primitive === "python_unlink") : undefined;
 			if (literal === undefined) markUnverifiable(builder, true);
 			else addTarget(builder, literal, cwd);
@@ -825,7 +825,7 @@ function inspectRm(tokens: readonly string[], start: number, cwd: string, builde
 		}
 	}
 	if (!recursive) return;
-	addMutationPrimitive(builder, "rm_recursive");
+	addMutationPrimitive(builder, "rm_recursive", true);
 	collectPositionalTargets(tokens, start, cwd, builder, "dash");
 }
 
@@ -835,7 +835,7 @@ function inspectPowerShellRemove(tokens: readonly string[] & { expansions?: read
 		if (POWERSHELL_RECURSIVE_OPTIONS.has(tokens[index]!.toLowerCase())) recursive = true;
 	}
 	// A worktree's .git pointer is removable without recursive deletion.
-	addMutationPrimitive(builder, recursive ? "powershell_remove_recursive" : "powershell_remove");
+	addMutationPrimitive(builder, recursive ? "powershell_remove_recursive" : "powershell_remove", true);
 	let explicitTarget = false;
 	for (let index = start; index < tokens.length; index++) {
 		const value = tokens[index]!;
@@ -862,7 +862,7 @@ function inspectWindowsRmdir(tokens: readonly string[], start: number, cwd: stri
 		if (WINDOWS_RMDIR_RECURSIVE_OPTIONS.has(tokens[index]!.toLowerCase())) recursive = true;
 	}
 	if (!recursive) return;
-	addMutationPrimitive(builder, "windows_rmdir_recursive");
+	addMutationPrimitive(builder, "windows_rmdir_recursive", true);
 	let found = false;
 	for (let index = start; index < tokens.length; index++) {
 		const value = tokens[index]!;
@@ -885,7 +885,7 @@ function inspectFind(tokens: readonly string[] & { expansions?: readonly number[
 		else if (value === "-exec" || value === "-execdir") execAction = true;
 	}
 	if (!deleteAction && !execAction) return;
-	addMutationPrimitive(builder, deleteAction ? "find_delete" : "find_exec");
+	addMutationPrimitive(builder, deleteAction ? "find_delete" : "find_exec", deleteAction);
 	if (execAction) markUnverifiable(builder, true);
 	const target = findSearchRootIndex(tokens, start);
 	if (target < 0) { markUnverifiable(builder, true); return; }
@@ -909,7 +909,7 @@ function findSearchRootIndex(tokens: readonly string[], start: number): number {
 function inspectXargs(tokens: readonly string[], start: number, builder: ScanBuilder): void {
 	for (let index = start; index < tokens.length; index++) {
 		if (commandName(tokens[index]!) !== "rm") continue;
-		addMutationPrimitive(builder, "xargs_rm");
+		addMutationPrimitive(builder, "xargs_rm", true);
 		markUnverifiable(builder, true);
 		return;
 	}
@@ -920,7 +920,7 @@ function inspectGit(tokens: readonly string[], start: number, builder: ScanBuild
 	if (subcommand === "reset") {
 		for (let index = start + 1; index < tokens.length; index++) {
 			if (tokens[index]!.toLowerCase() !== "--hard") continue;
-			addMutationPrimitive(builder, "git_reset_hard");
+			addMutationPrimitive(builder, "git_reset_hard", true);
 			builder.workspaceWide = true;
 			return;
 		}
@@ -935,7 +935,7 @@ function inspectGit(tokens: readonly string[], start: number, builder: ScanBuild
 		if (GIT_CLEAN_DIRECTORY_OPTIONS.has(option) || shortOptionContains(option, "d")) directories = true;
 	}
 	if (!force || !directories) return;
-	addMutationPrimitive(builder, "git_clean");
+	addMutationPrimitive(builder, "git_clean", true);
 	builder.workspaceWide = true;
 }
 
@@ -983,7 +983,9 @@ function addResolvedTarget(builder: ScanBuilder, target: string): void {
 	builder.targets.push(target);
 }
 
-function addMutationPrimitive(builder: ScanBuilder, primitive: string): void {
+function addMutationPrimitive(builder: ScanBuilder, primitive: string, destructive = false): void {
+	// A deletion may have no path operand at all (embedded calls, stdin, implicit roots).
+	if (destructive && builder.analysisOwner) builder.analysisOwner.nativeDestructiveMutation = true;
 	builder.mutationDetected = true;
 	if (builder.unverifiableScope) builder.unverifiableMutation = true;
 	addPrimitive(builder, primitive);
