@@ -158,7 +158,8 @@ function addResolvedTarget(builder: ScopeBuilder, target: string): void {
   builder.targets.push(target);
 }
 
-function markMutation(builder: ScopeBuilder, primitive: string): void {
+function markMutation(builder: ScopeBuilder, primitive: string, expansion?: number): void {
+  builder.analysisOwner?.observeMutation(primitive, expansion);
   builder.mutationDetected = true;
   if (builder.uncertainContext || builder.dynamicScope) builder.unverifiableMutation = true;
   if (builder.kind === "read-only") builder.kind = "known-mutation";
@@ -173,9 +174,14 @@ function markOpaque(builder: ScopeBuilder, primitive: string): void {
   addClass(builder, `opaque:${primitive}`);
 }
 
+function markIncomplete(builder: ScopeBuilder, primitive: string): void {
+  builder.analysisOwner?.markScanIncomplete();
+  markOpaque(builder, primitive);
+}
+
 function markUncertainContext(builder: ScopeBuilder, primitive: string): void {
   builder.uncertainContext = true;
-  markOpaque(builder, primitive);
+  markIncomplete(builder, primitive);
 }
 
 function addPositionalTargets(
@@ -704,7 +710,7 @@ function runnerClass(command: string, tokens: readonly string[], start: number):
 function inspectSegment(tokens: PermissionTokens, cwd: string, depth: number, builder: ScopeBuilder, start = 0): string {
   const index = commandIndex(tokens, start);
   if (index < 0) {
-    markOpaque(builder, "unverifiable_launcher");
+    markIncomplete(builder, "unverifiable_launcher");
     return cwd;
   }
   if (index >= tokens.length) return cwd;
@@ -749,7 +755,7 @@ function inspectSegment(tokens: PermissionTokens, cwd: string, depth: number, bu
     if (command === "command" && tokens[nextIndex] === "-p") nextIndex++;
     if (tokens[nextIndex] === "--") nextIndex++;
     if (depth >= MAX_DEPTH || !tokens[nextIndex] || tokens[nextIndex]!.startsWith("-")) {
-      markOpaque(builder, "unverifiable_launcher");
+      markIncomplete(builder, "unverifiable_launcher");
       return cwd;
     }
     return inspectSegment(tokens, cwd, depth + 1, builder, nextIndex);
@@ -764,8 +770,8 @@ function inspectSegment(tokens: PermissionTokens, cwd: string, depth: number, bu
   }
   if (command === "eval") {
     const source = literalEvalScript(tokens, index + 1);
+    if (source === undefined || depth >= MAX_DEPTH) { markUncertainContext(builder, "opaque_eval"); return cwd; }
     markOpaque(builder, "opaque_eval");
-    if (source === undefined || depth >= MAX_DEPTH) { builder.uncertainContext = true; return cwd; }
     inspectScript(source, cwd, depth + 1, builder);
     return cwd;
   }
@@ -805,7 +811,7 @@ function inspectSegment(tokens: PermissionTokens, cwd: string, depth: number, bu
       && inspectNativeCmdWrapper(tokens, index + 1, cwd, depth, builder)) return cwd;
     const source = wrapperScript(tokens, index + 1, command === "bash" || command === "bash.exe" || command === "sh" || command === "zsh");
     if (!source || depth >= MAX_DEPTH) {
-      markOpaque(builder, "opaque_shell_wrapper");
+      markIncomplete(builder, "opaque_shell_wrapper");
       addResolvedTarget(builder, cwd);
       return cwd;
     }
@@ -892,7 +898,7 @@ function inspectTokenBuffer(tokens: PermissionTokens, cwd: string, depth: number
   if (builder.segmentCount > MAX_SEGMENTS) {
     // Later segments are not scanned, so a recognized mutation's full target set is unknown.
     if (builder.mutationDetected) builder.unverifiableMutation = true;
-    markOpaque(builder, "too_many_segments");
+    markIncomplete(builder, "too_many_segments");
     return cwd;
   }
   if (tokens.bashTestProcessSubstitution) {
@@ -911,7 +917,7 @@ function inspectTokenBuffer(tokens: PermissionTokens, cwd: string, depth: number
       const target = index + 1 === redirections[position + 1] ? undefined : tokens[index + 1];
       const descriptorFd = tokens.redirectionFds?.[position];
       const writesFile = isShellOutputFileRedirection(operator, target, descriptorFd);
-      if (writesFile && target !== "/dev/null") markMutation(builder, "output_redirection");
+      if (writesFile && target !== "/dev/null") markMutation(builder, "output_redirection", tokens.expansions?.[index + 1]);
       if (isStaticDescriptorCopy(operator, target, descriptorFd)) continue;
       if (descriptorFd && isShellDynamicDescriptor(descriptorFd)) {
         if (writesFile) builder.unverifiableMutation = true;
@@ -942,7 +948,7 @@ function inspectTokenBuffer(tokens: PermissionTokens, cwd: string, depth: number
  */
 function inspectWindowsScript(source: string, dialect: number, initialCwd: string, depth: number, builder: ScopeBuilder): void {
   if (depth > MAX_DEPTH) {
-    markOpaque(builder, "command_substitution_depth");
+    markIncomplete(builder, "command_substitution_depth");
     return;
   }
   const table = builder.analysisOwner ? builder.analysisOwner.windowsTable(source, dialect) : lexWindowsScript(source, dialect);
@@ -960,7 +966,7 @@ function inspectWindowsScript(source: string, dialect: number, initialCwd: strin
 
 function inspectScript(command: string, initialCwd: string, depth: number, builder: ScopeBuilder): void {
   if (depth > MAX_DEPTH) {
-    markOpaque(builder, "command_substitution_depth");
+    markIncomplete(builder, "command_substitution_depth");
     return;
   }
   const prepared = builder.analysisOwner ? builder.analysisOwner.get(command) : analyzeShellSource(command);
@@ -985,7 +991,7 @@ function inspectScript(command: string, initialCwd: string, depth: number, build
   if (processScripts) for (const source of processScripts) { markUncertainContext(builder, "resolved_process_source"); inspectScript(source, initialCwd, depth + 1, builder); }
   for (const nested of analysis.substitutions) inspectScript(nested, initialCwd, depth + 1, builder);
   const substitutions = prepared.substitutions;
-  if (substitutions.uncertain) markOpaque(builder, "uninspectable_command_substitution");
+  if (substitutions.uncertain) markIncomplete(builder, "uninspectable_command_substitution");
   for (const nested of substitutions.scripts) inspectScript(nested, initialCwd, depth + 1, builder);
   command = analysis.command;
   const loopReason = unsafeBashLoopHeaderReason(command, builder.analysisOwner);
@@ -1053,7 +1059,7 @@ export function inspectBashPermissionScope(input: unknown, cwd: string, analysis
     nestedShell: 0,
   };
   if (command.length > MAX_COMMAND_CHARS) {
-    markOpaque(builder, "oversized_command");
+    markIncomplete(builder, "oversized_command");
     return publicScope(builder);
   }
   if (analysisOwner?.nativeTool === "powershell") {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, parse, relative, isAbsolute } from "node:path";
 import { Agent } from "../packages/agent/src/agent.ts";
 import { createExtensionRuntime, ExtensionRunner } from "../packages/coding-agent/src/core/extensions/index.ts";
-import { SessionExecutionPolicy } from "../packages/coding-agent/src/core/execution-policy.ts";
+import { SessionExecutionPolicy, type ExecutionPermissions } from "../packages/coding-agent/src/core/execution-policy.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { createBashTool } from "../packages/coding-agent/src/core/tools/bash.ts";
 import { getShellConfig } from "../packages/coding-agent/src/utils/shell.ts";
@@ -27,13 +27,14 @@ test.after(() => { for (const [index,key] of ["TMP","TEMP","TMPDIR"].entries()) 
   if(oldTemps[index]===undefined) delete process.env[key];else process.env[key]=oldTemps[index];
 } owned.cleanup(); });
 
-async function fixture(t:test.TestContext, orchestration=false, mode: "host-restricted" | "host-write" = "host-write", shellPath?: string) {
+async function fixture(t:test.TestContext, orchestration=false, mode: "host-restricted" | "host-write" = "host-write", shellPath?: string,
+  config: ExecutionPermissions = {rules:[{tool:"*",decision:"allow"}]}) {
   const root=await fs.realpath(await fs.mkdtemp(join(owned.root,"case-"))), cwd=join(root,"project space"), outside=join(root,"outside"), added=join(root,"added");
   for(const directory of [cwd,outside,added]) await fs.mkdir(directory);
   const runtime=createExtensionRuntime(), manager=orchestration?SessionManager.create(cwd,join(root,"sessions")):SessionManager.inMemory(cwd), events=createEventBus();
   const tasks=orchestration?runtime.nativeTasks=new SessionTasks(runtime,events):undefined;
   runtime.appendEntry=(type,data) => {manager.appendCustomEntry(type,data);};
-  const policy=runtime.nativePermissions=new SessionExecutionPolicy(runtime,"trusted-host",{rules:[{tool:"*",decision:"allow"}]},mode,[added],undefined,shellPath);
+  const policy=runtime.nativePermissions=new SessionExecutionPolicy(runtime,"trusted-host",config,mode,[added],undefined,shellPath);
   const runner=new ExtensionRunner([],runtime,cwd,manager,{} as never);
   const agent=new Agent({streamFn:() => {throw new Error("offline fixture");},beforeToolCall:({toolCall,args,parentToolCallId}) =>
     runner.emitToolCall({type:"tool_call",toolName:toolCall.name,toolCallId:toolCall.id,parentToolCallId,input:args} as any)});
@@ -162,6 +163,85 @@ test("a prospective path beneath an existing regular file resolves instead of fa
   // Copy-Item a.txt b.txt also reports b.txt/a.txt for a directory destination; on Linux that is ENOTDIR.
   const f=await fixture(t), file=join(f.cwd,"b.txt");await fs.writeFile(file,"x");
   assert.equal(await canonicalizeProspectivePath(join(file,"a.txt")),join(await fs.realpath(file),"a.txt"));
+});
+
+const buildLog = 'dotnet build Demo.csproj --no-restore -v:q; if($LASTEXITCODE){exit $LASTEXITCODE}; '
+  + "$env:PROOF=Join-Path $PWD 'Reports/Local/view04'; & 'D:\\Tools\\runner.exe' --verbose --path . "
+  + '*> "$env:PROOF.log"; $rc=$LASTEXITCODE; Select-String -Path "$env:PROOF.log" -Pattern "WARNING:|ERROR:" '
+  + '| ForEach-Object {$_.Line} | Select-Object -First 26; exit $rc';
+
+test("full host variable log redirection does not prompt across builds or shell tools",async t=>{
+  const f=await fixture(t,false,"host-write",undefined,{});
+  f.select("cancel");
+  for (const command of [buildLog.replace("view04","view02"),buildLog,'Write-Output done >> $log'])
+    await f.authorize("powershell",command);
+  await f.authorize("bash",'npm run build > "$LOG" 2>&1');
+  assert.equal(f.dialogs.length,0);
+});
+
+test("incomplete shell scans retain confirmation even with only variable output observed",async t=>{
+  const f=await fixture(t,false,"host-write",undefined,{});
+  const output='echo ok > "$LOG"';
+  const commands=[
+    output+'; '+ 'echo ok; '.repeat(70),
+    output+'; '+ '$('.repeat(6)+'echo ok'+')'.repeat(6),
+    '$('.repeat(6)+'echo ok'+')'.repeat(6)+'; '+output,
+  ];
+  for(const tool of ["bash","powershell"]) {
+    for(const command of commands) {
+      const before=f.dialogs.length;
+      await f.authorize(tool,command);
+      assert.equal(f.dialogs.length,before+1,tool+" incomplete scan");
+      await f.authorize(tool,output);
+      assert.equal(f.dialogs.length,before+1,tool+" fresh request");
+    }
+  }
+});
+
+test("variable log redirection keeps restricted, explicit and mixed-operation decisions",async t=>{
+  const restricted=await fixture(t,false,"host-restricted");
+  await restricted.authorize("powershell",buildLog);
+  assert.equal(restricted.dialogs.length,1);
+  assert.equal(restricted.dialogs[0]!.match(/^cwd: /gm)?.length,1);
+  assert.ok(restricted.dialogs[0]!.includes(buildLog));
+  const ruled=await fixture(t,false,"host-write",undefined,{rules:[
+    {tool:"powershell",command:buildLog,decision:"ask"},
+    {tool:"bash",command:'echo x > "$LOG"',decision:"deny"},
+    {tool:"bash",path:"private",decision:"deny"},
+  ]});
+  await ruled.authorize("powershell",buildLog);
+  await assert.rejects(ruled.authorize("bash",'echo x > "$LOG"'),/Explicitly denied/);
+  await ruled.authorize("bash",'echo y > "$LOG"');
+  assert.equal(ruled.dialogs.length,2);
+  const f=await fixture(t);
+  for (const command of ['Remove-Item $path; '+buildLog,buildLog+'; Move-Item $source $target','echo x > $(Get-Location)']) {
+    const before=f.dialogs.length;
+    await f.authorize("powershell",command);
+    assert.equal(f.dialogs.length,before+1,command);
+  }
+  await f.authorize("bash",'rm "$file"; echo x > "$LOG"');
+  assert.equal(f.dialogs.length,4);
+  await assert.rejects(f.authorize("bash",'rm -rf .git; echo x > "$LOG"'),/敏感目标禁止删除/);
+  await f.authorize("powershell",buildLog);
+  assert.equal(f.dialogs.length,4);
+});
+
+test("direct and CodeMode variable log redirection write real output without approval",async t=>{
+  const f=await fixture(t,true);
+  f.select("cancel");
+  const tool=process.platform==="win32"?"powershell":"bash";
+  const command=tool==="powershell"
+    ? '$env:PROOF=Join-Path $PWD "sample"; Write-Output proof *> "$env:PROOF.log"'
+    : 'LOG=sample.log; printf "proof" > "$LOG"';
+  const direct=await f.call(tool,command);
+  assert.equal(direct.isError,false,text(direct));
+  const log=join(f.cwd,"sample.log");
+  assert.match((await fs.readFile(log)).toString().replaceAll("\0",""),/proof/);
+  const code="text(await tools."+tool+"("+JSON.stringify({command:command.replace("sample","second")})+"))";
+  const result=await f.callInput("codemode",{code});
+  assert.equal(result.isError,false,text(result));
+  assert.match((await fs.readFile(join(f.cwd,"second.log"))).toString().replaceAll("\0",""),/proof/);
+  assert.equal(f.dialogs.length,0);
 });
 
 test("only recognized uncertain mutations ask; ordinary shell paths, recovery and npm keep actual runtime semantics",async t=>{

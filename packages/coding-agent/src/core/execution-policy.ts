@@ -187,7 +187,7 @@ function deletes(tool: string, input: Record<string, any>, shell: NativeShellMut
 /** The request as the approval dialog and the Auto reviewer both show it. */
 function askDetails(input: Record<string, any>, shell: NativeShellMutations | undefined, shellCwd: string | undefined,
     host: { details: string } | undefined, mutation: boolean, paths: readonly string[], destructiveMcp: boolean, preparedDetails?: string): string {
-    return shell ? `cwd: ${shellCwd}\ncommand: ${input.command}\n${host!.details}`
+    return shell ? (shellCwd === undefined ? "" : `cwd: ${shellCwd}\n`) + `command: ${input.command}\n${host!.details}`
         : mutation ? (host?.details || paths.join("\n")) + (preparedDetails ? "\n" + preparedDetails : "")
         : (destructiveMcp ? "MCP 工具声明了 destructiveHint，可能产生破坏性副作用。\n" : "") + JSON.stringify(input, null, 2);
 }
@@ -392,6 +392,17 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             }
         }
         return { paths: output, workspaces, outside, metadataWrite };
+    }
+    // Full host already allows file output. A variable redirect alone does not
+    // require a second grant, unless an explicit path restriction may apply.
+    private requiresShellConfirmation(tool: string, command: string, shell: NativeShellMutations): boolean {
+        if (!shell.variableOutputOnly) return true;
+        for (let index = 0; index < this.rules.length; index++) {
+            const rule = this.rules[index]!;
+            if (rule.path !== undefined && rule.decision !== "allow" && this.ruleMatches(index, tool, undefined)
+                && (rule.command === undefined || rule.command === command)) return true;
+        }
+        return false;
     }
     private async assessShellMutations(ctx: ExtensionContext, resolved: ResolvedPolicyPaths, shell: NativeShellMutations, tempRoot?: string) {
         const check = this.guard(ctx), operations: { operation: string; gitBashTemp: boolean }[] = [];
@@ -816,7 +827,8 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
         // complete metadata inventory; ready/effects still require the final grant.
         const describePreparation = fileMutation ? await prepareFiles?.(paths) : undefined; check();
         if (this.mode === "host-auto" && (reviewGit || resolved?.metadataWrite || host?.externalOverwrite || resolved?.outside && reviewRisk)) decision = "ask";
-        if (host?.ask && (this.mode !== "host-write" || shell?.uncertain || deletes(event.toolName, input, shell))) decision = "ask";
+        if (host?.ask && (this.mode !== "host-write" || deletes(event.toolName, input, shell)
+            || shell?.uncertain && this.requiresShellConfirmation(event.toolName, input.command, shell))) decision = "ask";
         // Like Codex, a declared destructive MCP tool asks even when its other hints look harmless.
         // A rule naming the tool or its server is the user's explicit standing approval.
         const destructiveMcp = decision === "allow" && definition?.mcpDestructive === true && !explicitUserCommand && !this.namedAllow(event.toolName, definition)
@@ -843,7 +855,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
             if (this.approval === "never" || !ctx.hasUI) throw new Error("[APPROVAL_REQUIRED] "
                 + (unreviewed === undefined ? "" : `Auto review did not finish (${unreviewed}); that is not a finding that the operation is unsafe. `)
                 + "Operation was not executed: " + event.toolName);
-            const details = askDetails(input, shell, shellCwd, host, mutation, paths, destructiveMcp, preparedDetails);
+            const details = askDetails(input, shell, shellCwd === ctx.cwd ? undefined : shellCwd, host, mutation, paths, destructiveMcp, preparedDetails);
             // The permission selector already windows the complete details in
             // bounded pages. Its display window is not a file target count limit.
             if (details.length > 16384 && !fileMutation) throw new Error("[APPROVAL_REQUIRED] Request is too large for one interactive review; configure an explicit scoped rule");
