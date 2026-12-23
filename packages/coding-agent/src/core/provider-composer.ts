@@ -10,6 +10,7 @@ import {
 	type Credential,
 	astraAudioRoute,
 	lazyStream,
+	mergeProviderHeaders,
 	type Model,
 	type ModelProfileDiagnostic,
 	type ModelAuth,
@@ -558,12 +559,9 @@ function rawModelHeaders(
 ): Record<string, string> | undefined {
 	const definition = config?.models?.find((entry) => (!entry.type || entry.type === "chat") && entry.id === model.id);
 	const extensionModel = extension?.models?.find((entry) => (!entry.type || entry.type === "chat") && entry.id === model.id);
-	const headers = {
-		...config?.modelOverrides?.[model.id]?.headers,
-		...definition?.headers,
-		...extensionModel?.headers,
-	};
-	return Object.keys(headers).length > 0 ? headers : undefined;
+	// All three config layers contain strings. Discard shadowed values before expanding commands.
+	const defined = mergeProviderHeaders(definition?.headers, extensionModel?.headers);
+	return mergeProviderHeaders(defined, config?.modelOverrides?.[model.id]?.headers) as Record<string, string> | undefined;
 }
 
 export function validateExtensionProvider(
@@ -660,7 +658,12 @@ export function composeModelProvider(
 	const oauth = composeOAuthAuth(providerId, base, config, extension);
 	if (!apiKey && !oauth) throw new Error(`Provider ${providerId}: no authentication method configured.`);
 
-	const supportsBaseApi = (model: Model<Api>) => base?.getModels().some((entry) => entry.api === model.api) ?? false;
+	const supportsBaseApi = (api: Api) => {
+		if (!base) return false;
+		if (base.chatApis?.includes(api)) return true;
+		for (const entry of base.getModels()) if (entry.api === api) return true;
+		return false;
+	};
 	const streamWith = (
 		model: Model<Api>,
 		context: Context,
@@ -671,7 +674,7 @@ export function composeModelProvider(
 			if (extension?.streamSimple && model.api === extension.api) {
 				return extension.streamSimple(model, context, options as SimpleStreamOptions);
 			}
-			if (base && supportsBaseApi(model)) {
+			if (base && supportsBaseApi(model.api)) {
 				return simple
 					? base.streamSimple(model, context, options as SimpleStreamOptions)
 					: base.stream(model, context, options);
@@ -766,11 +769,11 @@ export function resolveCompatibilityRequestConfig(
 	extension: ProviderConfigInput | undefined,
 ): CompatibilityRequestConfig {
 	const configured = resolveHeadersOrThrow(
-		{ ...configuredHeaders(config, extension), ...rawModelHeaders(model, config, extension) },
+		mergeProviderHeaders(configuredHeaders(config, extension), rawModelHeaders(model, config, extension)) as Record<string, string> | undefined,
 		`model "${model.provider}/${model.id}"`,
 	);
 	return {
-		headers: model.headers || configured ? { ...model.headers, ...configured } : undefined,
+		headers: mergeProviderHeaders(model.headers, configured),
 		authHeader: extension?.authHeader ?? config?.authHeader ?? false,
 	};
 }

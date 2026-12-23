@@ -107,13 +107,15 @@ export function typedHandlers(base: Provider | undefined, config: ModelsJsonProv
 		classify(model, context, options) {
 			const { extension } = current();
 			if (extension?.classify) return extension.classify(model, context, options);
-			if (base?.classify && base.getClassifierModels?.().some(entry => entry.api === model.api)) return base.classify(model, context, options);
+			if (base?.classify && (base.classifierApis?.includes(model.api) ||
+				base.getClassifierModels?.().some(entry => entry.api === model.api))) return base.classify(model, context, options);
 			return classify(model, context, options);
 		},
 		generateImages(model, context, options) {
 			const { extension } = current();
 			if (extension?.generateImages) return extension.generateImages(model, context, options);
-			if (base?.generateImages && base.getImageModels?.().some(entry => entry.api === model.api)) return base.generateImages(model, context, options);
+			if (base?.generateImages && (base.imageApis?.includes(model.api) ||
+				base.getImageModels?.().some(entry => entry.api === model.api))) return base.generateImages(model, context, options);
 			const api = getImagesApiProvider(model.api);
 			if (!api) throw new Error("No image implementation for API: " + model.api);
 			return api.generateImages(model, context, options);

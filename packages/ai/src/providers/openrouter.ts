@@ -44,5 +44,5 @@ export function openrouterProvider(): Provider<"openai-completions"> {
 		api: openAICompletionsApi(),
 	});
 	const images = openrouterImagesProvider();
-	return { ...provider, getImageModels: () => images.getModels(), generateImages: images.generateImages };
+	return { ...provider, imageApis: ["openrouter-images"], getImageModels: () => images.getModels(), generateImages: images.generateImages };
 }

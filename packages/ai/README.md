@@ -231,6 +231,8 @@ Snippets in the rest of this README assume a `models` collection set up like thi
 
 A **provider** is the runtime unit: it owns its model catalog, its auth (API key resolution, OAuth flows), and its stream behavior. A `Models` collection holds providers and routes every request to the provider that owns the model.
 
+Native providers can declare `chatApis`, `classifierApis` and `imageApis` for implementations available even when their catalog is empty. The coding agent also checks listed models for compatibility with existing providers. `createProvider` derives chat APIs from its implementation map or the static models of a single implementation. For a dynamic provider with no static models, supply an API map or declare its APIs explicitly. Model-level header overrides in `models.json` take precedence over extension definitions regardless of header casing.
+
 Providers internally share **API implementations** (the wire protocols): Anthropic models use `anthropic-messages`, OpenAI uses `openai-responses`, while xAI, Groq, Cerebras, OpenRouter, and most others share `openai-completions`. Mixed-API providers (GitHub Copilot, OpenCode Zen) dispatch per model.
 
 ### Provider Factories
