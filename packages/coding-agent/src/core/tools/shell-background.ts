@@ -5,8 +5,17 @@ const BACKGROUND_LAUNCH = Symbol.for("super-pi.shell-background-launch");
 const FOREGROUND_LAUNCH = Symbol.for("super-pi.shell-foreground-launch");
 const FAMILY_OWNER = Symbol("shell-family-owner");
 
-/** A non-transferable foreground call. Only the native executor may confirm family cleanup. */
-export interface ShellFamilyOwner { unconfirmed: boolean }
+/** Only the native executor may confirm family cleanup. Managed commands hold
+ * their workspace from task dispatch through process cleanup, not just admission. */
+export interface ShellFamilyOwner {
+	unconfirmed: boolean;
+	workspace?: {
+		readonly signal: AbortSignal;
+		acquire(signal: AbortSignal): (() => void) | Promise<() => void> | undefined;
+		assertCurrent(): void;
+		cleanupFailed(): void;
+	};
+}
 export function bindShellFamily(input: unknown): ShellFamilyOwner {
 	if (!input || typeof input !== "object") throw Error("Missing shell input");
 	const owner = { unconfirmed: false };
@@ -22,7 +31,7 @@ export function takeShellFamily(input: object): ShellFamilyOwner | undefined {
 export const DEFAULT_BACKGROUND_SHELL_TIMEOUT = 1800;
 export const MAX_BACKGROUND_SHELL_TIMEOUT = 7200;
 export type BackgroundShellExecution = (signal: AbortSignal) => Promise<AgentToolResult<BashToolDetails | undefined>>;
-export type BackgroundShellLaunch = (execute: BackgroundShellExecution, signal: AbortSignal | undefined, release: () => void) => AgentToolResult<BashToolDetails>;
+export type BackgroundShellLaunch = (execute: BackgroundShellExecution, signal: AbortSignal | undefined, release: () => void, family?: ShellFamilyOwner) => AgentToolResult<BashToolDetails>;
 
 /** One invocation owns this control; never serialized or updated per output chunk. */
 export interface ShellForegroundControl {

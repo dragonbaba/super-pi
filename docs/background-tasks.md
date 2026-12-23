@@ -9,7 +9,7 @@
 
 ```javascript
 const result = await tools.bash({ command: "npm test", cwd: ".", background: true, timeout: 600 });
-console.log(result.content[0].text);
+text(result.content[0].text);
 ```
 
 这是 Codemode 调用示例。`cwd` 必须是明确的本机目录；`.` 表示当前工作区。
@@ -17,6 +17,8 @@ console.log(result.content[0].text);
 TUI 在权限行显示后台 Shell、子代理的运行与排队数，以及本批已完成、失败和取消的数量。最后一项结束后保留本批状态，下一批开始或切换分支时重置。命令非零退出计入失败，原始退出码仍可查询。
 主对话不插入后台启动回执、模型的任务查询结果或自动完成报告。展开工具输出和恢复历史会话也不会显示报告正文。调用本身发生错误时仍显示诊断。用 `/tasks` 查看任务 ID。
 正常的命令检查、权限审批和执行前目录身份检查仍然生效。
+Swarm 主控也能直接或经 CodeMode 提交后台 Bash 和 PowerShell 命令。接纳后通过 `tasks` 查询、等待或取消。工作区发生冲突时，任务可以先排队，命令真正开始后才计算运行超时。后台命令与前台命令遵守相同的工作区读写规则，进程清理完毕才释放占用。停止团队会取消该团队的排队和运行中命令。成员没有独立的任务管理入口，仍使用前台命令。
+
 后台任务不支持自定义或被替换的执行后端、`commandPrefix` 或自定义 spawn hook。
 
 用户使用 `/tasks` 列出任务，`/tasks status <id>` 查看结果，`/tasks cancel <id>` 取消某项任务。
@@ -37,7 +39,7 @@ TUI 在权限行显示后台 Shell、子代理的运行与排队数，以及本�
 只在 TUI/RPC 且内置管理工具仍可用时支持。写入任务必须已在父工作区之外的隔离目录中执行，
 不能通过移交放宽原权限。已完成、取消中、后台任务、并行批次及链式调用不接受此操作。
 
-由主模型直接调用的内置 Bash/PowerShell，在启动时提供显式 `cwd` 和有限 `timeout`（大于 0、不超过 7200 秒），
+未启用 Swarm 时，由主模型直接调用的内置 Bash/PowerShell，在启动时提供显式 `cwd` 和有限 `timeout`（大于 0、不超过 7200 秒），
 且 TUI/RPC 的内置 `tasks` 工具有效时，也可通过上述入口移交。`/tasks` 用 `foreground shell`
 标出它们。符合条件的命令从启动时纳入同一 shell 容量，容量忙时正常排队，仍以前台方式返回
 结果；只有已运行且子进程尚未退出的命令可移交，排队 shell 和退出后仍在排空输出的命令不支持移交。

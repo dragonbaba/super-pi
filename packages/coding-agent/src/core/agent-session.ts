@@ -6025,8 +6025,18 @@ export class AgentSession {
 		const localShell = !this._workspaceSandbox && (tool.name === "bash" || tool.name === "powershell");
 		tool.execute = async (id, input, signal, onUpdate, context) => {
 			const host = this._swarm?.host;
-			const access = host?.acquireTool(id, tool.name, input,
-				tool.name === "bash" && !!this.settingsManager.getShellCommandPrefix(), signal);
+			const exclusive = tool.name === "bash" && !!this.settingsManager.getShellCommandPrefix();
+			if (host && localShell && (input as { background?: boolean })?.background === true) {
+				// The tool call returns a receipt. The task owns its queue ticket, process and lease.
+				bindShellFamily(input).workspace = {
+					signal: host.signal,
+					acquire: taskSignal => host.acquireTool(id, tool.name, input, exclusive, taskSignal),
+					assertCurrent: () => host.assertActive(),
+					cleanupFailed: () => { this._unconfirmedSwarmShell = true; host.revoke(); },
+				};
+				return execute(id, input, signal, onUpdate, context);
+			}
+			const access = host?.acquireTool(id, tool.name, input, exclusive, signal);
 			const waited = access instanceof Promise;
 			const release = waited ? await access : access;
 			let family: ShellFamilyOwner | undefined;

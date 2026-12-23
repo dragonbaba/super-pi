@@ -1231,7 +1231,9 @@ export function createShellToolDefinition(
 			try {
 				validateBackgroundShellInput(input);
 				if (!isLocalShellBackend(ops) || commandPrefix || (spawnHook && spawnHook !== withMsysStdinBridge) || ops.exec !== backendExecute) throw new Error("[SHELL_BACKGROUND_UNSUPPORTED] Background commands require the unchanged built-in local shell backend.");
-				return consumeBackgroundShellLaunch(input)((taskSignal) => executeForeground(id, input, taskSignal, undefined, ctx), signal, () => getShellCwdBinding(input)?.release());
+				const family = takeShellFamily(input);
+				return consumeBackgroundShellLaunch(input)((taskSignal) => executeForeground(id, input, taskSignal, undefined, ctx, undefined, family),
+					signal, () => getShellCwdBinding(input)?.release(), family);
 			} catch (error) { getShellCwdBinding(input)?.release(); throw error; }
 		},
 		renderCall(args, _theme, context) {

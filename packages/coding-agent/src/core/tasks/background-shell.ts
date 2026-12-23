@@ -1,8 +1,8 @@
 import { join } from "node:path";
-import { toolResultFromError, type AgentToolResult } from "@super-pi/agent-core";
+import { ToolResultError, toolResultFromError, type AgentToolResult } from "@super-pi/agent-core";
 import { getConfigDir } from "../../config.ts";
 import { readShellExecution } from "../tools/shell-execution.ts";
-import type { BackgroundShellExecution, BackgroundShellLaunch, ForegroundShellLaunch, ShellForegroundControl } from "../tools/shell-background.ts";
+import type { BackgroundShellExecution, BackgroundShellLaunch, ForegroundShellLaunch, ShellFamilyOwner, ShellForegroundControl } from "../tools/shell-background.ts";
 import type { BashToolDetails } from "../tools/bash.ts";
 import type { ExtensionContext } from "../extensions/types.ts";
 import type { TaskHost } from "./managed-tasks.ts";
@@ -165,16 +165,16 @@ export class BackgroundShellTasks {
 	}
 
 	createLaunch(name: string, callId: string, command: string, cwd: string, ctx: ExtensionContext, assertCurrent: () => void): BackgroundShellLaunch {
-		return (execute, signal, release) => {
+		return (execute, signal, release, family) => {
 			signal?.throwIfAborted(); assertCurrent(); this.assertAvailable(ctx, name);
+			family?.workspace?.assertCurrent();
 			// Slot admission only; normal permission checks own filesystem authority.
 			const reservation = this.scheduler.reserve([{ canonicalCwd: cwd, allowMutation: false }]);
 			let task: ManagedSubagentTask;
 			try { task = this.tasks.create(name, cwd, ctx.sessionManager?.getLeafId(), true); }
 			catch (error) { reservation.release(); throw error; }
 			const input = { command, cwd, background: true as const };
-			const authoritySignal = this.authority.signal;
-			const operation = this.run(task, reservation, authoritySignal, execute, release, assertCurrent, callId, input, ctx.cwd, this.sessionGeneration);
+			const operation = this.run(task, reservation, this.authority.signal, execute, release, assertCurrent, callId, input, ctx.cwd, this.sessionGeneration, undefined, family);
 			this.pending.add(operation);
 			void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation));
 			return { content: [{ type: "text", text: `Background command accepted: ${task.id}. Acceptance is not completion. Continue independent work; use tasks status/wait/cancel with this ID.` }], details: { backgroundTask: { id: task.id, state: "queued", kind: "shell" } } };
@@ -182,21 +182,32 @@ export class BackgroundShellTasks {
 	}
 
 	private async run(task: ManagedSubagentTask, reservation: TaskReservation, authority: AbortSignal, execute: BackgroundShellExecution, release: () => void,
-		assertCurrent: () => void, callId: string, input: { command: string; cwd: string; background: true }, sessionCwd: string, generation: number, foreground?: ForegroundShell): Promise<void> {
-		const signal = AbortSignal.any(foreground ? [authority, task.controller!.signal, foreground.owner.signal] : [authority, task.controller!.signal]);
+		assertCurrent: () => void, callId: string, input: { command: string; cwd: string; background: true }, sessionCwd: string, generation: number, foreground?: ForegroundShell, family?: ShellFamilyOwner): Promise<void> {
+		const workspace = family?.workspace;
+		const lifetime = foreground?.owner.signal ?? workspace?.signal;
+		const signal = AbortSignal.any(lifetime ? [authority, task.controller!.signal, lifetime] : [authority, task.controller!.signal]);
 		let failed = false, text = "";
 		let details: BashToolDetails | undefined;
 		let foregroundResult: AgentToolResult<BashToolDetails | undefined> | undefined, foregroundError: unknown;
 		try {
 			const result = await this.scheduler.run(signal, async () => {
-				assertCurrent(); this.tasks.start(task);
+				const access = workspace?.acquire(signal);
+				const unlock = access instanceof Promise ? await access : access;
 				try {
+					signal.throwIfAborted();
+					workspace?.assertCurrent();
+					assertCurrent(); this.tasks.start(task);
 					const result = await execute(signal);
+					if (family?.unconfirmed) throw new ToolResultError("[SHELL_CLEANUP_UNCONFIRMED] Swarm shell cleanup failed. Inspect prior effects.", result);
 					this.checkCleanup(result.details, task);
 					return result;
 				} catch (error) {
 					this.checkCleanup(toolResultFromError(error)?.details as BashToolDetails | undefined, task);
 					throw error;
+				} finally {
+					// Retire the team before a waiter can inherit an unsafe workspace.
+					try { if (family?.unconfirmed) workspace?.cleanupFailed(); }
+					finally { unlock?.(); }
 				}
 			});
 			details = result.details;
@@ -209,7 +220,8 @@ export class BackgroundShellTasks {
 			details = result?.details as BashToolDetails | undefined;
 			text = error instanceof Error ? error.message : String(error);
 		} finally { try { release(); } finally { reservation.release(); } }
-		if (signal.aborted) task.controller?.abort();
+		// Revocation caused by this command's cleanup failure must not mask the failure as cancellation.
+		if (signal.aborted && !family?.unconfirmed) task.controller?.abort();
 		this.tasks.finish(task, retainedShellText(text, details), failed, readShellExecution(details));
 		// Keep numeric truncation facts without retaining a second 50 KiB text tail.
 		details = { ...details, truncation: details?.truncation ? { ...details.truncation, content: "" } : undefined,
@@ -222,7 +234,7 @@ export class BackgroundShellTasks {
 		}
 		if (this.closed || generation !== this.sessionGeneration) return;
 		this.pi.events.emit(SHELL_TASK_RESULT_EVENT, { toolName: task.agent, toolCallId: callId, input, cwd: sessionCwd, details, isError: failed || signal.aborted });
-		if (authority.aborted) return;
+		if (authority.aborted || workspace?.signal.aborted) return;
 		try {
 			sendTaskCompletion(this.pi, "shell", [task], callId);
 		} catch { /* Session replacement can invalidate delivery after process cleanup. */ }

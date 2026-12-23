@@ -18,6 +18,7 @@ import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { modelSelection } from "../packages/coding-agent/src/core/swarm/models.ts";
 import { createBashTool, type BashOperations } from "../packages/coding-agent/src/core/tools/bash.ts";
 import { registerLocalShellBackend } from "../packages/coding-agent/src/core/tools/shell-cwd.ts";
+import { attachBackgroundShellLaunch } from "../packages/coding-agent/src/core/tools/shell-background.ts";
 import { windowsShellJobDiagnostics } from "../packages/coding-agent/src/utils/windows-shell-job.ts";
 import { bindPool, loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
 import { ALPHA_MODEL, alphaModelRuntime, alphaSession } from "./helpers/alpha-session.ts";
@@ -584,6 +585,117 @@ test("pool saves only explicit policy and binds exact approved endpoints without
 	assert.deepEqual(bindPool(ALPHA_MODEL, [ALPHA_MODEL], loadSwarmPool(root), 2), []);
 	writeFileSync(file, "{}");
 	assert.throws(() => loadSwarmPool(root), /Invalid/);
+});
+
+test("Swarm coordinator accepts a CodeMode background shell and tracks the terminal result", { timeout: 25_000 }, async t => {
+	const shell = process.platform === "win32" ? "powershell" : "bash";
+	const input = { command: 'node -e "console.log(74321)"', cwd: ".", background: true, timeout: 360 };
+	let step = 0;
+	let receipt = "";
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && last.toolName === "codemode") receipt = JSON.stringify(last.content);
+		if (step++) return finalStream(alphaMessage([{ type: "text", text: "done" }]));
+		const code = `const r = await tools.${shell}(${JSON.stringify(input)}, {review:true}); text(r.content[0].text)`;
+		const message = alphaMessage([{ type: "toolCall", id: "bg-code", name: "codemode", arguments: { code } }]);
+		message.stopReason = "toolUse";
+		return finalStream(message);
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	if (!f.session.getActiveToolNames().includes(shell)) f.session.setActiveToolsByName([...f.session.getActiveToolNames(), shell]);
+	const team = await f.session.enableInteractiveSwarm();
+	const release = await team.acquireTool("read", {}, false, "investigation");
+	try {
+		await f.session.prompt("start background shell");
+		assert.match(receipt, /Background command accepted:/);
+		assert.equal(team.epoch, 0);
+	} finally { release(); }
+	const id = /Background command accepted: ([\w-]+)/.exec(receipt)![1];
+	await f.session.waitForIdle();
+	const result = await f.session.agent.dispatchHostTool({ type: "toolCall", name: "tasks", id: "bg-wait",
+		arguments: { action: "wait", id, timeoutMs: 10000 } });
+	assert.match(JSON.stringify(result.content), /74321/);
+	assert.equal((result.details as any).result.shellExecution.exitCode, 0);
+	assert.equal(team.epoch, 1);
+	team.enterParent("read", {})();
+	await f.session.stopSwarm();
+});
+
+test("Swarm background shell owns its lease past admission, cancels waiters and drains before stop", { timeout: 20000 }, async t => {
+	const runtime = alphaModelRuntime(() => finalStream(alphaMessage([{ type: "text", text: "done" }])));
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = await f.session.startSwarm();
+	const owner = f.session.resourceLoader.getExtensions().runtime.nativeTasks!.shell;
+	const launch = async (id: string, command: string) => {
+		const receipt = await f.session.agent.dispatchHostTool({ type: "toolCall", id, name: "bash",
+			arguments: { command, cwd: ".", background: true, timeout: 15 } });
+		assert.equal(receipt.isError, false, JSON.stringify(receipt.content));
+		return (receipt.details as any).backgroundTask.id as string;
+	};
+	const hold = await launch("hold", 'node -e "setInterval(()=>{}, 1000)"');
+	assert.equal(owner.tasks.get(hold).state, "running");
+	assert.throws(() => team.enterParent("read", {}), /busy/);
+	assert.equal(team.evidence(0), "stale");
+	const queued = await launch("queued", "echo should-not-run");
+	assert.equal(owner.tasks.get(queued).state, "queued");
+	owner.tasks.cancel(queued);
+	assert.equal((await owner.tasks.wait(queued, 3000)).state, "cancelled");
+	assert.equal(owner.tasks.get(queued).startedAt, undefined);
+	assert.throws(() => team.enterParent("read", {}), /busy/);
+	await f.session.waitForIdle();
+	const next = await launch("cancel-on-stop", "echo not-started");
+	await f.session.stopSwarm();
+	for (const id of [hold, next]) assert.equal((await owner.tasks.wait(id, 5000)).state, "cancelled");
+	assert.equal(owner.tasks.get(next).startedAt, undefined);
+	assert.equal(owner.scheduler.outstanding, 0);
+	assert.equal(team.epoch, 1);
+	const fresh = await f.session.startSwarm();
+	const failed = await launch("failed", "exit 7");
+	const terminal = await owner.tasks.wait(failed, 5000);
+	await f.session.waitForIdle();
+	assert.equal(terminal.shellExecution?.exitCode, 7);
+	assert.equal(fresh.epoch, 1);
+	fresh.enterParent("read", {})();
+	await f.session.stopSwarm();
+});
+
+test("unconfirmed background shell cleanup retires the team before workspace waiters resume", async t => {
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
+	t.after(async () => {
+		(f.session as any)._unconfirmedSwarmShell = false;
+		await f.release();
+	});
+	await f.mode.init();
+	const team = await f.session.startSwarm();
+	const owner = f.session.resourceLoader.getExtensions().runtime.nativeTasks!.shell;
+	const finish = new Pending<void>(), started = new Pending<void>();
+	const operations = registerLocalShellBackend<BashOperations>({ async exec(_command, _cwd, options) {
+		assert.ok(options.managedBackground);
+		started.resolve();
+		await finish.promise;
+		return { exitCode: 0, processCleanup: "unconfirmed" };
+	} });
+	const tool = createBashTool(f.root, { operations });
+	(f.session as any)._wrapSwarmWorkspace(tool);
+	const input = { command: "node fixture.js", cwd: ".", background: true };
+	attachBackgroundShellLaunch(input, owner.createLaunch("bash", "unsafe", input.command, f.root, f.session.extensionRunner.createContext(), () => {}));
+	const receipt = await tool.execute("unsafe", input);
+	const id = receipt.details!.backgroundTask!.id;
+	await started.promise;
+	const after = team.acquireTool("read", {}, false, "investigation");
+	assert.ok(after instanceof Promise);
+	finish.resolve();
+	await assert.rejects(after, /closed/);
+	const terminal = await owner.tasks.wait(id, 3000);
+	assert.match(terminal.result!, /CLEANUP_UNCONFIRMED/);
+	assert.equal(terminal.state, "failed");
+	assert.equal(owner.scheduler.outstanding, 0);
+	await f.session.stopSwarm();
+	await assert.rejects(f.session.startSwarm(), /idle|cleanup/i);
 });
 
 test("Swarm foreground tools own the process family without requiring a timeout or allowing transfer", async t => {
