@@ -4,6 +4,7 @@ import { lexBash } from "./syntax/bash.ts";
 import { DIALECT_BASH } from "./syntax/token-table.ts";
 import { DIALECT_POWERSHELL, lexWindowsScript, type ShellTokenTable } from "./syntax/windows.ts";
 
+export const MAX_SCRIPT_SEGMENTS = 64;
 export const MAX_ANALYSIS_ENTRIES = 128;
 export const MAX_ANALYSIS_BYTES = 512 * 1024;
 const MAX_NATIVE_TARGETS = 34;
@@ -54,12 +55,6 @@ export class ShellAnalysisOwner {
   private nativeShell?: "bash" | "powershell";
   private readonly collectGitBashTemp: boolean;
   nativePathUncertain = false;
-  // A mixed or unclassified mutation permanently rules out ordinary output
-  // for this invocation, including evidence seen before a later redirection.
-  ordinaryWriteOnly?: boolean;
-  observeMutation(ordinaryWrite: boolean): void {
-    if (this.ordinaryWriteOnly !== false) this.ordinaryWriteOnly = ordinaryWrite;
-  }
   // Both scanners can encounter a cutoff before the first observed write.
   nativeScanIncomplete = false;
   markScanIncomplete(): void { this.nativeScanIncomplete = true; }
@@ -109,7 +104,6 @@ export class ShellAnalysisOwner {
   observeMutationTarget(raw: string, cwd: string, expansion: number, target: string | undefined, kind: "delete" | "write" | "move" | "contents", bashOperand = false): void {
     const targets = this.nativeTargets;
     if (!targets) return;
-    if (kind !== "write") this.ordinaryWriteOnly = false;
     // A glob is not an exact operand. Shell-internal cwd and
     // Windows Bash roots/HOME cannot borrow the legacy Node path interpretation.
     let gitBashPath: string | undefined;

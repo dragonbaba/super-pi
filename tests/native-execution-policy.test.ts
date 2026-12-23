@@ -364,14 +364,17 @@ test("host-restricted runs workspace file work and read-only commands, and asks 
     }
     const far = path.join(outside.root, "b.txt").replaceAll("\\", "/");
     for (const [tool, command] of [
+        ["bash", "ls; ".repeat(70)+"git status"], ["powershell", "Get-Item a.txt; ".repeat(70)+"git status"],
+        ["bash", "rg key src/{first,second}.ts"], ["bash", "git --no-optional-locks -P diff --stat"],
         ["bash", "git status && ls -la"], ["bash", "mkdir build && touch build/a.txt"], ["bash", "rm a.txt; echo done > log.txt"],
         ["powershell", "Remove-Item a.txt; Get-ChildItem"], ["powershell", "New-Item -ItemType Directory out"],
     ]) assert.equal(await decide(tool, { command }), "allow", command);
     for (const [tool, command] of [
         // `cp a.txt sub` writes `sub/a.txt`, which may be a link out of the workspace.
+        ["bash", "ls; ".repeat(70)+"rm -f changed"], ["powershell", "Get-Item a; ".repeat(70)+"Remove-Item a"],
         ["bash", "cp a.txt sub"], ["bash", "npm test"], ["bash", "rm \"$TARGET\""], ["bash", `cp -t ${path.dirname(far)} a.txt`], ["bash", `rm ${far}`], ["bash", `cat a.txt > ${path.dirname(far)}/c.txt`], ["powershell", "Remove-Item env:FOO"],
     ]) assert.equal(await decide(tool, { command }), "ask", command);
-    // The class and the mutation analysis read one token table: one lex, as in host-write.
+    // The class and the mutation analysis read one token table: one lex in restricted mode.
     const lexes = windowsLexerCounters.lexes;
     assert.equal(await decide("powershell", { command: "Remove-Item a.txt; Get-ChildItem" }), "allow");
     assert.equal(windowsLexerCounters.lexes - lexes, 1);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { inspectPowerShellPermissionScope } from "../packages/coding-agent/src/core/shell-policy/permission-powershell.ts";
 import {
-  canShareShellReadLease, classifyHostShellCommand, findNonReadOnlyShellSegment, HOST_SHELL_FILE_COMMANDS, HOST_SHELL_OTHER, HOST_SHELL_READ_ONLY, readOnlyShellCounters,
+  canShareShellReadLease, classifyHostShellCommand, findNonReadOnlyShellSegment, HOST_SHELL_FILE_COMMANDS, HOST_SHELL_OTHER, HOST_SHELL_READ_ONLY, HOST_SHELL_UNVERIFIED_FILE, readOnlyShellCounters,
 } from "../packages/coding-agent/src/core/shell-policy/readonly-command.ts";
 import { ShellAnalysisOwner } from "../packages/coding-agent/src/core/shell-policy/shell-analysis.ts";
 import { bashLexerCounters } from "../packages/coding-agent/src/core/shell-policy/syntax/bash.ts";
@@ -35,17 +35,18 @@ test("Bash: listed readers joined by lists and pipes are read-only; the first ot
   assert.equal(isSafeCommand("gh pr view 1 --json title", { gh: ["pr view"] }), true);
 });
 
-test("a shared Bash path-list lease uses one scan and never grants a shell permission", () => {
+test("host reads and shared leases recognize literal Bash path lists while Plan keeps its own policy", () => {
   const search = "rg -n 'def |class ' tools/{one,two}.py";
   const command = "ls src; " + search + " | head -12";
   const before = bashLexerCounters.lexes;
   assert.equal(canShareShellReadLease("bash", command), true);
   assert.equal(bashLexerCounters.lexes - before, 1);
   assert.equal(findNonReadOnlyShellSegment("bash", command), search);
-  assert.equal(classifyHostShellCommand("bash", command), HOST_SHELL_OTHER);
+  assert.equal(classifyHostShellCommand("bash", command), HOST_SHELL_READ_ONLY);
   assert.equal(isSafeCommand(command), false);
   for (const operand of ["-{a,b}/file", "{dir,other}/a", "*/{a,b}", "~/dir/{a,b}", "src/{a,$b}", "src/{a,$(pwd)}"]) {
     assert.equal(canShareShellReadLease("bash", "rg key " + operand), false, operand);
+    assert.equal(classifyHostShellCommand("bash", "rg key " + operand), HOST_SHELL_OTHER, operand);
   }
 });
 
@@ -94,8 +95,13 @@ test("host-restricted classification: readers, listed file commands with literal
     ["powershell", "Set-Location C:/outside > log.txt; Set-Content report.txt changed", HOST_SHELL_OTHER], ["powershell", "Remove-Item x.txt; cd src", HOST_SHELL_FILE_COMMANDS],
     ["powershell", "New-Item -ItemType SymbolicLink -Path link -Value C:/x", HOST_SHELL_OTHER], ["powershell", "ni link -it:Junction -Target C:/x", HOST_SHELL_OTHER],
     ["powershell", "New-Item -ty SymbolicLink -Path link -Value C:/x", HOST_SHELL_OTHER],
-    // The native scanners stop after 64 segments, so a longer command is never a file command.
-    ["bash", "touch local; " + "echo ok; ".repeat(63) + "echo changed > out.txt", HOST_SHELL_OTHER],
+    ["bash", "uniq src/{in,out}", HOST_SHELL_OTHER], ["bash", "find . -{print,delete}", HOST_SHELL_OTHER],
+    ["bash", "git --no-optional-locks push", HOST_SHELL_OTHER],
+    ["bash", "git -P --no-optional-locks diff --output=x", HOST_SHELL_OTHER],
+    ["bash", "ls; ".repeat(70)+"rm -f changed", HOST_SHELL_UNVERIFIED_FILE],
+    ["powershell", "Get-Item a; ".repeat(70)+"Remove-Item a", HOST_SHELL_UNVERIFIED_FILE],
+    // A file command in a long list cannot claim complete target analysis.
+    ["bash", "touch local; " + "echo ok; ".repeat(63) + "echo changed > out.txt", HOST_SHELL_UNVERIFIED_FILE],
     ["powershell", "New-Item -ItemType Directory out", HOST_SHELL_FILE_COMMANDS],
     ["powershell", "Remove-Item env:FOO", HOST_SHELL_OTHER], ["powershell", "Set-Content x.txt $(Get-Date)", HOST_SHELL_OTHER],
   ] as const) assert.equal(classifyHostShellCommand(tool, command), expected, command);

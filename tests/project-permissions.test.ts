@@ -204,6 +204,21 @@ test("host-restricted offers 不再询问 for other commands and MCP tools, then
     assert.equal(windowsLexerCounters.lexes - lexes, 1);
 });
 
+test("a saved allow alone never enables full-host scanning, and the next rule change applies immediately", async t => {
+    const host = await fixture(t, "trusted-host", "host-write");
+    const command = "Remove-Item $target; Write-Output done";
+    await host.writeRules([{ tool: "powershell", decision: "allow", command: "npm test *" }]);
+    const before = windowsLexerCounters.lexes;
+    assert.equal(await host.decide("powershell", { command }), "allow");
+    assert.equal(windowsLexerCounters.lexes, before);
+    await host.writeRules([{ tool: "powershell", decision: "deny", command: "Remove-Item *" }]);
+    assert.equal(await host.decide("powershell", { command }), "deny");
+    assert.equal(windowsLexerCounters.lexes, before + 1);
+    await host.writeRules([]);
+    assert.equal(await host.decide("powershell", { command }), "allow");
+    assert.equal(windowsLexerCounters.lexes, before + 1);
+});
+
 test("project deny and ask rules apply in every tier; allow rules do not lift outside asks", async t => {
     const host = await fixture(t, "trusted-host", "host-write");
     await host.writeRules([{ tool: "bash", decision: "deny", command: "git push *" }, { tool: "bash", decision: "ask", command: "npm publish *" },

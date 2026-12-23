@@ -226,8 +226,31 @@ test("variable log redirection still goes through the Auto reviewer outside full
 test("risk-selective Auto does not review ordinary commands or unmarked MCP queries", async t => {
   const f = await fixture(t, "host-auto", ["DENY: this reviewer should not be called"]);
   assert.equal(await f.decide("bash", { command: "npm test" }), "allow");
+  assert.equal(await f.decide("bash", { command: "git --no-optional-locks status; rg key src/{a,b}.ts" }), "allow");
+  assert.equal(await f.decide("powershell", { command: "Get-Item a; ".repeat(70)+"git status" }), "allow");
   assert.equal(await f.decide("mcp__fixture__query", {}, false, { name: "mcp__fixture__query", mcpServer: "fixture" }), "allow");
   assert.equal(f.requests.length, 0); assert.equal(f.dialogs.length, 0);
+});
+
+test("Auto distinguishes a long reader list from a file change after the mutation scan cutoff", async t => {
+  const f = await fixture(t, "host-auto", ["DENY: unexpected cleanup", "DENY: unexpected write"]);
+  for (const [name, reads, write] of [
+    ["bash", "ls; ".repeat(70), "rm -f changed"],
+    ["powershell", "Get-Item a; ".repeat(70), "Write-Output changed > a"],
+  ] as const) {
+    assert.equal(await f.decide(name, { command: reads + "git status" }), "allow");
+    assert.equal(await f.decide(name, { command: reads + write }), "denied");
+    assert.equal(await f.decide(name, { command: reads + "git status" }), "allow");
+  }
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.dialogs.length, 0);
+});
+
+test("Auto keeps review on Git changes after long read-only lists", async t => {
+  const f = await fixture(t, "host-auto", ["DENY: no push requested"]);
+  assert.equal(await f.decide("bash", { command: "ls; ".repeat(70)+"git --no-optional-locks push" }), "denied");
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.dialogs.length, 0);
 });
 
 test("risk-selective Auto preserves saved shell-prefix allows and their workspace and explicit-rule limits", async t => {

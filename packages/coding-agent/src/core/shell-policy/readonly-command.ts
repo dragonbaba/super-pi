@@ -1,5 +1,5 @@
 import { MAX_REMEMBERED_RULES, MAX_RULE_COMMAND, type ProjectRuleSet, RULE_ALLOW, RULE_ASK, RULE_DENY, RULE_NONE } from "../project-permissions.ts";
-import type { ShellAnalysisOwner } from "./shell-analysis.ts";
+import { MAX_SCRIPT_SEGMENTS, type ShellAnalysisOwner } from "./shell-analysis.ts";
 import { prepareShellAnalysis } from "./shell-substitution.ts";
 import { lexBash } from "./syntax/bash.ts";
 import {
@@ -80,8 +80,6 @@ const RELOCATING_COMMANDS: ReadonlySet<string> = new Set(["cp", "mv"]);
 const POWERSHELL_RELOCATING_COMMANDS: ReadonlySet<string> = new Set([
   "copy-item", "cpi", "cp", "copy", "move-item", "mi", "mv", "move", "rename-item", "rni", "ren",
 ]);
-/** The native mutation scanners' segment limit (`MAX_SEGMENTS`, `MAX_SCRIPT_SEGMENTS`). */
-const MAX_HOST_SEGMENTS = 64;
 /** Readers that change the PowerShell location for the segments after them. */
 const POWERSHELL_LOCATION_COMMANDS: ReadonlySet<string> = new Set(["cd", "chdir", "set-location", "sl"]);
 /** Every PowerShell command that moves the location, for the mutation scanners' cwd tracking. */
@@ -581,8 +579,10 @@ function findActionVerdict(rules: ProjectRuleSet, argv: readonly string[]): numb
 const RULE_WORDS_NONE = 0, RULE_WORDS_PLAIN = 1, RULE_WORDS_WRITES = 2;
 /** `classifyHostShellCommand` results. RULE_ALLOWED: every other segment matched a project allow rule. */
 export const HOST_SHELL_READ_ONLY = 0, HOST_SHELL_FILE_COMMANDS = 1, HOST_SHELL_OTHER = 2, HOST_SHELL_RULE_ALLOWED = 3;
+/** A file command in a list too long for complete target analysis still counts as a change in Auto. */
+export const HOST_SHELL_UNVERIFIED_FILE = 4;
 export type HostShellCommandClass = typeof HOST_SHELL_READ_ONLY | typeof HOST_SHELL_FILE_COMMANDS | typeof HOST_SHELL_OTHER
-  | typeof HOST_SHELL_RULE_ALLOWED;
+  | typeof HOST_SHELL_RULE_ALLOWED | typeof HOST_SHELL_UNVERIFIED_FILE;
 const FORBIDDEN_ARGUMENTS: ReadonlySet<string> = new Set(["--in-place", "--fix", "--write", "-delete", "--delete"]);
 const FIND_ACTIONS: ReadonlySet<string> = new Set(["-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]);
 const VERSION_COMMANDS: ReadonlySet<string> = new Set(["node", "python", "python3", "tsc", "biome", "ruff", "ty"]);
@@ -636,14 +636,16 @@ export function classifyHostShellCommand(tool: "bash" | "powershell", command: s
   readOnlyShellCounters.judgments++;
   if (!command.trim()) return HOST_SHELL_OTHER;
   const powerShell = tool === "powershell", table = commandTable(powerShell, command, analysisOwner);
-  // The native scanners stop after 64 segments; a file command must be scanned whole.
-  if (table.unterminated || table.nestedCount > 0 || table.segmentCount === 0 || table.segmentCount > MAX_HOST_SEGMENTS) return HOST_SHELL_OTHER;
+  if (table.unterminated || table.nestedCount > 0 || table.segmentCount === 0) return HOST_SHELL_OTHER;
+  // Mutation scanners have a segment budget. A read-only judgment checks every segment.
+  const readersOnly = table.segmentCount > MAX_SCRIPT_SEGMENTS;
   const argv: string[] = [];
   // Heredoc bodies are data the raw table cannot delimit, so allow rules leave such commands alone.
-  const ruled = rules !== undefined && rules.hasShellRules(powerShell) && (powerShell || !hasBashHeredoc(command));
+  const ruled = !readersOnly && rules !== undefined && rules.hasShellRules(powerShell) && (powerShell || !hasBashHeredoc(command));
   let result: HostShellCommandClass = HOST_SHELL_READ_ONLY, moved = false;
   for (let segment = 0; segment < table.segmentCount; segment++) {
     const kind = classifySegment(table, segment, powerShell, NO_SUBCOMMANDS, "host", argv);
+    if (readersOnly && kind === SEGMENT_FILE) return HOST_SHELL_UNVERIFIED_FILE;
     const words = kind === SEGMENT_REJECTED && ruled ? ruleWords(table, segment, powerShell, argv) : RULE_WORDS_NONE;
     if (words !== RULE_WORDS_NONE && rules!.matchShellWords(powerShell, argv) === RULE_ALLOW) {
       // Its own redirection was checked before anything ran, like any later file command.
@@ -899,7 +901,7 @@ export function suggestShellRules(tool: "bash" | "powershell", command: string):
   const powerShell = tool === "powershell";
   if (!powerShell && hasBashHeredoc(command)) return undefined;
   const table = commandTable(powerShell, command, undefined);
-  if (table.unterminated || table.nestedCount > 0 || table.segmentCount === 0 || table.segmentCount > MAX_HOST_SEGMENTS) return undefined;
+  if (table.unterminated || table.nestedCount > 0 || table.segmentCount === 0 || table.segmentCount > MAX_SCRIPT_SEGMENTS) return undefined;
   const argv: string[] = [], suggestions: string[] = [];
   let moved = false;
   for (let segment = 0; segment < table.segmentCount; segment++) {
@@ -1007,8 +1009,8 @@ function classifySegment(table: ShellTokenTable, segment: number, powerShell: bo
     const text = table.texts ? table.texts[index]! : windowsWordText(table, index);
     if (flags & EXPANSION_BRACE) {
       // A literal directory before the first brace keeps every expanded word a path, never an option.
-      // Only ordinary readers can share this lease. Structured commands depend on operand positions.
-      if (purpose !== "lease" || powerShell || !argv.length || !READ_ONLY_COMMANDS.has(argv[0]!)
+      // Host reads and shared leases use this same test. Plan keeps its literal-only policy.
+      if (purpose === "policy" || powerShell || !argv.length || !READ_ONLY_COMMANDS.has(argv[0]!)
         || (flags & (EXPANSION_MASK | WORD_NONLITERAL)) !== EXPANSION_BRACE || text.charCodeAt(0) === HYPHEN) return SEGMENT_REJECTED;
       const slash = text.indexOf("/");
       if (slash < 0 || slash >= text.indexOf("{")) return SEGMENT_REJECTED;
@@ -1219,9 +1221,12 @@ function isNoEmitTsc(argv: readonly string[]): boolean {
   return true;
 }
 
+/** Global flags that change neither the repository nor the command executed. */
+export const READ_ONLY_GIT_FLAGS: ReadonlySet<string> = new Set(["--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs", "--no-replace-objects"]);
+
 function isReadOnlyGit(argv: readonly string[], subcommands: ReadOnlyShellSubcommands): boolean {
   let index = 1;
-  while (argv[index] === "--no-pager") index++;
+  while (index < argv.length && READ_ONLY_GIT_FLAGS.has(argv[index]!)) index++;
   return isReadOnlyGitAt(argv, index, subcommands);
 }
 

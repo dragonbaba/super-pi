@@ -11,7 +11,7 @@ const lineBreak = /\r?\n/;
 const drivePath = /^[A-Za-z]:[\\/]/;
 
 /** Translate all observed literal operands in one argv-only call using the selected Git installation's mounts. */
-export async function resolveGitBashTempTargets(shell: NativeShellMutations, configuredShell: string | undefined, cwd: string, directories: readonly string[], signal?: AbortSignal): Promise<string | undefined> {
+export async function resolveGitBashTempTargets(shell: NativeShellMutations, configuredShell: string | undefined, cwd: string, directories: readonly string[], signal?: AbortSignal): Promise<void> {
   const operands: string[] = [];
   for (const item of shell.targets) if (item.gitBashPath !== undefined) operands.push(item.gitBashPath);
   if (!operands.length) return;
@@ -29,15 +29,13 @@ export async function resolveGitBashTempTargets(shell: NativeShellMutations, con
     const expected = join(root, "usr", "bin", "cygpath.exe");
     const converter = await realpath(expected);
     if (relative(expected, converter) !== "") throw new Error("Redirected Git converter");
-    const { stdout } = await run(converter, ["-aw", "-C", "UTF8", "--", "/tmp", ...operands], { cwd: dirname(converter), windowsHide: true, timeout: 5000, signal });
+    const { stdout } = await run(converter, ["-aw", "-C", "UTF8", "--", ...operands], { cwd: dirname(converter), windowsHide: true, timeout: 5000, signal });
     const paths = stdout.split(lineBreak);
     if (paths.at(-1) === "") paths.pop();
-    if (paths.length !== operands.length + 1 || paths.some(path => !drivePath.test(path) && !path.startsWith("\\\\")))
+    if (paths.length !== operands.length || paths.some(path => !drivePath.test(path) && !path.startsWith("\\\\")))
       throw new Error("Incomplete native path translation");
-    const tempRoot = await realpath(paths[0]!);
-    let index = 1;
+    let index = 0;
     for (const item of shell.targets) if (item.gitBashPath !== undefined) item.target = paths[index++]!;
-    return tempRoot;
   } catch {
     signal?.throwIfAborted();
     // Keep independent known operands, and retain the existing uncertain-target decision.
