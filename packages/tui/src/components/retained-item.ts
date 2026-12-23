@@ -13,6 +13,8 @@ import { type Component, Container } from "../tui.ts";
 import { Text } from "./text.ts";
 import {
 	LINE_VIEWPORT_COMPONENT,
+	reflowOffset,
+	type ViewportAnchor,
 	type LineViewportComponent,
 	type LineViewportMutationObservation,
 } from "./viewport-container.ts";
@@ -428,6 +430,8 @@ export class RetainedContainer extends Container implements LineViewportComponen
 	private viewportTotalHeight = 0;
 	private viewportWidth: number | undefined;
 	private viewportStructureDirty = false;
+	private itemRevision = 0;
+	private readonly location = { index: 0, itemStart: 0, targetHeightLookupProbes: 0, blockLookupProbes: 0 };
 	private viewportMeasuredItems = 0;
 	private viewportMutationGeneration = 0;
 	private readonly viewportMutationEventGenerations = new Float64Array(MAX_VIEWPORT_MUTATION_EVENTS);
@@ -818,6 +822,7 @@ export class RetainedContainer extends Container implements LineViewportComponen
 
 	[RELEASE_COMPONENT_RENDER_CACHE](): void {
 		for (const item of this.retainedById.values()) item[RELEASE_COMPONENT_RENDER_CACHE]();
+		this.itemRevision++;
 		this.clearPreparedViewportLines();
 		for (let index = 0; index < this.viewportRecords.length; index++) {
 			const record = this.viewportRecords[index]!;
@@ -843,6 +848,7 @@ export class RetainedContainer extends Container implements LineViewportComponen
 		if (index < 0) return;
 		if (index === last) this.children.pop();
 		else this.children.splice(index, 1);
+		this.itemRevision++;
 		this.recordUnsafeViewportMutation();
 		this.removeViewportRecord(component);
 		const retained = this.retainedByComponent.get(component);
@@ -854,6 +860,7 @@ export class RetainedContainer extends Container implements LineViewportComponen
 	}
 
 	override clear(): void {
+		this.itemRevision++;
 		if (this.children.length > 0) this.recordUnsafeViewportMutation();
 		for (const item of this.retainedById.values()) item.release();
 		this.retainedById.clear();
@@ -975,6 +982,7 @@ export class RetainedContainer extends Container implements LineViewportComponen
 
 	private ensureViewportStructure(): void {
 		if (!this.viewportStructureDirty && this.viewportRecords.length === this.children.length) return;
+		this.itemRevision++;
 		this.viewportRecords = [];
 		this.viewportRecordByComponent.clear();
 		this.dirtyViewportRecords.clear();
@@ -1109,12 +1117,24 @@ export class RetainedContainer extends Container implements LineViewportComponen
 		return lineStart;
 	}
 
-	private locateViewportLine(line: number): {
-		index: number;
-		itemStart: number;
-		targetHeightLookupProbes: number;
-		blockLookupProbes: number;
-	} {
+	captureViewportAnchor(row: number, anchor: ViewportAnchor): boolean {
+		if (this.viewportStructureDirty || row >= this.viewportTotalHeight) return false;
+		const located = this.locateViewportLine(row);
+		anchor.item = located.index;
+		anchor.itemRevision = this.itemRevision;
+		anchor.offset = row - located.itemStart;
+		anchor.height = this.viewportRecords[located.index]!.height;
+		return true;
+	}
+
+	resolveViewportAnchor(anchor: ViewportAnchor): number | undefined {
+		const height = this.viewportRecords[anchor.item]?.height;
+		if (this.itemRevision !== anchor.itemRevision || !height) return undefined;
+		return this.getViewportRecordLineStart(anchor.item) + reflowOffset(anchor, height);
+	}
+
+	// Callers consume these four primitives synchronously before rendering any child.
+	private locateViewportLine(line: number) {
 		let itemStart = 0;
 		let blockIndex = 0;
 		let blockLookupProbes = 0;
@@ -1136,12 +1156,12 @@ export class RetainedContainer extends Container implements LineViewportComponen
 			itemStart += height;
 			index++;
 		}
-		return {
-			index: Math.min(index, Math.max(0, this.viewportRecords.length - 1)),
-			itemStart,
-			targetHeightLookupProbes,
-			blockLookupProbes,
-		};
+		const result = this.location;
+		result.index = Math.min(index, Math.max(0, this.viewportRecords.length - 1));
+		result.itemStart = itemStart;
+		result.targetHeightLookupProbes = targetHeightLookupProbes;
+		result.blockLookupProbes = blockLookupProbes;
+		return result;
 	}
 
 	private locateViewportTail(line: number, totalHeight: number): {

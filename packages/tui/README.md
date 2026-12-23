@@ -39,6 +39,7 @@ In fullscreen mode, Ctrl+Home/End or Ctrl+Up/Down scroll to the beginning/end
 of the transcript; PageUp/PageDown continue to scroll the viewport. Use
 Ctrl+Up/Down in Windows Console, where Ctrl+Home/End may arrive as plain
 Home/End.
+When you scroll up in an indexed transcript, resizing keeps the same message near the top and estimates the relative row inside it. Temporarily fitting the last line does not resume tail following. Scroll to the end to follow new output again.
 Explicit user bindings take precedence over these transcript navigation defaults.
 Accepted extension shortcuts take precedence over viewport actions; unloading
 the shortcuts restores the configured viewport keys.

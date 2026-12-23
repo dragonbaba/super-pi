@@ -1,6 +1,7 @@
 import { LAYOUT_NODE, type ScrollLayoutNode } from "../layout-node.ts";
 import { RELEASE_COMPONENT_RENDER_CACHE } from "../component-cache.ts";
 import { type Component, Container } from "../tui.ts";
+import { isLineViewportComponent, type ViewportAnchor } from "./viewport-container.ts";
 
 function defaultScrollbarStyle(text: string): string {
 	return `\x1b[100m${text}\x1b[49m`;
@@ -31,6 +32,10 @@ export class ScrollView extends Container {
 	private contentHeight = 0;
 	private currentViewportHeight = 0;
 	private followingEnd: boolean;
+	private layoutWidth = 0;
+	private measuredWidth = 0;
+	private readonly anchor: ViewportAnchor = { section: 0, sectionRevision: 0, item: -1, itemRevision: 0, offset: 0, height: 0 };
+	private anchored = false;
 	private requestRenderCallback: (() => void) | undefined;
 	private transientScrollbarVisible = false;
 	private scrollbarActive = false;
@@ -129,7 +134,8 @@ export class ScrollView extends Container {
 		const requested = Number.isFinite(scrollTop) ? Math.trunc(scrollTop) : this.currentScrollTop;
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
 		const next = Math.max(0, Math.min(maxScrollTop, requested));
-		if (next === this.currentScrollTop) return;
+		if (next === this.currentScrollTop && !this.anchored) return;
+		this.anchored = false;
 		this.currentScrollTop = next;
 		this.followingEnd = this.followEnd && next === maxScrollTop;
 		this.markScrollbarActivity();
@@ -143,9 +149,11 @@ export class ScrollView extends Container {
 		const start = this.followingEnd ? maxScrollTop : this.currentScrollTop;
 		const next = Math.max(0, Math.min(maxScrollTop, start + requested));
 		const moved = next - start;
+		const wasFollowing = this.followingEnd;
+		if (moved !== 0 || requested > 0) this.anchored = false;
 		this.currentScrollTop = next;
-		this.followingEnd = this.followEnd && next === maxScrollTop;
-		if (moved !== 0) {
+		this.followingEnd = this.followEnd && next === maxScrollTop && !this.anchored;
+		if (moved !== 0 || wasFollowing !== this.followingEnd) {
 			this.markScrollbarActivity();
 			this.requestRenderCallback?.();
 		}
@@ -153,6 +161,7 @@ export class ScrollView extends Container {
 	}
 
 	scrollToStart(): void {
+		this.anchored = false;
 		const changed =
 			this.currentScrollTop !== 0 ||
 			this.followingEnd !== (this.followEnd && this.contentHeight <= this.currentViewportHeight);
@@ -165,6 +174,7 @@ export class ScrollView extends Container {
 	}
 
 	scrollToEnd(): void {
+		this.anchored = false;
 		const next = Math.max(0, this.contentHeight - this.currentViewportHeight);
 		const changed = this.currentScrollTop !== next || this.followingEnd !== this.followEnd;
 		this.currentScrollTop = next;
@@ -175,14 +185,37 @@ export class ScrollView extends Container {
 		}
 	}
 
+	/** Measure can precede layout in a stack. Capture before it overwrites the old height index. */
+	prepareViewportMeasure(width: number): void {
+		this.measuredWidth = width;
+		if (width === this.layoutWidth || this.layoutWidth === 0 || this.followingEnd || this.anchored) return;
+		if (isLineViewportComponent(this.child)) {
+			this.anchored = this.child.captureViewportAnchor?.(this.currentScrollTop, this.anchor) ?? false;
+		}
+	}
+
 	updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void): void {
+		// A taller window can also clamp the reading position without changing the line widths.
+		if (!this.followingEnd && !this.anchored && this.measuredWidth === this.layoutWidth &&
+			viewportHeight > this.currentViewportHeight && this.currentScrollTop + viewportHeight >= contentHeight &&
+			isLineViewportComponent(this.child)) {
+			this.anchored = this.child.captureViewportAnchor?.(this.currentScrollTop, this.anchor) ?? false;
+		}
+		if (this.anchored && isLineViewportComponent(this.child) &&
+			(this.layoutWidth !== this.measuredWidth || this.contentHeight !== contentHeight || this.currentViewportHeight !== viewportHeight)) {
+			const row = this.child.resolveViewportAnchor?.(this.anchor);
+			if (row === undefined) this.anchored = false;
+			else this.currentScrollTop = row;
+		}
+		this.layoutWidth = this.measuredWidth;
 		this.contentHeight = Math.max(0, Math.floor(contentHeight));
 		this.currentViewportHeight = Math.max(0, Math.floor(viewportHeight));
 		this.requestRenderCallback = requestRender;
 		const maxScrollTop = Math.max(0, this.contentHeight - this.currentViewportHeight);
 		if (this.followingEnd) this.currentScrollTop = maxScrollTop;
 		else this.currentScrollTop = Math.max(0, Math.min(this.currentScrollTop, maxScrollTop));
-		if (this.followEnd && this.currentScrollTop === maxScrollTop) this.followingEnd = true;
+		// A temporary clamp during reflow does not mean the reader chose to follow the tail.
+		if (this.followEnd && !this.anchored && this.currentScrollTop === maxScrollTop) this.followingEnd = true;
 		if (this.contentHeight <= this.currentViewportHeight) this.hideTransientScrollbar();
 	}
 
@@ -208,6 +241,8 @@ export class ScrollView extends Container {
 	}
 
 	[RELEASE_COMPONENT_RENDER_CACHE](): void {
+		this.anchored = false;
+		this.layoutWidth = this.measuredWidth = 0;
 		this.requestRenderCallback = undefined;
 		this.scrollbarActive = false;
 		this.hideTransientScrollbar();
