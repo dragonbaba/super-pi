@@ -663,10 +663,15 @@ test("Swarm background shell owns its lease past admission, cancels waiters and 
 	await f.session.stopSwarm();
 });
 
-test("unconfirmed background shell cleanup retires the team before workspace waiters resume", async t => {
+for (const diagnostic of [undefined, "Owned process group still exists after cleanup deadline."]) test(
+	`unconfirmed background shell cleanup retires the team and pauses later tasks (${diagnostic ? "POSIX" : "no diagnostic"})`, async t => {
 	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
 	t.after(async () => {
+		// Release the simulated fault only for fixture disposal, after checking the drain error.
 		(f.session as any)._unconfirmedSwarmShell = false;
+		const shell = f.session.resourceLoader.getExtensions().runtime.nativeTasks!.shell;
+		(shell as any).processCleanupFailure = undefined;
+		(shell as any).cleanupBlocked = false;
 		await f.release();
 	});
 	await f.mode.init();
@@ -677,7 +682,7 @@ test("unconfirmed background shell cleanup retires the team before workspace wai
 		assert.ok(options.managedBackground);
 		started.resolve();
 		await finish.promise;
-		return { exitCode: 0, processCleanup: "unconfirmed" };
+		return { exitCode: 0, processCleanup: "unconfirmed", observationError: diagnostic };
 	} });
 	const tool = createBashTool(f.root, { operations });
 	(f.session as any)._wrapSwarmWorkspace(tool);
@@ -691,11 +696,17 @@ test("unconfirmed background shell cleanup retires the team before workspace wai
 	finish.resolve();
 	await assert.rejects(after, /closed/);
 	const terminal = await owner.tasks.wait(id, 3000);
-	assert.match(terminal.result!, /CLEANUP_UNCONFIRMED/);
+	assert.match(terminal.result!, diagnostic ? /Owned process group/ : /CLEANUP_UNCONFIRMED/);
 	assert.equal(terminal.state, "failed");
 	assert.equal(owner.scheduler.outstanding, 0);
 	await f.session.stopSwarm();
 	await assert.rejects(f.session.startSwarm(), /idle|cleanup/i);
+	const next = await f.session.agent.dispatchHostTool({ type: "toolCall", id: "after-stop", name: "bash",
+		arguments: { command: "echo must-not-start", cwd: ".", background: true } });
+	assert.equal(next.isError, true, JSON.stringify(next.content));
+	assert.match(JSON.stringify(next.content), /cleanup failed/);
+	assert.equal(owner.scheduler.outstanding, 0);
+	await assert.rejects(owner.drainExecution(), /CLEANUP_UNCONFIRMED/);
 });
 
 test("Swarm foreground tools own the process family without requiring a timeout or allowing transfer", async t => {

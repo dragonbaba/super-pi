@@ -22,6 +22,7 @@ interface ForegroundShell {
 
 export const BACKGROUND_SHELL_LIMITS_PATH = join(getConfigDir(), "background-shell-limits.json");
 export const BACKGROUND_SHELL_OWNER_EVENT = "super-pi:native-shell-task-owner";
+const UNCONFIRMED_FAMILY = "[SHELL_CLEANUP_UNCONFIRMED] Swarm shell cleanup failed. Inspect prior effects.";
 
 /** Old extension hosts adopt the native session owner; standalone hosts retain compatibility. */
 export function getBackgroundShellTasks(pi: TaskHost): BackgroundShellTasks {
@@ -198,11 +199,11 @@ export class BackgroundShellTasks {
 					workspace?.assertCurrent();
 					assertCurrent(); this.tasks.start(task);
 					const result = await execute(signal);
-					if (family?.unconfirmed) throw new ToolResultError("[SHELL_CLEANUP_UNCONFIRMED] Swarm shell cleanup failed. Inspect prior effects.", result);
+					if (family?.unconfirmed) throw new ToolResultError(UNCONFIRMED_FAMILY, result);
 					this.checkCleanup(result.details, task);
 					return result;
 				} catch (error) {
-					this.checkCleanup(toolResultFromError(error)?.details as BashToolDetails | undefined, task);
+					this.checkCleanup(toolResultFromError(error)?.details as BashToolDetails | undefined, task, family?.unconfirmed);
 					throw error;
 				} finally {
 					// Retire the team before a waiter can inherit an unsafe workspace.
@@ -241,10 +242,12 @@ export class BackgroundShellTasks {
 	}
 
 	readonly dispose = (): Promise<void> => this.disposal ??= this.close();
-	private checkCleanup(details: BashToolDetails | undefined, failedTask: ManagedSubagentTask): void {
+	private checkCleanup(details: BashToolDetails | undefined, failedTask: ManagedSubagentTask, unconfirmedFamily = false): void {
 		const facts = readShellExecution(details);
+		// The native owner also reports unconfirmed cleanup without a Windows diagnostic.
 		const processFailure = facts?.observationError?.startsWith("Process-tree cleanup failed:") ? facts.observationError
-			: facts?.secondaryObservationError?.startsWith("Process-tree cleanup failed:") ? facts.secondaryObservationError : undefined;
+			: facts?.secondaryObservationError?.startsWith("Process-tree cleanup failed:") ? facts.secondaryObservationError
+			: unconfirmedFamily ? UNCONFIRMED_FAMILY : undefined;
 		if (facts?.output.cleanup !== "failed" && !processFailure) return;
 		this.processCleanupFailure ??= processFailure;
 		this.cleanupBlocked = true;
