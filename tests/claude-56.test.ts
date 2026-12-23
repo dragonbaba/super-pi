@@ -121,7 +121,7 @@ test("catalog generation preserves upstream prices and does not add gateway depl
 	}
 });
 
-for (const mode of ["recover", "disabled", "cancel", "failed-again"]) test("Claude schema retry in AgentSession " + mode, async t => {
+for (const mode of ["recover", "disabled", "cancel", "abort", "failed-again"]) test("Claude schema retry in AgentSession " + mode, async t => {
 	const model = models.find(m => m.id === "claude-sonnet-5-6")!;
 	const root = mkdtempSync(join(tmpdir(), "sp-claude-56-"));
 	let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
@@ -157,14 +157,21 @@ for (const mode of ["recover", "disabled", "cancel", "failed-again"]) test("Clau
 			},
 		}],
 	})).session;
-	if (mode === "cancel") session.subscribe(event => {
-		if (event.type === "auto_retry_start") queueMicrotask(() => session?.abortRetry());
+	let cancelled = 0;
+	session.subscribe(event => {
+		if (event.type === "auto_retry_end" && event.cancelled) cancelled++;
+		if (event.type !== "auto_retry_start") return;
+		if (mode === "cancel") session?.abortRetry();
+		if (mode === "abort") void session?.abort();
 	});
 	await session.prompt("Complete the action and summarize.");
 	assert.equal(effects, 1);
-	assert.equal(wires.length, mode === "disabled" || mode === "cancel" ? 2 : 3);
+	assert.equal(cancelled, mode === "cancel" || mode === "abort" ? 1 : 0);
+	assert.equal(wires.length, mode === "disabled" || mode === "cancel" || mode === "abort" ? 2 : 3);
 	assert.equal(wires[1].tools.find((tool: Tool) => tool.name === "record_effect").strict, true);
 	assert.equal(session.anthropicSchemaRetryModel, undefined);
+	assert.equal(session.retryAttempt, 0);
+	assert.equal(session.isRetrying, false);
 	if (wires.length === 3) {
 		assert.equal(wires[2].tools.find((tool: Tool) => tool.name === "record_effect").strict, undefined);
 		assert.match(JSON.stringify(wires[2].messages), /EFFECT_ALREADY_COMPLETED/);

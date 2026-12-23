@@ -1722,6 +1722,9 @@ export class AgentSession {
 				continuing = true;
 				return true;
 			}
+			// A cancelled continuation may never produce another assistant message.
+			// Release retry state before a settlement hook can start a new prompt.
+			if (this._retryAttempt) this._resetRetry();
 			this._settleLengthRecovery(false);
 			this._systemPromptOverride = undefined;
 			this._pendingCustomContextMessages.length = 0;
@@ -1736,6 +1739,7 @@ export class AgentSession {
 		} finally {
 			try {
 				if (!continuing && generation === this._agentRunGeneration) {
+					if (this._retryAttempt) this._resetRetry();
 					this._isAgentRunActive = false;
 					this._systemPromptOverride = undefined;
 					this._pendingCustomContextMessages.length = 0;
@@ -6320,26 +6324,27 @@ export class AgentSession {
 		if (isAnthropicSchemaRetry(message)) this._anthropicSchemaRetryModel = message.model;
 		const delayMs = retryDelayMs(settings.baseDelayMs, this._retryAttempt);
 
-		this._emit({
-			type: "auto_retry_start",
-			attempt: this._retryAttempt,
-			maxAttempts: settings.maxRetries,
-			delayMs,
-			errorMessage: message.errorMessage || "Unknown error",
-		});
-
-		// Remove error message from agent state (keep in session for history)
-		const messages = this.agent.state.messages;
-		if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
-			this.agent.state.messages = messages.slice(0, -1);
-			this._rebuildToolResultUiCanonicalIndex();
-		}
-
-		// Wait with exponential backoff (abortable)
+		// Listeners can cancel synchronously from auto_retry_start.
 		this._retryAbortController = new AbortController();
 		try {
+			this._emit({
+				type: "auto_retry_start",
+				attempt: this._retryAttempt,
+				maxAttempts: settings.maxRetries,
+				delayMs,
+				errorMessage: message.errorMessage || "Unknown error",
+			});
+
+			// Remove error message from agent state (keep in session for history)
+			const messages = this.agent.state.messages;
+			if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
+				this.agent.state.messages = messages.slice(0, -1);
+				this._rebuildToolResultUiCanonicalIndex();
+			}
+
 			await sleep(delayMs, this._retryAbortController.signal);
-		} catch {
+		} catch (error) {
+			if (!this._retryAbortController.signal.aborted) throw error;
 			// Aborted during sleep - emit end event so UI can clean up
 			const attempt = this._retryAttempt;
 			this._resetRetry();
