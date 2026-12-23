@@ -876,7 +876,12 @@ test("two live readers share a parent search over Bash path lists without advanc
 		"rg key tools/{a,b} > out", search + "; echo ok > out", "git status tools/{a,b}",
 	]) assert.throws(() => team.enterParent("bash", { command }), /2 active read leases, 0 queued/, command);
 	assert.throws(() => team.enterParent("bash", { command: search }, true), /busy/);
-	assert.throws(() => team.enterParent("bash", { command: search, background: true }), /Background/);
+	const background = { command: search, background: true };
+	team.enterParent("bash", background)();
+	const done = team.acquireTool("bash", background, false, "coordinator");
+	assert.equal(typeof done, "function");
+	(await done)();
+	assert.equal(team.epoch, 0);
 	assert.throws(() => team.enterParent("powershell", { command: "rg key tools/{a,b}" }), /busy/);
 	accept(member("author", undefined, true));
 	assert.throws(() => team.enterParent("bash", { command: search }), /queued/);

@@ -432,7 +432,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		const shell = name === "bash" || name === "powershell";
 		const args = input as { command?: unknown; background?: boolean; path?: unknown } | undefined;
-		if (shell && args?.background) throw Error("Background commands cannot share a Swarm workspace");
+		if (shell && args?.background && caller !== "coordinator") throw Error("Background shell tasks require the coordinator's task manager");
 		const serial = mutation || shell && (exclusive || typeof args?.command !== "string" || !canShareShellReadLease(name, args.command));
 		// Include queued calls in the drain count. Only single-file host operations
 		// have a precise target; broad mutations and arbitrary shells take a turn.
@@ -534,8 +534,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const command = (input as { command?: unknown } | undefined)?.command;
 		const write = shell ? exclusive || typeof command !== "string" || !canShareShellReadLease(name, command)
 			: isFileMutationOperation(name);
-		if (shell && (input as { background?: boolean } | undefined)?.background)
-			throw Error("Background commands cannot share a Swarm workspace");
 		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
 		if (this.#serialTool || this.#files.size || this.#waitingTools.size || (write && (this.#readers || this.#pending.size)) || this.blocksParentReads) throw this.busy();
 		if (write) { this.#writer = this.#dirty = true; return this.releaseWrite; }
