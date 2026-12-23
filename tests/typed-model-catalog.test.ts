@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import type { Provider } from "@super-pi/ai";
 import { ModelRegistry } from "../packages/coding-agent/src/core/model-registry.ts";
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 
@@ -126,6 +127,53 @@ test("a broken response body retries once, malformed JSON and hook errors never 
 		assert.equal(calls, mode === "body" ? 2 : 1);
 		assert.equal(result.stopReason, mode === "body" ? "stop" : "error", result.errorMessage);
 	}
+});
+
+test("chat overrides win before header expansion in the normal and compatibility paths", async t => {
+	const runtime = await fixture(t, { custom: {
+		...provider, headers: { "x-tenant": "provider" }, models: [{ id: "same", headers: { "X-Tenant": "config" } }],
+		modelOverrides: { same: { headers: { "X-Tenant": "override", "X-Exact": "winner" } } },
+	} });
+	const model = runtime.getModel("custom", "same")!;
+	runtime.registerProvider("custom", { ...provider, models: [{ ...model, headers: {
+		"x-TENANT": "extension", "X-Exact": "loser", "X-Other": "untouched",
+	} }] });
+	const current = runtime.getModel("custom", "same")!;
+	for (const headers of [(await runtime.getAuth(current))?.auth.headers, runtime.getCompatibilityRequestConfig(current).headers]) {
+		assert.deepEqual(headers, { "X-Tenant": "override", "X-Exact": "winner", "X-Other": "untouched" });
+	}
+});
+
+test("provider implementations handle custom models before, during and after catalog discovery", async t => {
+	const runtime = await fixture(t, { native: { ...provider, models: [
+		{ id: "same", api: "custom-chat" }, { ...classifier, api: "custom-classify" }, { ...image, api: "custom-image" },
+	] } });
+	const chat = runtime.getModel("native", "same")!;
+	const decision = runtime.getClassifierModel("native", "same")!;
+	const picture = runtime.getImageModel("native", "same")!;
+	let listed = false;
+	const calls: string[] = [];
+	function called(kind: string): never { calls.push(kind); throw new Error(kind); }
+	const native: Provider = {
+		id: "native", name: "native", auth: runtime.getProvider("openai")!.auth,
+		chatApis: [chat.api], classifierApis: [decision.api], imageApis: [picture.api],
+		getModels: () => listed ? [chat] : [],
+		getClassifierModels: () => listed ? [decision] : [],
+		getImageModels: () => listed ? [picture] : [],
+		stream: () => called("native full"), streamSimple: () => called("native simple"),
+		classify: async () => called("native decision"), generateImages: async () => called("native image"),
+	};
+	runtime.registerNativeProvider(native);
+	for (listed of [false, true, false]) {
+		const composed = runtime.getProvider("native")!;
+		assert.equal((await composed.stream(chat, { messages: [] }).result()).errorMessage, "native full");
+		assert.equal((await composed.streamSimple(chat, { messages: [] }).result()).errorMessage, "native simple");
+		await assert.rejects(composed.classify!(decision, context), /native decision/);
+		await assert.rejects(composed.generateImages!(picture, { input: [] }), /native image/);
+		const other: typeof chat = { ...chat, api: "unrelated-chat" };
+		assert.match((await composed.stream(other, { messages: [] }).result()).errorMessage!, /No API provider/);
+	}
+	assert.equal(calls.length, 12);
 });
 
 test("typed headers retain case-insensitive layer order before expanding values", async t => {

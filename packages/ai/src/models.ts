@@ -31,6 +31,7 @@ import {
 import type {
 	Api,
 	ApiStreamOptions,
+	ClassifierApi,
 	ClassifierFunction,
 	ClassifierModel,
 	ImagesApi,
@@ -144,6 +145,10 @@ export interface Provider<TApi extends Api = Api> {
 	 * implementation as having no models.
 	 */
 	getModels(): readonly Model<TApi>[];
+	/** APIs served independently of the current catalog, including before discovery. */
+	readonly chatApis?: readonly Api[];
+	readonly classifierApis?: readonly ClassifierApi[];
+	readonly imageApis?: readonly ImagesApi[];
 	resolveTypedHeaders?(model: ClassifierModel | ImagesModel<ImagesApi>, env?: ProviderEnv): ProviderHeaders | undefined;
 	getClassifierModels?(): readonly ClassifierModel[];
 	classify?: ClassifierFunction;
@@ -899,6 +904,12 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 	const single =
 		typeof (input.api as ProviderStreams).stream === "function" ? (input.api as ProviderStreams) : undefined;
 	const byApi = single ? undefined : (input.api as Partial<Record<string, ProviderStreams>>);
+	const chatApis: Api[] = [];
+	if (byApi) {
+		for (const api of Object.keys(byApi)) if (byApi[api]) chatApis.push(api);
+	} else {
+		for (const model of baselineModels) if (!chatApis.includes(model.api)) chatApis.push(model.api);
+	}
 
 	const apiFor = (model: Model<Api>): ProviderStreams | undefined => single ?? byApi?.[model.api];
 
@@ -922,6 +933,7 @@ export function createProvider<TApi extends Api = Api>(input: CreateProviderOpti
 		headers: input.headers,
 		auth: input.auth,
 		profileModel: input.profileModel,
+		chatApis,
 		getModels: currentModels,
 		refreshModels: fetchModels
 			? async (context) => {

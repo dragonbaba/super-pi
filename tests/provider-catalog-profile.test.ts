@@ -161,6 +161,17 @@ test("Google and Mistral remote same-ID replacements retain provider-owned facts
 	assert.equal(mistralResult.stored?.models[0]?.capabilities, undefined);
 });
 
+test("API maps declare implemented routes before discovery and omit empty slots", () => {
+	const base = mistralProvider();
+	const provider = createProvider({
+		id: "empty", auth: base.auth, models: [],
+		api: { "fixture-api": { stream: base.stream, streamSimple: base.streamSimple }, missing: undefined },
+	});
+	assert.deepEqual(provider.chatApis, ["fixture-api"]);
+	assert.equal(provider.getModels().length, 0);
+	assert.ok(base.chatApis?.includes(base.getModels()[0].api));
+});
+
 test("createProvider fetchModels applies its provider profiler before publishing runtime models", async () => {
 	const staticModel = mistralProvider().getModels().find((model) => model.id === "mistral-large-latest");
 	assert.ok(staticModel);

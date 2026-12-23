@@ -197,6 +197,7 @@ export function createLlamaProvider(): LlamaProviderController {
 	const provider: Provider<"openai-completions"> = {
 		id: LLAMA_PROVIDER_ID,
 		name: "llama.cpp",
+		chatApis: ["openai-completions"],
 		baseUrl: llamaInferenceUrl(DEFAULT_LLAMA_SERVER_URL),
 		auth: {
 			apiKey: {
