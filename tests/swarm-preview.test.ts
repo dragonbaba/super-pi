@@ -436,9 +436,24 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	await submit("/swarm stop");
 	assert.equal(status(), undefined);
 	assert.equal(f.session.getToolDefinition("swarm"), undefined);
-	await submit("/swarm models");
+
+	// Pick the command from the slash menu without typing its argument.
+	const editor = ui.defaultEditor;
+	for (const ch of "/swarm") editor.handleInput(ch);
+	await tick();
+	assert.match(editor.render(140).join("\n"), /swarm models/);
+	editor.handleInput("\x1b[B");
+	editor.handleInput("\r");
+	await tick();
 	assert.equal(f.session.interactiveSwarm, undefined);
 	assert.match(ui.editorContainer.render(140).join("\n"), /Swarm 模型池/);
+	const picker = ui.editorContainer.children[0];
+	picker.handleInput("\x1b[B");
+	picker.handleInput("\r");
+	picker.handleInput("\x13");
+	assert.equal(ui.editorContainer.children[0], editor);
+	assert.deepEqual(new Set((await f.session.swarmModelSelection()).enabledModelIds),
+		new Set(["fixture/alpha-fixture", "fixture/second-private-model"]));
 });
 
 test("only active Swarm advertises the direct call and a refused CodeMode call can recover at top level", async t => {
@@ -1166,7 +1181,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-conclusion|proof-from-parent|unit-check|Private Swarm|workerId|fact-check/);
 });
 
-test("Swarm offers management and stop without hijacking Tab/Space on other commands", async t => {
+test("Swarm offers management, model selection and stop without hijacking Tab/Space on other commands", async t => {
 	const runtime = alphaModelRuntime(() => response("ok"));
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
@@ -1176,10 +1191,11 @@ test("Swarm offers management and stop without hijacking Tab/Space on other comm
 	const provider = ui.createBaseAutocompleteProvider();
 	const suggest = (line: string) => provider.getSuggestions([line], 0, line.length, { signal: new AbortController().signal });
 
+	assert.ok((await suggest("/"))?.items.some((item: { label: string }) => item.label === "swarm models"));
 	const slashMenu = await suggest("/swarm");
 	assert.ok(slashMenu);
 	assert.deepEqual(slashMenu.items.map((item: { label: string }) => item.label),
-		["swarm", "swarm stop"]);
+		["swarm", "swarm models", "swarm stop"]);
 	assert.ok((await suggest("/model "))?.items.length, "precondition: /model has argument completions");
 
 	const editor = ui.defaultEditor;
