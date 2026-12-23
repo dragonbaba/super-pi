@@ -1,6 +1,6 @@
 import { BOARD_RECORDS } from "./protocol.ts";
 
-export type WakeKind = "barrier" | "escalation" | "quiet" | "route";
+export type WakeKind = "context_limit" | "barrier" | "escalation" | "quiet" | "route";
 export interface Wake { readonly kind: WakeKind; readonly id: string; readonly version: number }
 export type Deliver = (items: readonly Wake[], signal: AbortSignal) => Promise<boolean>;
 
@@ -8,6 +8,7 @@ export type Deliver = (items: readonly Wake[], signal: AbortSignal) => Promise<b
 export class WakeGate {
 	private readonly pending = new Map<string, Wake>();
 	private readonly deliver?: Deliver;
+	private onHandoff?: (name: string) => void;
 	private scheduled = false;
 	private busy = false;
 	private paused = false;
@@ -18,7 +19,11 @@ export class WakeGate {
 	private delivered = 0;
 	private escalations = 0;
 	private reserved = 0;
-	constructor(deliver?: Deliver) { this.deliver = deliver; }
+	constructor(deliver?: Deliver, onHandoff?: (name: string) => void) {
+		this.deliver = deliver;
+		this.onHandoff = onHandoff;
+	}
+	withdrawHandoff(name: string): void { this.pending.delete("context_limit/" + name); }
 	get watermark(): number { return this.delivered; }
 	get hasPending(): boolean { return this.pending.size > 0; }
 	get canWake(): boolean { return !!this.deliver && !this.paused && !this.stopped; }
@@ -77,12 +82,14 @@ export class WakeGate {
 			this.pending.delete(key);
 			if (item.kind === "escalation") this.escalations--;
 			this.delivered = Math.max(this.delivered, item.version);
+			if (item.kind === "context_limit") this.onHandoff?.(item.id);
 		}
 	}
 	revoke(): void {
 		this.stopped = true;
 		this.pause();
 		this.pending.clear();
+		this.onHandoff = undefined;
 		this.escalations = 0;
 		this.reserved = 0;
 	}

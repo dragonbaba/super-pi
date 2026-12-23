@@ -69,7 +69,7 @@ test("dock shares a single clock, reuses stream frames and idles under overlays 
 	for (let w = 1; w < 120; w++) for (const line of dock.render(w)) assert.ok(visibleWidth(line) <= w, String(w));
 	for (const name of ["A", "B", "C", "D"]) a.update(name, name, "waiting");
 	assert.equal(dock.timed, false);
-	assert.match(dock.render(120)[0], /待命 4/);
+	assert.deepEqual(dock.render(120), []);
 	a.pause();
 	assert.match(dock.render(120)[0], /自动汇报暂停/);
 	a.close();
@@ -77,7 +77,7 @@ test("dock shares a single clock, reuses stream frames and idles under overlays 
 	assert.equal(a.changed, undefined);
 });
 
-test("finished workers leave both counters, and the idle summary has no active clock", t => {
+test("finished workers collapse the dock and a new assignment brings it back", t => {
 	const { dock, activity: a } = fixture();
 	t.after(() => dock.dispose());
 	for (const id of ["a", "b", "c", "d"]) {
@@ -94,13 +94,36 @@ test("finished workers leave both counters, and the idle summary has no active c
 	a.setResident(0);
 	a.update("d", "", "done");
 	const idle = dock.render(120);
-	assert.match(idle[0], /团队 · 驻留 0 · 完成 4/);
-	assert.doesNotMatch(idle[0], /工作中|\d+:\d+|0\/4/);
+	assert.deepEqual(idle, []);
 	assert.equal(dock.timed, false);
 	assert.equal(dock.render(120), idle);
-	assert.doesNotMatch(dock.render(16)[0], /0\/4/);
+	assert.equal(dock.render(16), idle);
 	a.begin();
 	assert.match(dock.render(120)[0], /团队 · 已开启/);
+});
+
+test("idle dock only shows outstanding decisions with a safe member label and the cause", t => {
+	const { dock, activity: a } = fixture();
+	t.after(() => dock.dispose());
+	for (const id of ["old", "finished", "asleep", "reader"]) a.update(id, id + "\u001b[32m\n\u202e", "queued");
+	a.update("old", "", "done");
+	a.update("finished", "", "done");
+	a.update("asleep", "", "sleeping");
+	a.update("reader", "", "blocked", false, 1000, "context_limit");
+	const alert = dock.render(90);
+	assert.match(alert[0], /! 团队 · 阻塞 1 · reader 上下文已满/);
+	assert.doesNotMatch(alert[0], /完成|驻留|休眠|\n|\u202e/);
+	assert.equal(dock.render(90), alert);
+	assert.equal(dock.timed, false);
+	a.update("reader", "", "blocked", false, 1000, "approval");
+	assert.match(dock.render(90)[0], /reader 等待审批/);
+	a.update("reader", "", "sleeping");
+	assert.deepEqual(dock.render(90), []);
+	a.update("reader", "", "queued");
+	a.update("reader", "", "working");
+	assert.match(dock.render(90)[0], /1\/1 工作中/);
+	a.update("reader", "", "failed");
+	assert.match(dock.render(90)[0], /失败 1/);
 });
 
 test("the real session mounts one shared dock above the editor and releases it on stop", async t => {

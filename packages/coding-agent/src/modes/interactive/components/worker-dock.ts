@@ -1,10 +1,14 @@
 import { stripTerminalSequences, truncatePanelText, visibleWidth, type TUI } from "@super-pi/tui";
-import { executing, WORKER_REFRESH_MS as normalMs, type WorkerActivity, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
+import { executing, WORKER_REFRESH_MS as normalMs, type WorkerActivity, type WorkerBlocker, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
 import { theme } from "../theme/theme.ts";
 
 const phases: Record<WorkerPhase, string> = {
 	queued: "排队", starting: "启动", working: "工作", review: "审查", repair: "返修", waiting: "待命",
 	blocked: "阻塞", quota: "额度不足", sleeping: "休眠", stopping: "停止中", stopped: "已停止", done: "完成", failed: "失败",
+};
+export const blockerLabels: Readonly<Record<WorkerBlocker, string>> = {
+	context_limit: "上下文已满", approval: "等待审批", dispute: "等待裁决", verification: "等待验证",
+	repair: "返修中断", peer_stall: "派工停滞", worker: "等待协调者",
 };
 const relaxedMs = 15_000, longRunMs = 300_000;
 const unsafe = /[\p{Cc}\p{Bidi_Control}]/gu;
@@ -16,9 +20,12 @@ function clock(ms: number): string {
 		String(minutes % 60).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
 }
 
+function memberName(row: WorkerRow): string {
+	return truncatePanelText(stripTerminalSequences(row.name).replace(unsafe, ""), 18);
+}
+
 function detail(row: WorkerRow): string {
-	const name = truncatePanelText(stripTerminalSequences(row.name).replace(unsafe, ""), 18);
-	return name + " " + phases[row.phase] + " ";
+	return memberName(row) + " " + phases[row.phase] + " ";
 }
 
 /** One owner in the fixed input dock. Only two visible member references and one cached frame. */
@@ -38,6 +45,7 @@ export class WorkerDock {
 	private revision = -1;
 	private bucket = -1;
 	private readonly blank = [""];
+	private readonly collapsed: string[] = [];
 	private hidden = false;
 	private label = "";
 	private prefix = "";
@@ -123,18 +131,25 @@ export class WorkerDock {
 		else if (a.verifying) text = " · 执行验证";
 		else if (a.checks) text = " · 待验证 " + a.checks;
 		else if (c.quota) text = " · 额度不足 " + c.quota;
-		else if (c.blocked) text = " · 阻塞 " + c.blocked;
+		else if (c.blocked) {
+			text = " · 阻塞 " + c.blocked;
+			for (const row of a.rows.values()) {
+				if (row.phase !== "blocked") continue;
+				text += " · " + memberName(row) + " " + blockerLabels[row.blocker ?? "worker"];
+				break;
+			}
+		}
 		else if (a.slow) text = " · 响应较慢";
 		else if (c.repair) text = " · 返修中";
 		else if (c.review) text = " · 审查中";
-		if (this.team && (a.resident || a.rows.size)) text += " · 驻留 " + a.resident;
+		if (this.team && (a.resident || this.work)) text += " · 驻留 " + a.resident;
 		if (c.failed) text += " · 失败 " + c.failed;
 		if (c.starting) text += " · 启动 " + c.starting;
 		if (c.queued) text += " · 排队 " + c.queued;
-		if (c.waiting) text += " · 待命 " + c.waiting;
-		if (c.sleeping) text += " · 休眠 " + c.sleeping;
-		if (c.done) text += " · 完成 " + c.done;
-		if (c.stopped || c.stopping) text += " · 停止 " + (c.stopped + c.stopping);
+		if (this.work && c.waiting) text += " · 待命 " + c.waiting;
+		if (this.work && c.sleeping) text += " · 休眠 " + c.sleeping;
+		if (this.work && c.done) text += " · 完成 " + c.done;
+		if (c.stopping || this.work && c.stopped) text += " · 停止 " + (c.stopped + c.stopping);
 		this.suffix = text;
 		this.revision = a.revision;
 	}
@@ -144,7 +159,7 @@ export class WorkerDock {
 		if (!a || !this.team && !a.pending || height < 7 || width < 1) {
 			this.stopTimer();
 			this.first = this.second = this.frame = undefined;
-			this.firstText = this.secondText = "";
+			this.firstText = this.secondText = this.prefix = this.suffix = "";
 			this.revision = -1;
 			return this.blank;
 		}
@@ -154,12 +169,19 @@ export class WorkerDock {
 		// Stable frames do not read a clock. A tick, transition, resize or visibility change invalidates them.
 		if (this.frame && width === this.width && tall === this.tall && this.revision === a.revision && timed === this.timed)
 			return this.frame;
+		this.width = width;
+		this.tall = tall;
+		if (!live && this.team && a.rows.size && !a.unfinished && !a.counts.failed && !a.paused) {
+			this.stopTimer();
+			this.first = this.second = undefined;
+			this.firstText = this.secondText = this.prefix = this.suffix = "";
+			this.revision = a.revision;
+			return this.frame = this.collapsed;
+		}
 		const now = live ? performance.now() : a.updated;
 		const elapsed = now - a.started;
 		this.syncTimer(timed ? elapsed < longRunMs ? normalMs : relaxedMs : 0);
 		if (this.revision !== a.revision) this.select(a);
-		this.width = width;
-		this.tall = tall;
 		this.bucket = this.timeBucket(elapsed);
 		const time = this.work || a.verifying ? " · " + clock(elapsed) : "";
 		const icon = this.alert ? "! " : live ? "● " : "○ ";

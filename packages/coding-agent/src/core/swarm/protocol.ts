@@ -58,7 +58,7 @@ export function supportsWorkerApi(api: Api): boolean {
 export type PostKind = "note" | "work" | "repair" | "blocked" | "approval" | "dispute" | "verification_request";
 export interface Post { to: string; kind: PostKind; text: string; evidence?: string; verification?: VerificationSpec }
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
-export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true }
+export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true; contextLimit?: true }
 	| { status: "quota" | "failed"; failure?: ProviderFailure };
 export type ParentPacket =
 	| { op: "start"; model: Model<Api>; workerId: string; systemPrompt: string; shared: boolean; thinking: ModelThinkingLevel }

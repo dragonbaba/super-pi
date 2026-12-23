@@ -107,15 +107,15 @@ test("compiled worker boots with one lazy adapter, no CLI, extensions, local too
 test("compiled worker delivers long UTF-8 reports and signals capacity before a follow-up", { timeout: 45_000 }, async t => {
 	const owned = createOwnedTaskFixture("swarm-handoff-");
 	t.after(() => owned.cleanup());
-	for (const scenario of ["report", "bytes", "messages"]) {
+	for (const scenario of ["report", "bytes", "messages", "limit", "approval"]) {
 		const hook = `
 			let n = 0;
 			globalThis.fetch = async () => {
-				const posts = ${scenario === "report" ? 0 : scenario === "bytes" ? 58 : 63};
+				const posts = ${scenario === "report" ? 0 : scenario === "bytes" ? 58 : scenario === "messages" ? 63 : 64};
 				const tool = n++ < posts;
 				const delta = tool ? { content: "x".repeat(${scenario === "bytes" ? 19000 : 1}), tool_calls: [
 					{ index: 0, id: "id"+n, type: "function", function: { name: "board_post",
-						arguments: JSON.stringify({ to:"coordinator",kind:"note",text:"ok",wait:true }) } }
+						arguments: JSON.stringify({ to:"coordinator",kind:${scenario === "approval" ? '"approval"' : '"note"'},text:"ok",wait:${scenario === "messages" || scenario === "bytes"} }) } }
 				] } : { content: "测".repeat(1735) + "!" };
 				const data = { id: "offline", choices: [{index:0,delta,finish_reason:tool?"tool_calls":"stop"}],
 					usage: {prompt_tokens:128,completion_tokens:4,total_tokens:132} };
@@ -124,6 +124,13 @@ test("compiled worker delivers long UTF-8 reports and signals capacity before a 
 			};`;
 		const result = await runWorker(t.signal, owned.root, hook);
 		assert.ok("text" in result);
+		if (scenario === "limit" || scenario === "approval") {
+			assert.equal(result.status, "blocked");
+			assert.equal(result.cold, true);
+			assert.equal(result.contextLimit, scenario === "limit" ? true : undefined);
+			continue;
+		}
+		assert.equal(result.contextLimit, undefined);
 		assert.equal(result.status, scenario === "report" ? "done" : "waiting");
 		assert.equal(Buffer.byteLength(result.text), 5206);
 		assert.equal(result.cold, scenario === "report" ? undefined : true);
