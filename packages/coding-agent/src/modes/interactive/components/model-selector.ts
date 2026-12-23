@@ -19,6 +19,14 @@ function getSelectorItemSearchText(item: ModelItem): string {
 	return getModelSelectorSearchText(item.model);
 }
 
+// In compact searches like "opus55", a greedy match can consume "op" in "anthropic".
+// Use the scoped picker's ID-first order, keeping provider-qualified searches unchanged.
+const COMPACT_VERSION = /^\s*[a-z]+[0-9]+\s*$/i;
+
+function getVersionSearchText(item: ModelItem): string {
+	return getModelSelectorSearchText(item.model, true);
+}
+
 interface ScopedModelItem {
 	model: Model<any>;
 	thinkingLevel?: string;
@@ -236,7 +244,7 @@ export class ModelSelectorComponent extends SearchPicker {
 
 	private filterModels(query: string): void {
 		this.filteredModels = query
-			? fuzzyFilter(this.activeModels, query, getSelectorItemSearchText)
+			? fuzzyFilter(this.activeModels, query, COMPACT_VERSION.test(query) ? getVersionSearchText : getSelectorItemSearchText)
 			: this.activeModels;
 		// When filtering by a query, move the selector to the top row so the best
 		// match is highlighted. When the query is cleared, keep the current position

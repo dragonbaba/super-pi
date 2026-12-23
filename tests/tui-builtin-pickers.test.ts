@@ -11,6 +11,7 @@ import { ScopedModelsSelectorComponent } from "../packages/coding-agent/src/mode
 import { SearchPicker, settingsTheme } from "../packages/coding-agent/src/modes/interactive/components/picker-panel.ts";
 import { SelectSubmenu, SteppedSubmenu } from "../packages/coding-agent/src/modes/interactive/components/settings-submenu.ts";
 import { ThinkingSelectorComponent } from "../packages/coding-agent/src/modes/interactive/components/thinking-selector.ts";
+import { THINKING_DESCRIPTIONS } from "../packages/coding-agent/src/modes/interactive/components/thinking-descriptions.ts";
 
 initTheme("dark", false);
 setKeybindings(new KeybindingsManager());
@@ -19,6 +20,38 @@ const down = "\x1b[B";
 const first = { id: "astra", name: "Astra", provider: "a" } as any;
 const second = { ...first, provider: "c" };
 const third = { ...first, provider: "b" };
+
+test("compact name and version searches agree in the standard and Swarm model pickers", () => {
+	const sonnet = { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" };
+	const opus = { provider: "anthropic", id: "claude-opus-5-5", name: "Claude Opus 5.5" };
+	const models = [sonnet, opus] as any[];
+	const runtime = { getAvailableSnapshot: () => models, refresh: async () => ({ errors: new Map() }), getError() {} };
+	const standard = new ModelSelectorComponent({ terminal: { rows: 16 }, requestRender() {} } as any,
+		undefined, runtime as any, [], () => assert.fail(), assert.fail);
+	const swarm = new ScopedModelsSelectorComponent({ allModels: models, enabledModelIds: null, swarm: true },
+		{ onChange() {}, onPersist() {}, onCancel: assert.fail });
+	try {
+		for (const key of "Opus55") {
+			standard.handleInput(key);
+			swarm.handleInput(key);
+		}
+		assert.equal(standard["filteredModels"][0]?.model, opus);
+		assert.equal(swarm["filteredItems"][0]?.model, opus);
+		assert.equal(standard["filteredModels"].length, 2);
+	} finally {
+		standard.dispose();
+	}
+});
+
+test("qualified model searches still rank the direct provider before a proxy", () => {
+	const direct = { provider: "openai", id: "gpt-5", name: "GPT-5" };
+	const proxy = { ...direct, provider: "openrouter", id: "openai/gpt-5" };
+	const runtime = { getAvailableSnapshot: () => [proxy, direct], refresh: async () => ({ errors: new Map() }), getError() {} };
+	const picker = new ModelSelectorComponent({ terminal: { rows: 16 }, requestRender() {} } as any,
+		undefined, runtime as any, [], () => assert.fail(), assert.fail, "openai/gpt-5");
+	assert.equal(picker["filteredModels"][0]?.model, direct);
+	picker.dispose();
+});
 
 test("a refreshed catalog keeps the focused provider, not just the model id", async () => {
 	let models = [first, second];
@@ -81,6 +114,7 @@ test("model scope reflects unsaved session changes and status updates after a re
 });
 
 test("thinking retains current and default indicators and searchable descriptions", () => {
+	for (const description of Object.values(THINKING_DESCRIPTIONS)) assert.doesNotMatch(description, /tokens/i);
 	let level;
 	const picker = new ThinkingSelectorComponent("high", ["high", "ultra", "persistent"], assert.fail, assert.fail,
 		item => level = item, "ultra");

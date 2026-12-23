@@ -12,10 +12,12 @@ export function getModelSearchText(item: ModelSearchItem): string {
 
 /**
  * The /model selector search should rank exact provider-prefixed queries before proxy-provider IDs
- * like openrouter/openai/gpt-5, so keep the bare model ID out of the leading position.
+ * like openrouter/openai/gpt-5. Only compact version queries need the bare ID first.
  */
-export function getModelSelectorSearchText(item: ModelSearchItem): string {
+export function getModelSelectorSearchText(item: ModelSearchItem, idFirst = false): string {
 	const { id, provider } = item;
 	const name = item.name ? ` ${item.name}` : "";
-	return `${provider} ${provider}/${id} ${provider} ${id}${name}`;
+	return idFirst
+		? `${id} ${provider} ${provider}/${id} ${provider}${name}`
+		: `${provider} ${provider}/${id} ${provider} ${id}${name}`;
 }

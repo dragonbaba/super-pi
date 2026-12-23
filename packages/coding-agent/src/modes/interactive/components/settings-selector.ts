@@ -25,22 +25,11 @@ import { parseAutoThemeSetting, type TerminalTheme, theme } from "../theme/theme
 import { CONTENT_COLUMNS, panelRule, panelTitle } from "./menu-panel.ts";
 import { PickerPanel, settingsTheme } from "./picker-panel.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
+import { THINKING_DESCRIPTIONS } from "./thinking-descriptions.ts";
 import { SelectSubmenu, SteppedSubmenu, type SteppedSubmenuStep } from "./settings-submenu.ts";
 
 const MODEL_PICKER_LAYOUT = { minPrimaryColumnWidth: 12, maxPrimaryColumnWidth: 46 };
 const CLEAR_OVERRIDE_VALUE = "__clear__";
-
-const THINKING_DESCRIPTIONS: Record<ThinkingLevel, string> = {
-	off: "No reasoning",
-	minimal: "Very brief reasoning (~1k tokens)",
-	low: "Light reasoning (~2k tokens)",
-	medium: "Moderate reasoning (~8k tokens)",
-	high: "Deep reasoning (~16k tokens)",
-	xhigh: "Extra-high reasoning (~32k tokens)",
-	max: "Maximum reasoning",
-	ultra: "Extra-high reasoning · proactive delegation when subagent is active",
-	persistent: "∞ Persistent · keep working and verifying with a renewable 24h budget",
-};
 
 const DEFAULT_PROJECT_TRUST_LABELS: Record<DefaultProjectTrust, string> = {
 	ask: "Ask",

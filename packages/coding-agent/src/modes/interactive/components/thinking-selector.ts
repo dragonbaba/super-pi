@@ -11,22 +11,11 @@ import {
 } from "@super-pi/tui";
 import { PickerPanel, pickerTheme, renderChoices } from "./picker-panel.ts";
 import { keyDisplayText } from "./keybinding-hints.ts";
+import { THINKING_DESCRIPTIONS } from "./thinking-descriptions.ts";
 
 const THINKING_SELECT_LIST_LAYOUT: SelectListLayoutOptions = {
 	minPrimaryColumnWidth: 12,
 	maxPrimaryColumnWidth: 32,
-};
-
-const LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
-	off: "No reasoning",
-	minimal: "Very brief reasoning (~1k tokens)",
-	low: "Light reasoning (~2k tokens)",
-	medium: "Moderate reasoning (~8k tokens)",
-	high: "Deep reasoning (~16k tokens)",
-	xhigh: "Extra-high reasoning (~32k tokens)",
-	max: "Maximum reasoning",
-	ultra: "Extra-high reasoning · proactive delegation when subagent is active",
-	persistent: "∞ Persistent · keep working and verifying with a renewable 24h budget",
 };
 
 function getThinkingItemSearchText(item: SelectItem): string {
@@ -70,7 +59,7 @@ export class ThinkingSelectorComponent extends PickerPanel implements Focusable 
 			this.allItems[index] = {
 				value: level,
 				label: (level === currentLevel ? "✓ " : "") + level + (level === defaultThinkingLevel ? " · 默认" : ""),
-				description: LEVEL_DESCRIPTIONS[level],
+				description: THINKING_DESCRIPTIONS[level],
 			};
 		}
 
