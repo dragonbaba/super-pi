@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
@@ -11,6 +11,26 @@ import { fixture } from "./helpers/evidence-ledger-fixture.ts";
 
 const requested = "@a\u3000b.txt", actual = "@a b.txt";
 const edits = [{ oldText: "old", newText: "changed" }];
+
+test("native and harness image results identify the requested path including omitted images", async t => {
+  const f = await mutationFixture(t);
+  const env = new NodeExecutionEnv({ cwd: f.cwd });
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+  for (const dir of ["before", "对比　之后"]) {
+    mkdirSync(join(f.cwd, dir));
+    const path = dir + "/same.gif";
+    writeFileSync(join(f.cwd, path), gif);
+    const expected = "Read image file " + JSON.stringify(path) + " [image/gif]";
+    for (const tool of [createReadToolDefinition(f.cwd), harnessRead()]) {
+      const result = await tool.execute("read", { path }, undefined, undefined, { env } as never);
+      assert.equal(result.content[0].type === "text" && result.content[0].text.split("\n")[0], expected);
+      assert.equal(result.content[1].type, "image");
+    }
+    const omitted = await harnessRead({ imageProcessor: async () => ({ ok: false, message: "omitted" }) })
+      .execute("read", { path }, undefined, undefined, { env } as never);
+    assert.deepEqual(omitted.content, [{ type: "text", text: expected + "\nomitted" }]);
+  }
+});
 
 function matched(content: readonly any[]): string {
   const metadata = content.find(block => block.type === "text" && block.text.includes("[Read path]"));

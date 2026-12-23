@@ -10,7 +10,7 @@ import {
 	truncateHead,
 } from "../utils/truncate.ts";
 import { detectSupportedImageMimeType, encodeBase64 } from "./image.ts";
-import { formatReadPathNotice } from "../../path-spellings.ts";
+import { formatReadImageHeader, formatReadPathNotice } from "../../path-spellings.ts";
 import { resolveReadToolPath } from "./path-utils.ts";
 import type { ExecutionToolContext } from "./tool-context.ts";
 
@@ -49,7 +49,7 @@ export function createReadTool<TContext extends ExecutionToolContext = Execution
 	return {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.`,
+		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Image results name the requested path before the attachment. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.`,
 		parameters: readSchema,
 		async execute(_toolCallId, { path, offset, limit }, signal, _onUpdate, { env }) {
 			const selected = await resolveReadToolPath(env, path, signal, true);
@@ -65,14 +65,14 @@ export function createReadTool<TContext extends ExecutionToolContext = Execution
 					});
 					if (!processed.ok) {
 						return {
-							content: [{ type: "text", text: `Read image file [${mimeType}]\n${processed.message}${suffix}` }],
+							content: [{ type: "text", text: `${formatReadImageHeader(path, mimeType)}\n${processed.message}${suffix}` }],
 							details: undefined,
 						};
 					}
 					const hints = processed.hints.length > 0 ? `\n${processed.hints.join("\n")}` : "";
 					return {
 						content: [
-							{ type: "text", text: `Read image file [${processed.mimeType}]${hints}${suffix}` },
+							{ type: "text", text: `${formatReadImageHeader(path, processed.mimeType)}${hints}${suffix}` },
 							{ type: "image", data: processed.data, mimeType: processed.mimeType },
 						] satisfies Array<TextContent | ImageContent>,
 						details: undefined,
@@ -83,7 +83,7 @@ export function createReadTool<TContext extends ExecutionToolContext = Execution
 						content: [
 							{
 								type: "text",
-								text: "Read image file [image/bmp]\n[Image omitted: configure an imageProcessor to convert BMP images.]",
+								text: formatReadImageHeader(path, mimeType) + "\n[Image omitted: configure an imageProcessor to convert BMP images.]" + suffix,
 							},
 						],
 						details: undefined,
@@ -91,7 +91,7 @@ export function createReadTool<TContext extends ExecutionToolContext = Execution
 				}
 				return {
 					content: [
-						{ type: "text", text: `Read image file [${mimeType}]${suffix}` },
+						{ type: "text", text: `${formatReadImageHeader(path, mimeType)}${suffix}` },
 						{ type: "image", data: encodeBase64(bytes), mimeType },
 					] satisfies Array<TextContent | ImageContent>,
 					details: undefined,

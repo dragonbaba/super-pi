@@ -33,6 +33,11 @@ export interface ReadPathMatch {
 
 const DISTINCT_CHARACTER = /[\u00a0\u0300-\u036f\u2000-\u200a\u2019\u202f\u205f\u3000]/u;
 
+/** Keep the caller's spelling and escape embedded quotes and line breaks. */
+export function formatReadImageHeader(path: string, mimeType: string): string {
+	return `Read image file ${JSON.stringify(path)} [${mimeType}]`;
+}
+
 export function formatReadPathNotice(spelling: string): string {
 	const index = spelling.search(DISTINCT_CHARACTER);
 	const code = index >= 0 ? spelling.charCodeAt(index) : spelling.includes(" ") ? 32 : undefined;
