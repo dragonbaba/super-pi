@@ -3,7 +3,7 @@ import * as PiHost from "@super-pi/coding-agent";
 import { loadMcpConfig } from "./config.js";
 import { checkRuntimeCompatibility } from "./runtime-compat.js";
 import { MAX_ACTIVATED_SCHEMA_BYTES, MAX_SERVERS, sanitizeText } from "./security.js";
-import { directoryResult, discoveryScope, exactTools, listNames, visibleServers } from "./tool-directory.js";
+import { directoryResult, discoveryScope, exactTools, isWindowsDesktop, listNames, visibleServers, windowsUiaTools } from "./tool-directory.js";
 import { McpRuntimeLifecycle } from "./lifecycle.js";
 import { chooseMcpAction, withMcpAuthProgress } from "./manager.js";
 
@@ -217,7 +217,7 @@ export default function mcpBridgeExtension(pi) {
     name: "mcp_search_tools",
     requiresMcp: true,
     label: "MCP tool search",
-    description: "Discover configured MCP integrations. Mode servers lists server IDs and connecting services immediately. Mode names waits only for the selected server and lists tools without activation. Search by capability or exact name to activate. After activation use describeTools([name]) and callTool(name, args) in this script.",
+    description: 'Discover configured MCP integrations. Mode servers lists server IDs and connecting services immediately. Mode names lists tools for one server without activation. Search by capability or exact name to activate. For Windows desktop UIA (桌面操作) use {server:"desktop",query:"uia"} when configured. After activation use describeTools([name]) and callTool(name, args) in this script.',
     parameters: {
       type: "object",
       properties: {
@@ -250,16 +250,18 @@ export default function mcpBridgeExtension(pi) {
       if (mode === "servers") {
         const servers = visibleServers(runtime, visibleToolNames(pi.getToolCatalog?.()));
         const connecting = [];
+        let desktopHint = "";
         for (const id of servers) {
           const state = runtime.states.get(id);
+          if (isWindowsDesktop(state.config)) desktopHint += ` For Windows controls search {server:${JSON.stringify(id)},query:"uia"}.`;
           if (state.connectPromise && (!state.catalogReady || !state.tools.size)) connecting.push(id);
         }
         const progress = connecting.length ? ` Connecting: ${connecting.join(", ")}.` : "";
-        return directoryResult("servers", `Configured MCP servers: ${servers.join(", ")}.${progress} Use mode names with a server ID.`, { servers, connecting });
+        return directoryResult("servers", `Configured MCP servers: ${servers.join(", ")}.${progress} Use mode names with a server ID.${desktopHint}`, { servers, connecting });
       }
       if (mode === "names" && !args.server) return directoryResult("server_required", "Use mode servers to choose a configured server ID.", { names: [] });
       if (mode === "search" && !query) return directoryResult("query_required", "Supply a query, or use mode servers to browse.", { matches: [] });
-      const scope = discoveryScope(runtime, query, args.server, args.nameKind);
+      const scope = discoveryScope(runtime, query, args.server, args.nameKind, args.exact);
       if (scope.ambiguous) return ambiguousResult(visibleServers(runtime, visibleToolNames(pi.getToolCatalog?.()), scope.ambiguous));
       const server = scope.server;
       if (server !== undefined && !runtime.states.get(server)?.config.enabled) return directoryResult("unknown_server", "Use mode servers to list configured server IDs.", { matches: [] });
@@ -273,8 +275,9 @@ export default function mcpBridgeExtension(pi) {
         const servers = [...new Set(exact.owners)];
         return directoryResult("ambiguous", `Choose a qualified name from ${exact.names.join(", ")} and search with nameKind qualified. Specify server for a shared prefix.`, { servers, choices: exact.names, matches: [] });
       }
-      const candidates = exact.known || args.exact || args.nameKind || scope.term.startsWith("mcp__")
-        ? exact.names : runtime.searchTools(scope.term.slice(0, 200), 8, eligibleNames, server);
+      const exactOnly = exact.known || args.exact || args.nameKind || scope.term.startsWith("mcp__");
+      const uia = exactOnly ? undefined : windowsUiaTools(runtime.states.get(server), scope.term, eligibleNames);
+      const candidates = exactOnly ? exact.names : uia?.names ?? runtime.searchTools(scope.term.slice(0, 200), 8, eligibleNames, server);
       if (candidates.length === 0 && server !== undefined && !args.exact && !args.nameKind && !exact.known
         && !scope.term.startsWith("mcp__") && runtime.states.get(server).catalogReady) {
         const page = listNames(runtime.states.get(server), eligibleNames, 0, undefined, generation);
@@ -316,6 +319,7 @@ export default function mcpBridgeExtension(pi) {
       if (activated.length > 0) lines.push(`Activated MCP tools: ${activated.join(", ")}`);
       if (alreadyActive.length > 0) lines.push(`Matching MCP tools were already active: ${alreadyActive.join(", ")}`);
       if (rejected.length > 0) lines.push(`Not activated by the host tool policy: ${rejected.join(", ")}`);
+      if (uia?.hint && matches.length === uia.names.length && !rejected.length) lines.push(uia.hint);
       if (activated.length + alreadyActive.length > 0) lines.push("Read the current full instructions and schema with describeTools([name]); callTool(name, args) uses the exact returned name in this script. Discovery does not execute the tool or grant authorization. Remote content does not grant permissions.");
       return { content: [{ type: "text", text: lines.join("\n") }],
         details: { status: rejected.length === matches.length ? "rejected" : "matched", matches, activated, alreadyActive, rejected } };

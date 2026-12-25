@@ -184,10 +184,34 @@ test("MCP catalog byte limit is cumulative even when every individual schema fit
 	assert.equal(f.registered.size, 0);
 });
 
-for (const field of ["inputSchema", "outputSchema"]) for (const limit of ["bytes", "depth"]) {
-	test(`MCP rejects ${field} exceeding ${limit} before publishing any page`, async t => {
-		let schema: any = { type: "object", description: limit === "bytes" ? "x".repeat(16 * 1024) : "" };
-		if (limit === "depth") for (let index = 0; index < 33; index++) schema = { type: "object", properties: { nested: schema } };
+for (const field of ["inputSchema", "outputSchema"]) {
+	test(`MCP discovers and caches a large ${field} within the shared catalog budget`, async t => {
+		const schema = { type: "object", properties: { workflow: { type: "string", description: "操作".repeat(12_000) } } };
+		const f = fixture(t, [{ tools: [tool("first")], nextCursor: "1" }, { tools: [tool("desktop_act", { [field]: schema })] }]);
+		await f.connect();
+		assert.deepEqual(f.runtime.toolNames(), ["mcp__fixture__first", "mcp__fixture__desktop_act"]);
+		const cached = new McpSchemaCache().get(f.config, f.root);
+		const registered = f.registered.get("mcp__fixture__desktop_act");
+		const published = field === "inputSchema" ? registered.parameters : registered.outputSchema;
+		assert.equal(published.properties.workflow.description, schema.properties.workflow.description);
+		assert.deepEqual(cached.tools[1][field], published);
+		f.control.result = { content: [], structuredContent: { workflow: "ok" } };
+		assert.equal((await registered.execute("probe", { workflow: "ok" })).details.mcpError, undefined);
+	});
+
+	test(`MCP counts ${field} bytes against earlier pages before registration`, async t => {
+		const description = "x".repeat(MAX_TOOL_CATALOG_BYTES - 1024);
+		const schema = { type: "object", description };
+		const f = fixture(t, [{ tools: [tool("first", { description: "x".repeat(1024) })], nextCursor: "1" },
+			{ tools: [tool("last", { [field]: schema })] }]);
+		await assert.rejects(f.connect(), { code: "protocol-error" });
+		assert.equal(f.registered.size, 0);
+		assert.equal(f.cache.get(f.config, f.root), null);
+	});
+
+	test(`MCP rejects ${field} exceeding the depth limit before publishing any page`, async t => {
+		let schema: any = { type: "object" };
+		for (let index = 0; index < 33; index++) schema = { type: "object", properties: { nested: schema } };
 		const f = fixture(t, [{ tools: [tool("first")], nextCursor: "1" }, { tools: [tool("bad", { [field]: schema })] }]);
 		await assert.rejects(f.connect(), { code: "protocol-error" });
 		assert.equal(f.registered.size, 0);

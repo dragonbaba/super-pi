@@ -10,6 +10,7 @@ import { McpCall, McpCallError } from "./call.js";
 import { convertMcpResult } from "./result.js";
 import { McpAuthorizationRequiredError, parseScopeChallenge } from "./oauth-scope.js";
 import { waitForMcpReady } from "./lifecycle.js";
+import { isWindowsDesktop } from "./tool-directory.js";
 export { convertMcpResult } from "./result.js";
 import {
   MAX_SSE_EVENT_BYTES,
@@ -447,6 +448,8 @@ export class McpBridgeRuntime {
     for (const state of this.states.values()) {
       if (server !== undefined && state.config.id !== server) continue;
       if (server === undefined && state.config.onDemand && !state.catalogReady) {
+        // A desktop session takes exclusive ownership. Only a scoped request should acquire it.
+        if (isWindowsDesktop(state.config)) continue;
         words ??= query.toLowerCase().split(SEARCH_WORD_SEPARATOR);
         if (!words.includes(state.config.id.toLowerCase())) continue;
       }
@@ -681,7 +684,9 @@ export class McpBridgeRuntime {
       }
       if (score > 0 && ranked[score].length < limit) {
         const config = this.toolConfig(piName);
-        if (config && (server === undefined || config.id === server)) ranked[score].push(piName);
+        if (!config || (server !== undefined && config.id !== server)) continue;
+        if (server === undefined && config.onDemand && isWindowsDesktop(config)) continue;
+        ranked[score].push(piName);
       }
     }
     const matches = [];

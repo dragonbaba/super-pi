@@ -53,7 +53,7 @@ async function fixture(t: TestContext) {
 	const cleanup: Array<() => Promise<void>> = [];
 	const gates: Array<ReturnType<typeof deferred>> = [];
 	const endpoint = { tools: [{ name: "lookup", inputSchema: { type: "object" } }], gate: undefined as ReturnType<typeof deferred> | undefined,
-		listed: deferred(), initializes: 0, lists: 0, calls: 0, fail: false, failInitialize: false };
+		serverName: "background-fixture", listed: deferred(), initializes: 0, lists: 0, calls: 0, fail: false, failInitialize: false };
 	const server = createServer((request, response) => {
 		if (request.method !== "POST") { response.writeHead(405).end(); return; }
 		let body = "";
@@ -64,7 +64,7 @@ async function fixture(t: TestContext) {
 			if (message.method === "initialize") {
 				endpoint.initializes++;
 				if (endpoint.failInitialize) { response.writeHead(503).end(); return; }
-				result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "background-fixture", version: "1" } };
+				result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: endpoint.serverName, version: "1" } };
 			} else if (message.method === "tools/list") {
 				endpoint.lists++; endpoint.listed.resolve();
 				await endpoint.gate?.promise;
@@ -426,6 +426,91 @@ test("qualified cold names address one owner and normalized or truncated prefix 
 	assert.equal(f.endpoint.calls, 0);
 });
 
+test("Windows launcher acquires a cold desktop only on explicit selection", async t => {
+	const f = await fixture(t);
+	f.writeConfig({ transport: "stdio", url: undefined, command: process.execPath,
+		args: ["-File", resolve("packages/mcp-bridge/src/windows-desktop.ps1"), "fixture.exe"], onDemand: true }, "desktop");
+	let connections = 0;
+	const connect = McpBridgeRuntime.prototype.connect;
+	McpBridgeRuntime.prototype.connect = async () => { connections++; };
+	t.after(() => { McpBridgeRuntime.prototype.connect = connect; });
+	const h = f.host();
+	await h.start();
+	const directory = await h.tools.get("mcp_search_tools").execute("browse", { mode: "servers" });
+	assert.match(directory.content[0].text, /server:"desktop",query:"uia"/);
+	await h.search("uia");
+	await h.search("search desktop files");
+	assert.equal(connections, 0);
+	await h.search("desktop");
+	await h.search("DESKTOP uia");
+	await h.search("mcp__desktop__ui_batch");
+	assert.equal(connections, 3);
+	await h.stop();
+	const cache = new McpSchemaCache();
+	const tools = ["window_management", "ui_snapshot", "ui_batch"].map(name => ({ name, inputSchema: { type: "object" } }));
+	assert.equal(cache.put(loadMcpConfig(f.root, false).servers[0], f.root, tools, { name: "sbroenne.windows-mcp", version: "1" }), true);
+	const warm = f.host();
+	await warm.start();
+	assert.deepEqual((await warm.search("search desktop files")).details.matches, []);
+	assert.deepEqual((await warm.search("desktop")).details.activated, tools.map(tool => "mcp__desktop__" + tool.name));
+	assert.equal(connections, 3);
+});
+
+for (const warm of [false, true]) test(`exact raw tool wins over a ${warm ? "cached" : "cold"} desktop server shortcut`, async t => {
+	const f = await fixture(t);
+	const servers = {
+		desktop: { command: process.execPath, args: ["-File", resolve("packages/mcp-bridge/src/windows-desktop.ps1")], onDemand: true },
+		files: { command: process.execPath, args: ["files"], onDemand: true },
+	};
+	writeFileSync(join(f.agentDir, "config", "mcp.json"), JSON.stringify({ version: 1, servers }));
+	const [desktop, files] = loadMcpConfig(f.root, false).servers;
+	const cache = new McpSchemaCache();
+	assert.ok(cache.put(files, f.root, [{ name: "desktop", inputSchema: { type: "object" } }], null));
+	if (warm) {
+		const tools = ["window_management", "ui_snapshot", "ui_batch"].map(name => ({ name, inputSchema: { type: "object" } }));
+		assert.ok(cache.put(desktop, f.root, tools, { name: "sbroenne.windows-mcp", version: "1" }));
+	}
+	const connect = t.mock.method(McpBridgeRuntime.prototype, "connect", async () => {});
+	const h = f.host();
+	await h.start();
+	const result = await h.search("desktop");
+	assert.deepEqual(result.details.activated, ["mcp__files__desktop"]);
+	assert.equal(connect.mock.callCount(), 0);
+	const explicit = await h.search("desktop uia");
+	if (warm) assert.equal(explicit.details.activated.length, 3);
+	assert.equal(connect.mock.callCount(), warm ? 0 : 1);
+});
+
+test("Windows UIA discovery groups only visible controls, preserving exact lookups and host decisions", async t => {
+	const f = await fixture(t);
+	f.writeConfig({ onDemand: true }, "desktop");
+	f.endpoint.serverName = "sbroenne.windows-mcp";
+	const core = ["window_management", "ui_snapshot", "ui_batch"];
+	const names = core.map(name => "mcp__desktop__" + name);
+	f.endpoint.tools = ["mouse_control", ...core].map(name => ({ name, inputSchema: { type: "object" } }));
+	const h = f.host();
+	await h.start();
+	const discover = (args: object) => h.tools.get("mcp_search_tools").execute("discovery", args);
+	const result = await discover({ server: "desktop", query: "uia" });
+	assert.deepEqual(result.details.activated, names);
+	assert.match(result.content[0].text, /reuse observed IDs/);
+	assert.deepEqual((await h.search("desktop 填写表单")).details.alreadyActive, names);
+	assert.deepEqual((await h.search("desktop ui_snapshot")).details.matches, [names[1]]);
+	assert.deepEqual((await discover({ server: "desktop", query: "uia", exact: true })).details.matches, []);
+	assert.deepEqual((await h.search("uia")).details.matches, []);
+	await h.stop();
+	const warm = f.host(undefined, name => name !== names[2], (tools, active) => ({
+		tools: [...tools.values()].filter(tool => tool.name !== names[0]), activeTools: active,
+	}));
+	await warm.start();
+	const restricted = await warm.search("desktop uia");
+	assert.deepEqual(restricted.details.activated, [names[1]]);
+	assert.deepEqual(restricted.details.rejected, [names[2]]);
+	assert.doesNotMatch(restricted.content[0].text, /window_management|reuse observed IDs/);
+	assert.equal(f.endpoint.initializes, 1);
+	assert.equal(f.endpoint.calls, 0);
+});
+
 test("cold on-demand desktop discovery starts once on an exact server word", async t => {
 	const f = await fixture(t), h = f.host();
 	f.writeConfig({ onDemand: true }, "desktop");
@@ -594,17 +679,11 @@ for (const configuration of ["absent", "empty"]) test(`MCP search reports an unc
 	assert.equal(f.endpoint.initializes, 0); assert.equal(f.endpoint.lists, 0); assert.equal(f.endpoint.calls, 0);
 });
 
-test("Codemode continues to an available browser after empty MCP search", async t => {
-	const f = await fixture(t);
-	writeFileSync(join(f.agentDir, "config", "mcp.json"), JSON.stringify({ version: 1, servers: {} }));
+async function runDiscoveryScripts(f: Awaited<ReturnType<typeof fixture>>, scripts: string[], extra: ((pi: ExtensionAPI) => void)[] = []) {
 	const settings = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
-	let browserCalls = 0;
 	const resources = new DefaultResourceLoader({ cwd: f.root, agentDir: f.agentDir, settingsManager: settings,
 		noExtensions: true, noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true,
-		extensionFactories: [mcpBridgeExtension, toolClassification, (pi: ExtensionAPI) => {
-			pi.registerTool({ name: "browser_exec", label: "browser fixture", description: "browser web search fixture",
-				parameters: Type.Object({}), execute: async () => { browserCalls++; return { content: [{ type: "text", text: "browser fixture completed" }], details: {} }; } });
-		}] });
+		extensionFactories: [mcpBridgeExtension, toolClassification, ...extra] });
 	await resources.reload();
 	assert.deepEqual(resources.getExtensions().errors, []);
 	const { session } = await createAgentSession({ cwd: f.root, agentDir: f.agentDir, resourceLoader: resources, settingsManager: settings,
@@ -613,10 +692,6 @@ test("Codemode continues to an available browser after empty MCP search", async 
 		modelRuntime: { hasConfiguredAuth: () => true, checkAuth: async () => ({ type: "api_key" }), isUsingOAuth: () => false, getModel: () => undefined, getCredentialGeneration: () => 0, getAuth: async () => undefined } as never });
 	f.cleanup.push(async () => { try { await emitSessionShutdownEvent(session.extensionRunner, { type: "session_shutdown", reason: "quit" }); } finally { session.dispose(); } });
 	await session.bindExtensions({});
-	const scripts = [
-		'text(await tools.tool_search({query:"browser",limit:1}));text(await tools.tool_search({query:"mcp",limit:1}));',
-		'text(await tools.mcp_search_tools({query:"web search"}));text(await tools.browser_exec({}));',
-	];
 	let response = 0;
 	session.agent.streamFunction = () => {
 		const code = scripts[response++];
@@ -629,8 +704,41 @@ test("Codemode continues to an available browser after empty MCP search", async 
 	};
 	await session.prompt("run offline discovery fixture");
 	const results = session.agent.state.messages.filter(message => message.role === "toolResult");
-	assert.equal(results.length, 2);
+	assert.equal(results.length, scripts.length);
 	assert.ok(results.every(result => !result.isError), JSON.stringify(results));
+	return results;
+}
+
+test("Codemode finds a cold desktop and calls a selected control in one script", async t => {
+	const f = await fixture(t);
+	f.writeConfig({ onDemand: true }, "desktop");
+	f.endpoint.serverName = "sbroenne.windows-mcp";
+	f.endpoint.tools = ["ui_batch", "ui_snapshot", "window_management"].map(name => ({ name, inputSchema: { type: "object" } }));
+	const results = await runDiscoveryScripts(f, [`
+		await tools.tool_search({query:"desktop uia",limit:1});
+		const group = await callTool("mcp_search_tools", {server:"desktop",query:"uia"});
+		text(group.details.matches);
+		const lookup = group.details.matches.find(name => name.endsWith("__window_management"));
+		text((await callTool(lookup, {})).content);
+	`]);
+	const output = JSON.stringify(results[0]!.content);
+	for (const tool of f.endpoint.tools) assert.ok(output.includes("mcp__desktop__" + tool.name));
+	assert.match(output, /fixture ok/);
+	assert.equal(f.endpoint.initializes, 1);
+	assert.equal(f.endpoint.calls, 1);
+});
+
+test("Codemode continues to an available browser after empty MCP search", async t => {
+	const f = await fixture(t);
+	writeFileSync(join(f.agentDir, "config", "mcp.json"), JSON.stringify({ version: 1, servers: {} }));
+	let browserCalls = 0;
+	const results = await runDiscoveryScripts(f, [
+		'text(await tools.tool_search({query:"browser",limit:1}));text(await tools.tool_search({query:"mcp",limit:1}));',
+		'text(await tools.mcp_search_tools({query:"web search"}));text(await tools.browser_exec({}));',
+	], [pi => {
+		pi.registerTool({ name: "browser_exec", label: "browser fixture", description: "browser web search fixture",
+			parameters: Type.Object({}), execute: async () => { browserCalls++; return { content: [{ type: "text", text: "browser fixture completed" }], details: {} }; } });
+	}]);
 	assert.match(JSON.stringify(results[1]!.content), /unconfigured/);
 	assert.match(JSON.stringify(results[1]!.content), /browser fixture completed/);
 	assert.equal(browserCalls, 1);

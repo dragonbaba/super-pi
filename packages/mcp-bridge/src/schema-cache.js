@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import lockfile from "proper-lockfile";
 import { agentDir } from "./config.js";
 import { loadActivationKey } from "./activation-key.js";
-import { MAX_SCHEMA_BYTES, MAX_TOOL_CATALOG_BYTES, canonicalJsonShape, sanitizeText, validateJsonShape } from "./security.js";
+import { MAX_TOOL_CATALOG_BYTES, canonicalJsonShape, sanitizeText, validateJsonShape } from "./security.js";
 
 // v2 may contain a first-page-only catalog. Keep the safe path, invalidate its contents.
 const CACHE_VERSION = 3;
@@ -155,9 +155,9 @@ function normalizeCachedTool(tool) {
   if (!tool || typeof tool !== "object" || typeof tool.name !== "string" || tool.name.length === 0 || tool.name.length > 512) return null;
   let inputSchema, outputSchema;
   try {
-    inputSchema = validateJsonShape(tool.inputSchema ?? { type: "object", properties: {} }, MAX_SCHEMA_BYTES);
+    inputSchema = validateJsonShape(tool.inputSchema ?? { type: "object", properties: {} });
     if (tool.outputSchema !== undefined) {
-      outputSchema = validateJsonShape(tool.outputSchema, MAX_SCHEMA_BYTES);
+      outputSchema = validateJsonShape(tool.outputSchema);
       if (outputSchema?.type !== "object") return null;
       outputSchema = canonicalJsonShape(outputSchema);
     }

@@ -14,7 +14,6 @@ import {
 export const MAX_CONFIG_BYTES = 256 * 1024;
 const requireHost = createRequire(import.meta.url);
 export const MAX_SERVERS = 16;
-export const MAX_SCHEMA_BYTES = 16 * 1024;
 export const MAX_TOOL_CATALOG_BYTES = 2 * 1024 * 1024;
 export const MAX_ACTIVATED_SCHEMA_BYTES = 48 * 1024;
 export const MAX_TEXT_BYTES = 50 * 1024;
@@ -73,9 +72,8 @@ export function boundedJson(value, maxBytes = MAX_TEXT_BYTES) {
   return truncateUtf8(serializeMcpStructured(value), maxBytes);
 }
 
-export function validateJsonShape(value, maxBytes = MAX_SCHEMA_BYTES, maxDepth = 32) {
-  const serialized = JSON.stringify(value);
-  if (Buffer.byteLength(serialized, "utf8") > maxBytes) throw new McpCatalogError("MCP tool schema exceeds the size limit");
+// Discovery accounts for bytes across pages. Cache reads and writes bound the entire envelope.
+export function validateJsonShape(value, maxDepth = 32) {
   const stack = [{ value, depth: 0 }];
   const seen = new Set();
   while (stack.length) {
@@ -86,7 +84,7 @@ export function validateJsonShape(value, maxBytes = MAX_SCHEMA_BYTES, maxDepth =
     seen.add(item.value);
     for (const child of Object.values(item.value)) stack.push({ value: child, depth: item.depth + 1 });
   }
-  return JSON.parse(serialized);
+  return JSON.parse(JSON.stringify(value));
 }
 
 /** Canonicalize an already validated JSON graph while preserving array order. */

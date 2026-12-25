@@ -38,7 +38,8 @@ async function fixture(label) {
   const directory = join(root, label);
   mkdirSync(directory);
   const title = basename(root) + "-" + label;
-  const child = spawn(pwsh, ["-NoProfile", "-STA", "-File", join(import.meta.dirname, "windows-computer-use-fixture.ps1"), directory, title], { env, windowsHide: false, stdio: "inherit" });
+  const child = spawn(pwsh, ["-NoProfile", "-NonInteractive", "-STA", "-WindowStyle", "Hidden", "-File",
+    join(import.meta.dirname, "windows-computer-use-fixture.ps1"), directory, title], { env, windowsHide: true, stdio: "inherit" });
   const exited = once(child, "exit");
   const window = { child, exited, title, directory };
   windows.push(window);
@@ -75,6 +76,69 @@ async function find(owner, windowHandle, name) {
   return result.items[0].id;
 }
 
+async function verifyWindow(owner, form) {
+  const { windows } = await call(owner, "window_management", { action: "find", title: form.title });
+  assert.equal(windows.length, 1);
+  assert.equal(windows[0].title, form.title);
+  assert.equal(windows[0].pid, form.child.pid);
+  assert.equal(windows[0].handle, form.handle);
+}
+
+async function compareFormActions(owner, form, staleId) {
+  const windowHandle = form.handle;
+  await verifyWindow(owner, form);
+  const start = performance.now();
+  const snapshot = await call(owner, "ui_snapshot", { windowHandle, mode: "auto" });
+  const snapshotMs = performance.now() - start;
+  const controls = snapshot.tree[0].children;
+  function control(name) {
+    const matches = controls.filter(item => item.name === name);
+    assert.equal(matches.length, 1);
+    assert.ok(matches[0].enabled && matches[0].id);
+    return matches[0].id;
+  }
+  const editor = control("Probe editor"), record = control("Record");
+  const receipts = join(form.directory, "records");
+  const samples = { single: [], reuse: [] };
+  let expected = "";
+  for (let round = 0; round < 30; round++) {
+    for (const method of round % 2 ? ["reuse", "single"] : ["single", "reuse"]) {
+      const text = "  中文\r\n" + String(round).padStart(2, "0") + (method === "reuse" ? "A" : "B") + "  ";
+      const before = performance.now();
+      if (method === "single") {
+        const elementId = await find(owner, windowHandle, "Probe editor");
+        await call(owner, "ui_type", { windowHandle, elementId, inputMode: "value", clearFirst: true, text });
+        assert.equal((await call(owner, "ui_read", { windowHandle, elementId })).text, text);
+        await call(owner, "ui_click", { windowHandle, elementId: await find(owner, windowHandle, "Record") });
+      } else {
+        const result = await call(owner, "ui_batch", { windowHandle, stopOnError: true, steps: JSON.stringify([
+          { action: "type", elementId: editor, inputMode: "value", clearFirst: true, text },
+          { action: "read", elementId: editor },
+          { action: "click", elementId: record },
+        ]) });
+        assert.equal(result.stepsSucceeded, 3);
+        assert.equal(result.steps[1].text, text);
+      }
+      samples[method].push(performance.now() - before);
+      expected += text + "<END>";
+      await until(() => contents(receipts) === expected);
+    }
+  }
+  await rejected(owner, "ui_batch", { windowHandle, stopOnError: true, steps: JSON.stringify([
+    { action: "read", elementId: staleId }, { action: "click", elementId: record },
+  ]) });
+  const updated = await call(owner, "ui_snapshot", { windowHandle, mode: "auto", since: snapshot.snapshotToken });
+  assert.ok(updated.snapshotToken);
+  assert.equal(contents(receipts), expected);
+  console.log("Verified 60 submissions and stale-ID stop. Initial snapshot ms", snapshotMs.toFixed(1));
+  for (const [name, times] of Object.entries(samples)) {
+    const first = times[0];
+    times.sort((a, b) => a - b);
+    const percentile = p => times[Math.ceil(p * times.length) - 1].toFixed(1);
+    console.log(name, "n", times.length, "first/p50/p95/max ms", first.toFixed(1), percentile(.5), percentile(.95), percentile(1));
+  }
+}
+
 try {
   mkdirSync(join(root, "config"));
   writeFileSync(join(root, "config/mcp.json"), JSON.stringify({ version: 1, servers: { desktop: {
@@ -88,8 +152,8 @@ try {
   const first = client(), second = client();
   await first.runtime.connect(config);
   await assert.rejects(second.runtime.connect(config), { code: "protocol-error" });
-  const discovered = await call(first, "window_management", { action: "find", title: form.title });
-  assert.ok(JSON.stringify(discovered).includes(windowHandle), JSON.stringify(discovered));
+  await verifyWindow(first, form);
+  await verifyWindow(first, other);
   const editor = await find(first, windowHandle, "Probe editor");
   const record = await find(first, windowHandle, "Record");
   const value = "  中文\r\nsecond line  ";
@@ -103,6 +167,10 @@ try {
   await rejected(first, "mouse_control", { ...mouse, expectedWindowTitle: other.title });
   assert.equal(contents(join(form.directory, "canvas")), "");
   await call(first, "window_management", { action: "activate", handle: windowHandle });
+  writeFileSync(join(form.directory, "check"), "1");
+  const checked = join(form.directory, "checked");
+  await until(() => contents(checked).length > 0);
+  assert.equal(contents(checked), "True", "Target canvas must be visible and in the foreground");
   await call(first, "mouse_control", { ...mouse, expectedWindowTitle: form.title });
   await until(() => contents(join(form.directory, "canvas")) === "1");
   assert.equal(contents(join(other.directory, "canvas")), "");
@@ -156,6 +224,7 @@ try {
   await rejected(second, "ui_read", { windowHandle, elementId: fresh });
   assert.equal(contents(join(other.directory, "records")), "");
   console.log("Passed cancellation, partial input, exactly one committed click, exclusive ownership, handoff and stale window");
+  await compareFormActions(second, other, editor);
 } finally {
   try { await Promise.all(clients.map(runtime => runtime.close())); }
   finally {

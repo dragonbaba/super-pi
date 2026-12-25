@@ -1,6 +1,15 @@
 param([string]$Root, [string]$Title)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class DesktopProbe {
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
 $form = [Windows.Forms.Form]::new()
 $form.Text = $Title
 $form.ClientSize = [Drawing.Size]::new(400, 215)
@@ -33,8 +42,21 @@ $form.Add_MouseClick({
     if ([Drawing.Rectangle]::new(280, 125, 70, 50).Contains($event.Location)) { [IO.File]::AppendAllText("$Root/canvas", '1') }
 })
 $form.Add_Shown({
+    # A hidden console can suppress the first ShowWindow for this form.
+    [void][DesktopProbe]::ShowWindow($form.Handle, 5)
     $point = $form.PointToScreen([Drawing.Point]::new(315, 150))
     $target = @{ handle = [string]$form.Handle.ToInt64(); x = $point.X - $form.Left; y = $point.Y - $form.Top }
     [IO.File]::WriteAllText("$Root/window", ($target | ConvertTo-Json -Compress))
 })
-try { [Windows.Forms.Application]::Run($form) } finally { $form.Dispose() }
+$timer = [Windows.Forms.Timer]::new()
+$timer.Interval = 40
+$timer.Add_Tick({
+    if ([IO.File]::Exists("$Root/check")) {
+        [IO.File]::Delete("$Root/check")
+        $point = $form.PointToScreen([Drawing.Point]::new(315, 150))
+        $ready = [DesktopProbe]::GetForegroundWindow() -eq $form.Handle -and [DesktopProbe]::WindowFromPoint($point) -eq $form.Handle
+        [IO.File]::WriteAllText("$Root/checked", [string]$ready)
+    }
+})
+$timer.Start()
+try { [Windows.Forms.Application]::Run($form) } finally { $timer.Dispose(); $form.Dispose() }
