@@ -189,7 +189,8 @@ test("decoded reservations use PCM rather than duration claims and include every
 });
 
 test("an audio refusal permits text recovery and fresh audio on the same route, transient failures do not retire audio", () => {
-	for (const errorMessage of ["400 invalid_audio", "input_audio is not supported", "Audio request rejected. Invalid clip."]) {
+	for (const errorMessage of ["400 invalid_audio", "input_audio is not supported", "Audio request rejected. Invalid clip.",
+		"Codex error: Audio input is not supported by this model."]) {
 		const failed: AssistantMessage = { ...assistant, content: [], stopReason: "error", errorMessage };
 		const next = { messages: [user, failed, follow] };
 		const projected = contextForModelCapabilities(subscription, next);
@@ -201,7 +202,8 @@ test("an audio refusal permits text recovery and fresh audio on the same route, 
 		assert.deepEqual(replay.input?.at(-1), { role: "user", content: [expected] });
 		assert.equal(contextForModelCapabilities(api, next), next);
 	}
-	for (const errorMessage of ["401 invalid token", "fetch failed", "429 requests exceeded", "input_audio connection timed out"]) {
+	for (const errorMessage of ["401 invalid token", "fetch failed", "429 requests exceeded", "input_audio connection timed out",
+		"Audio input connection timed out", "Video input is not supported by this model."]) {
 		const next: Context = { messages: [user, { ...assistant, content: [], stopReason: "error", errorMessage }, follow] };
 		assert.equal(contextForModelCapabilities(subscription, next), next);
 	}
@@ -313,6 +315,40 @@ test("a code-only subscription rejection is recoverable on the next text turn", 
 	assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
 	assert.equal(bodies.length, 2);
 	checkNotice(JSON.parse(bodies[1]).input);
+});
+
+test("a subscription audio refusal drops only the rejected soundtrack from the next video request", async t => {
+	const owner = createOpenAICodexTransportOwner();
+	const code = new CodemodeController(() => {});
+	t.after(() => owner.dispose());
+	t.after(() => code.close());
+	const frame = { type: "image", mimeType: "image/png", data: "aW1n" } as const;
+	const video: ToolResultMessage = { ...result, toolName: "codemode", content: [frame, clip] };
+	const history: Context = { tools: [code.definition], messages: [
+		{ ...user, content: "inspect video" }, { ...assistant, content: [{ ...call, name: "codemode" }] }, video,
+	] };
+	const bodies: string[] = [];
+	const settings = { apiKey: codexToken(), transport: "sse" as const, maxRetries: 0,
+		fetch: async (_url: unknown, init?: RequestInit) => {
+			const json = typeof init?.body === "string" ? init.body : zstdDecompressSync(init!.body as Uint8Array).toString();
+			bodies.push(json);
+			if (bodies.length === 1) return new Response(JSON.stringify({ detail: "Audio input is not supported by this model." }), { status: 400 });
+			return new Response(sseFrames(textEvents()), { headers: { "content-type": "text/event-stream" } });
+		} };
+	const failed = await owner.stream(subscription, history, settings).result();
+	assert.equal(failed.stopReason, "error");
+	assert.match(bodies[0]!, /input_audio/);
+	history.messages.push(failed, follow);
+	const resumed = await owner.stream(subscription, history, settings).result();
+	assert.equal(resumed.stopReason, "stop", resumed.errorMessage);
+	assert.equal(bodies.length, 2);
+	assert.ok(!/input_audio|UklGR/.test(bodies[1]!), "the follow-up replayed rejected audio");
+	const outputs = JSON.parse(bodies[1]!).input.filter((item: any) => item.type === "custom_tool_call_output");
+	assert.equal(outputs.length, 1);
+	assert.equal(outputs[0].call_id, call.id);
+	assert.match(JSON.stringify(outputs[0].output), /earlier audio request rejected/);
+	assert.ok(outputs[0].output.some((part: any) => part.type === "input_image" && part.image_url.endsWith(frame.data)));
+	assert.deepEqual(video.content, [frame, clip]);
 });
 
 test("the final send gate rejects changed media and incompatible models before network dispatch", async t => {

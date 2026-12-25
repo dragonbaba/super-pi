@@ -4,6 +4,8 @@
 
 在普通 Super Pi 对话中，请继续使用 [CodeMode 视频片段](codemode.md#视频片段)。粘贴路径保留为文字。切换到 OpenAI 模型也不会启动下面的独立会话。订阅失败时不会自动切换到付费 API。
 
+2026-12-26 的[订阅复测](evidence/astra-subscription-media-2026-12-26.md)中，Pro 登录的 Codex 后端经 HTTP 和 WebSocket 都拒绝了 `video_read`。同一账户用 `read_media` 读取带时间戳的画面与原生音频成功。[Codex 客户端的视频附件功能](https://help.openai.com/en/articles/20001708-analyze-uploaded-videos-with-video-understanding)与此 SDK 的接入方式不同。
+
 ## 本地视频
 
 仅从可信宿主应用传入用户选定的工作区和文件。这个入口直接使用宿主的文件权限，不接收来自 Agent 的路径，也不经过 Agent 的权限提示和 MXC。不要用它代替受沙箱约束的工具调用。需要在工作区外安装支持 `fd` 协议的 FFmpeg 和 ffprobe。Windows 主目录下的标准包管理器安装参见[解码器查找规则](codemode.md#音频引用)。

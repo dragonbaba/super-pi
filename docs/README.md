@@ -16,6 +16,7 @@
 - [OpenAI Codex 订阅模型目录](evidence/openai-codex-catalog-2026-12-09.md)记录旧模型退役、隐藏模型和官方目录核对结果。
 - [GPT-6.3 Astra 订阅与 API 目录验证](evidence/codex-astra-63.md)记录路由选择、上下文上限、实际输入支持和分层价格。
 - [Astra 音频请求验证](evidence/astra-audio-requests.md)记录订阅的三种音频输入、API 离线验证和缓存边界。[长会话与压缩](evidence/astra-audio-lifecycle.md)记录音频省略校验、断线重建和资源释放。
+- [Astra 订阅音视频复测](evidence/astra-subscription-media-2026-12-26.md)对比原生 `video_read` 与 CodeMode 片段读取，记录原生音频验证和拒绝后的续聊修复。
 - [OpenRouter 生图请求路由](evidence/openrouter-image-endpoint.md)记录模型端点、旧目录记录、图像响应和内存验证。
 - [离线模型目录恢复](evidence/recovered-model-catalog.md) 记录静态目录新增条目和现有模型参数的来源及校验。
 - [沙箱路径与网络](execution-environments.md#路径网络与工具安装)：工作区绝对路径、来宾 cwd、全局网络开关和依赖安装。
