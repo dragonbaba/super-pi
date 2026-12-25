@@ -39,7 +39,7 @@ const result = await callTool("mcp_search_tools", {server:"desktop", query:"uia"
 text(result.content)
 ```
 
-也可用 `{query:"desktop"}` 或 `{query:"desktop 填写表单"}`。按返回的可用名称执行 `describeTools([name])` 和 `callTool(name, args)`。需要单项工具时用 `{server:"desktop",query:"ui_find",exact:true}`。查看服务用 `{mode:"servers"}`，查看桌面工具目录用 `{mode:"names",server:"desktop"}`，后者会明确选中服务。
+也可用 `{query:"desktop 填写表单"}`。单独搜索 `desktop` 时，已知的同名工具优先。如有重名，用 `{server:"desktop",query:"uia"}` 明确选择桌面。按返回的可用名称执行 `describeTools([name])` 和 `callTool(name, args)`。需要单项工具时用 `{server:"desktop",query:"ui_find",exact:true}`。查看服务用 `{mode:"servers"}`，查看桌面工具目录用 `{mode:"names",server:"desktop"}`，后者会明确选中服务。
 
 ## 定位、操作与恢复
 

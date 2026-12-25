@@ -28,7 +28,7 @@
 
 ## 复现
 
-在空闲的 Windows 交互桌面执行。第一条命令复测最终两种操作和窗口行为，可替换驱动路径比较版本。第二条复测工具发现及激活。最终 569 项 MCP 测试、39 项工具搜索测试和 `npm run check` 通过。
+在空闲的 Windows 交互桌面执行。第一条命令复测最终两种操作和窗口行为，可替换驱动路径比较版本。第二条复测工具发现及激活，覆盖桌面目录冷启动和缓存命中时的同名工具优先级。571 项 MCP 测试、39 项工具搜索测试和 `npm run check` 通过。
 
 ```powershell
 node scripts/acceptance/windows-computer-use.mjs D:/Tools/windows-mcp/Sbroenne.WindowsMcp.exe (Get-Command pwsh).Source

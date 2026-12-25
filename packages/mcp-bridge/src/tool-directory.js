@@ -36,8 +36,10 @@ export function discoveryScope(runtime, query, server, nameKind, exact) {
   if (single && (exact || nameKind)) return { term: query };
   const word = qualified ? "" : (single ? query : query.slice(0, split)).toLowerCase();
   const owners = [];
-  for (const { config } of runtime.states.values()) {
+  for (const { config, catalogReady, tools } of runtime.states.values()) {
     if (!config.enabled) continue;
+    // Leave a known raw name unscoped for exactTools to check visibility and ambiguity.
+    if (single && catalogReady && tools.has(query)) return { term: query };
     if (qualified ? !query.startsWith(piToolServerPrefix(config.id)) : word !== config.id.toLowerCase()) continue;
     if (!single || isWindowsDesktop(config)) owners.push(config.id);
   }

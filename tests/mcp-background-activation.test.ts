@@ -456,6 +456,31 @@ test("Windows launcher acquires a cold desktop only on explicit selection", asyn
 	assert.equal(connections, 3);
 });
 
+for (const warm of [false, true]) test(`exact raw tool wins over a ${warm ? "cached" : "cold"} desktop server shortcut`, async t => {
+	const f = await fixture(t);
+	const servers = {
+		desktop: { command: process.execPath, args: ["-File", resolve("packages/mcp-bridge/src/windows-desktop.ps1")], onDemand: true },
+		files: { command: process.execPath, args: ["files"], onDemand: true },
+	};
+	writeFileSync(join(f.agentDir, "config", "mcp.json"), JSON.stringify({ version: 1, servers }));
+	const [desktop, files] = loadMcpConfig(f.root, false).servers;
+	const cache = new McpSchemaCache();
+	assert.ok(cache.put(files, f.root, [{ name: "desktop", inputSchema: { type: "object" } }], null));
+	if (warm) {
+		const tools = ["window_management", "ui_snapshot", "ui_batch"].map(name => ({ name, inputSchema: { type: "object" } }));
+		assert.ok(cache.put(desktop, f.root, tools, { name: "sbroenne.windows-mcp", version: "1" }));
+	}
+	const connect = t.mock.method(McpBridgeRuntime.prototype, "connect", async () => {});
+	const h = f.host();
+	await h.start();
+	const result = await h.search("desktop");
+	assert.deepEqual(result.details.activated, ["mcp__files__desktop"]);
+	assert.equal(connect.mock.callCount(), 0);
+	const explicit = await h.search("desktop uia");
+	if (warm) assert.equal(explicit.details.activated.length, 3);
+	assert.equal(connect.mock.callCount(), warm ? 0 : 1);
+});
+
 test("Windows UIA discovery groups only visible controls, preserving exact lookups and host decisions", async t => {
 	const f = await fixture(t);
 	f.writeConfig({ onDemand: true }, "desktop");
