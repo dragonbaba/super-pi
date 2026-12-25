@@ -3,20 +3,46 @@ import { piToolName, piToolServerPrefix } from "./security.js";
 
 const PAGE_SIZE = 32;
 const WHITESPACE = /\s/u;
+const DESKTOP_LAUNCHER = /(?:^|[\\/])windows-desktop\.ps1$/i;
+const WINDOWS_DRIVER = /(?:^|[\\/])Sbroenne\.WindowsMcp\.exe$/i;
+const UIA_TASK = /^(?:uia|ui automation|windows uia|桌面操作|窗口|控件|点击控件|填写表单|批量输入)$/iu;
+const UIA_TOOLS = ["window_management", "ui_snapshot", "ui_batch"];
+const UIA_HINT = 'Verify the window with window_management find. Use ui_snapshot with mode "auto" once, then reuse observed IDs in ui_batch on that window (steps as a JSON string, stopOnError true). Prefer value input and targeted reads. Split before a click that depends on readback. Refresh stale IDs and check partial results before retrying.';
 
-export function discoveryScope(runtime, query, server, nameKind) {
+export function isWindowsDesktop(config) {
+  if (config.transport !== "stdio") return false;
+  if (WINDOWS_DRIVER.test(config.command)) return true;
+  for (const arg of config.args ?? []) if (DESKTOP_LAUNCHER.test(arg)) return true;
+  return false;
+}
+
+export function windowsUiaTools(state, term, eligible) {
+  if (!state?.catalogReady || state.serverInfo?.name !== "sbroenne.windows-mcp") return;
+  if (!UIA_TASK.test(term) && term.toLowerCase() !== state.config.id.toLowerCase()) return;
+  const names = [];
+  for (const raw of UIA_TOOLS) {
+    if (!state.tools.has(raw)) return;
+    const name = piToolName(state.config.id, raw);
+    if (!eligible || eligible.has(name)) names.push(name);
+  }
+  return { names, hint: names.length === UIA_TOOLS.length ? UIA_HINT : undefined };
+}
+
+export function discoveryScope(runtime, query, server, nameKind, exact) {
   if (server !== undefined || nameKind === "raw") return { server, term: query };
   const qualified = query.startsWith("mcp__");
   const split = qualified ? -1 : query.search(WHITESPACE);
-  if (!qualified && split < 0) return { term: query };
-  const word = split < 0 ? "" : query.slice(0, split).toLowerCase();
+  const single = !qualified && split < 0;
+  if (single && (exact || nameKind)) return { term: query };
+  const word = qualified ? "" : (single ? query : query.slice(0, split)).toLowerCase();
   const owners = [];
   for (const { config } of runtime.states.values()) {
     if (!config.enabled) continue;
-    if (qualified ? query.startsWith(piToolServerPrefix(config.id)) : word === config.id.toLowerCase()) owners.push(config.id);
+    if (qualified ? !query.startsWith(piToolServerPrefix(config.id)) : word !== config.id.toLowerCase()) continue;
+    if (!single || isWindowsDesktop(config)) owners.push(config.id);
   }
   if (owners.length > 1) return { ambiguous: owners };
-  const term = qualified || !owners.length ? query : query.slice(split).trimStart();
+  const term = split < 0 || !owners.length ? query : query.slice(split).trimStart();
   return { server: owners[0], term, qualified };
 }
 

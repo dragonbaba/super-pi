@@ -49,6 +49,8 @@ Remote tools are registered as `mcp__<server>__<tool>` (bounded and collision-ch
 
 For a visible MCP server, a combined query such as `tool_search({query:"blender 渲染"})` selects the discovery tool. Pass the same query to `tools.mcp_search_tools`. Only the bridge selects remote capabilities for this route. For a cold on-demand server, discover the MCP entry with `tool_search({query:"mcp"})` first.
 
+For the [Windows desktop setup](../../docs/windows-computer-use.md), `tool_search({query:"desktop uia"})` finds the MCP entry even with a cold catalog. In the same script use `await callTool("mcp_search_tools", {server:"desktop",query:"uia"})` to select the window, snapshot and batch tools together. The bridge checks the Windows MCP identity and catalog and applies the usual visibility, activation budget and host policy. Reuse observed control IDs on the verified window for [repeated form actions](../../docs/evidence/windows-uia-2026-12-26.md). Inspect partial effects before retrying.
+
 Capability search recognizes joined Chinese phrases, punctuation and space-separated terms. It keeps literal matches, segments unfamiliar Chinese text and expands a limited bilingual vocabulary for English catalogs. For instance, `场景渲染` ranks tools covering both concepts first. `拉取请求` matches common spellings of pull request. Repeated terms count once. This is lexical search with a finite vocabulary. Try English terms or names mode for other concepts. Exact names take precedence and bypass expansion. A scoped capability miss in a ready catalog includes the first visible names page with status `no_matches` and activates nothing. Use names mode for further pages.
 
 Discovery results distinguish `activated`, `alreadyActive` and `rejected` exact
@@ -65,7 +67,7 @@ Use `tools.mcp_search_tools({mode:"servers"})` to list configured enabled server
 A fully qualified query or a server paired with an exact remote name activates only the matched tool. Use `{server:"desktop",query:"ui_find",exact:true}` to require a name match. An ambiguous query returns candidate server IDs. Supply the original configured ID in `server` to disambiguate. If a remote name also spells another tool's qualified name, the response lists both visible choices. Set `nameKind:"qualified"` for the directory spelling or `nameKind:"raw"` for the remote spelling. Capability queries continue to use the ranked search and activation budgets.
 
 Session startup performs local configuration/cache setup, then connects uncached
-servers in the background by default. With `onDemand: true`, a cold server starts when selected explicitly, by a unique qualified prefix, or by a query containing its configured ID as a separate word. A cached catalog remains searchable by capability. See the [Windows desktop setup](../../docs/windows-computer-use.md). `/mcp-status` shows connections in progress. A names query or server-scoped search waits only for the selected server.
+servers in the background by default. With `onDemand: true`, a cold server starts when selected explicitly, by a unique qualified prefix, or normally by a query containing its configured ID as a separate word. A cached catalog remains searchable by capability. For `windows-desktop.ps1` or a direct `Sbroenne.WindowsMcp.exe` command, on-demand capability search requires explicit selection via the server field, the ID alone or at the start of the query, or a qualified tool name. An incidental mention in an unrelated search leaves the desktop idle. `/mcp-status` shows connections in progress. A names query or server-scoped search waits only for the selected server.
 An unscoped capability search waits for relevant discovery to avoid false
 misses and ambiguous raw names. A cached tool call joins its own connection. Concurrent callers share the connection attempt. Cancelling a
 search or a cached-tool waiter stops that wait without cancelling another
@@ -408,24 +410,23 @@ override. Search for its tools again to activate the project definition.
 ## Safety boundaries
 
 - Super Pi runtime gate: `1.x` and legacy `0.84.x`.
-- Validated schema metadata is cached under `~/.sp/agent/cache/mcp-schemas-v1.json` (2 MiB total, 16 entries, 30-day age bound). The filename is retained for upgrades; its current payload version is 2. Commands, URLs, environment values, and headers contribute to an in-memory configuration digest. Only an HMAC of that digest is persisted, using the existing `mcp-activation.key` with a schema-cache-specific domain. Cache metadata is not encrypted, and the HMAC identifies the configuration rather than authenticating the whole file.
-- Without a usable local key, schema caching is disabled and servers are discovered normally. A different key cannot reuse the previous cache. Legacy version-1 caches are never reused and are replaced with an empty version-2 cache on load before rediscovery, even if the key is unavailable. If file permissions prevent replacement, the legacy file remains on disk but is not used; it must be removed or made writable separately. Previously copied legacy files are outside this upgrade's protection.
+- Validated schema metadata is cached under `~/.sp/agent/cache/mcp-schemas-v1.json` (2 MiB total, 16 entries, 30-day age bound). The filename is retained for upgrades. The current payload version is 3. Commands, URLs, environment values, and headers contribute to an in-memory configuration digest. Only an HMAC of that digest is persisted, using the existing `mcp-activation.key` with a schema-cache-specific domain. Cache metadata is unencrypted. The HMAC identifies the configuration and does not authenticate the whole file.
+- Without a usable local key, schema caching is disabled and servers are discovered normally. A different key cannot reuse the previous cache. On load, the bridge replaces version-1 and version-2 caches with an empty current cache before rediscovery, even if the key is unavailable. If file permissions prevent replacement, the legacy file remains unused on disk. Previously copied legacy files are outside this upgrade's protection.
 - Startup checks for a legacy cache before parsing global or trusted-project
   MCP configuration, so missing, empty, or invalid configuration cannot prevent
   migration. This preparation does not create a key, construct an MCP runtime,
-  or load the MCP SDK. Valid version-2 caches stay unchanged; missing caches
+  or load the MCP SDK. Valid version-3 caches stay unchanged. Missing caches
   are not created. Configured runtimes reuse the bounded read snapshot instead
   of reading and parsing the cache a second time; configuration errors still
   appear unchanged.
 - Readable regular cache files within the size limit are also reset when their
-  JSON is malformed or their top-level format lacks numeric version 2 and an
+  JSON is malformed or their top-level format lacks numeric version 3 or an
   `entries` array. A truncated legacy fingerprint is therefore scrubbed even
-  when its version can no longer be parsed. This recognizes the v2 format;
-  existing per-entry/schema validation still applies, and it does not authenticate
-  the file. Missing files, symlinks, directories, oversized files and read failures
+  when its version can no longer be parsed. The bridge also validates each entry
+  and schema. Missing files, symlinks, directories, oversized files and read failures
   remain outside the replacement path. Failed replacements are never reused.
 - A cache hit registers deferred tools without starting the MCP server; the first actual remote call connects and refreshes the cache. A cache miss follows the configured background or on-demand discovery mode.
-- At most 16 configured servers, 128 tools per server, and 64 KiB per tool schema.
+- At most 16 configured servers and 128 tools per server. All pages of a server's tool catalog share a 2 MiB budget, including input and output schemas. Individual schemas can use the available space and remain subject to the depth and structure checks.
 - Tool descriptions, errors, and text/resource output are stripped of ANSI/OSC/control sequences.
 - Text is bounded to approximately 50 KiB; images are bounded to 5 MiB each and 10 MiB total. Response bodies are capped at 10 MiB, SSE events at 4 MiB, and content arrays at 256 items before conversion.
 - With result recovery enabled, CodeMode can hold a valid MCP `audio` block (`audio/wav` or `audio/x-wav`, mono or stereo PCM16) on the host. Use `await show(result.ref)` to include it in a successful tool result on the official ChatGPT Astra route. The host rebuilds the WAV from samples. Audio can be saved in the session. The API route and other unsupported targets receive an omission notice.
