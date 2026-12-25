@@ -16,7 +16,7 @@ export function acceptsAudio(model: Model<Api>, position: "user" | "toolResult")
 
 // Only a positive rejection on this model retires earlier audio. Transport and
 // authentication errors can mention the field without rejecting its contents.
-const AUDIO_REJECTION = /\b(?:invalid_audio(?:_format)?|unsupported_audio|audio_too_large)\b|\binput_audio\b.{0,100}\b(?:not supported|unsupported|invalid|too large)\b|\b(?:unsupported|invalid value|does not support)\b.{0,80}\binput_audio\b/i;
+const AUDIO_REJECTION = /\b(?:invalid_audio(?:_format)?|unsupported_audio|audio_too_large|audio input is not supported by this model)\b|\binput_audio\b.{0,100}\b(?:not supported|unsupported|invalid|too large)\b|\b(?:unsupported|invalid value|does not support)\b.{0,80}\binput_audio\b/i;
 
 export function audioErrorMessage(message: string, code: unknown): string {
 	return typeof code === "string" && AUDIO_REJECTION.test(code) ? "Audio request rejected. " + message : message;
