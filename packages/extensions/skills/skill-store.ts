@@ -168,32 +168,43 @@ async function destinationError(root: string, slug: string): Promise<SkillResult
   }
 }
 
-// Keep the private staging directory until source removal commits the move.
-// A different process may replace the published directory before rollback.
+// Retire the source while the complete copy is still private. Once a folder is
+// public, another writer may edit any file without changing the folder's mtime.
 async function publishSkillCopy(source: string, target: string, bundle: boolean): Promise<void> {
   const destination = path.dirname(target);
   const staging = await fs.mkdtemp(path.join(path.dirname(destination), ".moving-"));
   const staged = path.join(staging, "bundle");
+  const definition = path.join(staged, "SKILL.md");
+  let preserve = false;
   try {
+    const before = await fs.lstat(source, { bigint: true });
+    if (!before.isFile()) throw new Error("Invalid skill definition");
     if (bundle) {
       await fs.cp(path.dirname(source), staged, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
     } else {
       await fs.mkdir(staged);
-      await fs.copyFile(source, path.join(staged, "SKILL.md"), fs.constants.COPYFILE_EXCL);
+      await fs.copyFile(source, definition, fs.constants.COPYFILE_EXCL);
     }
-    const owned = await fs.lstat(staged, { bigint: true });
-    await fs.rename(staged, destination);
+    const current = await fs.lstat(source, { bigint: true });
+    if (before.dev !== current.dev || before.ino !== current.ino || before.ctimeNs !== current.ctimeNs
+        || before.mtimeNs !== current.mtimeNs || before.size !== current.size || !(await fs.lstat(definition)).isFile()) {
+      throw new Error("Skill definition changed while copying. Reload before retrying.");
+    }
+    if (await skillEntry(destination)) throw new Error("Skill destination already exists.");
+    await fs.unlink(source);
     try {
-      await fs.unlink(source);
-    } catch (error) {
-      const current = await fs.lstat(destination, { bigint: true });
-      if (current.dev === owned.dev && current.ino === owned.ino && current.mtimeNs === owned.mtimeNs) {
-        await fs.rename(destination, staged);
+      await fs.rename(staged, destination);
+    } catch (publishError) {
+      // A concurrent edit may have recreated the source. Never replace it.
+      try { await fs.copyFile(definition, source, fs.constants.COPYFILE_EXCL); }
+      catch (restoreError) {
+        preserve = true;
+        throw new AggregateError([publishError, restoreError], `Cannot restore ${source}. Recover the original from ${definition}.`);
       }
-      throw error;
+      throw publishError;
     }
   } finally {
-    await fs.rm(staging, { force: true, recursive: true });
+    if (!preserve) await fs.rm(staging, { force: true, recursive: true });
   }
 }
 

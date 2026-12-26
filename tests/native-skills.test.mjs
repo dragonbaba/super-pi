@@ -219,7 +219,7 @@ test("failed single-file moves roll back their directory and leave a replacement
   const blocked = t.mock.method(promises, "unlink", async file => {
     if (file !== source) return unlink(file);
     if (replace) {
-      await promises.rename(target, join(cwd, "previous"));
+      assert.equal(existsSync(target), false);
       mkdirSync(target);
       writeFileSync(join(target, "note.txt"), "another owner");
     }
@@ -236,6 +236,80 @@ test("failed single-file moves roll back their directory and leave a replacement
     assert.deepEqual(await promises.readdir(globalSkillsDir), ["flat"]);
   } finally {
     blocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+for (const bundle of [false, true]) {
+  test("source removal failure preserves concurrent edits to " + (bundle ? "a companion" : "a definition"), async t => {
+    const { cwd, agentDir } = fixture(t);
+    const globalSkillsDir = join(agentDir, "skills"), projectSkillsDir = join(cwd, ".sp", "skills");
+    const store = new SkillStore({ globalSkillsDir, projectSkillsDir, projectName: "repo" });
+    const from = join(projectSkillsDir, "sample"), to = join(globalSkillsDir, "sample");
+    const source = bundle ? join(from, "SKILL.md") : from + ".md";
+    const edited = join(to, bundle ? "guide.md" : "SKILL.md");
+    mkdirSync(bundle ? from : projectSkillsDir, { recursive: true });
+    writeFileSync(source, "---\nname: sample\ndescription: Shared\n---\nOriginal.");
+    if (bundle) writeFileSync(join(from, "guide.md"), "before");
+    const [item] = await store.loadIndex("project");
+    const rename = promises.rename, unlink = promises.unlink;
+    const crossing = t.mock.method(promises, "rename", async (src, dest) => {
+      if (src === from) throw Object.assign(new Error("different drives"), { code: "EXDEV" });
+      return rename(src, dest);
+    });
+    const blocked = t.mock.method(promises, "unlink", async file => {
+      if (file !== source) return unlink(file);
+      // A writer wins the destination name while our copy is still private.
+      assert.equal(existsSync(to), false);
+      mkdirSync(to);
+      writeFileSync(edited, "edited");
+      throw new Error("source locked");
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(store.move(item.skillId, "global"), /source locked/);
+      assert.equal(readFileSync(edited, "utf8"), "edited");
+      assert.match(readFileSync(source, "utf8"), /Original/);
+    } finally {
+      crossing.mock.restore();
+      blocked.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}
+
+test("publication failure restores the original or retains a private copy if another writer reclaimed the source", async t => {
+  const { cwd, agentDir } = fixture(t);
+  const globalSkillsDir = join(agentDir, "skills"), projectSkillsDir = join(cwd, ".sp", "skills");
+  const store = new SkillStore({ globalSkillsDir, projectSkillsDir, projectName: "repo" });
+  const source = join(projectSkillsDir, "single.md");
+  const original = "---\nname: single\ndescription: Standalone\n---\nOriginal.";
+  mkdirSync(projectSkillsDir, { recursive: true });
+  writeFileSync(source, original);
+  const [item] = await store.loadIndex("project");
+  const rename = promises.rename;
+  let reclaimed = false;
+  const mock = t.mock.method(promises, "rename", async (from, to) => {
+    if (to !== join(globalSkillsDir, "single")) return rename(from, to);
+    assert.equal(existsSync(source), false);
+    if (reclaimed) writeFileSync(source, original.replace("Original.", "New."));
+    throw new Error("publication failed");
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(store.move(item.skillId, "global"), /publication failed/);
+    assert.equal(readFileSync(source, "utf8"), original);
+    assert.deepEqual(await promises.readdir(globalSkillsDir), []);
+    reclaimed = true;
+    await assert.rejects(store.move(item.skillId, "global"), /Recover the original from/);
+    assert.match(readFileSync(source, "utf8"), /New\./);
+    const names = await promises.readdir(globalSkillsDir);
+    assert.equal(names.length, 1);
+    assert.match(names[0], /^\.moving-/);
+    assert.equal(readFileSync(join(globalSkillsDir, names[0], "bundle", "SKILL.md"), "utf8"), original);
+    assert.deepEqual(loadSkills({ cwd, agentDir, skillPaths: [], includeDefaults: true }).skills.map(x => x.filePath), [source]);
+  } finally {
+    mock.mock.restore();
     syncBuiltinESMExports();
   }
 });
