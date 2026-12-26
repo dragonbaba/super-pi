@@ -453,6 +453,87 @@ test("Swarm directs a parallel start for plain menu input and ordinary slash tas
 	await f.internal.defaultEditor.onSubmit("/swarm stop");
 });
 
+test("round reminders distinguish alerts and single-phase strategies from handoffs", async t => {
+	const reminders: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = JSON.stringify(context.messages.at(-1));
+		if (last.includes("Private Swarm status")) reminders.push(last);
+		return response("ok");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = await f.session.enableInteractiveSwarm();
+	for (const [task, id] of [["ordinary", "slow/one"], ["ordinary", "stall/one"], ["verify task", "1"],
+		["boost task", "2"], ["explore task", "3"], ["build task", "4"]]) {
+		team.selectTask(task);
+		team.wake.raise("quiet", id);
+		await tick();
+		await team.wake.drain();
+		await f.session.waitForIdle();
+	}
+	assert.deepEqual(reminders.map(text => text.includes("reconcile evidence")), [false, false, false, false, false, true]);
+});
+
+test("one user request can delegate a second round after reading the first round's evidence", { timeout: 30000 }, async t => {
+	let requests = 0;
+	const server = createServer(async (req, res) => {
+		for await (const _chunk of req) { /* Drain the request. */ }
+		const id = ++requests;
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "round-" + id, choices: [{ index: 0,
+			delta: { content: "evidence " + id }, finish_reason: "stop" }] }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "waves",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const finished = new Pending<void>();
+	const wakes: string[] = [], reports: string[] = [];
+	let turn = 0;
+	function batch(prefix: string) {
+		return call(turn, { action: "spawn", members: ["a", "b"].map(key => ({
+			name: prefix + key, route: "local", capability: "observer", scope: key + ".txt", brief: prefix + " evidence",
+		})) });
+	}
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = JSON.stringify(context.messages.at(-1));
+		turn++;
+		if (turn === 1) return batch("inspect");
+		if (turn === 2 || turn === 5) {
+			wakes.push(last);
+			return call(turn, { action: "read", name: turn === 2 ? "inspecta" : "checka" });
+		}
+		reports.push(last);
+		if (turn === 3 || turn === 6) return call(turn, { action: "read", name: turn === 3 ? "inspectb" : "checkb" });
+		if (turn === 4 && context.systemPrompt?.includes("delegate independent unfinished scopes") &&
+			wakes[0].includes("delegate independent unfinished scopes")) return batch("check");
+		finished.resolve();
+		return response("integrated");
+	});
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, runtime, permissionMode: "read-only", mediaReader: true });
+	t.after(() => f.release());
+	saveSwarmPool(join(f.root, "agent"), [{ id: "local", identity: modelIdentity(model), allowedUses: ["observer"],
+		allowedThinking: ["off"], maxConcurrent: 2 }]);
+	await f.mode.init();
+	await f.internal.defaultEditor.onSubmit("/swarm inspect two inputs and check independent findings");
+	const team = f.session.interactiveSwarm!;
+	await finished.promise;
+	await f.session.waitForIdle();
+	assert.equal(requests, 4);
+	assert.equal(team.summary().done, 4);
+	assert.equal(team.unfinished, false);
+	assert.equal(wakes.length, 2);
+	for (const wake of wakes) assert.match(wake, /reconcile evidence.*hibernated.*spawn new names.*Stop when done.*quiet/);
+	assert.equal(reports.length, 4);
+	for (const report of reports) assert.match(report, /evidence [1-4]/);
+	assert.doesNotMatch(f.internal.chatContainer.render(120).join("\n"), /delegate independent unfinished scopes/);
+});
+
 test("Chat Completions gets one request-local dispatch cue and none on tool results or after stop", async t => {
 	const model = { ...ALPHA_MODEL, api: "openai-completions" as const, id: "stateless" };
 	const counts: number[] = [];
