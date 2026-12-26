@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { getSkillDirectoryRules } from "@super-pi/coding-agent";
 import { scanContent } from "./content-scanner.ts";
 import {
   buildSkillId,
@@ -151,6 +152,22 @@ async function checkRoot(root: string): Promise<boolean> {
   return !!dir;
 }
 
+async function destinationError(root: string, slug: string): Promise<SkillResult | undefined> {
+  if (!await checkRoot(root)) return;
+  const { skillFile, matcher } = getSkillDirectoryRules(root, await fs.readdir(root, { withFileTypes: true }));
+  if (skillFile) {
+    return { success: false, error: `${skillFile} defines a single skill. The host cannot discover child skills here. Choose another scope.` };
+  }
+  const child = path.join(root, slug);
+  const excluded = matcher.ignores(`${slug}/`);
+  if (!excluded && (await skillEntry(child))?.isDirectory()) {
+    getSkillDirectoryRules(child, await fs.readdir(child, { withFileTypes: true }), root, matcher);
+  }
+  if (excluded || matcher.ignores(`${slug}/SKILL.md`)) {
+    return { success: false, error: `Skill discovery ignores ${path.join(child, "SKILL.md")}. Choose another name or scope.` };
+  }
+}
+
 export class SkillStore {
   private readonly globalSkillsDir: string;
   private readonly projectSkillsDir: string | null;
@@ -210,15 +227,20 @@ export class SkillStore {
     }
 
     const skillId = buildSkillId(scope, slug, this.projectName);
-    const existing = await this.findLocationById(skillId);
-    if (existing) {
-      return {
-        success: false,
-        error: `Skill '${slug}' already exists (${skillId}). Use 'patch' or 'update' to update it.`,
-        conflictType: "duplicate",
-        similarSkillIds: [skillId],
-        suggestedAction: "patch",
-      };
+    const directory = path.join(root, slug);
+    for (const location of await this.scanScope(root, scope, this.projectName ?? undefined)) {
+      if (location.skillId === skillId) {
+        return {
+          success: false,
+          error: `Skill '${slug}' already exists (${skillId}). Use 'patch' or 'update' to update it.`,
+          conflictType: "duplicate",
+          similarSkillIds: [skillId],
+          suggestedAction: "patch",
+        };
+      }
+      if (!path.relative(directory, location.path).startsWith(".." + path.sep)) {
+        return { success: false, error: `Creating '${slug}' would hide ${location.path}. Choose a different name.` };
+      }
     }
 
     if (scope === "global") {
@@ -247,12 +269,13 @@ export class SkillStore {
       }
     }
 
-    const filePath = path.join(root, slug, "SKILL.md");
-    await checkRoot(root);
+    const filePath = path.join(directory, "SKILL.md");
+    const blocked = await destinationError(root, slug);
+    if (blocked) return blocked;
     await fs.mkdir(root, { recursive: true });
-    const dir = await skillEntry(path.dirname(filePath));
+    const dir = await skillEntry(directory);
     if (dir && !dir.isDirectory()) throw new Error("Invalid skill directory");
-    if (!dir) await fs.mkdir(path.dirname(filePath));
+    if (!dir) await fs.mkdir(directory);
 
     const displayName = name;
     const storedName = slug;
@@ -401,7 +424,8 @@ export class SkillStore {
 
     const targetSkillId = buildSkillId(targetScope, parsed.slug, this.projectName);
     const targetPath = path.join(targetRoot, parsed.slug, "SKILL.md");
-    await checkRoot(targetRoot);
+    const blocked = await destinationError(targetRoot, parsed.slug);
+    if (blocked) return blocked;
     if (await skillEntry(path.dirname(targetPath)) || await this.findLocationById(targetSkillId)) {
       return {
         success: false,
@@ -584,31 +608,28 @@ export class SkillStore {
     if (!await checkRoot(root)) return [];
     const results: SkillLocation[] = [];
 
-    const walk = async (dir: string, isRoot: boolean): Promise<void> => {
+    const walk = async (dir: string, inherited?: ReturnType<typeof getSkillDirectoryRules>["matcher"]): Promise<void> => {
       const entries = await fs.readdir(dir, { withFileTypes: true });
-      const dirs = entries.filter((entry) => entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
-      const files = entries.filter((entry) => entry.isFile()).sort((a, b) => a.name.localeCompare(b.name));
-
-      for (const entry of dirs) {
-        if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-        const childDir = path.join(dir, entry.name);
-        const skillFile = path.join(childDir, "SKILL.md");
-        if ((await skillEntry(skillFile))?.isFile()) {
-          results.push({
-            skillId: buildSkillId(scope, entry.name, projectName),
-            scope,
-            slug: entry.name,
-            fileName: "SKILL.md",
-            path: skillFile,
-            projectName,
-          });
-        } else await walk(childDir, false);
+      const { skillFile, matcher } = getSkillDirectoryRules(dir, entries, root, inherited);
+      if (skillFile) {
+        // The root itself and linked skills belong to the loader, never to movable child bundles.
+        if (dir !== root && (await skillEntry(skillFile))?.isFile()) {
+          const slug = path.basename(dir);
+          results.push({ skillId: buildSkillId(scope, slug, projectName), scope, slug, fileName: "SKILL.md", path: skillFile, projectName });
+        }
+        return;
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
+        const child = path.join(dir, entry.name);
+        if (!matcher.ignores(path.relative(root, child).split(path.sep).join("/") + "/")) await walk(child, matcher);
       }
 
-      if (!isRoot) return;
+      if (dir !== root) return;
 
-      for (const entry of files) {
-        if (entry.name.startsWith(".") || !entry.name.endsWith(".md") || entry.name === "SKILL.md") continue;
+      for (const entry of entries) {
+        if (!entry.isFile() || entry.name.startsWith(".") || !entry.name.endsWith(".md") || matcher.ignores(entry.name)) continue;
         const slug = slugify(path.basename(entry.name, ".md"));
         if (!slug) continue;
         results.push({
@@ -622,7 +643,7 @@ export class SkillStore {
       }
     };
 
-    await walk(root, true);
+    await walk(root);
     return results;
   }
 

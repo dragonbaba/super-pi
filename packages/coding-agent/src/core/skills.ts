@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "fs";
+import { closeSync, type Dirent, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "fs";
 import ignore from "ignore";
 import { basename, dirname, join, relative, resolve, sep } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
@@ -171,6 +171,32 @@ export function loadSkillsFromDir(options: LoadSkillsFromDirOptions): LoadSkills
 	return loadSkillsFromDirInternal(dir, source, true);
 }
 
+/** Resolve the SKILL.md that stops descent and the ignore rules inherited by children. */
+export function getSkillDirectoryRules(dir: string, entries: readonly Dirent[], root = dir, ig: IgnoreMatcher = ignore()) {
+	addIgnoreRules(ig, dir, root);
+	for (const entry of entries) {
+		if (entry.name !== "SKILL.md") {
+			continue;
+		}
+
+		const fullPath = join(dir, entry.name);
+
+		let isFile = entry.isFile();
+		if (entry.isSymbolicLink()) {
+			try {
+				isFile = statSync(fullPath).isFile();
+			} catch {
+				continue;
+			}
+		}
+
+		if (!isFile) continue;
+		const relPath = toPosixPath(relative(root, fullPath));
+		if (!ig.ignores(relPath)) return { skillFile: fullPath, matcher: ig };
+	}
+	return { skillFile: undefined, matcher: ig };
+}
+
 function loadSkillsFromDirInternal(
 	dir: string,
 	source: string,
@@ -186,36 +212,15 @@ function loadSkillsFromDirInternal(
 	}
 
 	const root = rootDir ?? dir;
-	const ig = ignoreMatcher ?? ignore();
-	addIgnoreRules(ig, dir, root);
 
 	try {
 		const entries = readdirSync(dir, { withFileTypes: true }).sort((left, right) =>
 			compareCanonicalIdentifiers(left.name, right.name),
 		);
 
-		for (const entry of entries) {
-			if (entry.name !== "SKILL.md") {
-				continue;
-			}
-
-			const fullPath = join(dir, entry.name);
-
-			let isFile = entry.isFile();
-			if (entry.isSymbolicLink()) {
-				try {
-					isFile = statSync(fullPath).isFile();
-				} catch {
-					continue;
-				}
-			}
-
-			const relPath = toPosixPath(relative(root, fullPath));
-			if (!isFile || ig.ignores(relPath)) {
-				continue;
-			}
-
-			const result = loadSkillFromFile(fullPath, source);
+		const { skillFile, matcher: ig } = getSkillDirectoryRules(dir, entries, root, ignoreMatcher);
+		if (skillFile) {
+			const result = loadSkillFromFile(skillFile, source);
 			if (result.skill) {
 				skills.push(result.skill);
 			}

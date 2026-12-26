@@ -61,6 +61,65 @@ test("native skills register without creating state, load through the host and s
   assert.equal(existsSync(join(agentDir, "projects-memory")), false);
 });
 
+for (const scope of ["global", "project"]) {
+  test("a " + scope + " root skill masks children until the host ignores the root file", async t => {
+    const { cwd, agentDir, run } = fixture(t);
+    const globalSkillsDir = join(agentDir, "skills"), projectSkillsDir = join(cwd, ".sp", "skills");
+    const root = scope === "global" ? globalSkillsDir : projectSkillsDir;
+    const store = new SkillStore({ globalSkillsDir, projectSkillsDir, projectName: "repo" });
+    const source = await store.create("transfer", "Ready to move", "Keep.", scope === "global" ? "project" : "global");
+    const previous = await store.create("previous", "Existing child", "Keep.", scope);
+    const file = join(root, "SKILL.md");
+    const original = "---\nname: single\ndescription: One root skill\n---\nKeep.";
+    writeFileSync(file, original);
+    const reload = () => loadSkills({ cwd, agentDir, skillPaths: [], includeDefaults: true }).skills.map(x => x.name).sort();
+    assert.deepEqual(reload(), ["single", "transfer"]);
+    const params = { scope, name: "new-child", description: "Another child", content: "Try." };
+    const blocked = await run("create", params);
+    assert.equal(blocked.success, false);
+    assert.match(blocked.error, /SKILL\.md/);
+    assert.equal(existsSync(join(root, params.name)), false);
+    assert.equal((await store.move(source.skillId, scope)).success, false);
+    assert.equal(existsSync(source.path), true);
+    assert.equal(existsSync(join(root, "transfer")), false);
+    assert.equal((await run("view", {})).skills.some(x => x.path === previous.path), false);
+    assert.equal((await store.delete(previous.skillId)).success, false);
+    assert.equal(readFileSync(file, "utf8"), original);
+    assert.deepEqual(reload(), ["single", "transfer"]);
+
+    writeFileSync(join(root, ".ignore"), "SKILL.md\n");
+    assert.deepEqual(reload(), ["transfer"]);
+    assert.deepEqual(await store.loadIndex(scope), []);
+    assert.equal((await run("create", params)).success, false);
+    assert.equal((await store.move(source.skillId, scope)).success, false);
+    assert.equal(existsSync(source.path), true);
+    assert.equal(existsSync(join(root, params.name)), false);
+
+    writeFileSync(join(root, ".ignore"), "SKILL.md\n!*/SKILL.md\n");
+    assert.equal((await run("create", params)).success, true);
+    assert.equal((await store.move(source.skillId, scope)).success, true);
+    assert.deepEqual(reload(), ["new-child", "previous", "transfer"]);
+    assert.equal((await store.loadIndex(scope)).length, 3);
+  });
+}
+
+test("a new skill cannot hide an existing group or land in an ignored directory", async t => {
+  const { cwd, agentDir, run } = fixture(t);
+  const root = join(cwd, ".sp", "skills");
+  const group = join(root, "group");
+  mkdirSync(join(group, "nested"), { recursive: true });
+  writeFileSync(join(group, "nested", "SKILL.md"), "---\nname: nested\ndescription: Grouped\n---\nKeep.");
+  writeFileSync(join(root, ".gitignore"), "excluded/\n");
+  mkdirSync(join(root, "local"));
+  writeFileSync(join(root, "local", ".fdignore"), "SKILL.md\n");
+  for (const name of ["excluded", "local", "group"]) {
+    const result = await run("create", { scope: "project", name, description: "New skill", content: "Try." });
+    assert.equal(result.success, false, name);
+    assert.equal(existsSync(join(root, name, "SKILL.md")), false);
+  }
+  assert.deepEqual(loadSkills({ cwd, agentDir, skillPaths: [], includeDefaults: true }).skills.map(x => x.name), ["nested"]);
+});
+
 test("a BOM and native newline variants retain manual-only metadata after patch, update and reload", async t => {
   const { cwd, agentDir, run } = fixture(t);
   const item = await run("create", { scope: "global", name: "manual-only", description: "Explicit command", content: "## Verify\nCheck." });

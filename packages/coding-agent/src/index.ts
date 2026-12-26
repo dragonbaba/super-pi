@@ -374,6 +374,7 @@ export {
 // Skills
 export {
 	formatSkillsForPrompt,
+	getSkillDirectoryRules,
 	type LoadSkillsFromDirOptions,
 	type LoadSkillsResult,
 	loadSkills,
