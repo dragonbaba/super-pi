@@ -202,7 +202,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	get build() { return this.#build; }
 	get ordered() { return this.#ordered; }
 	get boost() { return this.#boost !== undefined; }
-	/** Set only on explicit interactive task submission. Accepted phases keep their own fences. */
+	/** A plain follow-up can still need the board, repair evidence and paused work. */
+	acceptPlainPrompt(): void {
+		if (this.#ordered && !this.#build) return;
+		if (this.unfinished || this.activity.paused || this.#repair || this.#board.hasUnrevealedGroup) return;
+		this.#build = false;
+		this.#ordered = true;
+		this.#boost = undefined;
+	}
+	/** Explicit interactive submission starts a fresh task. Accepted batches keep their own fences. */
 	selectTask(task: string): void {
 		this.activity.begin();
 		this.#board.resetHandoffs();

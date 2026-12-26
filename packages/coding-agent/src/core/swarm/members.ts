@@ -44,7 +44,23 @@ function text(input: Record<string, unknown>, key: string, max = MAX_FIELD_CHARS
 	return value;
 }
 
-function member(input: unknown): SwarmMember {
+function dependency(value: string, capability: Capability, earlier: readonly SwarmMember[]): string | undefined {
+	const key = addressKey(value);
+	if (capability === "verifier") {
+		// Verifiers already wait for the whole batch. Only an exact restatement of
+		// that barrier is redundant. The original field is bounded by MAX_ADDRESS_CHARS.
+		const invalid = "Omit verifier after. Verification waits for all earlier authors.";
+		const authors = new Set<string>();
+		for (const item of earlier) if (item.capability === "implementer") authors.add(addressKey(item.name));
+		for (const name of key.split(",")) if (!authors.delete(name.trim())) throw Error(invalid);
+		if (authors.size) throw Error(invalid);
+		return undefined;
+	}
+	for (const item of earlier) if (item.capability === "implementer" && addressKey(item.name) === key) return key;
+	throw Error("Use after only for an author or observer depending on one earlier author. Run serial reads directly.");
+}
+
+function member(input: unknown, earlier: readonly SwarmMember[]): SwarmMember {
 	const item = record(input);
 	for (const key of Object.keys(item)) if (!fields.has(key)) throw Error("Unknown Swarm member field");
 	if (item.workspace !== undefined && item.workspace !== "inherit" || item.context !== undefined && item.context !== "fresh")
@@ -53,7 +69,8 @@ function member(input: unknown): SwarmMember {
 	const key = addressKey(name);
 	if (name.length > MAX_ADDRESS_CHARS || key.length > MAX_ADDRESS_CHARS || !address.test(name) || reserved.has(key))
 		throw Error("Invalid Swarm member name");
-	const capability = text(item, "capability"), visibility = text(item, "visibility");
+	const capability = text(item, "capability");
+	const visibility = Object.hasOwn(item, "visibility") ? text(item, "visibility") : "shared";
 	if (capability !== "observer" && capability !== "observer-shell" && capability !== "verifier" && capability !== "implementer")
 		throw Error("Invalid Swarm capability");
 	if (visibility !== "blind" && visibility !== "shared") throw Error("Invalid Swarm visibility");
@@ -66,11 +83,13 @@ function member(input: unknown): SwarmMember {
 	const charter = Object.hasOwn(item, "charter") ? text(item, "charter", MAX_FIELD_CHARS, proseControls) : name;
 	const scope = text(item, "scope", MAX_FIELD_CHARS, proseControls);
 	const brief = text(item, "brief", MAX_TASK_CHARS, proseControls);
-	const deliverable = text(item, "deliverable", MAX_FIELD_CHARS, proseControls);
-	const stopCondition = text(item, "stopCondition", MAX_FIELD_CHARS, proseControls);
+	const deliverable = Object.hasOwn(item, "deliverable") ? text(item, "deliverable", MAX_FIELD_CHARS, proseControls)
+		: "Report the result, evidence and remaining gaps.";
+	const stopCondition = Object.hasOwn(item, "stopCondition") ? text(item, "stopCondition", MAX_FIELD_CHARS, proseControls)
+		: "Stop when the brief is satisfied or blocked.";
 	if (charter.length + scope.length + brief.length + deliverable.length + stopCondition.length > MAX_TASK_CHARS)
 		throw Error("Swarm assignment exceeds task budget");
-	const after = item.after === undefined ? undefined : addressKey(text(item, "after", MAX_ADDRESS_CHARS));
+	const after = item.after === undefined ? undefined : dependency(text(item, "after", MAX_ADDRESS_CHARS), capability, earlier);
 	return Object.freeze({ name, after, charter, scope, brief, deliverable, stopCondition,
 		capability, route: text(item, "route", MAX_ADDRESS_CHARS), thinkingLevel, visibility, blindGroup });
 }
@@ -95,13 +114,7 @@ export function parseSpawn(input: unknown, build = false) {
 	if (!request.members.length || request.members.length > HARD_MAX_TASKS) throw Error("Invalid Swarm batch capacity");
 	const members: SwarmMember[] = [];
 	for (const raw of request.members) {
-		const spec = member(raw);
-		if (spec.after !== undefined) {
-			let found = false;
-			for (const earlier of members)
-				if (earlier.capability === "implementer" && addressKey(earlier.name) === spec.after) { found = true; break; }
-			if (!found || spec.capability === "verifier") throw Error("Use after only for an author or observer depending on an earlier author");
-		}
+		const spec = member(raw, members);
 		if (spec.capability === "implementer" && request.members.length !== 1) {
 			if (!build) throw Error("Use one exclusive implementer in this mode. Review in the next phase.");
 			if (members.length && members[members.length - 1].capability !== "implementer")

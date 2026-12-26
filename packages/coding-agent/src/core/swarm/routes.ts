@@ -1,6 +1,7 @@
 import type { ThinkingLevel } from "@super-pi/agent-core";
 import { type Api, getSupportedThinkingLevels, type Model, type ModelThinkingLevel } from "@super-pi/ai";
 import type { ModelRuntime } from "../model-runtime.ts";
+import type { SessionPermissionMode } from "../permission-mode.ts";
 import type { Capability, SwarmMember } from "./members.ts";
 
 /** Host policy input. Only the current model and explicitly approved dynamic uses belong here.
@@ -47,13 +48,18 @@ function currentRoutes(host: SwarmRoutes) {
 }
 
 /** Explicit projection. Model objects can contain credential headers and private transport metadata. */
-export function visibleModels(host: SwarmRoutes) {
+export function visibleModels(host: SwarmRoutes & { readonly mode: SessionPermissionMode }) {
 	const result = [];
 	for (const { route, thinking, remaining } of currentRoutes(host).values()) {
 		if (!route.allowedUses.length || !thinking.length) continue;
+		const allowedUses: Capability[] = [];
+		for (const use of route.allowedUses) {
+			if (use !== "implementer" || host.mode !== "read-only") allowedUses.push(use);
+		}
+		if (!allowedUses.length) continue;
 		result.push({ route: route.id, provider: route.model.provider, model: route.model.id, family: route.family ?? "unknown",
 			...(route.costTier ? { costTier: route.costTier } : {}), ...(route.strengths ? { strengths: route.strengths } : {}),
-			allowedThinking: thinking, allowedUses: [...route.allowedUses], maxConcurrent: route.maxConcurrent, remaining });
+			allowedThinking: thinking, allowedUses, maxConcurrent: route.maxConcurrent, remaining });
 	}
 	return result;
 }

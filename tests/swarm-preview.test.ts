@@ -37,7 +37,7 @@ async function startTeam(ui: any) {
 test("interactive four-member batch overlaps two compiled authors and a researcher before review", { timeout: 30000 }, async t => {
 	const roster = ["melon", "service", "rosa", "audit"];
 	const members = roster.map((name, i) => ({ name, brief: "fixture-" + name, route: "local", scope: i < 2 ? "new-module/" + name + ".txt" : name + ".txt",
-		visibility: "shared", deliverable: "report", stopCondition: "evidence",
+		...(i === 3 ? { after: "melon,service" } : {}),
 		capability: i < 2 ? "implementer" : i === 2 ? "observer-shell" : "verifier" }));
 	const started = new Set<string>();
 	const ready = new Pending<void>(), go = new Pending<void>();
@@ -77,7 +77,11 @@ test("interactive four-member batch overlaps two compiled authors and a research
 	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "concurrent",
 		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
 	let turn = 0;
-	const runtime = alphaModelRuntime(() => ++turn === 1 ? call(1, { action: "spawn", members }) : response("final report"));
+	const runtime = alphaModelRuntime((_model, context) => {
+		if (++turn !== 2) return response("final report");
+		assert.match(context.systemPrompt ?? "", /local \(implementer, observer-shell, verifier, max concurrent 4\)/);
+		return call(1, { action: "spawn", members });
+	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());
@@ -85,11 +89,14 @@ test("interactive four-member batch overlaps two compiled authors and a research
 	saveSwarmPool(join(f.root, "agent"), [{ id: "local", identity: modelIdentity(model),
 		allowedUses: ["implementer", "observer-shell", "verifier"], allowedThinking: ["off"], maxConcurrent: 4 }]);
 	await f.mode.init();
-	await f.internal.defaultEditor.onSubmit("/swarm implement two independent features and inspect data");
+	await f.internal.defaultEditor.onSubmit("/swarm verify previous changes");
+	await f.session.prompt("Implement two independent features and inspect data");
 	const team = f.session.interactiveSwarm!;
 	await ready.promise;
 	assert.deepEqual(started, new Set(["melon", "service", "rosa"]));
 	assert.match(f.internal.workerDock.render(120)[0], /3\/4 工作中.*驻留 3.*排队 1.*audit 等待前置任务/);
+	await f.session.prompt("Which parts are still running?");
+	assert.ok(!f.session.state.messages.some(m => m.role === "custom" && m.customType === "swarm-strategy"));
 	go.resolve();
 	await team.waitForIdle();
 	assert.equal(beforeAudit, 2);
@@ -375,10 +382,125 @@ test("folded Swarm thinking has no label, spacer, markdown or slot per delta", (
 		markdownInstances: 0, spacerInstances: 0, textInstances: 0, currentSpacers: 0, spacerHwm: 0 });
 });
 
+test("an idle plain request after a specialized task accepts parallel authors again", async t => {
+	const f = await alphaSession({ settings, runtime: alphaModelRuntime(() => response("ok")), permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	for (const strategy of ["verify", "explore", "boost", "build"]) {
+		await f.internal.defaultEditor.onSubmit("/swarm " + strategy + " first");
+		const team = f.session.interactiveSwarm!;
+		assert.equal(team.ordered, strategy === "build");
+		await f.session.prompt("Fix parser.ts and renderer.ts");
+		assert.equal(team.ordered, true, strategy);
+		assert.equal(team.build, false);
+		assert.equal(team.boost, false);
+	}
+	await f.internal.defaultEditor.onSubmit("/swarm stop");
+});
+
+test("Swarm directs a parallel start for plain menu input and ordinary slash tasks only while enabled", async t => {
+	const prompts: string[] = [];
+	const lastInputs: string[] = [];
+	const receipts: { routes: unknown[]; guidance?: string }[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult") {
+			const block = last.content[0];
+			assert.equal(block.type, "text");
+			receipts.push(JSON.parse(block.text));
+		} else {
+			prompts.push(context.systemPrompt ?? "");
+			lastInputs.push(JSON.stringify(last?.content));
+			if (context.tools?.some(tool => tool.name === "swarm")) return call(prompts.length, { action: "models" });
+		}
+		return response("ok");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "read-only", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const task = "Check empty fields in parser.ts and special characters in renderer.ts.";
+	await f.session.prompt(task);
+	await startTeam(f.internal);
+	await f.session.prompt(task);
+	await f.internal.defaultEditor.onSubmit("/swarm " + task);
+	await f.internal.defaultEditor.onSubmit("/swarm stop");
+	await f.session.prompt(task);
+	assert.equal(prompts.length, 4);
+	assert.equal(receipts.length, 2);
+	for (const prompt of [prompts[1], prompts[2]]) {
+		assert.match(prompt, /Swarm coordinator.*first call.*spawn.*parallel.*CodeMode/);
+		assert.match(prompt, /primary \(observer, observer-shell, verifier, max concurrent [0-9]+\)/);
+		assert.doesNotMatch(prompt, /primary \(.*implementer/);
+		assert.match(prompt, /follow-ups.*solo.*serial/);
+	}
+	for (const prompt of [prompts[0], prompts[3]]) assert.doesNotMatch(prompt, /Swarm coordinator/);
+	for (const input of lastInputs) assert.match(input, /Check empty fields/);
+	assert.doesNotMatch(f.internal.chatContainer.render(140).join("\n"), /Swarm is active for this request/);
+	for (const receipt of receipts) {
+		assert.equal(receipt.routes.length, 1);
+		assert.match(receipt.guidance ?? "", /one spawn.*observer.*same route/);
+		assert.doesNotMatch(receipt.guidance ?? "", /Build:|Boost:/);
+	}
+	(await f.session.swarmModelSelection()).save([]);
+	await f.internal.defaultEditor.onSubmit("/swarm " + task);
+	assert.equal(receipts.length, 3);
+	assert.deepEqual(receipts[2], { routes: [] });
+	assert.match(lastInputs[4], /Check empty fields/);
+	assert.match(prompts[4], /no eligible routes.*Skip models and spawn/);
+	assert.doesNotMatch(prompts[4], /first call.*spawn/);
+	await f.internal.defaultEditor.onSubmit("/swarm stop");
+});
+
+test("Chat Completions gets one request-local dispatch cue and none on tool results or after stop", async t => {
+	const model = { ...ALPHA_MODEL, api: "openai-completions" as const, id: "stateless" };
+	const counts: number[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		counts.push(context.messages.filter(m => m.role === "user" && typeof m.content === "string" &&
+			m.content.startsWith("Swarm is active for this request")).length);
+		if (counts.length === 1) return call(1, { action: "models" });
+		return response("ok");
+	});
+	runtime.getAvailableSnapshot = () => [model, ALPHA_MODEL];
+	const f = await alphaSession({ settings, runtime, permissionMode: "read-only", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.session.setModel(model);
+	await startTeam(f.internal);
+	for (let i = 0; i < 10; i++) await f.session.prompt("Check two inputs " + i);
+	await f.session.stopSwarm();
+	await f.session.prompt("next");
+	assert.deepEqual(counts, [1, 0, ...Array(9).fill(1), 0]);
+	assert.doesNotMatch(JSON.stringify(f.session.sessionManager.buildSessionContext().messages), /Swarm is active for this request/);
+});
+
+test("ten idle prompts leave no Swarm instructions in history, replay or the stopped session", async t => {
+	const prompts: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		prompts.push(context.systemPrompt ?? "");
+		assert.doesNotMatch(JSON.stringify(context.messages), /Swarm coordinator|Swarm is active for this request/);
+		return response("ok");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "read-only", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await startTeam(f.internal);
+	for (let i = 0; i < 10; i++) await f.session.prompt("What is " + i + " plus one?");
+	assert.equal(prompts.length, 10);
+	assert.match(prompts[0], /Swarm coordinator/);
+	for (const prompt of prompts) assert.equal(prompt, prompts[0]);
+	await f.session.stopSwarm();
+	await f.session.prompt("next");
+	assert.doesNotMatch(prompts[10], /Swarm coordinator/);
+	assert.ok(!f.session.sessionManager.getEntries().some(e => e.type === "custom_message" && e.customType === "swarm-strategy"));
+	assert.ok(!f.session.sessionManager.buildSessionContext().messages.some(m => m.role === "custom" && m.customType === "swarm-strategy"));
+});
+
 test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices and one status slot", async t => {
 	const second = { ...ALPHA_MODEL, id: "second-private-model" };
 	const descriptions: string[] = [];
+	const prompts: string[] = [];
 	const runtime = alphaModelRuntime((_model, context) => {
+		prompts.push(context.systemPrompt ?? "");
 		descriptions.push(context.tools?.find(tool => tool.name === "swarm")?.description ?? "");
 		return response("ok");
 	});
@@ -412,11 +534,13 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	assert.equal(f.session.interactiveSwarm?.build, false);
 	await submit("/swarm verify");
 	assert.equal(descriptions.length, 5);
-	const hints = f.session.state.messages.filter(m => m.role === "custom" && m.customType === "swarm-strategy");
-	assert.equal(hints.length, 2);
-	assert.match(JSON.stringify(hints[0]), /Build:.*final workspace/);
-	assert.match(JSON.stringify(hints[1]), /Boost:.*counterexample/);
-	assert.ok(hints.every(m => m.role === "custom" && !m.display));
+	assert.ok(!f.session.state.messages.some(m => m.role === "custom" && m.customType === "swarm-strategy"));
+	assert.match(prompts[1], /Build:.*final workspace/);
+	assert.match(prompts[1], /route-[a-f0-9]+ \(observer, observer-shell, verifier, implementer/);
+	assert.doesNotMatch(prompts[1], /second-private-model/);
+	assert.match(prompts[2], /Boost:.*counterexample/);
+	assert.doesNotMatch(prompts[2], /Build: agree/);
+	assert.doesNotMatch(prompts[3], /Build: agree|Boost: open/);
 	assert.doesNotMatch(ui.chatContainer.render(100).join("\n"), /Build: agree|Boost: open/);
 	for (const description of descriptions) assert.equal(description, descriptions[0]);
 	// No models action after switching strategies. The active tool must still explain batching.

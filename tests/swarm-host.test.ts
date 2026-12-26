@@ -105,6 +105,8 @@ test("idle team wake keeps the effective user prompt across coordinator tool tur
 	await f.session.waitForIdle();
 	assert.equal(team.wake.hasPending, false);
 	assert.equal(prompts.length, 4);
+	assert.match(prompts[0], /Swarm coordinator/);
+	assert.ok(!f.session.state.messages.some(m => m.role === "custom" && m.customType === "swarm-strategy"));
 	assert.match(prompts[0], /TASK_MARKER/);
 	for (const prompt of prompts) assert.equal(prompt, f.session.systemPrompt);
 	await f.session.prompt("other");

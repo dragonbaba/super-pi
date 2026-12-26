@@ -134,6 +134,27 @@ test("worker routes exclude parent modes even on Astra and distinguish authorize
 	assert.equal(f.gate.models(f.definition).length, 2);
 });
 
+test("compact members normalize before admission and never infer authority or blind membership", async t => {
+	const f = fixture(t);
+	const compact = { name: "reader", route: "primary", capability: "observer", scope: "parser.ts", brief: "Check empty fields" };
+	const { members } = await f.gate.consume(f.definition, "call", await f.prepare(compact));
+	assert.equal(members[0].visibility, "shared");
+	assert.equal(members[0].charter, compact.name);
+	assert.match(members[0].deliverable, /evidence/);
+	assert.match(members[0].stopCondition, /satisfied or blocked/);
+	for (const key of Object.keys(compact)) {
+		const incomplete = { ...compact };
+		Reflect.deleteProperty(incomplete, key);
+		await assert.rejects(f.prepare(incomplete), /Invalid member/);
+	}
+	await assert.rejects(f.prepare({ ...compact, blindGroup: "first" }), /blind group/);
+	await assert.rejects(f.prepare({ ...compact, visibility: "blind" }), /blindGroup/);
+	await assert.rejects(f.prepare({ ...compact, stopCondition: "" }), /stopCondition/);
+	await assert.rejects(f.prepare({ ...compact, deliverable: null }), /deliverable/);
+	f.change({ mode: "read-only" });
+	await assert.rejects(f.prepare({ ...compact, capability: "implementer" }), /write access/);
+});
+
 test("addresses, descriptions and group keys are bounded before and after normalization", async t => {
 	const f = fixture(t);
 	const blind = { ...member(), visibility: "blind", blindGroup: "Ｆirst" };
@@ -186,7 +207,14 @@ test("only a host-selected ordered queue admits authors followed by shared reade
 	await assert.rejects(f.prepare(a, v, b), /authors first/);
 	await assert.rejects(f.prepare(a, { ...v, visibility: "blind", blindGroup: "x" }), /shared/);
 	await assert.rejects(f.prepare({ ...a, after: "second" }, b), /earlier author/);
-	await assert.rejects(f.prepare(a, { ...v, after: "first" }), /earlier author/);
+	for (const after of ["first", "first,missing", "first,first", "first,,second", "first,second,first"])
+		await assert.rejects(f.prepare(a, b, { ...v, after }), /all earlier authors/);
+	await assert.rejects(f.prepare(member("reader"), { ...v, after: "reader" }), /all earlier authors/);
+	await assert.rejects(f.prepare(member("reader"), { ...member("other"), after: "reader" }), /earlier author/);
+	const redundant = await f.prepare(a, b, { ...v, after: "second, FIRST" });
+	assert.equal((await f.gate.consume(f.definition, "call", redundant)).members[2].after, undefined);
+	const single = await f.prepare(a, { ...v, after: "first" });
+	assert.equal((await f.gate.consume(f.definition, "call", single)).members[1].after, undefined);
 	const gated = await f.prepare(a, { ...b, after: "FIRST" }, v);
 	assert.equal((await f.gate.consume(f.definition, "call", gated)).members[1].after, "first");
 	const plan = await f.prepare(a, b, v);
@@ -245,6 +273,11 @@ test("model views strip transport data and admissions recheck route identity, us
 	assert.equal(visible.length, 1);
 	assert.equal(visible[0].family, "unknown");
 	assert.doesNotMatch(JSON.stringify(visible), /not-authorized|fixture.invalid|private-value|headers/);
+	f.change({ mode: "read-only" });
+	assert.deepEqual(f.gate.models(f.definition)[0].allowedUses, ["observer", "observer-shell", "verifier"]);
+	f.change({ routes: [{ ...f.route, allowedUses: ["implementer"] }] });
+	assert.deepEqual(f.gate.models(f.definition), []);
+	f.change({ mode: "host-write" });
 	f.change({ routes: [{ ...f.route, allowedUses: ["verifier"] }] });
 	await assert.rejects(f.prepare(member("verifier")), /route/);
 	const ticket = await f.prepare(member("judge", "verifier"));
