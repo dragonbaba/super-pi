@@ -87,6 +87,7 @@
 		"ajv": "8.20.0",
 		"js-tiktoken": "1.0.21",
 		"shx": "0.3.4",
+		"tsx": "4.22.1",
 		"typescript": "5.9.3"
 	},
 	"optionalDependencies": {
