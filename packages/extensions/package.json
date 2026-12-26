@@ -12,7 +12,7 @@
       "./browser-use/index.ts",
       "./false-success-guard/index.ts",
       "./resource-lifecycle-guard/index.ts",
-      "./session-memory-manager/index.ts",
+      "./session-management/index.ts",
       "./subagent/index.ts",
       "./tool-loop-guardrails/index.ts",
       "./web-search/index.ts"

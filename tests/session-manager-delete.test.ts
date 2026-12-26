@@ -3,7 +3,7 @@ import test from 'node:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deleteSessions, occupiedSessionPaths, inspectSessionTrash, deleteSessionTrashCandidates, type ManagedSession } from '../packages/extensions/session-memory-manager/core.ts';
+import { deleteSessions, occupiedSessionPaths, inspectSessionTrash, deleteSessionTrashCandidates, type ManagedSession } from '../packages/extensions/session-management/core.ts';
 import { createSessionLease, getSessionLeaseDir } from '../packages/coding-agent/src/core/session-lease.ts';
 import { SessionManager } from '@super-pi/coding-agent';
 import { getKeybindings } from '../packages/tui/src/keybindings.ts';
@@ -75,8 +75,8 @@ test('management command preserves selection after cancellation and refreshes pa
   let handler: (args: string, ctx: any) => Promise<void>;
   let views = 0, confirmations = 0;
   try {
-    const { default: register } = await import('../packages/extensions/session-memory-manager/index.ts');
-    register({ registerCommand(name: string, command: any) { assert.equal(name, 'memory-sessions'); handler = command.handler; } } as any);
+    const { default: register } = await import('../packages/extensions/session-management/index.ts');
+    register({ registerCommand(name: string, command: any) { assert.equal(name, 'manage-sessions'); handler = command.handler; } } as any);
     t.mock.method(SessionManager, 'listAll', async () => sessions.filter(session => existsSync(session.path)));
     const ctx = {
       waitForIdle: async () => {}, hasUI: true, mode: 'tui', sessionManager: { getSessionFile: () => sessions[0]!.path },

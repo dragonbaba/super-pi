@@ -1,15 +1,15 @@
-# Session Memory Manager
+# Session management
 
-Manages session files through the existing `/memory-sessions` command. It no longer depends on the retired SQLite session index.
+Use `/manage-sessions` to manage stored conversations and `/session-status` for statistics about the current session.
 
 This bundled extension requires the matching Super Pi 1.x host, including its native session-lease and shared UI exports. Its peer/version declaration reflects these host-owned APIs. The 0.84.1 export map predates both interfaces and cannot run the current manager.
 
 ## Commands
 
-- `/memory-sessions` — use arrows to move, Space to check/uncheck, and Delete or the configured session-delete key to delete checked sessions after one confirmation. Enter does not delete. An empty selection does nothing. Esc closes the list.
-- `/memory-sessions status` — show session and occupied-session counts, plus existing legacy trash and cleanup candidates.
-- `/memory-sessions clean` — preview and confirm the exact bounded batch of legacy trash files eligible for cleanup.
-- `/memory-sessions delete <session-id>` — delete one historical session by its full unique ID after confirmation.
+- `/manage-sessions` — use arrows to move, Space to check/uncheck, and Delete or the configured session-delete key to delete checked sessions after one confirmation. Enter does not delete. An empty selection does nothing. Esc closes the list.
+- `/manage-sessions status` — show session and occupied-session counts, plus existing legacy trash and cleanup candidates.
+- `/manage-sessions clean` — preview and confirm the exact bounded batch of legacy trash files eligible for cleanup.
+- `/manage-sessions delete <session-id>` — delete one historical session by its full unique ID after confirmation.
 
 ## Selection and deletion
 

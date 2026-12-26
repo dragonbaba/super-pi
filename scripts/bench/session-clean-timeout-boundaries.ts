@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Session } from "node:inspector/promises";
-import { BoundedMemorySelector, type BoundedSelectorItem } from "../../packages/extensions/session-memory-manager/bounded-selector.ts";
+import { BoundedMemorySelector, type BoundedSelectorItem } from "../../packages/extensions/session-management/bounded-selector.ts";
 import { inspectBashPermissionScope } from "../../packages/extensions/resource-lifecycle-guard/permission-bash.ts";
 import { inspectBashResourceLifecycle, inspectHighRiskBashMutation } from "../../packages/extensions/resource-lifecycle-guard/core.ts";
 import { getKeybindings } from "../../packages/tui/src/keybindings.ts";

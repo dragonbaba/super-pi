@@ -56,7 +56,7 @@ const HOT_REGEX_FREE_FILES = [
 	"packages/coding-agent/src/core/shell-policy/permission-bash.ts",
 	"packages/coding-agent/src/modes/interactive/components/bounded-selector.ts",
 	"packages/coding-agent/src/modes/interactive/components/selector-text.ts",
-	"packages/extensions/session-memory-manager/index.ts",
+	"packages/extensions/session-management/index.ts",
 	"packages/ai/src/auth/anthropic-subscription.ts",
 	"packages/coding-agent/src/core/shell-policy/timeout-wrapper.ts",
 	"packages/ai/src/api/anthropic-messages.ts",
@@ -316,7 +316,7 @@ function checkMethods(file: string, names: string[], ownerName?: string): void {
 }
 
 test("image and permission pattern modules initialize regexes only as module constants", () => {
-	for (const file of ["packages/coding-agent/src/utils/image-input-regex.ts", "packages/coding-agent/src/utils/shell-regex.ts", "packages/coding-agent/src/core/tools/bash-regex.ts", "packages/coding-agent/src/core/shell-policy/regex.ts", "packages/extensions/session-memory-manager/regex.ts", "packages/ai/src/api/anthropic-messages-regex.ts", "packages/extensions/mutation-guard-write/regex.ts", "packages/extensions/mutation-guard-write/native-file-regex.mjs", "packages/extensions/false-success-guard/regex.ts"]) {
+	for (const file of ["packages/coding-agent/src/utils/image-input-regex.ts", "packages/coding-agent/src/utils/shell-regex.ts", "packages/coding-agent/src/core/tools/bash-regex.ts", "packages/coding-agent/src/core/shell-policy/regex.ts", "packages/extensions/session-management/regex.ts", "packages/ai/src/api/anthropic-messages-regex.ts", "packages/extensions/mutation-guard-write/regex.ts", "packages/extensions/mutation-guard-write/native-file-regex.mjs", "packages/extensions/false-success-guard/regex.ts"]) {
 		const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
 		const visit = (node: ts.Node): void => {
 			if (ts.isRegularExpressionLiteral(node)) {

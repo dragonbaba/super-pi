@@ -1,5 +1,7 @@
 # Session clean, timeout, and Anthropic boundary repair
 
+> Historical validation. The session command is now [`/manage-sessions`](../../packages/extensions/session-management/README.md).
+
 Date: 2026-09-19. Baseline: `origin/main` at `6699fb432a8be8bdf3572bcdc427de852f436dd1`. Worktree: `D:\RMProjects\Pi-session-clean-timeout-boundaries`. Branch: `fix/session-clean-timeout-boundaries`.
 
 ## A: `/memory-sessions clean`

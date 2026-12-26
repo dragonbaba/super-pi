@@ -241,7 +241,7 @@ These are design and maintenance constraints, not an all-path zero-allocation, f
 
 The home page does not present isolated microbenchmark numbers. Heap delta, sampled allocation, token estimation, and provider billing are different measurements.
 
-The footer's `CH%` uses the latest assistant response's reported cache reads divided by its normalized prompt tokens; `/session` uses cumulative token-weighted usage. Missing provider cache reports cannot establish the actual server hit rate. Optional **Cache overlap estimates** (`showCacheMissNotices`, off by default) show length-only upper bounds, with repeated content and cache causes explicitly unknown. They do not infer expiry or money saved.
+The footer's `CH%` uses the latest assistant response's reported cache reads divided by its normalized prompt tokens; `/session-status` uses cumulative token-weighted usage. Missing provider cache reports cannot establish the actual server hit rate. Optional **Cache overlap estimates** (`showCacheMissNotices`, off by default) show length-only upper bounds, with repeated content and cache causes explicitly unknown. They do not infer expiry or money saved.
 
 Footer usage totals cover the whole session and update from newly appended entries. Optional overlap estimates follow the active branch and rebuild after explicit context changes. Full summaries and transcript rebuilds still scan their required history; see the [incremental statistics validation](docs/performance/pf05-incremental-stats-validation.md) for scope and measurements.
 

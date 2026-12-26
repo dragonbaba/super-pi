@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { getSessionLeaseDir } from "@super-pi/coding-agent/internal/session-lease";
 import {
   getAgentDir,
   SessionManager,
@@ -15,7 +16,7 @@ import { loadBoundedSelector, type BoundedSelectorItem } from "@super-pi/coding-
 
 const AGENT_DIR = getAgentDir();
 const TRASH_DIR = join(AGENT_DIR, "@super-pi/memory", "session-trash");
-const LEASE_DIR = join(AGENT_DIR, "@super-pi/memory", "session-leases");
+const LEASE_DIR = getSessionLeaseDir(AGENT_DIR);
 const BYTE_FORMATTER = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
@@ -130,13 +131,13 @@ async function selectSessions(ctx: ExtensionCommandContext, sessions: SessionInf
   }, MEMORY_OVERLAY);
 }
 
-export default function sessionMemoryManager(pi: ExtensionAPI): void {
+export default function sessionManagement(pi: ExtensionAPI): void {
   if (!SUPPORTED_SP_VERSION_PATTERN.test(VERSION)) {
-    console.warn(`@super-pi/session-memory-manager disabled: Pi ${VERSION} is unsupported (requires the matching Super Pi 1.x host).`);
+    console.warn(`@super-pi/session-management disabled: Pi ${VERSION} is unsupported (requires the matching Super Pi 1.x host).`);
     return;
   }
-  pi.registerCommand("memory-sessions", {
-    description: "勾选、删除历史 Session，查看状态并清理旧回收文件",
+  pi.registerCommand("manage-sessions", {
+    description: "管理历史会话、查看占用状态并清理旧回收文件",
     handler: async (rawArgs, ctx) => {
       await ctx.waitForIdle();
       const args = rawArgs.trim();
@@ -157,7 +158,7 @@ export default function sessionMemoryManager(pi: ExtensionAPI): void {
           ctx.ui.notify(`Session 文件 ${sessions.length} 个，使用中 ${occupied.size} 个。\n旧回收目录 ${trash.totalFiles} 个文件、${formatBytes(trash.totalBytes)}，最老 ${trashAgeText(trash.oldestMtimeMs)}；可清理 ${trash.cleanupCandidates.length} 个。`, "info");
           return;
         }
-        if (args && !args.startsWith("delete ")) { ctx.ui.notify("用法：/memory-sessions [status|clean|delete <session-id>]", "warning"); return; }
+        if (args && !args.startsWith("delete ")) { ctx.ui.notify("用法：/manage-sessions [status|clean|delete <session-id>]", "warning"); return; }
         if (!ctx.hasUI || ctx.mode !== "tui") { ctx.ui.notify("请在交互界面勾选和确认删除 Session。", "info"); return; }
         const getCurrentFile = () => ctx.sessionManager.getSessionFile();
         const failures = new Map<string, string>();
