@@ -34,6 +34,12 @@ const STALE = "[STALE_STATE] File invocation belongs to a released or changed se
 type FileToolName = FileOperation | "file_batch";
 export type SandboxFileServiceFactory = (event: ToolCallEvent, ctx: ExtensionContext, canonicalPaths: readonly string[]) => FileMutationService;
 
+/** Scheduling hint only. Execution still consumes the original opaque token and revalidates it. */
+export function peekSingleMutationTarget(input: unknown, id: string, operation: "write" | "edit"): string | undefined {
+  const invocation = (input as { [EXECUTION]?: NativeFileInvocation } | undefined)?.[EXECUTION];
+  return invocation instanceof NativeFileInvocation ? invocation.singleTarget(id, operation) : undefined;
+}
+
 class NativeFileInvocation implements ToolInvocationAuthorization {
   readonly finalAuthority = true;
   readonly id: string;
@@ -82,6 +88,14 @@ class NativeFileInvocation implements ToolInvocationAuthorization {
   preparation(input: unknown, id: string, name: string): FileMutation | undefined {
     this.assertCurrent();
     return input === this.original && id === this.id && name === this.name && !this.transferred ? this.mutation : undefined;
+  }
+  singleTarget(id: string, operation: "write" | "edit"): string | undefined {
+    if (!this.transferred || this.working || this.revoked || this.id !== id || this.name !== operation ||
+        this.mutation?.items.length !== 1) return;
+    const item = this.mutation.items[0]!;
+    if (item.unprepared || item.paths.length !== 1) return;
+    this.assertCurrent();
+    return item.target;
   }
   consume(args: unknown, id: string, name: string, signal?: AbortSignal): unknown {
     try {
