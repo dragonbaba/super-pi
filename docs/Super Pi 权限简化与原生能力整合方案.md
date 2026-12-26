@@ -271,7 +271,7 @@ Provider 请求、serviceTier、认证账户、压缩、transport continuation �
 | 扩展入口 | 进入原生层 | 继续配置化或扩展化 | 源码 |
 | - | - | - | - |
 | subagent | 子任务调度、会话/进程 owner、wait/cancel、能力继承、完成通知 | planner/reviewer/scout/worker 等角色、提示词和调用链 | [入口](https://github.com/dragonbaba/super-pi/blob/ace4fda133b9c845c790d94013d9f460a2042367/packages/extensions/subagent/index.ts) |
-| session-memory-manager | 活跃会话 lease、删除/回收生命周期与薄管理界面 | Memory/Hermes 搜索索引同步适配 | [入口](https://github.com/dragonbaba/super-pi/blob/ace4fda133b9c845c790d94013d9f460a2042367/packages/extensions/session-management/index.ts) |
+| session-memory-manager | 活跃会话 lease、删除/回收生命周期与薄管理界面 | Memory/Hermes 搜索索引同步适配 | [入口](https://github.com/dragonbaba/super-pi/blob/ace4fda133b9c845c790d94013d9f460a2042367/packages/extensions/session-memory-manager/index.ts) |
 | plan-mode | 模式状态、有效工具投影、提问/完成协议、受限执行上下文 | 计划文案、模板、保存与导出工作流 | [实现](https://github.com/dragonbaba/super-pi/blob/ace4fda133b9c845c790d94013d9f460a2042367/packages/plan-mode/src/plan-mode.ts) |
 | auxiliary-vision | 粘贴与附件草稿已在原生层，先修现有输入链；继续收敛遗留附件桥接与生命周期 | 辅助视觉模型、inspect_image 策略、图片转描述选择 | [入口](https://github.com/dragonbaba/super-pi/blob/ace4fda133b9c845c790d94013d9f460a2042367/packages/extensions/auxiliary-vision/index.ts) |
 
