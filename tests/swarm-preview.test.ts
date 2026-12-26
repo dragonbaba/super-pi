@@ -149,12 +149,16 @@ test("interactive four-member batch overlaps two compiled authors and a research
 	const team = f.session.interactiveSwarm!;
 	await ready.promise;
 	assert.deepEqual(started, new Set(["melon", "service", "rosa"]));
+	const calls = t.mock.method(team, "acquireTool");
 	assert.match(f.internal.workerDock.render(120)[0], /3\/4 工作中.*驻留 3.*排队 1.*audit 等待前置任务/);
 	await f.session.prompt("Which parts are still running?");
 	assert.ok(!f.session.state.messages.some(m => m.role === "custom" && m.customType === "swarm-strategy"));
 	go.resolve();
 	await team.waitForIdle();
 	assert.equal(beforeAudit, 2);
+	const bound = calls.mock.calls.find(c => c.arguments[0] === "read" && c.arguments[6]?.endsWith("independent.txt"));
+	assert.ok(bound?.arguments[5], "native read carries its authorized target and the delegated worker identity");
+	assert.equal(bound.arguments[3], "investigation");
 	assert.equal(team.epoch, 2);
 	assert.equal(team.status("audit").epoch, 2);
 	assert.match(replies.get("rosa")!, /independent input/);

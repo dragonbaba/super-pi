@@ -1,5 +1,5 @@
 import { stripTerminalSequences, truncatePanelText, visibleWidth, type TUI } from "@super-pi/tui";
-import { executing, WORKER_REFRESH_MS as normalMs, type QueueReason, type WorkerActivity, type WorkerBlocker, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
+import { executing, WORKER_REFRESH_MS as normalMs, type QueueReason, type ToolWait, type WorkerActivity, type WorkerBlocker, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
 import { theme } from "../theme/theme.ts";
 
 const phases: Record<WorkerPhase, string> = {
@@ -15,6 +15,9 @@ export const queueLabels: Readonly<Record<QueueReason, string>> = {
 	capacity: "团队并发已满", resident: "驻留已满", draining: "等待进程退出",
 };
 const relaxedMs = 15_000, longRunMs = 300_000;
+const toolWaitLabels: Record<ToolWait, string> = {
+	file: "等待文件操作", command: "等待独占命令", read: "等待读取结束", write: "等待写入结束",
+};
 const unsafe = /[\p{Cc}\p{Bidi_Control}]/gu;
 
 function clock(ms: number): string {
@@ -116,18 +119,20 @@ export class WorkerDock {
 
 	/** Recompute the preview only at a state transition. Ticks never walk the roster. */
 	private select(a: WorkerActivity): void {
-		this.first = this.second = undefined;
+		const waiting = a.toolWaitWorker ? a.rows.get(a.toolWaitWorker) : undefined;
+		this.first = waiting;
+		this.second = undefined;
 		if (a.running) for (const row of a.rows.values()) {
-			if (!executing(row.phase)) continue;
+			if (row === waiting || !executing(row.phase)) continue;
 			if (!this.first) this.first = row;
 			else { this.second = row; break; }
 		}
-		this.firstText = this.first ? detail(this.first) : "";
+		this.firstText = waiting ? memberName(waiting) + " " + a.toolWaitName + " 已等 " : this.first ? detail(this.first) : "";
 		this.secondText = this.second ? detail(this.second) : "";
 		const c = a.counts;
 		this.label = this.team ? "团队" : "子代理";
 		this.work = a.running + c.starting + c.queued;
-		this.prefix = this.work ? this.label + " " + a.running + "/" + this.work + " 工作中" :
+		this.prefix = this.work ? this.label + " " + a.running + "/" + this.work + (a.toolWait ? " 已启动" : " 工作中") :
 			this.team && !a.rows.size && !a.resident ? "团队 · 已开启" : this.label;
 		this.alert = !!(a.paused || c.blocked || c.quota || c.failed || a.slow);
 		let text = "";
@@ -149,7 +154,11 @@ export class WorkerDock {
 		if (this.team && (a.resident || this.work)) text += " · 驻留 " + a.resident;
 		if (c.failed) text += " · 失败 " + c.failed;
 		if (c.starting) text += " · 启动 " + c.starting;
-		if (a.toolWait) text += a.toolWait === "file" ? " · 等待文件操作" : " · 等待命令";
+		if (a.toolWait) {
+			text += " · 工具排队 " + a.toolWaitCount + " · ";
+			if (!a.toolWaitWorker && a.toolWaitName) text += "主控 " + a.toolWaitName + " ";
+			text += toolWaitLabels[a.toolWait];
+		}
 		if (c.queued) {
 			text += " · 排队 " + c.queued;
 			for (const row of a.rows.values()) {
@@ -206,7 +215,7 @@ export class WorkerDock {
 		}
 		const lines = [theme.fg(color, available < 9 ? truncatePanelText(icon + this.label, width) : title + time)];
 		if (tall && this.first) {
-			let line = "  " + this.firstText + clock(this.first.clock.elapsed(now));
+			let line = "  " + this.firstText + clock(a.toolWaitWorker ? now - a.toolWaitSince : this.first.clock.elapsed(now));
 			if (this.second) line += "   " + this.secondText + clock(this.second.clock.elapsed(now));
 			if (a.running > 2) line += "   +" + (a.running - 2);
 			lines.push(theme.fg("muted", truncatePanelText(line, width)));

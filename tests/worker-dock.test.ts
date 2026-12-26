@@ -29,8 +29,16 @@ test("team dock explains dependency, tool and route waits without changing execu
 	}
 	a.update("audit", "", "queued", false, 0, undefined, "dependency");
 	assert.match(dock.render(120)[0], /3\/4 工作中.*排队 1 · audit 等待前置任务/);
-	a.setToolWait("file");
-	assert.match(dock.render(120)[0], /等待文件操作/);
+	const now = performance.now();
+	t.mock.method(performance, "now", () => now);
+	a.setToolWait("file", 2, now - 12000, "edit", "rosa");
+	const held = dock.render(120);
+	assert.match(held[0], /3\/4 已启动.*工具排队 2.*等待文件操作.*排队 1/);
+	assert.match(held[1], /rosa edit 已等 00:12/);
+	assert.equal(dock.render(120), held);
+	a.setToolWait("read", 1, now, "find", "service");
+	assert.match(dock.render(120)[0], /等待读取结束/);
+	assert.match(dock.render(120)[1], /service find 已等 00:00/);
 	a.setToolWait();
 	a.update("audit", "", "queued", false, 0, undefined, "route");
 	assert.match(dock.render(120)[0], /audit 模型并发已满/);

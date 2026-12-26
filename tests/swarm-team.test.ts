@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, symlinkSync, unlinkSync } from "node:fs";
+import { linkSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 import { setImmediate as tick } from "node:timers/promises";
@@ -547,6 +547,81 @@ test("ordinary work can join a running researcher but cannot start during a stab
 	assert.equal(team.epoch, 2);
 });
 
+test("a queue with only read, edit and find identifies the real blocker and next member", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("implement");
+	accept(member("one", undefined, true), member("reader"));
+	await tick();
+	const first = await team.acquireTool("read", {}, false, "investigation", undefined, "id-reader");
+	const edit = team.acquireTool("edit", {}, false, "author", undefined, "id-one");
+	const next = team.acquireTool("find", {}, false, "coordinator");
+	assert.equal(team.activity.toolWait, "read");
+	assert.equal(team.activity.toolWaitWorker, "id-one");
+	assert.equal(team.activity.toolWaitName, "edit");
+	assert.equal(team.activity.toolWaitCount, 2);
+	first();
+	const release = await edit;
+	assert.equal(team.activity.toolWait, "write");
+	assert.equal(team.activity.toolWaitName, "find");
+	assert.equal(team.activity.toolWaitWorker, undefined);
+	assert.equal(team.activity.toolWaitCount, 1);
+	release();
+	(await next)();
+	assert.equal(team.activity.toolWaitCount, 0);
+	assert.equal(team.activity.toolWaitName, undefined);
+	assert.equal(team.activity.toolWaitSince, 0);
+	finish("one"); finish("reader");
+	await team.waitForIdle();
+});
+
+test("bound native reads overlap unrelated writes and retain every conflicting lease", { timeout: 5000 }, async t => {
+	const { team, accept, finish } = fixture();
+	const files = createOwnedTaskFixture("read-write-");
+	t.after(async () => { files.cleanup(); await team.drain(); });
+	team.selectTask("implement");
+	accept(member("one", undefined, true), member("reader"));
+	await tick();
+	const a = join(files.root, "a"), b = join(files.root, "b"), c = join(files.root, "c");
+	writeFileSync(a, "one"); writeFileSync(b, "two"); writeFileSync(c, "three");
+	const read = (target: string) => team.acquireTool("read", { path: target }, false, "investigation", undefined, "id-reader", target);
+	const write = (path: string) => team.acquireTool("edit", { path }, false, "author", undefined, "id-one");
+	const first = await read(a), second = await read(a);
+	const releaseB = await write(b);
+	(await read(c))();
+	releaseB();
+	let waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
+	const pending = write(a);
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "read");
+	first();
+	assert.equal(team.activity.toolWait, "read");
+	(await read(b))();
+	second();
+	const releaseA = await pending;
+	waiting = new Pending<void>();
+	const conflict = read(a);
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "file");
+	releaseA();
+	(await conflict)();
+	linkSync(c, join(files.root, "link"));
+	for (const blocked of [() => read(c), () => team.acquireTool("read", { path: b }, false, "investigation")]) {
+		const hold = await blocked();
+		waiting = new Pending<void>();
+		const broad = write(a);
+		await waiting.promise;
+		assert.equal(team.activity.toolWait, "read");
+		hold();
+		(await broad)();
+	}
+	team.activity.changed = undefined;
+	finish("one"); finish("reader");
+	await team.waitForIdle();
+	assert.equal(team.activity.toolWaitCount, 0);
+});
+
 test("concurrent authors reserve the first missing ancestor until creation finishes", { timeout: 5000 }, async t => {
 	const { team, accept, finish } = fixture();
 	const files = createOwnedTaskFixture("swarm-create-");
@@ -617,11 +692,12 @@ test("concurrent authors share distinct writes, serialize aliases and drain on c
 	held();
 	const releaseRead = await read;
 	const cmd = team.acquireTool("bash", { command: "node -p 42" }, false, "author");
-	assert.equal(team.activity.toolWait, "command");
+	assert.equal(team.activity.toolWait, "read");
 	releaseRead();
 	const releaseCommand = await cmd;
 	const batch = team.acquireTool("file_batch", {}, false, "author");
 	assert.ok(batch instanceof Promise);
+	assert.equal(team.activity.toolWait, "command");
 	releaseCommand();
 	(await batch)();
 	assert.equal(team.activity.toolWait, undefined);
