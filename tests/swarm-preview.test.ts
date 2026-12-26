@@ -15,7 +15,9 @@ import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-
 import { IDLE_WORKER_MS, Pending, SLOW_RESPONSE_MS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import type { Context } from "@super-pi/ai";
+import type { ExtensionAPI } from "../packages/coding-agent/src/core/extensions/types.ts";
 import { prefixModels, prefixTransport } from "./helpers/provider-prefix-transport.ts";
+import { sseFrames, textEvents } from "./helpers/responses-sse-fixture.ts";
 
 const settings = { compaction: { enabled: false }, retry: { enabled: false },
 	executionPermissions: { rules: [{ tool: "*", decision: "allow" }] } };
@@ -644,6 +646,122 @@ test("Swarm controls explain action-specific fields and cursor recovery at the m
 
 const assignment = { action: "spawn", members: [{ name: "logic", capability: "observer", visibility: "shared",
 	route: "primary", scope: "TUI", charter: "compare", brief: "inspect", deliverable: "claim", stopCondition: "evidence" }] };
+
+test("compiled Swarm workers resolve Cloudflare paths and Azure deployments per request", { timeout: 30_000 }, async t => {
+	const requests = new Map<string, unknown[]>();
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const { model, messages } = JSON.parse(body);
+		const first = !messages.some((message: { role: string }) => message.role === "tool");
+		const seen = requests.get(model) ?? [];
+		requests.set(model, seen);
+		seen.push([req.url, req.headers["x-member"], !!req.headers["cf-aig-authorization"]]);
+		const delta = first ? { tool_calls: [{ index: 0, id: "read", type: "function",
+			function: { name: "board_read", arguments: "{}" } }] } : { content: "done" };
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end(sseFrames([{ id: "chat", choices: [{ index: 0, delta, finish_reason: first ? "tool_calls" : "stop" }] }]));
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const origin = "http://127.0.0.1:" + address.port;
+	const base = { ...ALPHA_MODEL, api: "openai-completions" as const };
+	const models = [
+		{ ...base, provider: "cloudflare-workers-ai", id: "direct", baseUrl: origin + "/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1" },
+		{ ...base, provider: "cloudflare-ai-gateway", id: "gateway", baseUrl: origin + "/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat" },
+		{ ...base, provider: "azure-openai-responses", id: "azure", baseUrl: "" },
+	];
+	const members = models.map(({ id }) => ({ ...assignment.members[0], name: id, route: id }));
+	let turn = 0;
+	const runtime = alphaModelRuntime(() => ++turn === 1 ? call(turn, { action: "spawn", members }) : response("finished"));
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, ...models];
+	const calls = new Map<string, number>();
+	runtime.getAuth = async model => {
+		const id = typeof model === "string" ? model : model.id;
+		const n = (calls.get(id) ?? 0) + 1;
+		calls.set(id, n);
+		const auth = id === "gateway" ? { headers: { "cf-aig-authorization": "Bearer fixture", Authorization: null } }
+			: { apiKey: "offline-fixture" };
+		return { auth, env: { CLOUDFLARE_ACCOUNT_ID: "account", CLOUDFLARE_GATEWAY_ID: "edge",
+			AZURE_OPENAI_BASE_URL: origin + "/openai/v1", AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "azure=slot-" + n } };
+	};
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true, extensions: [
+		(pi: ExtensionAPI) => { pi.on("before_provider_headers", (event, ctx) => {
+			if (event.purpose === "swarm") event.headers["x-member"] = ctx.model!.id;
+		}); },
+	] });
+	t.after(() => f.release());
+	saveSwarmPool(join(f.root, "agent"), models.map(model => ({
+		id: model.id, identity: modelIdentity(model), allowedUses: ["observer"], allowedThinking: ["off"], maxConcurrent: 1 })));
+	await f.mode.init();
+	await f.internal.defaultEditor.onSubmit("/swarm inspect routes");
+	const team = f.session.interactiveSwarm!;
+	await team.waitForIdle();
+	assert.deepEqual(Object.fromEntries(requests), {
+		direct: Array(2).fill(["/accounts/account/ai/v1/chat/completions", "direct", false]),
+		gateway: Array(2).fill(["/v1/account/edge/compat/chat/completions", "gateway", true]),
+		"slot-1": [["/openai/v1/chat/completions", "azure", false]],
+		"slot-2": [["/openai/v1/chat/completions", "azure", false]],
+	});
+	for (const { name } of members) assert.equal(team.status(name).state, "completed");
+});
+
+test("compiled Swarm workers send a stable OpenCode session per member on chat and responses", { timeout: 30_000 }, async t => {
+	const requests = new Map<string, unknown[]>();
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const { model } = JSON.parse(body);
+		const seen = requests.get(model) ?? [];
+		requests.set(model, seen);
+		seen.push([req.headers["x-opencode-session"], req.headers["x-opencode-client"], req.headers["x-fixture"]]);
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		if (req.url?.endsWith("/responses")) return res.end(sseFrames(textEvents()));
+		const first = seen.length === 1;
+		const delta = first ? { tool_calls: [{ index: 0, id: "read", type: "function",
+			function: { name: "board_read", arguments: "{}" } }] } : { content: "done" };
+		res.end(sseFrames([{ id: "chat", choices: [{ index: 0, delta, finish_reason: first ? "tool_calls" : "stop" }] }]));
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const base = { ...ALPHA_MODEL, provider: "opencode-go", baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const models = {
+		hotpath: { ...base, id: "deepseek-v4.1-flash", api: "openai-completions" as const },
+		art: { ...base, id: "muse-ember-1.1", compat: { sessionAffinityFormat: "openai-nosession" as const } },
+		control: { ...base, id: "control", provider: "openai" },
+	};
+	const members = Object.keys(models).map(name => ({ ...assignment.members[0], name, route: name }));
+	let turn = 0;
+	const runtime = alphaModelRuntime(() => ++turn === 1 ? call(turn, { action: "spawn", members }) : response("finished"));
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, ...Object.values(models)];
+	runtime.getAuth = async () => ({ auth: { apiKey: "offline-fixture", headers: { "x-fixture": "kept" } }, source: "api_key" });
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	saveSwarmPool(join(f.root, "agent"), Object.entries(models).map(([id, model]) => ({
+		id, identity: modelIdentity(model), allowedUses: ["observer"], allowedThinking: ["off"], maxConcurrent: 1 })));
+	await f.mode.init();
+	await f.internal.defaultEditor.onSubmit("/swarm inspect routes");
+	const team = f.session.interactiveSwarm!;
+	await team.waitForIdle();
+	const receipt = f.session.state.messages.find(m => m.role === "toolResult" && m.toolCallId === "control-1");
+	assert.ok(receipt?.role === "toolResult" && receipt.content[0].type === "text");
+	const ids = new Map<string, string>(JSON.parse(receipt.content[0].text).accepted.map(
+		(m: { name: string; workerId: string }) => [m.name, m.workerId]));
+	assert.equal(new Set([ids.get("hotpath"), ids.get("art"), f.sessionManager.getSessionId()]).size, 3);
+	const chat = [ids.get("hotpath"), "superpi", "kept"];
+	assert.deepEqual(Object.fromEntries(requests), {
+		[models.hotpath.id]: [chat, chat],
+		[models.art.id]: [[ids.get("art"), "superpi", "kept"]],
+		[models.control.id]: [[undefined, undefined, "kept"]],
+	});
+	for (const { name } of members) assert.equal(team.status(name).state, "completed");
+});
 
 for (const overflow of [false, true]) test("a compiled worker crosses 128 messages and " + (overflow ? "hands off a provider overflow once" : "finishes normally"), { timeout: 30_000 }, async t => {
 	let requests = 0;

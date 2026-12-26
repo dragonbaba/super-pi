@@ -275,6 +275,12 @@ P0-A 选择 B 的依据是突发流吞吐、父线程可响应性和大结果回
 
 **生产 Worker 入口约束（P0-B / P0-C）**　父子共享协议模块不得传递引入宿主运行时。常驻子进程必须使用独立的轻量编译入口，按获准路由懒加载对应的提供方适配器。禁止启动完整 CLI（含 `cli.js --mode rpc`），禁止加载 TUI、扩展宿主、jiti、MCP 或本机工作区工具栈。文件和命令操作只走父端授权通道。P0-C 验收时检查编译产物的传递依赖和实际加载模块，并用生产入口重测 R1 的就绪耗时与父子合计私有内存。
 
+**供应商请求**　[宿主在每次请求前](../packages/coding-agent/src/core/swarm/request-auth.ts)复核成员授权并解析当前凭据。成员直接调用适配器，只接收本次请求所需的鉴权、请求头、解析后的地址和适用的部署名。工作进程不继承宿主的供应商环境变量，也不加载扩展。
+
+- OpenCode 使用成员的 `workerId` 作为 `x-opencode-session`，默认发送 `x-opencode-client: superpi`。工具续轮和休眠唤醒沿用原标识，各成员与协调者相互独立。
+- Cloudflare 用当前账户和网关 ID 解析路径。Azure Chat Completions 解析资源地址及当前模型的部署名，保留显式绑定的地址。Copilot 仅允许内置 OAuth 为默认目录地址选择与当前凭据匹配的服务地址。
+- 宿主复用主会话的请求头合并规则。归属信息遵循遥测设置，显式请求头按大小写不敏感的名称覆盖默认值，`null` 表示删除。宿主调用 `before_provider_headers` 时，`event.purpose` 为 `swarm`，`ctx.model` 为成员模型。多个成员可并行请求。扩展应只修改当前事件的头。撤权或授权失效时停止交付。[本地 HTTP 验证](evidence/swarm-opencode-session.md)覆盖上述规则。
+
 | 内部状态 | 正常进入与离开 | 边界 |
 | --- | --- | --- |
 | `created` | 预检成功，排队到 `starting` | 不持有模型请求、写租约或完整会话 |

@@ -884,7 +884,8 @@ export interface BeforeProviderRequestEvent {
 export interface BeforeProviderHeadersEvent {
 	type: "before_provider_headers";
 	headers: ProviderHeaders;
-	purpose?: "supplemental-summary";
+	/** Swarm hooks run in the host with the member's model and request signal. */
+	purpose?: "supplemental-summary" | "swarm";
 }
 
 /** Fired after a provider response is received and before the response stream is consumed. */
@@ -1995,11 +1996,15 @@ export interface ProviderRequestAuthSnapshot {
 export type WithSupplementalSummaryHandler = <T>(signal: AbortSignal, run: (stream: StreamFn) => Promise<T>) => Promise<T>;
 
 /** Host-only request context for selected-model hooks and lifecycle checks. */
-export interface SupplementalSummaryHookScope {
-	readonly purpose: "supplemental-summary";
+export interface ProviderHeaderHookScope {
+	readonly purpose: NonNullable<BeforeProviderHeadersEvent["purpose"]>;
 	readonly model: Model<any>;
 	readonly signal: AbortSignal;
 	readonly assertCurrent: () => void;
+}
+
+export interface SupplementalSummaryHookScope extends ProviderHeaderHookScope {
+	readonly purpose: "supplemental-summary";
 }
 
 export interface ProviderRequestCompactionResult {

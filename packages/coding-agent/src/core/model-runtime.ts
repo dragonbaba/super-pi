@@ -55,6 +55,7 @@ import {
 } from "@super-pi/ai";
 import { classify as classifyApi, validateClassifierInput } from "@super-pi/ai/compat";
 import * as builtinProviderCatalog from "@super-pi/ai/providers/all";
+import { COPILOT_DEFAULT_URL, isCopilotAccountEndpoint } from "@super-pi/ai/providers/github-copilot-endpoint";
 import { getAgentDir, getModelsPath } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
@@ -694,6 +695,16 @@ export class ModelRuntime implements Models {
 
 	private withLifetime(signal?: AbortSignal): AbortSignal {
 		return signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+	}
+
+	/** Only a built-in Copilot login can replace the catalog's individual endpoint for delegation. */
+	async matchesCopilotEndpoint(model: Model<Api>, baseUrl: string, apiKey: string, signal: AbortSignal): Promise<boolean> {
+		const provider = model.provider;
+		const oauth = this.defaultBuiltins.get(provider)?.auth.oauth;
+		if (provider !== "github-copilot" || model.baseUrl !== COPILOT_DEFAULT_URL ||
+			!oauth || this.models.getProvider(provider)?.auth.oauth !== oauth) return false;
+		const credential = await this.credentials.read(provider, { signal: this.withLifetime(signal) });
+		return credential?.type === "oauth" && credential.access === apiKey && isCopilotAccountEndpoint(baseUrl, credential);
 	}
 
 	getAuth(providerId: string, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;

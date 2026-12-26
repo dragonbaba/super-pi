@@ -3,6 +3,9 @@
  */
 
 import { GITHUB_COPILOT_MODELS } from "../../providers/github-copilot.models.ts";
+import {
+	COPILOT_DEFAULT_URL, copilotEnterpriseDomain, getGitHubCopilotBaseUrl, normalizeCopilotDomain,
+} from "../../providers/github-copilot-endpoint.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
 
@@ -37,17 +40,6 @@ type DeviceTokenErrorResponse = {
 	interval?: number;
 };
 
-function normalizeDomain(input: string): string | null {
-	const trimmed = input.trim();
-	if (!trimmed) return null;
-	try {
-		const url = trimmed.includes("://") ? new URL(trimmed) : new URL(`https://${trimmed}`);
-		return url.hostname;
-	} catch {
-		return null;
-	}
-}
-
 function getUrls(domain: string): {
 	deviceCodeUrl: string;
 	accessTokenUrl: string;
@@ -58,31 +50,6 @@ function getUrls(domain: string): {
 		accessTokenUrl: `https://${domain}/login/oauth/access_token`,
 		copilotTokenUrl: `https://api.${domain}/copilot_internal/v2/token`,
 	};
-}
-
-/**
- * Parse the proxy-ep from a Copilot token and convert to API base URL.
- * Token format: tid=...;exp=...;proxy-ep=proxy.individual.githubcopilot.com;...
- * Returns API URL like https://api.individual.githubcopilot.com
- */
-function getBaseUrlFromToken(token: string): string | null {
-	const match = token.match(/proxy-ep=([^;]+)/);
-	if (!match) return null;
-	const proxyHost = match[1];
-	// Convert proxy.xxx to api.xxx
-	const apiHost = proxyHost.replace(/^proxy\./, "api.");
-	return `https://${apiHost}`;
-}
-
-function getGitHubCopilotBaseUrl(token?: string, enterpriseDomain?: string): string {
-	// If we have a token, extract the base URL from proxy-ep
-	if (token) {
-		const urlFromToken = getBaseUrlFromToken(token);
-		if (urlFromToken) return urlFromToken;
-	}
-	// Fallback for enterprise or if token parsing fails
-	if (enterpriseDomain) return `https://copilot-api.${enterpriseDomain}`;
-	return "https://api.individual.githubcopilot.com";
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -120,7 +87,7 @@ async function fetchAvailableGitHubCopilotModelIds(
 	const baseUrl = getGitHubCopilotBaseUrl(copilotToken, enterpriseDomain);
 	// Some Individual accounts return false for every picker flag despite explicit enabled policies.
 	// Limit the fallback to that endpoint so other account types keep strict picker semantics.
-	const allowPolicyFallback = baseUrl === "https://api.individual.githubcopilot.com";
+	const allowPolicyFallback = baseUrl === COPILOT_DEFAULT_URL;
 	const raw = await fetchJson(`${baseUrl}/models`, {
 		headers: {
 			Accept: "application/json",
@@ -360,7 +327,7 @@ async function loginGitHubCopilot(interaction: ProviderAuthInteraction): Promise
 	if (interaction.signal.aborted) throw new Error("Login cancelled");
 
 	const trimmed = input.trim();
-	const enterpriseDomain = normalizeDomain(input);
+	const enterpriseDomain = normalizeCopilotDomain(input);
 	if (trimmed && !enterpriseDomain) throw new Error("Invalid GitHub Enterprise URL/domain");
 	const domain = enterpriseDomain || "github.com";
 
@@ -389,12 +356,6 @@ async function loginGitHubCopilot(interaction: ProviderAuthInteraction): Promise
 			interaction.signal,
 		),
 	};
-}
-
-function copilotEnterpriseDomain(credential: OAuthCredential): string | undefined {
-	const enterpriseUrl = credential.enterpriseUrl;
-	if (typeof enterpriseUrl !== "string" || !enterpriseUrl) return undefined;
-	return normalizeDomain(enterpriseUrl) ?? undefined;
 }
 
 export const githubCopilotOAuth: OAuthAuth = {

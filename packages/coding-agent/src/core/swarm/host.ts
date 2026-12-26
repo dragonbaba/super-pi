@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getConfigDir } from "../../config.ts";
-import type { Api, AssistantMessage, Model, ModelAuth, ToolResultMessage, Usage } from "@super-pi/ai";
+import type { Api, AssistantMessage, Model, ToolResultMessage, Usage } from "@super-pi/ai";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import type { SessionExecutionBoundary } from "../execution-boundary.ts";
+import type { ExtensionRunner } from "../extensions/runner.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
 import type { OpenSubagentExecution, SubagentExecution } from "../files/subagent-execution.ts";
 import { WORKSPACE_TOOLS } from "../files/subagent-parent-client.ts";
 import { primaryDelegationRoot } from "../files/native-delegation.ts";
 import type { ModelRuntime } from "../model-runtime.ts";
 import { isHostPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
+import type { SettingsManager } from "../settings-manager.ts";
 import { MAX_ADDRESS_CHARS, MAX_FIELD_CHARS, MAX_TASK_CHARS } from "../tasks/assignment-limits.ts";
 import { HARD_MAX_TASKS, loadSubagentLimits, type SubagentLimits } from "../tasks/limits.ts";
 import { SwarmAdmission, type SpawnTicket } from "./admission.ts";
@@ -20,7 +22,8 @@ import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts"
 import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
 import { commandsSchema, requestIdSchema } from "./verification-schema.ts";
 import type { SwarmTeam } from "./team.ts";
-import { AUTHOR_READY, POST_BYTES, REPORT_BYTES, supportsWorkerApi } from "./protocol.ts";
+import { AUTHOR_READY, POST_BYTES, REPORT_BYTES, supportsWorkerApi, type WorkerAuth } from "./protocol.ts";
+import { prepareWorkerAuth } from "./request-auth.ts";
 
 const address = Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS });
 export function swarmLimits(agentDir: string) {
@@ -104,7 +107,7 @@ export interface WorkerGrant {
 	readonly signal: AbortSignal;
 	readonly maxConcurrent: number;
 	assertCurrent(): void;
-	requestAuth(signal: AbortSignal): Promise<ModelAuth>;
+	requestAuth(signal: AbortSignal): Promise<WorkerAuth>;
 	open(): Promise<SubagentExecution>;
 	renew(): WorkerGrant;
 	recordUsage(sequence: number, usage: Usage): void;
@@ -128,6 +131,8 @@ export interface SwarmOptions {
 	boundary: SessionExecutionBoundary;
 	mode: SessionPermissionMode;
 	runtime: ModelRuntime;
+	settings: SettingsManager;
+	extensions(): ExtensionRunner;
 	primary: Model<Api>;
 	cwd: string;
 	agentDir: string;
@@ -427,7 +432,8 @@ export class SwarmHost {
 		root: SwarmBatch["root"], generation: number, open: OpenSubagentExecution, check: () => void, id: string): WorkerGrant {
 		const { workerId, tools } = member;
 		const { model } = binding;
-		const { runtime, mode, record, scheduler } = this.#options;
+		const options = this.#options;
+		const { runtime, mode, record, scheduler } = options;
 		const investigation = member.capability !== "implementer";
 		const delegated = investigation ? this.#investigations : this.#authors;
 		const provider = model.provider, modelId = model.id;
@@ -454,18 +460,8 @@ export class SwarmHost {
 				retired = true;
 				return this.#worker(member, binding, root, generation, open, check, id);
 			},
-			async requestAuth(request: AbortSignal) {
-				request.throwIfAborted();
-				assertCurrent();
-				if (runtime.getRegisteredNativeProvider?.(provider) || runtime.getRegisteredProviderConfig?.(provider)?.streamSimple)
-					throw Error("Custom provider transports cannot be delegated");
-				const result = await runtime.getAuth(model, { signal: AbortSignal.any([signal, request]) });
-				request.throwIfAborted();
-				assertCurrent();
-				const auth = result?.auth;
-				if (!auth || (!auth.apiKey && !auth.headers) || (auth.baseUrl && auth.baseUrl !== model.baseUrl))
-					throw Error("Swarm request needs a matching authorized endpoint");
-				return { apiKey: auth.apiKey, headers: auth.headers };
+			requestAuth(request: AbortSignal) {
+				return prepareWorkerAuth(options, model, workerId, AbortSignal.any([signal, request]), assertCurrent);
 			},
 			async open() {
 				if (opened) throw Error("Swarm workspace grant already used");

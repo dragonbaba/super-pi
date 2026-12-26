@@ -56,10 +56,15 @@ export interface Post { to: string; kind: PostKind; text: string; evidence?: str
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
 export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true; contextLimit?: true }
 	| { status: "quota" | "failed"; failure?: ProviderFailure };
+/** Only the resolved request fields cross IPC. Never forward the provider environment. */
+export interface WorkerAuth extends ModelAuth {
+	azureDeploymentName?: string;
+}
+
 export type ParentPacket =
 	| { op: "start"; model: Model<Api>; workerId: string; systemPrompt: string; shared: boolean; thinking: ModelThinkingLevel }
 	| { op: "turn"; id: number; prompt: string }
-	| { op: "auth"; id: number; value: ModelAuth }
+	| { op: "auth"; id: number; value: WorkerAuth }
 	| { op: "board"; id: number; value: string; rejected: boolean }
 	| { op: "stop" };
 export type ChildPacket =
