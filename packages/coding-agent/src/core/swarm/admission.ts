@@ -127,7 +127,7 @@ export class SwarmAdmission {
 		signal.throwIfAborted();
 		const { cwd, mode, policy, teamId, build, queues } = this.#view(definition);
 		if (!callId) throw Error("Missing Swarm invocation");
-		const { members, continueTurn, requestId } = parseSpawn(input, build && queues === true);
+		const { members, dispatch, continueTurn, requestId } = parseSpawn(input, build && queues === true);
 		// Fingerprint only validated, normalized fields. No assignment text is retained in the receipt.
 		const retry = requestId === undefined ? undefined : Object.freeze({ requestId,
 			digest: createHash("sha256").update(JSON.stringify([continueTurn, members])).digest("hex") });
@@ -140,7 +140,7 @@ export class SwarmAdmission {
 		if (view.policy !== policy || view.teamId !== teamId || view.mode !== mode || view.cwd !== cwd ||
 			view.build !== build || build && !view.queues)
 			throw Error("Swarm policy changed");
-		const plan = planMembers(view, members);
+		const plan = planMembers(view, dispatch);
 		this.#registration!.tickets.set(ticket, { callId, signal, teamId, policy, mode, root, plan, build });
 		return ticket;
 	}

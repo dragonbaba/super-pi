@@ -197,19 +197,39 @@ test("dynamic responsibilities never confer tools or a model route and invalid b
 	assert.equal(f.route.active, 0);
 });
 
-test("only a host-selected ordered queue admits authors followed by shared readers", async t => {
+test("mixed spawn keeps six assignments and their capabilities when readers precede authors", async t => {
+	const f = fixture(t);
+	f.change({ queues: true, build: true, remaining: 6 });
+	const members = [member("shell", "observer-shell"), member("left"), member("right"),
+		member("one", "implementer"), member("two", "implementer"), member("review", "verifier")];
+	const first = await f.gate.prepare(f.definition, "call", { action: "spawn", requestId: "mixed", members }, f.call.signal);
+	const batch = await f.gate.consume(f.definition, "call", first);
+	assert.deepEqual(batch.members.map(m => m.name), ["one", "two", "shell", "left", "right", "review"]);
+	assert.equal(members[0].name, "shell");
+	for (const m of batch.members) assert.equal(m.tools.includes("write"), m.capability === "implementer");
+	const reordered = [members[3], members[4], members[0], members[1], members[2], members[5]];
+	const next = await f.gate.prepare(f.definition, "call", { action: "spawn", requestId: "mixed", members: reordered }, f.call.signal);
+	assert.notEqual(first.retry?.digest, next.retry?.digest);
+});
+
+test("only an ordered queue accepts mixed roles and validates dependencies against the correct authors", async t => {
 	const f = fixture(t);
 	const a = member("first", "implementer"), b = member("second", "implementer"), v = member("check", "verifier");
 	await assert.rejects(f.prepare(a, b, v), /exclusive/);
 	await assert.rejects(f.prepare({ ...a, build: true }, b), /Unknown/);
 	f.change({ queues: true, build: true });
-	await assert.rejects(f.prepare(v, a), /authors first/);
-	await assert.rejects(f.prepare(a, v, b), /authors first/);
+	const mixed = await f.prepare({ ...v, after: "first,second" }, a, { ...b, after: "first" });
+	const batch = await f.gate.consume(f.definition, "call", mixed);
+	assert.deepEqual(batch.members.map(m => [m.name, m.after]), [["first", undefined], ["second", "first"], ["check", undefined]]);
+	const reader = await f.prepare({ ...member("observe"), after: "second" }, a, b);
+	assert.equal((await f.gate.consume(f.definition, "call", reader)).members[2].after, "second");
+	await assert.rejects(f.prepare(a, { ...v, after: "first" }, b), /all authors/);
+	await assert.rejects(f.prepare({ ...member("reader"), visibility: "blind", blindGroup: "x" }, a), /shared/);
 	await assert.rejects(f.prepare(a, { ...v, visibility: "blind", blindGroup: "x" }), /shared/);
 	await assert.rejects(f.prepare({ ...a, after: "second" }, b), /earlier author/);
 	for (const after of ["first", "first,missing", "first,first", "first,,second", "first,second,first"])
-		await assert.rejects(f.prepare(a, b, { ...v, after }), /all earlier authors/);
-	await assert.rejects(f.prepare(member("reader"), { ...v, after: "reader" }), /all earlier authors/);
+		await assert.rejects(f.prepare(a, b, { ...v, after }), /all authors/);
+	await assert.rejects(f.prepare(member("reader"), { ...v, after: "reader" }), /all authors/);
 	await assert.rejects(f.prepare(member("reader"), { ...member("other"), after: "reader" }), /earlier author/);
 	const redundant = await f.prepare(a, b, { ...v, after: "second, FIRST" });
 	assert.equal((await f.gate.consume(f.definition, "call", redundant)).members[2].after, undefined);

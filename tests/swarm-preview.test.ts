@@ -138,7 +138,7 @@ test("interactive four-member batch overlaps two compiled authors and a research
 	const runtime = alphaModelRuntime((_model, context) => {
 		if (++turn !== 2) return response("final report");
 		assert.match(context.systemPrompt ?? "", /local \(implementer, observer-shell, verifier, max concurrent 4\)/);
-		return call(1, { action: "spawn", members });
+		return call(1, { action: "spawn", members: [members[2], members[0], members[3], members[1]] });
 	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
