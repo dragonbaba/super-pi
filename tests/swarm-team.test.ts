@@ -575,6 +575,53 @@ test("a queue with only read, edit and find identifies the real blocker and next
 	await team.waitForIdle();
 });
 
+test("coordinator edits respect live file leases and hand off a fresh epoch to review", { timeout: 5000 }, async t => {
+	const { team, accept, events } = fixture();
+	const files = createOwnedTaskFixture("coordinator-files-");
+	t.after(async () => { files.cleanup(); await team.drain(); });
+	accept(member("left"), member("right"));
+	await tick();
+	const a = join(files.root, "a"), b = join(files.root, "b");
+	writeFileSync(a, "one"); writeFileSync(b, "two");
+	const epoch = team.epoch;
+	const left = await team.acquireTool("read", {}, false, "investigation", undefined, "id-left", a);
+	const right = await team.acquireTool("read", {}, false, "investigation", undefined, "id-right", a);
+	assert.throws(() => team.acquireTool("edit", { path: b }, false, "coordinator"), /busy/);
+	assert.throws(() => team.acquireTool("write", {}, true, "coordinator", undefined, undefined, b), /busy/);
+	assert.throws(() => team.acquireTool("file_batch", {}, false, "coordinator", undefined, undefined, b), /busy/);
+	const edit = (target: string, signal?: AbortSignal) => team.acquireTool("edit", {}, false, "coordinator", signal, undefined, target);
+	const other = await edit(b);
+	assert.equal(team.evidence(epoch), "stale");
+	other();
+	assert.equal(team.epoch, epoch + 1);
+	let waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
+	const controller = new AbortController();
+	const first = edit(a, controller.signal);
+	await waiting.promise;
+	controller.abort();
+	await assert.rejects(Promise.resolve(first), /aborted/);
+	assert.equal(team.activity.toolWaitCount, 0);
+	assert.equal(team.evidence(epoch + 1), "unverified");
+	waiting = new Pending<void>();
+	const pending = edit(a);
+	await waiting.promise;
+	accept({ ...member("review"), capability: "verifier" });
+	await tick();
+	assert.ok(!events.includes("turn review"));
+	left();
+	assert.equal(team.activity.toolWait, "read");
+	right();
+	const release = await pending;
+	await tick();
+	assert.ok(!events.includes("turn review"));
+	release();
+	await tick();
+	assert.ok(events.includes("turn review"));
+	assert.equal(team.epoch, epoch + 2);
+	assert.throws(() => edit(b), /stable snapshot/);
+});
+
 test("bound native reads overlap unrelated writes and retain every conflicting lease", { timeout: 5000 }, async t => {
 	const { team, accept, finish } = fixture();
 	const files = createOwnedTaskFixture("read-write-");

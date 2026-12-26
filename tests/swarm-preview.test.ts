@@ -1007,8 +1007,8 @@ for (const overflow of [false, true]) test("a compiled worker crosses 128 messag
 	assert.doesNotMatch(f.internal.chatContainer.render(120).join("\n"), /Private Swarm|context_limit/);
 });
 
-function heldTeam() {
-	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 4 }, async () => true, () => {
+function heldTeam(maxConcurrent = 1) {
+	const team = new SwarmTeam({ maxConcurrent, maxTasks: 4 }, async () => true, () => {
 		const job = new Pending<never>();
 		return { async start() {}, submit: () => job.promise, cancel() { job.reject(Error("cancelled")); }, async close() {} };
 	});
@@ -1197,6 +1197,38 @@ test("notes support call-scoped receipts while work keeps explicit retry protect
 	assert.match(results[8], /^[a-f0-9-]{36}$/);
 	assert.notEqual(results[8], results[1]);
 	assert.equal(post.mock.callCount(), 3);
+});
+
+test("continueTurn reminds the coordinator about claimed files before a disjoint CodeMode edit", async t => {
+	const team = heldTeam(2);
+	const inputs = [
+		{ action: "spawn", continueTurn: true, members: [
+			{ ...assignment.members[0], scope: "logic.ts" },
+			{ ...assignment.members[0], name: "art", scope: "art.ts", brief: "Check the effect in draw.ts" },
+		] },
+		{ code: 'text((await tools.read({path:"other.ts"})).content)' },
+		{ code: 'text(await tools.edit({path:"other.ts",edits:[{oldText:"before",newText:"after"}]}))' },
+	];
+	const replies: string[] = [];
+	let turn = 0;
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && last.content[0]?.type === "text") replies.push(last.content[0].text);
+		const index = turn++;
+		return index < inputs.length ? call(index + 1, inputs[index]!, index ? "codemode" : "swarm") : response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	writeFileSync(join(f.root, "other.ts"), "before");
+	await f.session.startSwarm(team);
+	await f.session.prompt("inspect two files and edit the third");
+	assert.equal(team.active(), 2);
+	assert.doesNotMatch(replies[2], /workspace is busy/);
+	assert.equal(readFileSync(join(f.root, "other.ts"), "utf8"), "after");
+	const receipt = JSON.parse(replies[0]);
+	assert.match(receipt.guidance, /Before.*edit.*scope.*brief.*wait.*handoff/i);
+	assert.deepEqual(receipt.scopes, [{ name: "logic", scope: "logic.ts" }, { name: "art", scope: "art.ts" }]);
 });
 
 for (const scenario of ["wait", "status", "read", "progress", "ready"]) test("nonblocking handoff: " + scenario, async t => {
