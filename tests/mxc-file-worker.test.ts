@@ -4,8 +4,22 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { mxcFileFixture } from "./helpers/mxc-file-fixture.ts";
+import { CODEMODE_DESCRIPTION } from "../packages/coding-agent/src/core/codemode-constants.ts";
 import { MXC_FILE_RUNTIME_ASSETS, MXC_FILE_WORKER_PATH } from "../packages/coding-agent/src/core/files/file-runtime-assets.mjs";
 import { MAX_SEARCH_EXCLUSIONS_PER_CALL } from "../packages/coding-agent/src/core/sandbox/mxc-file-limits.mjs";
+
+test("the CodeMode find example matches sandbox literal path filtering", t => {
+  const f = mxcFileFixture(t);
+  fs.mkdirSync(path.join(f.input, "src"));
+  fs.writeFileSync(path.join(f.input, "src", "example.ts"), "");
+  assert.match(CODEMODE_DESCRIPTION, /host glob, sandbox literal path substring/);
+  assert.ok(CODEMODE_DESCRIPTION.includes('tools.find({pattern:"example.ts",path:"src"})'));
+  const miss = f.invoke("find", { path: "src", pattern: "*.ts" });
+  assert.equal(miss.search.coverageComplete, true);
+  assert.equal(miss.text, "(no matches)");
+  const hit = f.invoke("find", { path: "src", pattern: "example.ts" });
+  assert.equal(hit.text, path.join("src", "example.ts"));
+});
 
 test("MXC reads detect growth without expanding the admitted buffer", t => {
   const f = mxcFileFixture(t), file = path.join(f.input, "growing.txt"); fs.writeFileSync(file, "original");
