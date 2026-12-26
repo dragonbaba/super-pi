@@ -81,6 +81,22 @@ test("a locally rejected IPC payload does not consume the next request sequence"
   assert.equal(result.isError, false); assert.deepEqual(f.failures, []);
 });
 
+test("a read name alone cannot opt a tool or sandbox into host script concurrency", async t => {
+  const f = fixture(async () => smallResult);
+  t.after(() => f.owner.dispose());
+  const tool = f.agent.state.tools[0]!;
+  assert.equal(f.owner.concurrentReadPath("read"), undefined);
+  tool.executionPath = { access: "read", argument: "path", cwd: process.cwd() };
+  assert.equal(f.owner.concurrentReadPath("read"), tool.executionPath);
+  tool.executionMode = "sequential";
+  assert.equal(f.owner.concurrentReadPath("read"), undefined);
+  tool.executionMode = "parallel";
+  f.owner.profile.mode = "sandbox-write";
+  assert.equal(f.owner.concurrentReadPath("read"), undefined);
+  f.owner.profile.mode = "read-only";
+  assert.equal(f.owner.concurrentReadPath("read"), undefined);
+});
+
 test("parent task channel has one request slot and releases cancellation ownership without touching the provider", async () => {
   let release!: () => void, entered!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
@@ -95,7 +111,8 @@ test("parent task channel has one request slot and releases cancellation ownersh
   f.signal.abort(); await pending; await f.owner.dispose(); release();
   assert.equal(f.authorizations, 1); assert.equal(f.agent.state.isStreaming, false); assert.equal(before, 1);
   assert.equal(getEventListeners(f.signal.signal, "abort").length, 0);
-  for (const field of ["agent", "check", "scope", "pending", "requestController", "session"]) assert.equal((f.owner as any)[field], undefined);
+  for (const field of ["agent", "check", "session"]) assert.equal((f.owner as any)[field], undefined);
+  assert.equal((f.owner as any).requests.size, 0);
   assert.equal((f.owner as any).delegationPrefix, "");
   assert.equal((f.owner as any).tools.length + f.owner.descriptors.length, 0);
   assert.throws(() => f.owner.execute("read", { path: "sample.txt" }), /closed/);
@@ -103,7 +120,7 @@ test("parent task channel has one request slot and releases cancellation ownersh
   const startedUncooperative = new Promise<void>(resolve => { enteredUncooperative = resolve; });
   const uncooperative = fixture(() => new Promise(resolve => { finish = resolve; enteredUncooperative(); }));
   const ignored = uncooperative.owner.execute("read", { path: "sample.txt" }); await startedUncooperative;
-  const scope = (uncooperative.owner as any).scope;
+  const scope = (uncooperative.owner as any).requests.values().next().value.scope;
   assert.equal(scope.cancelGraceMs, 5000); scope.cancelGraceMs = 10; // Same owner, shorter test deadline only.
   const refused = assert.rejects(ignored, /ignored cancellation/);
   uncooperative.signal.abort();
@@ -154,7 +171,7 @@ test("delegated request allocations and task references remain bounded after suc
     }
     await cycles(); for (let i = 0; i < 4; i++) { await tick(); global.gc!(); }
     assert.equal(references.filter(ref => ref.deref()).length, 0);
-    assert.equal(f.authorizations, 1020); assert.equal((f.owner as any).scope, undefined);
+    assert.equal(f.authorizations, 1020); assert.equal((f.owner as any).requests.size, 0);
     t.diagnostic(JSON.stringify({ requests: 1000, requestSlot: 1, providerRequests: 0, retainedScopes: 0, taskReferences: 16, liveTaskReferences: 0, sampledBytes: sampled, sampledBytesPerRequest: sampled / 1000 }));
   } finally { profiler.disconnect(); await f.owner.dispose(); }
 });
@@ -509,7 +526,8 @@ test("dispose and parentSignal abort during inspectAuthStorage stop cleanly, wai
     assert.equal(dRes.executionStatus, "not_executed");
     assert.deepEqual(seen, ["dispose-preflight-d1.txt"]);
     assert.equal(d.calls, 0);
-    for (const field of ["agent", "check", "scope", "pending", "requestController", "session"]) assert.equal((d.owner as any)[field], undefined);
+    for (const field of ["agent", "check", "session"]) assert.equal((d.owner as any)[field], undefined);
+    assert.equal((d.owner as any).requests.size, 0);
 
     // 2. parentSignal abort (revoke) mid-preflight stops p2, does not run tool, and closes future execute().
     armGate("revoke-preflight-p1.txt");
@@ -533,7 +551,8 @@ test("dispose and parentSignal abort during inspectAuthStorage stop cleanly, wai
     const sPending = s.owner.execute("delete", { paths: ["stall-preflight-s1.txt", "stall-preflight-s2.txt"] });
     await ready;
     await assert.rejects(s.owner.dispose(), /effects may still be running/);
-    for (const field of ["agent", "check", "scope", "pending", "requestController", "session"]) assert.equal((s.owner as any)[field], undefined);
+    for (const field of ["agent", "check", "session"]) assert.equal((s.owner as any)[field], undefined);
+    assert.equal((s.owner as any).requests.size, 0);
     release();
     const sRes = await sPending;
     assert.equal(sRes.executionStatus, "not_executed");

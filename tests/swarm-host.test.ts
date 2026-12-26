@@ -9,6 +9,7 @@ import { SwarmWorkspace } from "../packages/coding-agent/src/core/swarm/workspac
 import test from "node:test";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { Type } from "typebox";
+import { MAX_NESTED_READ_CONCURRENCY, type AgentTool } from "@super-pi/agent-core";
 import { Text } from "@super-pi/tui";
 import { FILE_RESULT_INLINE_ITEMS } from "../packages/coding-agent/src/core/files/file-operation-limits.mjs";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
@@ -1004,6 +1005,69 @@ test("full host implementers inherit shell access for compound CodeMode writes a
 	assert.equal(written.isError, false, JSON.stringify(written.content));
 	assert.equal(readFileSync(join(f.root, "output", "README.md"), "utf8"), "# Example\n");
 	assert.throws(() => readFileSync(join(f.root, "output", "check.txt")), { code: "ENOENT" });
+	await f.session.stopSwarm();
+});
+
+test("Swarm batch overlaps only host reads, fences writes and cancels every remaining sibling", { timeout: 20000 }, async t => {
+	const writer = { ...member, name: "writer", capability: "implementer", visibility: "shared", blindGroup: undefined };
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true,
+		runtime: provider({ action: "spawn", members: [writer] }) });
+	t.after(() => f.release());
+	for (let i = 0; i < 5; i++) writeFileSync(join(f.root, i + ".txt"), "input" + i);
+	await f.mode.init();
+	const scheduler = new Scheduler();
+	await f.session.startSwarm(scheduler);
+	await f.session.prompt("inspect");
+	const grant = scheduler.grants![0], owner = await grant.open(), worker = new SwarmWorkspace(owner, grant);
+	t.after(() => worker.dispose());
+	const tools = (f.session as any)._toolRegistry;
+	const read: AgentTool = tools.get("read"), write: AgentTool = tools.get("write");
+	const originalRead = read.execute, originalWrite = write.execute;
+	let active = 0, peak = 0, starts = 0, aborted = 0, cancel = false;
+	const order: string[] = [];
+	const full = new Pending<void>(), replaced = new Pending<void>();
+	t.mock.method(read, "execute", async (...args: Parameters<AgentTool["execute"]>) => {
+		const index = ++starts;
+		peak = Math.max(peak, ++active);
+		try {
+			if (active === MAX_NESTED_READ_CONCURRENCY) full.resolve();
+			await full.promise;
+			if (cancel && index > 1) {
+				if (index === 5) replaced.resolve();
+				await once(args[2]!, "abort");
+				aborted++;
+			}
+			return await originalRead(...args);
+		} finally { order.push("read"); active--; }
+	});
+	t.mock.method(write, "execute", async (...args: Parameters<AgentTool["execute"]>) => {
+		assert.equal(active, 0);
+		const result = await originalWrite(...args);
+		order.push("write");
+		return result;
+	});
+	const reads = 'Array.from({length:5}, (_,i) => ({tool:"read",args:{path:i+".txt"}}))';
+	const result = await worker.execute("codemode", { code:
+		'const b = await batch([...' + reads + ',{tool:"write",args:{path:"out.txt",content:"output"}},{tool:"read",args:{path:"0.txt"}}]);text(b.summary)' });
+	assert.equal(result.isError, false, JSON.stringify(result.content));
+	assert.equal(readFileSync(join(f.root, "out.txt"), "utf8"), "output");
+	assert.equal(peak, MAX_NESTED_READ_CONCURRENCY);
+	assert.deepEqual(order, ["read", "read", "read", "read", "read", "write", "read"]);
+	cancel = true;
+	starts = 0;
+	const pending = worker.execute("codemode", { code: "await batch(" + reads + ")" });
+	await replaced.promise;
+	assert.equal(active, MAX_NESTED_READ_CONCURRENCY);
+	assert.throws(() => owner.execute("read", { path: "0.txt" }), /busy/);
+	assert.throws(() => worker.execute("bash", { command: "echo refused" }), /busy/);
+	worker.cancelRequest();
+	assert.equal((await pending).isError, true);
+	assert.equal(aborted, MAX_NESTED_READ_CONCURRENCY);
+	assert.equal(active, 0);
+	assert.equal((owner as any).requests.size, 0);
+	assert.equal((worker as any).childSignal, undefined);
+	cancel = false;
+	assert.equal((await worker.execute("read", { path: "0.txt" })).isError, false);
 	await f.session.stopSwarm();
 });
 

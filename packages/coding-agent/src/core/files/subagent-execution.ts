@@ -1,8 +1,8 @@
 import type { ChildProcess } from "node:child_process";
 import { join, resolve } from "node:path";
-import type { Agent, AgentEvent, AgentTool, NestedToolResultMessage } from "@super-pi/agent-core";
+import { isConcurrentNestedRead, MAX_NESTED_READ_CONCURRENCY, type Agent, type AgentEvent, type AgentTool, type NestedToolResultMessage } from "@super-pi/agent-core";
 import type { ToolDefinition } from "../extensions/types.ts";
-import type { SessionPermissionMode } from "../permission-mode.ts";
+import { isHostPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
 import type { WorkspaceSandboxTools } from "../sandbox/workspace-tools.ts";
 import { resolveReadPathAsync, resolveToCwd } from "../tools/path-utils.ts";
 import { getAgentDir, getConfigDir } from "../../config.ts";
@@ -50,7 +50,7 @@ const AUTH_ABORTED: AuthInspection = Object.freeze({ blocked: false, aborted: tr
 function isRecord(value: unknown): value is Record<string, any> {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
-function observeRejection(): void {}
+function observeSettlement(): void {}
 async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -182,7 +182,14 @@ function delegatedDescriptor(name: string, definition: ToolDefinition): Descript
         : definition.description, parameters };
 }
 
-/** One task owns one active request. Every request reuses the native dispatcher and releases its scope. */
+interface DelegatedRequest {
+    scope: NestedToolDispatch;
+    controller: AbortController;
+    readGroup?: AbortSignal;
+    pending?: Promise<NestedToolResultMessage>;
+}
+
+/** One IPC request at a time. Only the parent's script dispatcher can group native reads. */
 export class SubagentExecution {
     private sandbox?: WorkspaceSandboxTools;
     private verifiedReply?: NestedToolResultMessage;
@@ -198,9 +205,7 @@ export class SubagentExecution {
     readonly descriptors: Descriptor[] = [];
     private agent?: Agent;
     private check?: () => void;
-    private scope?: NestedToolDispatch;
-    private pending?: Promise<NestedToolResultMessage>;
-    private requestController?: AbortController;
+    private readonly requests = new Set<DelegatedRequest>();
     private readonly controller = new AbortController();
     private readonly parentSignal: AbortSignal;
     private readonly authPath: string;
@@ -213,10 +218,7 @@ export class SubagentExecution {
     private cleanupFailure?: string;
     private readonly revoke = (): void => {
         this.controller.abort();
-        const requestController = this.requestController;
-        this.requestController = undefined;
-        requestController?.abort();
-        void this.scope?.close();
+        this.cancelRequest();
     };
     failureReason?: string;
     constructor(agent: Agent, definitions: ReadonlyMap<string, ToolDefinition>, tools: ReadonlyMap<string, AgentTool>, options: SubagentExecutionOptions, session?: ReadonlySessionManager, sandbox?: WorkspaceSandboxTools) {
@@ -239,8 +241,17 @@ export class SubagentExecution {
         }
         this.parentSignal.addEventListener("abort", this.revoke, { once: true });
     }
-    execute(name: string, input: unknown, review = false): Promise<NestedToolResultMessage> {
-        if (!this.agent || !this.check || this.pending) throw new Error("Subagent execution is closed or already busy");
+    concurrentReadPath(name: string): AgentTool["executionPath"] {
+        if (this.sandbox || !isHostPermissionMode(this.profile.mode) || !READ_TOOLS.has(name)) return;
+        for (const tool of this.tools) if (tool.name === name && isConcurrentNestedRead(tool)) return tool.executionPath;
+    }
+    execute(name: string, input: unknown, review = false, script?: AbortSignal): Promise<NestedToolResultMessage> {
+        script?.throwIfAborted();
+        const readGroup = script && this.concurrentReadPath(name) ? script : undefined;
+        if (!this.agent || !this.check || this.requests.size && (!readGroup || this.requests.size >= MAX_NESTED_READ_CONCURRENCY ||
+            this.requests.values().next().value?.readGroup !== readGroup)) {
+            throw new Error("Subagent execution is closed or already busy");
+        }
         this.check(); this.controller.signal.throwIfAborted();
         if (!this.descriptors.some(tool => tool.name === name)) throw new Error("Tool is outside the delegated profile: " + name);
         if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Expected tool arguments object");
@@ -277,12 +288,10 @@ export class SubagentExecution {
         } else Object.assign(args, this.rebase(args, name));
         const parentCallId = `${this.delegationPrefix}${++this.sequence}`;
         const nestedToolCallId = `${parentCallId}:nested:1`;
-        const requestController = new AbortController();
         const scope = this.agent.createDelegatedToolDispatch(parentCallId, this.controller.signal, observeToolEvent, this.tools);
-        this.requestController = requestController;
-        this.scope = scope;
-        this.pending = this.run(name, args, scope, nestedToolCallId, requestController, review);
-        return this.pending;
+        const request: DelegatedRequest = { scope, controller: new AbortController(), readGroup };
+        this.requests.add(request);
+        return request.pending = this.run(name, args, request, nestedToolCallId, review);
     }
     /** No result cache or parent-history scan: only a trusted nested-call source
      * from this exact task owner may enter the parent's ordinary indexed reader. */
@@ -427,7 +436,8 @@ export class SubagentExecution {
         if (state.exclude1 === undefined) return AUTH_CLEAR;
         return { blocked: false, exclude1: state.exclude1, exclude2: state.exclude2 };
     }
-    private async run(name: string, args: Record<string, unknown>, scope: NestedToolDispatch, toolCallId: string, requestController: AbortController, review: boolean): Promise<NestedToolResultMessage> {
+    private async run(name: string, args: Record<string, unknown>, request: DelegatedRequest, toolCallId: string, review: boolean): Promise<NestedToolResultMessage> {
+        const { scope, controller: requestController } = request;
         let exclusionBound = false;
         const sandbox = name === "powershell" ? this.sandbox : undefined;
         let verified: NestedToolResultMessage | undefined;
@@ -478,31 +488,35 @@ export class SubagentExecution {
             if (exclusionBound) releaseSearchExclusions(toolCallId);
             await scope.close();
             if (scope.abandonedCalls) this.cleanupFailure = ABANDONED_CLEANUP_FAILURE;
-            if (this.scope === scope) {
-                this.scope = undefined;
-                this.pending = undefined;
-            }
-            if (this.requestController === requestController) this.requestController = undefined;
+            this.requests.delete(request);
         }
     }
     cancelRequest(): void {
-        this.requestController?.abort();
-        void this.scope?.close();
+        for (const request of this.requests) {
+            request.controller.abort();
+            void request.scope.close();
+        }
     }
     async dispose(): Promise<void> {
-        const pending = this.pending;
-        const scope = this.scope;
+        const active = [...this.requests];
         this.parentSignal.removeEventListener("abort", this.revoke);
         this.revoke();
-        await scope?.close();
-        if (scope?.abandonedCalls) this.cleanupFailure = ABANDONED_CLEANUP_FAILURE;
-        if (pending && !(await settlesWithin(pending, this.disposeGraceMs))) {
-            void pending.catch(observeRejection);
-            this.cleanupFailure ??= ABANDONED_CLEANUP_FAILURE;
+        if (active.length) {
+            const pending: Promise<void>[] = [];
+            for (const request of active) {
+                if (request.pending) pending.push(request.pending.then(observeSettlement, observeSettlement));
+                request.pending = undefined;
+            }
+            // Revocation has already started every close. Share a single preflight grace period.
+            for (const { scope } of active) {
+                await scope.close();
+                if (scope.abandonedCalls) this.cleanupFailure = ABANDONED_CLEANUP_FAILURE;
+            }
+            if (!await settlesWithin(Promise.all(pending), this.disposeGraceMs)) this.cleanupFailure = ABANDONED_CLEANUP_FAILURE;
         }
         // Scope close and settlesWithin impose the bounded cancellation grace. An abandoned call is reported by that owner.
-        this.requestController = undefined;
-        this.agent = undefined; this.check = undefined; this.scope = undefined; this.pending = undefined; this.session = undefined; this.delegationPrefix = "";
+        this.requests.clear();
+        this.agent = undefined; this.check = undefined; this.session = undefined; this.delegationPrefix = "";
         this.delegated = undefined;
         this.sandbox = this.verifiedReply = undefined;
         this.descriptors.length = 0;
