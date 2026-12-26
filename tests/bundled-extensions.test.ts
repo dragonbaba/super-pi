@@ -23,7 +23,7 @@ const retainedEntries = [
   "./browser-use/index.ts",
   "./false-success-guard/index.ts",
   "./resource-lifecycle-guard/index.ts",
-  "./session-memory-manager/index.ts",
+  "./session-management/index.ts",
   "./subagent/index.ts",
   "./tool-loop-guardrails/index.ts",
   "./web-search/index.ts",
@@ -39,18 +39,18 @@ test("bundled reports are removed while retained extensions keep their loading o
   for (const name of removed) assert.equal(existsSync(join(extensionRoot, name, "index.ts")), false);
   assert.ok(json(join(root, ".sp/config/settings.json")).packages.includes("../../packages/extensions"));
   for (const relative of [
-    "extensions/subagent/regex.ts", "extensions/session-memory-manager/regex.ts",
+    "extensions/subagent/regex.ts", "extensions/session-management/regex.ts",
     "mcp-bridge/src/regex.js", "project-context/src/regex.js", "statusline/src/regex.ts",
     "openai-server-compaction/src/regex.ts", "openai-fast-mode/src/regex.ts",
   ]) {
     const { SUPPORTED_SP_VERSION_PATTERN: supported } = await import(pathToFileURL(join(root, "packages", relative)).href);
     assert.equal(supported.test(VERSION), true, `${relative} must accept the current host`);
-    const legacyCompatible = relative !== "extensions/session-memory-manager/regex.ts";
+    const legacyCompatible = relative !== "extensions/session-management/regex.ts";
     assert.equal(supported.test("0.84.1"), legacyCompatible, `${relative} must match its supported host APIs`);
     if (!legacyCompatible) {
-      const peer = json(join(extensionRoot, "session-memory-manager/package.json")).peerDependencies["@super-pi/coding-agent"];
+      const peer = json(join(extensionRoot, "session-management/package.json")).peerDependencies["@super-pi/coding-agent"];
       assert.equal(peer, "^1.0.0");
-      assert.equal(json(join(root, "package-lock.json")).packages["packages/extensions/session-memory-manager"].peerDependencies["@super-pi/coding-agent"], peer);
+      assert.equal(json(join(root, "package-lock.json")).packages["packages/extensions/session-management"].peerDependencies["@super-pi/coding-agent"], peer);
     }
     for (const version of ["0.83.1", "0.85.0", "2.0.0", "unknown"]) {
       assert.equal(supported.test(version), false, `${relative} must reject ${version}`);
@@ -292,7 +292,7 @@ test("the built launcher loads only requested extensions in isolated runs", t =>
   for (const explicit of [[],
     ["--extension", join(root, ".sp/extensions/session-ui/tps.ts")],
     ["--extension", join(root, ".sp/extensions/session-ui/prompt-url-widget.ts")],
-    ["--extension", childGuard], ["--extension", join(extensionRoot, "resource-lifecycle-guard/index.ts"), "--extension", join(extensionRoot, "subagent/index.ts")], ["--extension", join(extensionRoot, "session-memory-manager/index.ts")]]) {
+    ["--extension", childGuard], ["--extension", join(extensionRoot, "resource-lifecycle-guard/index.ts"), "--extension", join(extensionRoot, "subagent/index.ts")], ["--extension", join(extensionRoot, "session-management/index.ts")]]) {
     const child = spawnSync(process.execPath, [
       "--import", pathToFileURL(join(root, "tests/fixtures/native-offline-preload.mjs")).href,
       "--import", pathToFileURL(probe).href, join(root, "scripts/superpi.mjs"),

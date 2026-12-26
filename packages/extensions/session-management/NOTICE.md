@@ -1,6 +1,6 @@
 # Super Pi package notice
 
-`@super-pi/session-memory-manager` is distributed as part of Super Pi under the GNU General
+`@super-pi/session-management` is distributed as part of Super Pi under the GNU General
 Public License, version 3 only (`GPL-3.0-only`). See [LICENSE](LICENSE).
 
 Copyright (c) 2026 dragonbaba and Super Pi contributors.

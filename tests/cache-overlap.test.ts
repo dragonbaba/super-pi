@@ -10,6 +10,8 @@ import { SessionManager, type SessionEntry } from "../packages/coding-agent/src/
 import { formatAstraModeUsage } from "../packages/coding-agent/src/core/astra-mode-usage.ts";
 import { getCacheTurnProfile, latestCodexRequestSummary } from "../packages/coding-agent/src/core/cache-turn-profile.ts";
 import { InteractiveMode } from "../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
+import { BUILTIN_SLASH_COMMANDS } from "../packages/coding-agent/src/core/slash-commands.ts";
+import { alphaSession } from "./helpers/alpha-session.ts";
 import { FooterComponent } from "../packages/coding-agent/src/modes/interactive/components/footer.ts";
 import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 
@@ -130,6 +132,17 @@ function uiFixture(messages: AssistantMessage[]) {
 	return { manager, mode, chat, footer };
 }
 function plain(chat: Container): string { return chat.render(200).join("\n").replace(/\x1b\[[0-9;]*m/g, ""); }
+
+test("session-status opens current statistics and replaces the old built-in", async t => {
+	assert.ok(BUILTIN_SLASH_COMMANDS.some(command => command.name === "session-status"));
+	assert.ok(!BUILTIN_SLASH_COMMANDS.some(command => command.name === "session"));
+	const f = await alphaSession();
+	t.after(() => f.release());
+	await f.mode.init();
+	const show = t.mock.method(f.internal, "handleSessionCommand", async () => {});
+	await f.internal.defaultEditor.onSubmit("/session-status");
+	assert.equal(show.mock.callCount(), 1);
+});
 
 test("an incoming question or permission request dismisses statistics and keeps its own answer", async () => {
 	for (const kind of ["question", "permission"]) {

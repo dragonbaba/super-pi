@@ -4232,7 +4232,7 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
-			if (text === "/session") {
+			if (text === "/session-status") {
 				this.editor.setText("");
 				await this.handleSessionCommand();
 				return;
