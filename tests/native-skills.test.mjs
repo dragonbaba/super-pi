@@ -167,3 +167,75 @@ test("skill scope moves retain companion files, and linked project roots cannot 
   await assert.rejects(run("create", {scope: "project", name: "linked", content: "Try", description: "No escape"}));
   assert.equal(existsSync(join(other, "SKILL.md")), false);
 });
+
+test("a failed source unlink leaves only the project skill and permits a cross-volume retry", async t => {
+  const { cwd, agentDir } = fixture(t);
+  const globalSkillsDir = join(agentDir, "skills"), projectSkillsDir = join(cwd, ".sp", "skills");
+  const store = new SkillStore({ globalSkillsDir, projectSkillsDir, projectName: "repo" });
+  const item = await store.create("transfer", "Cross volume", "Keep.", "project");
+  const from = join(projectSkillsDir, "transfer"), to = join(globalSkillsDir, "transfer");
+  writeFileSync(join(from, "guide.md"), "extra");
+  const reload = () => loadSkills({ cwd, agentDir, skillPaths: [], includeDefaults: true });
+  const rename = promises.rename, unlink = promises.unlink;
+  const crossing = t.mock.method(promises, "rename", async (src, dest) => {
+    if (src === from) throw Object.assign(new Error("different drives"), { code: "EXDEV" });
+    return rename(src, dest);
+  });
+  let locked = true;
+  const blocked = t.mock.method(promises, "unlink", async file => {
+    if (locked && file === item.path) throw Object.assign(new Error("source locked"), { code: "EPERM" });
+    return unlink(file);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(store.move(item.skillId, "global"), /source locked/);
+    const loaded = reload();
+    assert.deepEqual(loaded.skills.map(x => x.filePath), [item.path]);
+    assert.deepEqual(loaded.diagnostics, []);
+    assert.deepEqual(await promises.readdir(globalSkillsDir), []);
+    assert.equal(readFileSync(join(from, "guide.md"), "utf8"), "extra");
+    locked = false;
+    assert.equal((await store.move(item.skillId, "global")).success, true);
+    assert.deepEqual(reload().skills.map(x => x.filePath), [join(to, "SKILL.md")]);
+    assert.equal(readFileSync(join(to, "guide.md"), "utf8"), "extra");
+  } finally {
+    crossing.mock.restore();
+    blocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("failed single-file moves roll back their directory and leave a replacement untouched", async t => {
+  const { cwd, agentDir } = fixture(t);
+  const globalSkillsDir = join(agentDir, "skills"), projectSkillsDir = join(cwd, ".sp", "skills");
+  const store = new SkillStore({ globalSkillsDir, projectSkillsDir, projectName: "repo" });
+  const source = join(projectSkillsDir, "flat.md"), target = join(globalSkillsDir, "flat");
+  mkdirSync(projectSkillsDir, { recursive: true });
+  const original = "---\nname: flat\ndescription: Standalone\n---\nKeep.";
+  writeFileSync(source, original);
+  const [item] = await store.loadIndex("project");
+  const unlink = promises.unlink;
+  let replace = false;
+  const blocked = t.mock.method(promises, "unlink", async file => {
+    if (file !== source) return unlink(file);
+    if (replace) {
+      await promises.rename(target, join(cwd, "previous"));
+      mkdirSync(target);
+      writeFileSync(join(target, "note.txt"), "another owner");
+    }
+    throw new Error("source busy");
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(store.move(item.skillId, "global"), /source busy/);
+    assert.deepEqual(await promises.readdir(globalSkillsDir), []);
+    replace = true;
+    await assert.rejects(store.move(item.skillId, "global"), /source busy/);
+    assert.equal(readFileSync(join(target, "note.txt"), "utf8"), "another owner");
+    assert.equal(readFileSync(source, "utf8"), original);
+    assert.deepEqual(await promises.readdir(globalSkillsDir), ["flat"]);
+  } finally {
+    blocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

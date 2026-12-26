@@ -168,6 +168,35 @@ async function destinationError(root: string, slug: string): Promise<SkillResult
   }
 }
 
+// Keep the private staging directory until source removal commits the move.
+// A different process may replace the published directory before rollback.
+async function publishSkillCopy(source: string, target: string, bundle: boolean): Promise<void> {
+  const destination = path.dirname(target);
+  const staging = await fs.mkdtemp(path.join(path.dirname(destination), ".moving-"));
+  const staged = path.join(staging, "bundle");
+  try {
+    if (bundle) {
+      await fs.cp(path.dirname(source), staged, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    } else {
+      await fs.mkdir(staged);
+      await fs.copyFile(source, path.join(staged, "SKILL.md"), fs.constants.COPYFILE_EXCL);
+    }
+    const owned = await fs.lstat(staged, { bigint: true });
+    await fs.rename(staged, destination);
+    try {
+      await fs.unlink(source);
+    } catch (error) {
+      const current = await fs.lstat(destination, { bigint: true });
+      if (current.dev === owned.dev && current.ino === owned.ino && current.mtimeNs === owned.mtimeNs) {
+        await fs.rename(destination, staged);
+      }
+      throw error;
+    }
+  } finally {
+    await fs.rm(staging, { force: true, recursive: true });
+  }
+}
+
 export class SkillStore {
   private readonly globalSkillsDir: string;
   private readonly projectSkillsDir: string | null;
@@ -470,24 +499,11 @@ export class SkillStore {
       try { await fs.rename(from, to); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-        // An agent and its project can be on different volumes. Publish only after
-        // copying the bundle, and never recursively remove untracked source files.
-        const staging = await fs.mkdtemp(path.join(targetRoot, ".moving-"));
-        const staged = path.join(staging, "bundle");
-        try {
-          await fs.cp(from, staged, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
-          await fs.rename(staged, to);
-        } finally {
-          await fs.rm(staging, { force: true, recursive: true });
-        }
-        await fs.unlink(doc.path);
+        await publishSkillCopy(doc.path, targetPath, true);
         await this.removeEmptyParents(from, this.getScopeRoot(doc.scope));
       }
     } else {
-      await fs.mkdir(path.dirname(targetPath));
-      await fs.copyFile(doc.path, targetPath, fs.constants.COPYFILE_EXCL);
-      try { await fs.unlink(doc.path); }
-      catch (error) { await fs.unlink(targetPath); throw error; }
+      await publishSkillCopy(doc.path, targetPath, false);
     }
 
     return {
