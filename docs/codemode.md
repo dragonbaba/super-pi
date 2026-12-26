@@ -154,7 +154,7 @@ const result = await tools.bash({ command: "node report.cjs" });
 const page = await readOutput(result.outputs[0].ref, {
   format: "json", path: ["results"], offset: 0, limit: 20,
 });
-text(page); // { data, complete, nextOffset }
+text(page); // { data, complete, nextOffset, sourceComplete }
 ```
 
 处理连续行时，用一次 `offset/limit` 读取装得下的一页。读取多个分散的 JSON 字段时，可用一次 `paths` 调用。宿主校验并解析文件一次，按请求顺序返回 `data` 数组。所有选中值共享本次返回预算，任一字段缺失会使本次读取失败。下一次调用会重新校验文件。
@@ -177,6 +177,19 @@ ConvertTo-Json -InputObject $rows -Compress
 在 CodeMode 中用 `const { data } = await readOutput(result.outputs[0].ref, { format: "json" })`，再用 `data.filter(row => row.key.startsWith(prefix))` 选择行。若生产者是 `Group-Object`，对应字段为 `$_.Name` 和 `$_.Count`。
 
 `path` 是精确字段名或数组下标；`offset/limit` 对选中的数组或字符串分页。不传选择参数返回完整的小值，超出既有桥接预算时选择更小的字段或页。MCP 数据默认 JSON；shell 默认 text，只有输出确为一个 JSON 文档时才选择 JSON，因为 stdout/stderr 合并捕获。JSON 要求 `complete: true`，被截断的保存文件、不确定的捕获和无效 JSON 会明确报数据错误，原始执行状态保持不变。后台 shell 的日志随任务结束清理，不签发这种引用。
+
+分页以 `nextOffset === null` 为结束条件。仍有下一页时 `complete` 为 `false`，到末页才反映源捕获状态。分页另附 `sourceComplete`，对应 `outputs[i].complete`。即使原始捕获完整，第一页也可能只含部分数据。请使用正数 `limit` 让游标前进。
+
+**从已有输出看图**　有文件就直接 `read` 图片。若已完成的前台命令只输出一张完整的单行 Base64 图片，可在当前脚本或后续脚本中使用下面的写法。先检查命令状态，使用已返回的原始输出引用。不要打印编码文本、发送第一页残图或重跑命令。
+
+```js
+const captured = await readOutput(ref)
+if (captured.complete === true && captured.nextOffset === null) {
+  image({type: "image", data: captured.data.trim()})
+}
+```
+
+单张完整捕获的 PNG、JPEG、GIF 或 WebP 编码及脚本图片按每方向累计 8 Mi 个 UTF-16 代码单元的桥接预算计量，仍受原始文件捕获和消息开销约束。普通文本输出和单个 JSON 值继续限制在 1 Mi 个代码单元内。会话沿用工具图片处理设置，默认按需缩放。需要检查像素细节时，优先看局部。详见[图片和分页回归](evidence/codemode-image-pagination.md)。
 
 数据引用与 `show` 的脚本内展示引用分开：数据引用可在当前活跃分支的后续脚本使用，也不会随脚本失败或 store 未提交而消失。脚本摘要和 `details.codemode.calls[].outputRefs` 保留引用。会话分支持有最多 256 项和 1 Mi UTF-16 内联数据，大数据使用私有捕获文件；淘汰、分支恢复、reload 和关闭使引用失效。保存文件沿用原生命令的 5 MiB 上限或 MCP 既有的 10 MiB 传输边界及临时文件寿命。文件身份、长度或摘要变化会拒绝解析。模型不能向此接口提交任意文件路径；历史结果不授予修改文件所需的当前读取证据。扩展改写/脱敏原生展示后，旧的原始数据通道失效；无数据引用的工具通过其已有结果接口读取。
 

@@ -1,7 +1,17 @@
+import { MAX_BRIDGE_CHARS } from "./limits.ts";
 import { isStringObject } from "node:util/types";
 
 const isRawJSON = (JSON as typeof JSON & { isRawJSON?: (value: unknown) => boolean }).isRawJSON;
 const ENCODED_JSON = Symbol.for("super-pi.codemode.encoded-json.v1");
+
+const IMAGE_REPLY = Symbol.for("super-pi.codemode.encoded-image.v1");
+// A complete raw shell capture may contain one Base64 image followed by a newline.
+// Do not give arbitrary JSON selections, pages or mixed terminal output the image budget.
+const IMAGE_CAPTURE = /^(?:data:image\/(?:png|jpeg|gif|webp);base64,)?(?:iVBORw0KGg|[/]9j[/](?!9)|R0lGOD[dl]h|UklG[A-Za-z0-9+/]{8}RUJQ)[A-Za-z0-9+/]*={0,2}[\r\n]*$/;
+
+export function isEncodedImageReply(value: unknown): boolean {
+	return !!value && typeof value === "object" && (value as Record<symbol, unknown>)[IMAGE_REPLY] === true;
+}
 
 /** Host-only envelope; the worker receives its JSON payload, never this marker. */
 export function encodedJsonPayload(value: unknown): string | undefined {
@@ -23,6 +33,16 @@ export class BoundedJson {
 	}
 	encode(value: unknown, limit: number): object {
 		return Object.freeze({ [ENCODED_JSON]: this.stringify(value, limit) ?? "null" });
+	}
+	encodeCapturedImage(data: string): object | undefined {
+		if (data.length > MAX_BRIDGE_CHARS || !IMAGE_CAPTURE.test(data)) return;
+		try {
+			const payload = this.stringify({ data, complete: true, nextOffset: null }, MAX_BRIDGE_CHARS);
+			return Object.freeze({ [ENCODED_JSON]: payload, [IMAGE_REPLY]: true });
+		} catch (error) {
+			if (!(error instanceof RangeError)) throw error;
+			return;
+		}
 	}
 	private countValue(holder: unknown, key: string, value: unknown): unknown {
 		if (--this.visits < 0) throw new RangeError("Codemode JSON traversal exceeds its limit");

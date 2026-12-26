@@ -270,6 +270,38 @@ test("an ordinary JavaScript string leaves braced variable expansion to Bash", a
 	assert.match(JSON.stringify(corrected!.content), /demo_end/);
 });
 
+test("a large JPEG goes from one captured shell result to image output without replay or Base64 text", async t => {
+	const f = await fixture(t, { tools: ["bash"] });
+	const { encodingFixture } = await import("./helpers/image-encoding-fixtures.ts");
+	const { loadPhoton } = await import("../packages/coding-agent/src/utils/photon.ts");
+	const photon = await loadPhoton();
+	assert.ok(photon);
+	const source = photon.PhotonImage.new_from_byteslice(await encodingFixture("photo", 1368, 1359));
+	let jpg: Buffer;
+	try { jpg = Buffer.from(source.get_bytes_jpeg(94)); } finally { source.free(); }
+	assert.ok(jpg.toString("base64").length > 1024 * 1024);
+	writeFileSync(join(f.cwd, "sheet.jpg"), jpg);
+	writeFileSync(join(f.cwd, "producer.cjs"), 'const fs=require("node:fs");fs.appendFileSync("calls.txt","1");console.log(fs.readFileSync("sheet.jpg","base64"));');
+	const first = (await f.run(['const r=await tools.bash({command:"node producer.cjs"}); image("data:image/jpeg;base64,"+(await readOutput(r.outputs[0].ref,{})).data.trim());'])).results.at(-1)!;
+	const facts = (first.details as any).codemode.calls;
+	assert.equal(facts.length, 1);
+	assert.equal(facts[0].exitCode, 0);
+	const ref = JSON.stringify(facts[0].outputRefs[0].ref);
+	const paged = (await f.run(['let offset=0,s="";do{const p=await readOutput('+ref+',{offset,limit:135000});s+=p.data;if(p.complete) break;offset=p.nextOffset}while(offset!==null);image("data:image/jpeg;base64,"+s.trim())'])).results.at(-1)!;
+	assert.equal((paged.details as any).codemode.calls.length, 0);
+	for (const reply of [first, paged]) {
+		const text = reply.content.map(b => b.type === "text" ? b.text : "").join("");
+		assert.equal(reply.isError, false, text.slice(-400));
+		assert.ok(text.length < 1024);
+		assert.ok(!text.includes("/9j/"));
+		const images = reply.content.filter(b => b.type === "image");
+		assert.equal(images.length, 1);
+		assert.equal(images[0].mimeType, "image/jpeg");
+		assert.ok(Buffer.from(images[0].data, "base64").equals(jpg));
+	}
+	assert.equal(readFileSync(join(f.cwd, "calls.txt"), "utf8"), "1");
+});
+
 test("native captured JSON survives postprocessing failure and is read in the next script without replay", async t => {
 	const f = await fixture(t, { tools: ["bash", "read"] });
 	writeFileSync(join(f.cwd, "producer.cjs"), `const fs=require("node:fs");fs.appendFileSync("calls.txt","1");console.log(JSON.stringify({status:"completed",results:Array.from({length:344},(_,id)=>({id,status:id<4?"Failed":"Passed",text:"x".repeat(240)}))}));`);

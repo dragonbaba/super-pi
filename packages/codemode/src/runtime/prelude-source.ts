@@ -25,7 +25,7 @@
  * "output" ("text", text) or ("image", data, mimeType), or "done" (ok, valueJsonOrErrorJson, writesJson).
  */
 import {
-	MAX_ARGUMENT_CHARS, MAX_CALLS, MAX_TIMERS, MAX_TIMEOUT_MS, MAX_ERROR_CHARS, MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS,
+	MAX_ARGUMENT_CHARS, MAX_BRIDGE_CHARS, MAX_CALLS, MAX_TIMERS, MAX_TIMEOUT_MS, MAX_ERROR_CHARS, MAX_OUTPUT_CHARS, MAX_OUTPUT_ITEMS,
 	DEFAULT_STORE_INFO_LIMIT, MAX_STORE_KEY_CHARS, MAX_STORE_KEYS, MAX_STORE_TOTAL_CHARS, MAX_STORE_VALUE_CHARS, MAX_VALUE_CHARS,
 } from "../limits.ts";
 
@@ -112,6 +112,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	let nextId = 1;
 	let finished = false;
 	let outputChars = 0;
+	let imageChars = 0;
 	let outputItems = 0;
 	// Thrown by exit() to unwind the script after it already reported success.
 	const EXIT = Object.freeze({});
@@ -132,10 +133,14 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 	}
 	function output(kind, data, mimeType) {
 		if (finished) return;
-		if (++outputItems > ${MAX_OUTPUT_ITEMS} || data.length > ${MAX_OUTPUT_CHARS} - outputChars) {
-			limit("Codemode output limit exceeded; filter or summarize before text()/image()");
+		if (++outputItems > ${MAX_OUTPUT_ITEMS}) limit("Codemode output limit exceeded; emit fewer items");
+		if (kind === "image") {
+			imageChars += data.length + mimeType.length;
+		} else {
+			outputChars += data.length;
+			if (outputChars > ${MAX_OUTPUT_CHARS}) limit("Codemode output limit exceeded; filter or summarize before text()");
 		}
-		outputChars += data.length;
+		if (outputChars + imageChars > ${MAX_BRIDGE_CHARS}) limit("Codemode image output limit exceeded. Use a smaller image or read the saved file. Do not rerun completed tools.");
 		bridge("output", kind, data, mimeType);
 	}
 
@@ -452,7 +457,7 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 			throw new TypeErrorCtor('image only accepts MCP image blocks, got "' + value.type + '"');
 		}
 		if (typeof value.data !== "string" || value.data === "") throw new TypeErrorCtor("image expected MCP image data");
-		if (value.data.toLowerCase().startsWith("data:")) return value.data;
+		if (value.data.slice(0, 5).toLowerCase() === "data:") return value.data;
 		return "data:;base64," + value.data;
 	}
 
@@ -467,16 +472,15 @@ export const PRELUDE_SOURCE: string = `(function (bridge, toolsJson, globalsJson
 
 	function image(value) {
 		const url = imageUrl(value);
-		if (url.length > ${MAX_OUTPUT_CHARS} + 256) limit("Codemode image output limit exceeded");
+		if (url.length > ${MAX_BRIDGE_CHARS} + 256) limit("Codemode image output limit exceeded. Use a smaller image or read the saved file. Do not rerun completed tools.");
 		if (url === "") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
 		const colon = url.indexOf(":");
-		const scheme = colon === -1 ? "" : url.slice(0, colon).toLowerCase();
+		const scheme = colon < 0 || colon > 5 ? "" : url.slice(0, colon).toLowerCase();
 		if (scheme === "http" || scheme === "https") {
 			throw new TypeErrorCtor("remote image URLs are not supported in tool outputs. Pass a base64 data URI instead");
 		}
 		const comma = url.indexOf(",");
-		const header = comma === -1 ? [] : url.slice(colon + 1, comma).split(";");
-		if (scheme !== "data" || comma === -1 || header.slice(1).every((part) => part.toLowerCase() !== "base64")) {
+		if (scheme !== "data" || comma === -1 || !/;base64(?:;|$)/i.test(url.slice(colon + 1, comma))) {
 			throw new TypeErrorCtor("invalid image output. Pass a base64 data URI instead");
 		}
 		// Providers reject the whole request on a bad image, and a persisted image block would be

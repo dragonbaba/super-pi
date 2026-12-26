@@ -44,7 +44,7 @@ export type WorkerToHostMessage =
 
 export type HostToWorkerMessage =
 	/** `payload` is the JSON result when `ok`, otherwise the error message. */
-	{ type: "result"; id: number; ok: boolean; payload: string | undefined };
+	{ type: "result"; id: number; ok: boolean; payload: string | undefined; image?: true };
 
 export function isWorkerToHostMessage(value: unknown): value is WorkerToHostMessage {
 	if (typeof value !== "object" || value === null) return false;
@@ -82,14 +82,15 @@ export function isHostToWorkerMessage(value: unknown): value is HostToWorkerMess
 	if (typeof value !== "object" || value === null) return false;
 	const message = value as Record<string, unknown>;
 	return message.type === "result" && Number.isSafeInteger(message.id) && typeof message.ok === "boolean" &&
-		(message.payload === undefined || typeof message.payload === "string" && message.payload.length <= MAX_VALUE_CHARS);
+		(message.payload === undefined || typeof message.payload === "string" && message.payload.length <=
+			(message.ok && message.image === true ? MAX_BRIDGE_CHARS : MAX_VALUE_CHARS));
 }
 
 /** The worker checks before postMessage; the host independently checks before retention. */
 export class BridgeBudget {
 	private chars = 0;
 	private outputs = 0;
-	private outputChars = 0;
+	private textChars = 0;
 	private calls = 0;
 	private waits = 0;
 	private done = false;
@@ -106,9 +107,12 @@ export class BridgeBudget {
 				if (chars > MAX_ARGUMENT_CHARS) return false;
 				break;
 			case "output":
-				chars = message.item.type === "text" ? message.item.text.length : message.item.data.length + message.item.mimeType.length;
-				if (++this.outputs > MAX_OUTPUT_ITEMS || chars > MAX_OUTPUT_CHARS - this.outputChars) return false;
-				this.outputChars += chars;
+				if (++this.outputs > MAX_OUTPUT_ITEMS) return false;
+				if (message.item.type === "text") {
+					chars = message.item.text.length;
+					if (chars > MAX_OUTPUT_CHARS - this.textChars) return false;
+					this.textChars += chars;
+				} else chars = message.item.data.length + message.item.mimeType.length;
 				break;
 			case "done":
 				this.done = true;
