@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { workerData } from "node:worker_threads";
 import ignore from "ignore";
@@ -543,7 +542,7 @@ function buildProfile(manifest, stats, verification) {
 }
 
 export function projectAgentsTemplate() {
-  return `# Project Instructions\n\n## Local Rules\n\n- Add project-specific architecture, coding, verification, and release rules here.\n- Preserve the global rule: do not commit, push, or open a PR without explicit user approval for the current task.\n- Search Hermes memory or prior sessions only when the user explicitly asks.\n\n${NAVIGATION}\n${NAVIGATION_MARKER}\n`;
+  return `# Project Instructions\n\n## Local Rules\n\n- Add project-specific architecture, coding, verification, and release rules here.\n- Preserve the global rule: do not commit, push, or open a PR without explicit user approval for the current task.\n- Search prior sessions only when the user explicitly asks.\n\n${NAVIGATION}\n${NAVIGATION_MARKER}\n`;
 }
 
 function ensureProjectNavigation(root) {
@@ -775,64 +774,6 @@ export function refreshProject(cwd, resolved = resolveProject(cwd), options = {}
   return withProjectLock(resolved.root, scratch => refreshResolved({ ...resolved, manifest: readManifest(resolved.marker) }, scratch, options));
 }
 
-function findSharedGitRoot(cwd) {
-  try {
-    const commonDir = execFileSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    }).trim();
-    if (!commonDir) return null;
-    const resolved = path.resolve(commonDir);
-    return path.basename(resolved) === ".git" ? path.dirname(resolved) : resolved;
-  } catch {
-    return null;
-  }
-}
-
-function configuredProjectsDir(agentDir) {
-  try {
-    const config = JSON.parse(fs.readFileSync(path.join(agentDir, "config", "hermes-memory-config.json"), "utf8"));
-    const candidate = typeof config?.projectsMemoryDir === "string" ? config.projectsMemoryDir.trim() : "";
-    if (candidate && !path.isAbsolute(candidate) && !candidate.includes("/") && !candidate.includes("\\") && candidate !== "." && candidate !== "..") return candidate;
-  } catch {}
-  return "projects-memory";
-}
-
-export function detectHermes(root, cwd = root, agentDir = process.env.SP_CODING_AGENT_DIR ?? path.join(os.homedir(), CONFIG_DIR_NAME, "agent")) {
-  const resolvedCwd = path.resolve(cwd);
-  const home = path.resolve(os.homedir());
-  if (normalizePath(resolvedCwd) === normalizePath(home) || path.dirname(resolvedCwd) === resolvedCwd) {
-    return { name: null, memoryDir: null, exists: false, rootAligned: false };
-  }
-  const repoRoot = findSharedGitRoot(resolvedCwd);
-  const cwdName = path.basename(resolvedCwd);
-  const repoName = repoRoot ? path.basename(repoRoot) : cwdName;
-  const projectsRoot = path.join(agentDir, configuredProjectsDir(agentDir));
-  let name = repoName;
-  if (repoRoot && normalizePath(repoRoot) !== normalizePath(resolvedCwd)) {
-    const repoDir = path.join(projectsRoot, repoName);
-    const legacyDir = path.join(projectsRoot, cwdName);
-    if (!fs.existsSync(repoDir) && fs.existsSync(legacyDir)) name = cwdName;
-  }
-  const memoryDir = path.join(projectsRoot, name);
-  return {
-    name,
-    memoryDir,
-    exists: fs.existsSync(memoryDir),
-    rootAligned: Boolean(repoRoot) || normalizePath(root) === normalizePath(resolvedCwd),
-  };
-}
-
-export function ensureHermesProjectMemory(root, cwd = root, agentDir = process.env.SP_CODING_AGENT_DIR ?? path.join(os.homedir(), CONFIG_DIR_NAME, "agent")) {
-  const hermes = detectHermes(root, cwd, agentDir);
-  if (!hermes.name || !hermes.memoryDir) throw new Error("Hermes project scope is unavailable for this directory.");
-  ensureSafeDirectory(agentDir, hermes.memoryDir);
-  const memoryFile = path.join(hermes.memoryDir, "MEMORY.md");
-  const created = createExclusiveFile(agentDir, memoryFile, "");
-  return { ...hermes, exists: true, memoryFile, created };
-}
-
 export function getIndexState(root) {
   const contextDir = path.join(root, CONTEXT_DIR);
   const pending = fs.lstatSync(transactionMarkerPath(root), { throwIfNoEntry: false });
@@ -843,8 +784,7 @@ export function getIndexState(root) {
   return profile || index ? "incomplete" : "missing";
 }
 
-export function getStatus(cwd, agentDir) {
+export function getStatus(cwd) {
   const resolved = resolveProject(cwd);
-  const hermes = detectHermes(resolved.root, cwd, agentDir);
-  return { ...resolved, hermes, indexState: resolved.initialized ? getIndexState(resolved.root) : "missing" };
+  return { ...resolved, indexState: resolved.initialized ? getIndexState(resolved.root) : "missing" };
 }

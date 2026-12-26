@@ -113,7 +113,7 @@
 - [会话管理](../packages/extensions/session-management/README.md)说明 `/manage-sessions` 的选择、占用保护和清理流程。[命令变更验证](evidence/session-commands.md)覆盖当前会话和历史会话两个入口。
 - [连续请求的缓存用量](evidence/cache-turn-profile.md)说明 `/session-status` 浮层的浏览方式，以及未命中输入与输入净增长的统计范围。
 - [复制/移动的缺失父目录](evidence/post-review-file-parents-2026-11-13.md)：复用 write 的建目录身份清单、共享父目录和失败回执。
-- [文件复制/删除/移动、CodeGraph 退役与记忆批量清理计划](file-ops-codegraph-memory-cleanup-plan.md)：按 B → A → C 交付；B 在 #296、A 在 #297 已审核、通过原有 CI 并合并，见[B 的证据](evidence/codegraph-retirement-2026-11-12.md)和[A 的证据](evidence/file-operations-v3-2026-11-13.md)。C 的批量清理实现及本机验证见[C 的证据](evidence/memory-bulk-cleanup-2026-11-13.md)，最终交付状态见[PR #298](https://github.com/dragonbaba/super-pi/pull/298)。当前文件工具接口见[会话权限与沙箱](execution-environments.md#文件结果的完整性)。
+- [历史计划　文件操作、CodeGraph 退役与旧记忆清理](file-ops-codegraph-memory-cleanup-plan.md)：按 B → A → C 交付；B 在 #296、A 在 #297 已审核、通过原有 CI 并合并，见[B 的证据](evidence/codegraph-retirement-2026-11-12.md)和[A 的证据](evidence/file-operations-v3-2026-11-13.md)。C 的批量清理实现及本机验证见[C 的证据](evidence/memory-bulk-cleanup-2026-11-13.md)，最终交付状态见[PR #298](https://github.com/dragonbaba/super-pi/pull/298)。当前文件工具接口见[会话权限与沙箱](execution-environments.md#文件结果的完整性)。
 - [任务历史持久化](task-history-persistence-plan.md)：有界记录、重启后的中断状态及不自动重跑的恢复边界。
 - [默认 Codemode 方案](codemode-default-execution-plan.md)：默认工具入口、官方 1.0.0 借鉴、PR 划分和性能契约；[执行记录](codemode-default-execution-log.md) 给出实际验证及限制。
 - [Project Context](../packages/project-context/README.md)：项目身份、`AGENTS.md` 导航、根目录 `.spignore` 和轻量索引状态。
@@ -128,8 +128,8 @@
 - [Plan mode](../packages/plan-mode/README.md)：只读探索、结构化提问、计划确认和实现交接。
 - [MCP bridge](../packages/mcp-bridge/README.md)涵盖服务与工具名目录、[MCP 音频](codemode.md#mcp-音频)、中文连写检索、精确发现、stdio、Streamable HTTP、SSE 和可信 server 边界。[全局配置 schema](../packages/mcp-bridge/schemas/mcp.schema.json) 和[项目配置 schema](../packages/mcp-bridge/schemas/project-mcp.schema.json) 支持编辑器补全与校验。
 - [MCP 握手失败诊断](evidence/mcp-initialize-diagnostics.md)记录初始化拒绝、目录阶段错误及重新连接的区分。
-- [Memory](../packages/memory/README.md)：项目/全局记忆、会话搜索、Skills 和人工审阅的记忆提取流程；普通工具操作的确认方式取决于入口。[审核后扫描竞态与无用符号修复](evidence/post-review-memory-scan-2026-11-13.md)记录后续验证。[关闭持久记忆](evidence/hermes-memory-off.md)说明怎样在保留技能和会话搜索的同时关闭注入、工具和记忆菜单。
-- [记忆添加取消语义](evidence/memory-add-cancellation-2026-11-14.md)：排队与发布前取消、FIFO 保留、提交后的真实结果与索引对账。
+- [原生技能与旧技能迁移](../packages/extensions/skills/README.md)介绍 `/skills` 和 `skill_manage`。[会话搜索](../packages/extensions/session-search/README.md)说明怎样使用 `session_search` 定位记录。[持久记忆移除验证](evidence/native-skills-session-search.md)记录替换范围和检查结果。
+- 历史资料包括[旧开关](evidence/hermes-memory-off.md)、[扫描验证](evidence/post-review-memory-scan-2026-11-13.md)和[取消边界](evidence/memory-add-cancellation-2026-11-14.md)。这些操作已退役。
 
 这些包的加载和可用性由 `.sp/config/settings.json`、全局/项目配置、项目可信度和 CLI 选项共同决定；源码中存在不等于每次运行都启用。
 

@@ -9,7 +9,7 @@ const REPOSITORY = fileURLToPath(new URL("..", import.meta.url));
 export const BUILD_PACKAGES = Object.freeze([
     "packages/tui", "packages/telemetry", "packages/ai", "packages/agent", "packages/codemode",
     "packages/session-backends/sqlite-node", "packages/protocol", "packages/client", "packages/server",
-    "packages/coding-agent", "packages/memory", "packages/statusline",
+    "packages/coding-agent", "packages/statusline",
 ]);
 
 export function buildPlan(root = REPOSITORY, directories = BUILD_PACKAGES, offline = false) {

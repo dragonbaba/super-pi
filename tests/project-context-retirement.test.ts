@@ -109,7 +109,10 @@ test("initialization and refresh preserve rules, memory and legacy graph data", 
   assert.match(navigation, /\.sp\/project-index\.jsonl/);
   assert.match(navigation, /\.spignore/);
   const rulesMtime = fs.statSync(agentsPath).mtimeMs;
-  const memory = join(core.detectHermes(f.cwd, f.cwd, f.agent).memoryDir, "MEMORY.md");
+  assert.equal(fs.existsSync(join(f.agent, "projects-memory")), false);
+  const legacy = join(f.agent, "projects-memory", basename(f.cwd));
+  mkdirSync(legacy, { recursive: true });
+  const memory = join(legacy, "MEMORY.md");
   const memoryBytes = Buffer.from("Keep saved memory.  \r\n");
   writeFileSync(memory, memoryBytes);
   await f.run("project-init");

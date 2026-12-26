@@ -24,6 +24,8 @@ const retainedEntries = [
   "./false-success-guard/index.ts",
   "./resource-lifecycle-guard/index.ts",
   "./session-management/index.ts",
+  "./session-search/index.ts",
+  "./skills/index.ts",
   "./subagent/index.ts",
   "./tool-loop-guardrails/index.ts",
   "./web-search/index.ts",

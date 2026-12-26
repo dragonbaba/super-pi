@@ -12,8 +12,7 @@ test runner's concurrency setting below; `npm run build:offline -- --jobs 1`
 provides a serial build for diagnosis.
 
 `node scripts/test.mjs --suite all --list` lists the deterministic
-execution-unit order (of the selected shard, if any), including the memory
-workspace, without executing tests. Each file is discovered once and runs in a
+execution-unit order (of the selected shard, if any) without executing tests. Each file is discovered once and runs in a
 bounded pool of `min(available CPUs, 8)` child processes; `--jobs N` or
 `SP_TEST_JOBS=N` overrides the width, and `--jobs 1` restores serial execution.
 Files with wall-clock pass conditions (`bash-running-responsiveness`,
@@ -21,8 +20,7 @@ Files with wall-clock pass conditions (`bash-running-responsiveness`,
 known slow files start first so they do not extend the tail. `--shard i/n` or
 `SP_TEST_SHARD=i/n` runs one part of a deterministic split: units are assigned
 heaviest first to the least-loaded shard using approximate weights in the
-runner, so the shards are disjoint and together cover every file and the memory
-workspace once. CI runs Linux as 2 shards and Windows as 4 shards on separate
+runner, so the shards are disjoint and together cover every file once. CI runs Linux as 2 shards and Windows as 4 shards on separate
 runners, each shard serially (`SP_TEST_JOBS=1`) because the two-core hosted
 runners gain little from a pool. Type checking is not repeated on Windows. After
 the first nonzero child exit or signal no new file starts, even if a slow output
@@ -32,9 +30,7 @@ to a runner-owned log file, replayed to stdout with its END line. Parallel
 output never interleaves, and the runner does not hold child output in memory.
 `test:unit`, `test:hot` and `test:contract` partition that discovery for
 focused work; they are not an additional validation chain before `npm test`.
-The root runner invokes the memory workspace's existing Node test directly
-against the preceding build. Its standalone workspace test still builds when
-that package is tested independently. Native MXC acceptance and allocation
+Native MXC acceptance and allocation
 benchmarks are opt-in and run separately from ordinary CI. The CI workflow uses
 `--keep-going` to collect failures across the complete shard; local runs without
 that option stop scheduling after the first failing file.
@@ -155,7 +151,7 @@ outside that controlled fixture; native workspace acceptance exercises real I/O.
   committed store and discarded new keys all remain asserted. The separate
   uncaught typed-tool error control is retained.
 - Across the two CI operating systems this removes 30 redundant test invocations,
-  one repeated type check and two repeated memory builds. Windows/POSIX coverage
+  one repeated type check and two builds of the now-retired memory package. Windows/POSIX coverage
   and correctness, allocation, cleanup and timeout limits are unchanged.
   Historical timing/result counts remain dated evidence; current matrices are
   authoritative.

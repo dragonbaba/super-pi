@@ -13,7 +13,7 @@ Super Pi 适合需要多轮探索和修改的工程任务，例如：
 - 理解一个已有仓库，定位相关文件、配置和调用路径。
 - 在明确范围内实现功能、修复问题，并保留会话中的工作记录。
 - 先用 Plan mode 探索，再把已接受的计划交给实现流程。
-- 为长期任务保存项目上下文、目标状态或经过确认的记忆。
+- 为长期任务保存项目上下文、目标状态和可复用的技能。
 - 在终端中切换模型、会话和工具范围，同时保留可检查的历史。
 
 如果你只需要发送一次提示并读取一次模型文本，直接调用模型 API 可能更简单。Super Pi 围绕模型请求提供持续的工程工作流：
@@ -154,12 +154,12 @@ coding agent 提供 `read`、`grep`、`find`、`ls`、`edit`、`write`、`bash`�
 
 在宿主执行的 TUI/RPC 会话中，Bash 和 PowerShell 可使用 `background: true` 和明确的 `cwd`；沙箱两档目前仅支持前台命令。提交前模型会获知实际容量；`/tasks` 和直接工具 `tasks` 统一管理普通命令与子代理任务。普通命令默认同时运行 16 个、接纳 64 个，可配置到 64/256。命令保留正常授权、有限结果和完成通知，会话关闭时停止。持久会话重启后可查看有限历史结果；缺少完成记录的任务标记为中断，不自动重跑或恢复旧授权。参见[后台任务用法与限制](docs/background-tasks.md)。
 
-### Goal、Plan、会话和记忆
+### Goal、Plan、会话和技能
 
 - **Plan mode** 通过 `/plan` 或 `--plan` 进入，以只读探索、澄清问题和形成完整实现计划为主。计划接受前会收紧可用工具。
 - **Goal mode** 通过 `/goal` 管理持续目标、暂停、恢复和完成状态。顺序 Goal 队列和 managed-run RPC 属于实验能力，默认关闭。
 - 会话支持继续、恢复、分支、树导航、命名、导入和导出。会话历史保存在本地；每次模型请求仍只接收该请求允许的上下文。
-- Memory 将全局记忆、项目记忆、会话搜索和 Skills 分开管理。`/memory` 提供人工审阅的记忆提取及勾选、确认后的批量清理；未选 Markdown 片段保留原始字节。普通 memory 工具操作遵守内容检查及当前工具策略。启动不会把所有历史记忆自动塞进 system prompt。
+- [原生技能](packages/extensions/skills/README.md)保存在 `~/.sp/agent/skills/` 和受信项目的 `.sp/skills/`。通过 `/skills` 或 `skill_manage` 管理。[会话搜索](packages/extensions/session-search/README.md)直接查询已有会话文件。
 
 当活动模型接近上下文限制时，Compaction 会整理较早上下文，保留可继续工作的边界，但不等于保存模型的全部内部状态，也不保证跨 provider 完全一致。
 
@@ -201,7 +201,7 @@ MCP 是显式配置的集成。需要在 `~/.sp/agent/config/mcp.json` 中配置
 | `~/.sp/agent/config/auth.json` | provider 的存储 API key/OAuth 凭据；不要提交 |
 | `~/.sp/agent/config/models.json` | 自定义 provider、模型目录和能力覆盖 |
 | `~/.sp/agent/config/mcp.json` | 全局 MCP server 配置 |
-| `~/.sp/agent/` | session、记忆、缓存、模型目录和其他运行数据 |
+| `~/.sp/agent/` | session、技能、缓存、模型目录和其他运行数据 |
 | `<project>/.sp/config/` | 可信项目的设置和扩展配置 |
 | `<project>/.sp/extensions/`、`<project>/.sp/skills/`、`<project>/.sp/prompts/` | 项目本地资源，受信任状态和启动参数影响 |
 
@@ -239,11 +239,11 @@ Super Pi 的性能工作围绕明确边界：
 
 ## 安全、隐私和已知边界
 
-配置、会话和部分记忆保存在本地，但这不表示输入永远不离开本机。提示、工具 schema、文件片段、工具结果和图片可能发送给选定 provider；配置的 MCP server 会收到发给它的调用和数据。使用前请检查 provider、MCP、扩展和环境变量的信任关系。
+配置、会话和技能保存在本地，但这不表示输入永远不离开本机。提示、工具 schema、文件片段、工具结果和图片可能发送给选定 provider；配置的 MCP server 会收到发给它的调用和数据。使用前请检查 provider、MCP、扩展和环境变量的信任关系。
 
 权限规则和项目可信度属于应用层控制；选择前两档时，已接入的文件与命令工具另有 MXC ProcessContainer 隔离。宿主完全权限仍保留显式拒绝、版本与受保护元数据检查；它不会恢复旧 `full-access` 授权。“未执行”只表示可信的执行前拒绝；后端启动后的失败需要按实际结果判断。
 
-Compaction 会减少部分旧历史的直接可见性。Memory 和 Project Context 各有自己的范围、上限和启用条件，不保证自动理解完整仓库或永久记住全部会话。辅助视觉需要单独配置；provider-native compaction 按扩展配置和兼容条件工作，`enabled` 如上所述默认回退为 `true`。两者均可能产生额外服务调用和费用。
+Compaction 会减少部分旧历史的直接可见性。Project Context 有自己的范围和上限。需要查找旧对话时可使用会话搜索。辅助视觉需要单独配置；provider-native compaction 按扩展配置和兼容条件工作，`enabled` 如上所述默认回退为 `true`。两者均可能产生额外服务调用和费用。
 
 ## 文档、开发和贡献
 
@@ -262,7 +262,7 @@ npm run build:offline
 npm test
 ```
 
-`npm test` 包含 unit、热路径不变量、provider-contract 三类测试，并运行一次 memory workspace。`test:unit`、`test:hot` 和 `test:contract` 用于定向选择子集，不需要在完整测试前额外重复运行。runner 记录各文件的启动、退出和耗时，为子进程提供隔离的离线 HOME/agent/session 环境，并为需要 GC 的所有权回归启用 GC。回归覆盖与基准测量的边界见[测试执行说明](docs/testing.md)。
+`npm test` 包含 unit、热路径不变量、provider-contract 三类测试。`test:unit`、`test:hot` 和 `test:contract` 用于定向选择子集，不需要在完整测试前额外重复运行。runner 记录各文件的启动、退出和耗时，为子进程提供隔离的离线 HOME/agent/session 环境，并为需要 GC 的所有权回归启用 GC。回归覆盖与基准测量的边界见[测试执行说明](docs/testing.md)。
 
 开发临时文件统一放在 `.task-tmp/<task-id>/`，包括日志、临时夹具、缓存和资源清单。先将验收证据保存到 `docs/` 或 `docs/evidence/`，等待任务进程和句柄退出，再删除该任务登记的临时文件；清空共享目录前先确认没有活动任务。删除已完成任务的临时数据不会移除 `packages/*/dist/` 构建产物、`node_modules/` 依赖或 `~/.sp/agent/` 运行数据，后续任务会重新创建自己的临时目录。所有权和清理规范见 [AGENTS.md](AGENTS.md)。
 

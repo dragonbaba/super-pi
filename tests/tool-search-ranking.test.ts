@@ -40,25 +40,25 @@ test("media formats and filenames use token boundaries and preserve explicit sco
 	assert.deepEqual((await specialized.search("avi", 1)).details.added, ["avi_export"]);
 });
 
-test("Chinese search intent distinguishes memory and public web lookup", async () => {
+test("Chinese search intent distinguishes session history and public web lookup", async () => {
 	const f = searchFixture([
 		{ name: "web_search", description: "搜索网页" }, { name: "browser_exec", description: "搜索网页" },
-		{ name: "memory_search", description: "search memory" },
+		{ name: "session_search", description: "search session history" },
 	]);
-	assert.deepEqual((await f.search("搜索记忆")).details.added, ["memory_search"]);
+	assert.deepEqual((await f.search("搜索记忆")).details.added, ["session_search"]);
 	assert.deepEqual((await f.search("联网搜索")).details.added, ["web_search"]);
 	assert.deepEqual((await f.search("搜索记忆", 6, true)).details.added, []);
 });
 
-test("Chinese lookups compose the verb, scope and subject without treating arbitrary history as memory", async () => {
+test("Chinese lookups compose the verb, scope and subject without treating arbitrary history as session history", async () => {
 	const f = searchFixture([
 		{ name: "web_search", description: "搜索网页 查询 搜索历史" },
 		{ name: "browser_exec", description: "检索 查询 搜索" },
-		{ name: "memory_search", description: "memory" },
+		{ name: "session_search", description: "session history" },
 	]);
 	for (const query of ["搜索历史记忆", "请帮我检索之前的对话记录", "查找最近的会话", "搜索 记忆：网页搜索", "聊天记录查询"]) {
 		f.setActive(["tool_search"]);
-		assert.deepEqual((await f.search(query)).details.added, ["memory_search"], query);
+		assert.deepEqual((await f.search(query)).details.added, ["session_search"], query);
 	}
 	for (const query of ["联网搜索历史记忆", "请帮忙联网查询记忆方法", "查询网页上的记忆方法", "搜索网络资料"]) {
 		f.setActive(["tool_search"]);
@@ -72,7 +72,6 @@ test("Chinese lookups compose the verb, scope and subject without treating arbit
 const lookupTools = [
 	{ name: "web_search", description: "Search public web sources through SearXNG." },
 	{ name: "browser_exec", description: "Interact with the user's browser." },
-	{ name: "memory_search", description: "Search durable user, project, global, or failure memories by query and optional scope filters." },
 	{ name: "session_search", description: "Search past Pi conversations directly in session JSONL files using a Markdown request." },
 ];
 
@@ -96,7 +95,7 @@ test("scope detection keeps mixed prefixes and repeated words in their original 
 	for (const query of ["Pi 查询对话记录", "Super Pi 搜索记忆", "AI 搜索历史记忆", "2026年查询会话记录",
 		"查询聊天机器人聊天记录", "搜索关于聊天机器人的聊天记录"]) {
 		f.setActive(["tool_search"]);
-		assert.deepEqual((await f.search(query)).details.added, ["memory_search", "session_search"], query);
+		assert.deepEqual((await f.search(query)).details.added, ["session_search"], query);
 	}
 	f.setActive(["tool_search"]);
 	assert.deepEqual((await f.search("Pi 查询网络协议相关的网络资料和聊天记录")).details.added, ["web_search"]);
@@ -123,11 +122,11 @@ test("network topics reach their dedicated tools without activating other networ
 	}
 });
 
-test("a network topic does not mask a later memory or online instruction", async () => {
+test("a network topic does not mask a later session history or online instruction", async () => {
 	const f = searchFixture(networkTools);
 	for (const query of ["搜索物联网的聊天记录", "互联网协议，请查询对话记录", "搜索聊天记录，联网确认物联网设备"]) {
 		f.setActive(["tool_search"]);
-		assert.deepEqual((await f.search(query)).details.added, ["memory_search", "session_search"], query);
+		assert.deepEqual((await f.search(query)).details.added, ["session_search"], query);
 	}
 	for (const query of ["联网查询物联网设备开发文档", "物联网设备，请联网查询开发文档",
 		"请帮忙联网查询互联网协议", "搜索互联网上的协议", "搜索互联网资料", "联网 查询物联网设备",
@@ -184,11 +183,11 @@ test("negating online lookup suppresses both forced and fallback web discovery f
 	}
 });
 
-test("connectivity terms preserve memory scope and explicit requests for an online lookup", async () => {
+test("connectivity terms preserve session history scope and explicit requests for an online lookup", async () => {
 	const f = searchFixture(localDocs);
 	for (const query of ["查询多端联网同步的聊天记录", "不联网查询会话记录"]) {
 		f.setActive(["tool_search"]);
-		assert.deepEqual((await f.search(query)).details.added, ["memory_search", "session_search"], query);
+		assert.deepEqual((await f.search(query)).details.added, ["session_search"], query);
 	}
 	for (const query of ["联网查询多端联网同步架构文档", "联网同步架构，请联网后再查询", "查询本地缓存策略，请联网",
 		"请联网搜索不联网时的缓存策略", "请联网详细查询同步架构", "联网仔细检索同步架构",

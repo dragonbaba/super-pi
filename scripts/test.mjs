@@ -45,7 +45,6 @@ const DEFAULT_TEST_WEIGHT = 6;
 // and frames that must land while a 3s child shell is still running.
 const EXCLUSIVE_TESTS = new Set(["bash-running-responsiveness.test.ts", "tool-lifecycle-postmerge.test.ts"]);
 const MAX_DEFAULT_JOBS = 8;
-const MEMORY_LABEL = "@super-pi/memory workspace";
 
 function compareCodeUnits(left, right) {
 	return left < right ? -1 : left > right ? 1 : 0;
@@ -99,15 +98,13 @@ export function defaultJobs(env = process.env) {
 }
 
 function parseArguments(argv) {
-	const options = { suite: "all", root: DEFAULT_TEST_ROOT, skipMemory: false, list: false, jobs: undefined, shard: undefined, keepGoing: false };
+	const options = { suite: "all", root: DEFAULT_TEST_ROOT, list: false, jobs: undefined, shard: undefined, keepGoing: false };
 	for (let index = 0; index < argv.length; index++) {
 		const argument = argv[index];
 		if (argument === "--suite") {
 			options.suite = argv[++index];
 		} else if (argument === "--root") {
 			options.root = resolve(argv[++index]);
-		} else if (argument === "--skip-memory") {
-			options.skipMemory = true;
 		} else if (argument === "--list") {
 			options.list = true;
 		} else if (argument === "--jobs") {
@@ -244,17 +241,6 @@ async function runChild(unit, logFile, temporary, print, recordFailure) {
 	return exitCode;
 }
 
-function memoryCommand() {
-	// Root verification already builds every workspace. Run the same memory tests
-	// against those artifacts instead of compiling the package again inside CI.
-	// The standalone workspace npm test retains its build for local package work.
-	return { command: process.execPath, args: ["--test",
-		resolve(REPOSITORY_ROOT, "packages/memory/tests/session-anchor-search.test.mjs"),
-		resolve(REPOSITORY_ROOT, "packages/memory/tests/memory-digest.test.mjs"),
-		resolve(REPOSITORY_ROOT, "packages/memory/tests/memory-management.test.mjs"),
-	] };
-}
-
 export function testFileArguments(file, root) {
 	const args = ["--experimental-strip-types", "--test", resolve(root, file)];
 	if (GC_TESTS.has(file)) args.unshift("--expose-gc");
@@ -270,12 +256,10 @@ export async function run(options) {
 			return options.suite === "all" || suite === options.suite;
 		},
 	);
-	const includeMemory = !options.skipMemory && (options.suite === "all" || options.suite === "unit");
-	const labels = includeMemory ? [...files, MEMORY_LABEL] : files;
-	const { exclusive, pooled } = scheduleTestFiles(labels, shard);
+	const { exclusive, pooled } = scheduleTestFiles(files, shard);
 	if (options.list) {
 		const selected = new Set([...exclusive, ...pooled]);
-		for (const label of labels) if (selected.has(label)) console.log(label);
+		for (const label of files) if (selected.has(label)) console.log(label);
 		return 0;
 	}
 
@@ -284,9 +268,7 @@ export async function run(options) {
 		return { label: file, command: process.execPath, args, cwd: ISOLATED_CWD_TESTS.has(file) ? undefined : REPOSITORY_ROOT };
 	};
 	const exclusiveUnits = exclusive.map(testUnit);
-	const pooledUnits = pooled.map((label) => label === MEMORY_LABEL
-		? { label, ...memoryCommand(), cwd: REPOSITORY_ROOT }
-		: testUnit(label));
+	const pooledUnits = pooled.map(testUnit);
 	if (exclusiveUnits.length + pooledUnits.length === 0) {
 		console.log(`[test] no ${options.suite} tests in shard ${shard.index}/${shard.count}`);
 		return 0;

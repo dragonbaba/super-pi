@@ -4,7 +4,8 @@
   "private": true,
 	"type": "module",
 	"dependencies": {
-		"@super-pi/chrome-devtools": "0.49.3-super-pi.1"
+		"@super-pi/chrome-devtools": "0.49.3-super-pi.1",
+		"yaml": "2.9.0"
 	},
 	"pi": {
     "extensions": [
@@ -13,6 +14,8 @@
       "./false-success-guard/index.ts",
       "./resource-lifecycle-guard/index.ts",
       "./session-management/index.ts",
+      "./session-search/index.ts",
+      "./skills/index.ts",
       "./subagent/index.ts",
       "./tool-loop-guardrails/index.ts",
       "./web-search/index.ts"

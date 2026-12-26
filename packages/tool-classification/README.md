@@ -8,7 +8,7 @@ still apply. Browser tools are selected by task and target profile, with a narro
 pause after an incomplete Browser Harness approval.
 
 A leading category alias followed by whitespace or `:` scopes a longer query to
-that category: `memory action add` searches memory tools. If all matching tools
+that category: `sessions lookup` searches prior conversations. If all matching tools
 are already active, the result is empty; generic verbs do not activate another
 category as a fallback. Browser-debugging phrases retain precedence over a
 shorter browser prefix, so `browser DOM inspection` selects DevTools.
@@ -21,13 +21,13 @@ shorter browser prefix, so `browser DOM inspection` selects DevTools.
 - Web search: `web search` and `网页搜索` discover `web_search` when [SearXNG is configured](../../docs/web-search.md). Without a configured search tool, a general keyword search can still discover Browser Use.
 - Browser debugging: `browser_debug`, `cdp`, local-preview queries, DOM/JavaScript inspection, UI validation and exact `chrome_devtools_*` names discover DevTools for those tasks. The model can activate these tools without a manual enable command. A missing endpoint may launch an isolated profile; choose the correct target and do not assume the user's login is present.
 - Direct controls already enabled by the host stay visible from the first request. This includes the foreground `subagent` launcher and, when enabled, `tasks` and `subagent_tasks`. A delegation lookup reports active controls. On a restricted surface use the current schemas, and request background work only when a management control is available.
-- Memory/session: `memory`, `memory_search`, `session_search`.
+- The `sessions` category activates `session_search`.
 - Skill management: `skill_manage`.
 - MCP: `mcp_search_tools`.
 - Other registered tools remain searchable by name and description, except policy-owned Goal, Plan-mode, and `inspect_image` tools. English and Chinese category aliases are supported.
 
 Chinese lookups recognize a conversation or public web scope even after a product name or number.
-For example, `Pi 查询对话记录` selects memory tools. `历史` alone has no memory scope.
+For example, `Pi 查询对话记录` selects session search. `历史` alone has no session scope.
 Search keeps `物联网`, `车联网` and `互联网` intact when the segmenter splits them.
 `查询互联网协议` can match an installed protocol tool, while `联网查询互联网协议` asks for a web lookup.
 In `查询多端联网同步架构文档`, connectivity is the topic. Matching capabilities

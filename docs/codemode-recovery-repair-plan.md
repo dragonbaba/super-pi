@@ -1,3 +1,5 @@
+> 本文中的持久记忆功能、配置和指令仅作历史记录，已停止使用。现行用法见[独立技能和会话搜索](../packages/extensions/skills/README.md)。
+
 # CodeMode 执行、预算与恢复修复计划
 
 本文保留 2026-10 的基线事实。D2/F-C8/R5.5 的“必须更早轮次读取”决定已退役：原生文件服务支持同脚本读取编辑，[当前方案 B](codemode-batch-revision-image-budget-plan.md)进一步延续自己干净提交的版本。F-C2 的“catch 后父仍失败/store 不提交”决定由当前方案 C 替换，下面的历史复现不再是执行要求；当前行为以 [Codemode 说明](codemode.md)为准。

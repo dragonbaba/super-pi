@@ -37,14 +37,13 @@ function children() {
     return { active, calls, spawnChild, close };
 }
 
-test("one root build covers the original packages and selects offline scripts without losing dependencies", () => {
+test("one root build covers the bundled packages and selects offline scripts without losing dependencies", () => {
     const offline = buildPlan(undefined, undefined, true), online = buildPlan();
-    assert.equal(offline.length, 12); assert.equal(BUILD_PACKAGES.length, 12);
+    assert.equal(offline.length, 11); assert.equal(BUILD_PACKAGES.length, 11);
     assert.equal(offline.find(item => item.name === "@super-pi/ai").script, "build:offline");
     assert.equal(online.find(item => item.name === "@super-pi/ai").script, "build");
     const done = new Set();
     for (const item of offline) { for (const name of item.dependencies) assert.ok(done.has(name), item.name + " before " + name); done.add(item.name); }
-    assert.ok(offline.find(item => item.name === "@super-pi/memory").dependencies.includes("@super-pi/coding-agent"));
     assert.ok(offline.find(item => item.name === "@super-pi/statusline").dependencies.includes("@super-pi/coding-agent"));
 });
 

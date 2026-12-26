@@ -1,3 +1,5 @@
+> Historical note. Persistent memory has been retired. See [native skills and session search](../../packages/extensions/skills/README.md).
+
 # Extension follow-up verification
 
 ## Memory replacement

@@ -374,6 +374,7 @@ export {
 // Skills
 export {
 	formatSkillsForPrompt,
+	getSkillDirectoryRules,
 	type LoadSkillsFromDirOptions,
 	type LoadSkillsResult,
 	loadSkills,
@@ -524,7 +525,7 @@ export {
 } from "./modes/interactive/theme/theme.ts";
 // Clipboard utilities
 export { copyToClipboard } from "./utils/clipboard.ts";
-export { parseFrontmatter, stripFrontmatter } from "./utils/frontmatter.ts";
+export { extractFrontmatter, parseFrontmatter, stripFrontmatter } from "./utils/frontmatter.ts";
 export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 // Shell utilities

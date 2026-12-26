@@ -177,7 +177,7 @@ async function scenario(n: number, columns: number, rows: number, profile: boole
 }
 
 async function skillsFixture(n: number) {
-	const path = "../../packages/memory/dist/handlers/skills-command.js";
+	const path = "../../packages/extensions/skills/skills-command.ts";
 	const { SkillsManagerModal } = await import(path);
 	const terminal = new FakeTerminal(80, 24);
 	const ui = new TuiAltScreen(terminal);
@@ -218,7 +218,7 @@ if (process.argv.includes("--skills")) {
 		assert.equal(ui.terminal, terminal);
 		results.push({ ...data, released, heapAfterGc: process.memoryUsage().heapUsed });
 	}
-	console.log(JSON.stringify({ commit: currentCommit(), modifiedInputs: benchmarkInputsModified(), workload, fixture, modules: "dist", node: process.version, timingOnly, runs, results }, null, 2));
+	console.log(JSON.stringify({ commit: currentCommit(), modifiedInputs: benchmarkInputsModified(), workload, fixture, modules: "source skills + dist TUI", node: process.version, timingOnly, runs, results }, null, 2));
 	assert.ok(results.every(row => row.released && row.rows <= 23));
 } else {
 	await panelFixtures();
