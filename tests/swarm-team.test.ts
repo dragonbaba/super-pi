@@ -54,6 +54,28 @@ function fixture(maxConcurrent = FIXTURE_CONCURRENCY, route = 16, deliver?: Deli
 
 const exhausted = { status: "blocked", text: "unfinished observation", cold: true, contextLimit: true } as const;
 
+test("ordinary prompts preserve running and sealed blind work until reveal", async t => {
+	const { team, accept, finish } = fixture(4, 16, async () => true);
+	t.after(() => team.drain());
+	team.selectTask("boost explain a failure");
+	accept(member("investigator", "sealed"));
+	await tick();
+	team.acceptPlainPrompt();
+	assert.equal(team.boost, true);
+	finish("investigator");
+	await team.waitForIdle();
+	await tick();
+	await team.wake.drain();
+	assert.equal(team.unfinished, false);
+	team.acceptPlainPrompt();
+	assert.equal(team.ordered, false);
+	const result = team.reveal("sealed");
+	team.acceptPlainPrompt();
+	assert.equal(team.ordered, true);
+	assert.equal(team.boost, false);
+	assert.equal(team.reveal("sealed"), result);
+});
+
 test("a cold reader returns responsibility only after drain and coordinator delivery, without a fabricated result", async t => {
 	const { team, accept, finish, drains, events, prompts } = fixture();
 	t.after(() => team.drain());

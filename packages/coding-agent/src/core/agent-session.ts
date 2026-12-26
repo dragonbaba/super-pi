@@ -2482,6 +2482,12 @@ export class AgentSession {
 
 	get interactiveSwarm(): SwarmTeam | undefined { return this._swarm?.interactive; }
 
+	get swarmDispatchReminder(): string | undefined {
+		const team = this._swarm?.interactive;
+		if (team && !team.unfinished && !team.activity.paused) return this._swarm?.host.dispatchReminder;
+		return undefined;
+	}
+
 	// Latch at message start so a stop during streaming cannot change the replay decision.
 	private _swarmAssistant = false;
 	get swarmAssistant(): boolean { return this._swarmAssistant; }
@@ -3617,11 +3623,6 @@ export class AgentSession {
 	}
 
 	private _acceptUserPrompt(messages: AgentMessage[], state: PreparedUserPrompt): void {
-		if (this._swarm?.interactive && state.text.startsWith("/swarm ")) {
-			const strategy = this._swarm.host.strategy();
-			if (strategy) messages.push({ role: "custom", customType: "swarm-strategy", display: false,
-				details: undefined, timestamp: Date.now(), content: strategy });
-		}
 		// Consume only the context this preparation observed before its hook. A competing
 		// accepted prompt may already have taken it, and the hook may have queued more.
 		if (state.nextTurnThrough) {
@@ -3638,6 +3639,11 @@ export class AgentSession {
 		}
 		this._systemPromptOverride = state.hook?.systemPrompt === undefined ? undefined
 			: retargetPrompt(state.hook.systemPrompt, state.hook.promptTail, promptTail(this._baseSystemPromptComposition));
+		// Keep coordination in the effective prompt across tools and wakes, outside replayable user history.
+		if (this._swarm?.interactive) {
+			if (!state.text.startsWith("/swarm ")) this._swarm.interactive.acceptPlainPrompt();
+			this._systemPromptOverride = (this._systemPromptOverride ?? this._baseSystemPrompt) + "\n\n" + this._swarm.host.taskPrompt();
+		}
 		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
 	}
 

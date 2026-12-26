@@ -404,6 +404,13 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		const outputFloor = requestPlanning && conversionModel ? resolveRequestOutputFloor(conversionModel, output!, requestThinkingTokens(conversionModel, standardReasoning(agent.state.thinkingLevel), agent.thinkingBudgets)) : undefined;
 		const usageEpoch = summaryImages ? null : session.getRequestUsageEpoch(messages, !!history);
 		const converted = convertToLlmWithUsageEpoch(messages, usageEpoch);
+		// Stateless Chat Completions needs the delegation cue next to the task. Only the
+		// current request owns it. Keep tool continuations, summaries and remote prefixes intact.
+		if (!summaryImages && !history && conversionModel?.api === "openai-completions" && session.interactiveSwarm) {
+			const last = messages.at(-1);
+			const reminder = last?.role === "user" && session.swarmDispatchReminder;
+			if (reminder) converted.push({ role: "user", content: reminder, timestamp: last.timestamp });
+		}
 		let budgetWindow = conversionModel?.contextWindow;
 		if (history && budgetWindow && !usageEpoch)
 			budgetWindow = Math.max(1, budgetWindow - history.reservedTokens);

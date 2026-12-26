@@ -17,7 +17,7 @@ import { SwarmAdmission, type SpawnTicket } from "./admission.ts";
 import { reportPage, revealPage } from "./reports.ts";
 import { EMPTY_INBOX } from "./board.ts";
 import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts";
-import { routeKey, type SwarmRoute } from "./routes.ts";
+import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
 import { commandsSchema, requestIdSchema } from "./verification-schema.ts";
 import type { SwarmTeam } from "./team.ts";
 import { AUTHOR_READY, POST_BYTES, REPORT_BYTES, supportsWorkerApi } from "./protocol.ts";
@@ -29,11 +29,12 @@ export function swarmLimits(agentDir: string) {
 const field = Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS });
 const memberSchema = Type.Object({
 	name: address, after: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS,
-		description: "Optional earlier author name to wait for. Verifiers already wait for all authors." })),
-	charter: Type.Optional(field), scope: field, brief: Type.String({ minLength: 1, maxLength: MAX_TASK_CHARS }),
-	deliverable: field, stopCondition: field, capability: Type.Union(CAPABILITIES.map(value => Type.Literal(value))),
+		description: "One earlier implementer name only. Omit for verifiers, which wait for all authors. Observers cannot be prerequisites." })),
+	charter: Type.Optional(field), scope: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "File names or short boundary only." }),
+	brief: Type.String({ minLength: 1, maxLength: MAX_TASK_CHARS, description: "Task and acceptance in one concise instruction." }),
+	deliverable: Type.Optional(field), stopCondition: Type.Optional(field), capability: Type.Union(CAPABILITIES.map(value => Type.Literal(value))),
 	route: address, thinkingLevel: Type.Optional(Type.Union(WORKER_LEVELS.map(value => Type.Literal(value)))),
-	visibility: Type.Union([Type.Literal("blind"), Type.Literal("shared")]), blindGroup: Type.Optional(address),
+	visibility: Type.Optional(Type.Union([Type.Literal("blind"), Type.Literal("shared")])), blindGroup: Type.Optional(address),
 	workspace: Type.Optional(Type.Literal("inherit")), context: Type.Optional(Type.Literal("fresh")),
 }, { additionalProperties: false });
 const parameters = Type.Object({
@@ -148,12 +149,24 @@ interface Grant {
 }
 
 const DIRECT_CALL = "Top-level tool only. Invoke swarm directly outside CodeMode. It is intentionally absent from CodeMode's tools and ALL_TOOLS.";
+const DISPATCH_REMINDER = "Swarm is active for this request. For independent scopes, call swarm with action spawn FIRST, before listing or reading files. " +
+	"Use listed routes directly. In one batch, send separate implementers followed by a verifier for edits when permitted, or separate observers for checks. " +
+	"Each shared member needs only name, route, capability, scope (file names) and brief (one sentence). Omit defaults. " +
+	"Skip for simple replies, follow-ups, indivisible tasks and explicit solo or serial requests.";
+const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with independent scopes, your first call is swarm({"action":"spawn","members":[...]}) ' +
+	'to delegate them in parallel before inspecting files in CodeMode. Use the routes below directly. Only call models for additional model details. ' +
+	'On follow-ups reuse assigned work. Handle simple, indivisible, solo or serial requests directly without spawning. ' +
+	'For shared members send only name, route, capability, short scope and one brief including acceptance. Only an earlier implementer can be a dependency. Omit after for verifiers. ' +
+	'Blind members require visibility "blind" and blindGroup. ';
+const DISPATCH_GUIDANCE = "For a new split task, dispatch independent scopes now in one spawn. Use an observer per read-only scope. " +
+	"Members can share the same route. For authorized edits, assign shared implementers disjoint files, then list a shared verifier. " +
+	"Review waits for authors.";
 const BUILD_BATCH = "Prefer one initial spawn with all shared implementers first, then independent observers and a shared verifier. " +
 	"Authors and observers run in parallel. Assign disjoint files. Use after with an earlier author's name for dependencies. Review waits for all authors. Prefer a cross-family verifier. " +
-	"When scope is clear, spawn directly after models. Leave file inspection to the team. Give the verifier the author's name. " +
+	"When scope is clear, spawn directly. Leave file inspection to the team. Give the verifier the author's name. " +
 	"Tell it to inspect files immediately without waiting for a note, send proven defects directly via repair on first review, recheck the fix, then request final checks. ";
 const COORDINATOR_GUIDANCE = DIRECT_CALL +
-	' Get routes with {"action":"models"}, then spawn(members). Reuse requestId only for identical work. Define scope and acceptance. ' +
+	' Spawn directly with known routes. Use models for details. Reuse requestId only for identical work. Define scope and acceptance. ' +
 	"For authorized changes in a normal task or /swarm build, prefer one initial spawn with shared implementers first, then observers and a shared verifier. Authors and observers run in parallel. Split by file. Use after for dependencies. Review waits for authors. Prefer cross-family review. Repair proven defects and recheck. " +
 	"Use search and CodeMode. Host shells require an implementer-authorized route. Only coordinators can set background:true with cwd. " +
 	"For explore use one fresh blind group. Share facts, scope and acceptance criteria without hypotheses. Use different methods including counterexamples. On barrier reveal(blindGroup), judge by evidence and mark claims lacking caller evidence as assumptions. " +
@@ -181,6 +194,7 @@ export class SwarmHost {
 	readonly #admission: SwarmAdmission;
 	readonly #identity = new WeakMap<ToolDefinition, ToolDefinition["execute"]>();
 	readonly #routes: readonly SwarmRoute[];
+	readonly #routePrompt: string;
 	readonly #controller = new AbortController();
 	#grants = new WeakMap<object, Grant>();
 	readonly #success = new Map<string, string>();
@@ -205,6 +219,13 @@ export class SwarmHost {
 		const routes = bindPool(options.primary, options.runtime.getAvailableSnapshot(), loadSwarmPool(options.agentDir),
 			options.limits.maxConcurrent);
 		this.#routes = options.scheduler.controls ? routes.filter(route => supportsWorkerApi(route.model.api)) : routes;
+		// Pin only authorized handles and roles. Live availability and grants are rechecked at admission.
+		const available = visibleModels({ routes: this.#routes, runtime: options.runtime, mode: options.mode });
+		let prompt = "";
+		for (const item of available) {
+			prompt += "\n" + item.route + " (" + item.allowedUses.join(", ") + ", max concurrent " + item.maxConcurrent + ")";
+		}
+		this.#routePrompt = prompt;
 		for (const { model } of this.#routes) this.#identities.set(model, {
 			key: routeKey(model), generation: options.runtime.getCredentialGeneration(model.provider),
 		});
@@ -329,15 +350,31 @@ export class SwarmHost {
 					this.#pollWatermark = watermark;
 				}
 			}
-		} else text = JSON.stringify({ routes: this.#admission.models(this.definition),
-			guidance: this.strategy() });
+		} else {
+			const routes = this.#admission.models(this.definition);
+			const guidance = routes.length ? this.#strategy() : undefined;
+			text = JSON.stringify({ routes, guidance });
+		}
 		this.#success.set(id, text);
 		return { content: [{ type: "text", text }], details: undefined, terminate };
 	};
 
-	strategy(): string | undefined {
+	#strategy(): string | undefined {
 		const team = this.#options.scheduler.controls;
-		return team?.boost ? BOOST_GUIDANCE : team?.build ? BUILD_GUIDANCE : undefined;
+		if (team?.boost) return BOOST_GUIDANCE;
+		if (team?.build) return BUILD_GUIDANCE;
+		return team?.ordered ? DISPATCH_GUIDANCE : undefined;
+	}
+
+	taskPrompt(): string {
+		if (!this.#routePrompt) return "Swarm has no eligible routes. Work directly. Skip models and spawn.";
+		const strategy = this.#strategy() ?? "In this phase use at most one exclusive implementer. Keep review separate.";
+		return COORDINATOR_ROLE + strategy + "\nAvailable route IDs with permitted capabilities" + this.#routePrompt;
+	}
+
+	get dispatchReminder(): string | undefined {
+		const team = this.#options.scheduler.controls;
+		return this.#routePrompt && team?.ordered && !team.build ? DISPATCH_REMINDER : undefined;
 	}
 
 	async #control(cmd: Exclude<Action, { action: "wait" | "post" }>, grant: Grant, execution?: AbortSignal): Promise<string> {

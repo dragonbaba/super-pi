@@ -314,6 +314,10 @@ export class Board {
 		if (member.blindGroup && --this.#groups.get(member.blindGroup)!.remaining === 0) return member.blindGroup;
 		return undefined;
 	}
+	get hasUnrevealedGroup(): boolean {
+		for (const group of this.#groups.values()) if (!group.revealed) return true;
+		return false;
+	}
 	blindGroups() {
 		const groups = [];
 		for (const [blindGroup, group] of this.#groups) {
