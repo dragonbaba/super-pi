@@ -200,6 +200,7 @@
 - [P1-A.9 真实返修复验](evidence/native-swarm-p1a9-repair.md)记录 35 次请求内完成的返修、复查、两项 MXC 代跑与独立隐藏检查。
 - [Swarm 派工与驻留回收](evidence/swarm-spawn-residency.md)说明 `spawn` 的可选请求 ID、重复回执、满员时的安全休眠和输入区计数。
 - [Swarm 供应商故障分类](native-swarm-design.md#61-后端与状态机)说明如何判别限流、额度不足、请求拒绝和临时故障，以及盲组揭示前的可见范围。
+- [Swarm 供应商请求验证](evidence/swarm-opencode-session.md)记录 OpenCode 会话头、Cloudflare 路径、Azure 部署名、Copilot 账户地址和扩展请求头的对照结果。
 - [P1-B.1 空闲回收](native-swarm-design.md#63-安全切模和休眠)说明普通等待的五分钟期限、排空、定向唤醒与冷启动交接。
 - [P1-B.2 管理面板](native-swarm-design.md#72-状态栏面板用量)说明团队开启后用 `/swarm` 查看成员、时间线、证据和人工介入方式。[性能与释放证据](evidence/native-swarm-p1b2-panel.md)记录反复启闭、受控 GC 与同机渲染测量。
 - [S4 真实工具对照](evidence/native-swarm-s4-paired-tools.md)记录同预算下单模型和异构盲审的补丁得分、交付状态、用量及中文报告超限复现。

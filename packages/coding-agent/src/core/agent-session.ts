@@ -2530,7 +2530,7 @@ export class AgentSession {
 		const manager = this.sessionManager, session = manager.getSessionId();
 		const host = new SwarmHost({
 			scheduler: owner, primary, boundary, mode: policy.mode, runtime: this._modelRuntime, cwd: this._cwd,
-			agentDir: this._agentDir, limits,
+			agentDir: this._agentDir, limits, settings: this.settingsManager, extensions: () => this._extensionRunner,
 			hasShellPrefix: () => !!this.settingsManager.getShellCommandPrefix(),
 			definition: () => this.getToolDefinition("swarm"),
 			assertCurrent: () => {

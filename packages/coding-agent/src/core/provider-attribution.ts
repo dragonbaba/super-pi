@@ -1,4 +1,4 @@
-import type { Api, Model, ProviderHeaders } from "@super-pi/ai";
+import { type Api, mergeProviderHeaders, type Model, type ProviderHeaders } from "@super-pi/ai";
 import type { SettingsManager } from "./settings-manager.ts";
 import { isInstallTelemetryEnabled } from "./telemetry.ts";
 
@@ -82,16 +82,15 @@ export function mergeProviderAttributionHeaders(
 	sessionId: string | undefined,
 	...headerSources: Array<ProviderHeaders | undefined>
 ): ProviderHeaders | undefined {
-	const merged: ProviderHeaders = {
-		...getSessionHeaders(model, sessionId),
-		...getDefaultAttributionHeaders(model, settingsManager),
-	};
+	let merged: ProviderHeaders | undefined = getSessionHeaders(model, sessionId);
+	const defaults = getDefaultAttributionHeaders(model, settingsManager);
+	if (defaults) merged = merged ? mergeProviderHeaders(merged, defaults) : defaults;
 
 	for (const headers of headerSources) {
 		if (headers) {
-			Object.assign(merged, headers);
+			merged = mergeProviderHeaders(merged, headers);
 		}
 	}
 
-	return Object.keys(merged).length > 0 ? merged : undefined;
+	return merged && Object.keys(merged).length > 0 ? merged : undefined;
 }

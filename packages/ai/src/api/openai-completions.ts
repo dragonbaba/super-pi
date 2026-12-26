@@ -708,16 +708,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 	return stream;
 };
 
-export const streamSimple: StreamFunction<"openai-completions", SimpleStreamOptions> = (
-	model: Model<"openai-completions">,
-	context: Context,
-	options?: SimpleStreamOptions,
-): AssistantMessageEventStream => {
+type SimpleCompletionsOptions = SimpleStreamOptions & Pick<AzureEndpointOptions, "azureDeploymentName">;
+export const streamSimple: StreamFunction<"openai-completions", SimpleCompletionsOptions> = (model, context, options) => {
 	getClientApiKey(model.provider, options?.apiKey, options?.headers);
 
 	const base: OpenAICompletionsOptions = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
 		toolChoice: options?.toolChoice,
+		azureDeploymentName: options?.azureDeploymentName,
 	};
 	const clampedReasoning = clampThinkingLevel(model, options?.reasoning ?? "off");
 	const reasoningEffort = clampedReasoning === "off" ? undefined : clampedReasoning;

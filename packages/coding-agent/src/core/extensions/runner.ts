@@ -24,6 +24,7 @@ import type {
 	BeforeAgentStartEventResult,
 	BeforeProviderHeadersEvent,
 	BeforeProviderRequestEvent,
+	ProviderHeaderHookScope,
 	SupplementalSummaryHookScope,
 	CompactOptions,
 	ContextEvent,
@@ -2112,7 +2113,7 @@ export class ExtensionRunner {
 		return currentPayload;
 	}
 
-	async emitBeforeProviderHeaders(headers: ProviderHeaders, scope?: SupplementalSummaryHookScope): Promise<ProviderHeaders> {
+	async emitBeforeProviderHeaders(headers: ProviderHeaders, scope?: ProviderHeaderHookScope): Promise<ProviderHeaders> {
 		const ctx = this.createContext(scope?.model, scope?.signal);
 
 		for (const ext of this.extensions) {

@@ -1,13 +1,13 @@
 import type { AgentEvent, AgentTool, StreamFn } from "@super-pi/agent-core";
 import { Agent } from "@super-pi/agent-core/agent";
-import { Type, type Api, type Model, type ModelAuth } from "@super-pi/ai";
+import { Type, type Api, type Model } from "@super-pi/ai";
 import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { verificationSchema } from "./verification-schema.ts";
 import { conclusion } from "./reports.ts";
 import { isContextOverflow } from "@super-pi/ai/utils/overflow";
 import { assertCheckpointJson, CheckpointCapacityError } from "../tasks/checkpoints.ts";
-import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, boardRejectionMessage, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result } from "./protocol.ts";
+import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, boardRejectionMessage, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result, type WorkerAuth } from "./protocol.ts";
 
 // A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
 async function load(api: Api) {
@@ -38,7 +38,7 @@ let adapter: { streamSimple: StreamFn; dispose?(): Promise<void> } | undefined;
 let agent: Agent | undefined;
 let closing = false, working = false, waiting = false, blocked = false, repairing = false;
 let turn = 0, sequence = 0, usage = 0;
-let auth: Pending<ModelAuth> | undefined;
+let auth: Pending<WorkerAuth> | undefined;
 let board: Pending<string> | undefined;
 let unsubscribe: (() => void) | undefined;
 
@@ -52,14 +52,16 @@ let readyNote: string | undefined;
 const stream: StreamFn = async (model: Model<Api>, context, options) => {
 	if (closing || auth || !working || !adapter) throw Error("No active Swarm turn");
 	options?.signal?.throwIfAborted();
-	const pending = auth = new Pending<ModelAuth>();
+	const pending = auth = new Pending<WorkerAuth>();
 	send({ op: "auth", id: ++sequence });
 	const grant = await pending.promise;
 	options?.signal?.throwIfAborted();
 	if (closing) throw Error("Worker stopped");
 	// No retries, global environment mutation or credential stored in the Agent's model/history.
-	return adapter.streamSimple(model, context, { ...options, apiKey: grant.apiKey, headers: grant.headers,
-		maxRetries: 0, transport: "sse" });
+	const target = grant.baseUrl ? { ...model, baseUrl: grant.baseUrl } : model;
+	const request = { ...options, apiKey: grant.apiKey, headers: grant.headers,
+		azureDeploymentName: grant.azureDeploymentName, maxRetries: 0, transport: "sse" as const };
+	return adapter.streamSimple(target, context, request);
 };
 
 async function exchange(action: BoardOperation) {

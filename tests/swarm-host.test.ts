@@ -12,6 +12,10 @@ import { Type } from "typebox";
 import { Text } from "@super-pi/tui";
 import { FILE_RESULT_INLINE_ITEMS } from "../packages/coding-agent/src/core/files/file-operation-limits.mjs";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
+import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-store.ts";
+import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
+import { prepareWorkerAuth } from "../packages/coding-agent/src/core/swarm/request-auth.ts";
+import type { ExtensionAPI } from "../packages/coding-agent/src/core/extensions/types.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
 import { Pending } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
@@ -442,25 +446,129 @@ test("blocked, undispatched and mixed foreground results remain visible", async 
 test("a cold grant keeps the worker identity and refuses retired or stale authority", async t => {
 	let generation = 1;
 	const runtime = provider({ action: "spawn", members: [{ ...member, visibility: "shared", blindGroup: undefined }] });
+	const model = { ...ALPHA_MODEL, provider: "opencode" };
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	runtime.getCredentialGeneration = () => generation;
 	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
 	t.after(() => f.release());
 	await f.mode.init();
+	await f.session.setModel(model);
 	const scheduler = new Scheduler();
 	await f.session.startSwarm(scheduler);
 	await f.session.prompt("inspect");
 	const old = scheduler.grants![0];
+	const signal = new AbortController().signal;
+	assert.equal((await old.requestAuth(signal)).headers?.["x-opencode-session"], old.workerId);
 	assert.throws(() => old.renew(), /Unused/);
 	await (await old.open()).dispose();
 	const next = old.renew();
 	assert.equal(next.workerId, old.workerId);
 	assert.equal(next.model, old.model);
+	runtime.getAuth = async () => ({ auth: { apiKey: "offline-fixture", headers: { "X-OpenCode-Client": "configured" } } });
+	assert.deepEqual((await next.requestAuth(signal)).headers,
+		{ "x-opencode-session": old.workerId, "X-OpenCode-Client": "configured" });
 	assert.throws(() => old.renew(), /Retired/);
 	assert.throws(() => old.recordUsage(1, alphaMessage().usage), /Retired/);
-	await assert.rejects(old.requestAuth(new AbortController().signal), /Retired/);
+	await assert.rejects(old.requestAuth(signal), /Retired/);
 	await (await next.open()).dispose();
 	generation++;
 	assert.throws(() => next.renew(), /configuration changed/);
+});
+
+test("Swarm accepts Copilot OAuth endpoints only for the configured account and original catalog route", async t => {
+	const credentials = new InMemoryCredentialStore();
+	const provider = "github-copilot";
+	const runtime = await ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false });
+	t.after(() => runtime.dispose());
+	const f = await alphaSession();
+	t.after(() => f.release());
+	const host = { runtime, settings: f.session.settingsManager, extensions: () => f.session.extensionRunner };
+	const signal = new AbortController().signal;
+	const model = runtime.getModels(provider)[0];
+	const request = (target = model) => prepareWorkerAuth(host, target, "member", signal, () => {});
+	async function account(proxy: string, enterpriseUrl?: string) {
+		await credentials.modify(provider, async () => ({ type: "oauth", refresh: "fixture", expires: Date.now() + 3600_000,
+			access: proxy ? "fixture;proxy-ep=" + proxy + ";" : "fixture", enterpriseUrl }));
+	}
+	await account("proxy.individual.githubcopilot.com");
+	assert.equal((await request()).baseUrl, undefined);
+	await account("proxy.business.githubcopilot.com");
+	assert.equal((await request()).baseUrl, "https://api.business.githubcopilot.com");
+	assert.equal(await runtime.matchesCopilotEndpoint(model, "https://api.enterprise.githubcopilot.com",
+		"fixture;proxy-ep=proxy.business.githubcopilot.com;", signal), false);
+	await assert.rejects(request({ ...model, baseUrl: "https://custom.invalid" }), /authorized endpoint/);
+	await account("proxy.enterprise.githubcopilot.com");
+	assert.equal((await request()).baseUrl, "https://api.enterprise.githubcopilot.com");
+	await account("", "https://org.example");
+	assert.equal((await request()).baseUrl, "https://copilot-api.org.example");
+	for (const proxy of ["proxy.business.githubcopilot.com.invalid", "proxy.enterprise.githubcopilot.com/path",
+		"copilot-api.other.example"]) {
+		await account(proxy, "https://org.example");
+		await assert.rejects(request(), /authorized endpoint/);
+	}
+});
+
+test("Swarm provider headers respect telemetry, explicit overrides and revocation inside a hook", async t => {
+	const old = process.env.SP_TELEMETRY;
+	t.after(() => { if (old === undefined) delete process.env.SP_TELEMETRY; else process.env.SP_TELEMETRY = old; });
+	process.env.SP_TELEMETRY = "1";
+	const runtime = alphaModelRuntime();
+	let stale = false, revoke = false, later = 0;
+	const f = await alphaSession({ runtime, extensions: [(pi: ExtensionAPI) => {
+		pi.on("before_provider_headers", async (event, ctx) => {
+			assert.equal(event.purpose, "swarm");
+			event.headers["x-member"] = ctx.model!.provider;
+			await nextTask();
+			if (revoke) stale = true;
+		});
+		pi.on("before_provider_headers", () => { later++; });
+	}] });
+	t.after(() => f.release());
+	await f.mode.init();
+	const host = { runtime, settings: f.session.settingsManager, extensions: () => f.session.extensionRunner };
+	const signal = new AbortController().signal;
+	const request = (provider: string) => prepareWorkerAuth(host, { ...ALPHA_MODEL, provider }, "member", signal,
+		() => { if (stale) throw Error("revoked"); });
+	assert.equal((await request("openrouter")).headers?.["HTTP-Referer"], "https://pi.dev");
+	assert.equal((await request("nvidia")).headers?.["X-BILLING-INVOKE-ORIGIN"], "Pi");
+	assert.equal((await request("cloudflare-workers-ai")).headers?.["User-Agent"], "pi-coding-agent");
+	const headers = Object.freeze({ "http-referer": null, "X-OpenRouter-Title": "configured" });
+	runtime.getAuth = async () => ({ auth: { apiKey: "fixture", headers } });
+	assert.deepEqual((await request("openrouter")).headers, { ...headers,
+		"X-OpenRouter-Categories": "cli-agent", "x-member": "openrouter" });
+	process.env.SP_TELEMETRY = "0";
+	assert.deepEqual((await request("openrouter")).headers, { ...headers, "x-member": "openrouter" });
+	revoke = true;
+	await assert.rejects(request("openrouter"), /revoked/);
+	assert.equal(later, 5);
+});
+
+test("Swarm endpoint projection keeps other provider env private and rejects unresolved or unrelated routes", async t => {
+	const runtime = alphaModelRuntime();
+	const f = await alphaSession({ runtime });
+	t.after(() => f.release());
+	const host = { runtime, settings: f.session.settingsManager, extensions: () => f.session.extensionRunner };
+	const model = { ...ALPHA_MODEL, provider: "cloudflare-ai-gateway",
+		baseUrl: "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai" };
+	const signal = new AbortController().signal;
+	const request = () => prepareWorkerAuth(host, model, "member", signal, () => {});
+	await assert.rejects(request(), /resolved Cloudflare/);
+	const env = { CLOUDFLARE_ACCOUNT_ID: "account", CLOUDFLARE_GATEWAY_ID: "edge", PRIVATE_FIXTURE: "never-forward" };
+	runtime.getAuth = async () => ({ auth: { apiKey: "fixture" }, env });
+	const grant = await request();
+	assert.equal(grant.baseUrl, "https://gateway.ai.cloudflare.com/v1/account/edge/openai");
+	assert.doesNotMatch(JSON.stringify(grant), /PRIVATE_FIXTURE|never-forward/);
+	const azure = { ...ALPHA_MODEL, api: "openai-completions" as const, provider: "azure-openai-responses", baseUrl: "" };
+	runtime.getAuth = async () => ({ auth: { apiKey: "fixture" }, env: { ...env,
+		AZURE_OPENAI_BASE_URL: "https://example.openai.azure.com", AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "alpha-fixture=slot,other=unused" } });
+	const prepareAzure = (baseUrl: string) => prepareWorkerAuth(host, { ...azure, baseUrl }, "member", signal, () => {});
+	const resolved = await prepareAzure("");
+	assert.equal(resolved.baseUrl, "https://example.openai.azure.com/openai/v1");
+	assert.equal(resolved.azureDeploymentName, "slot");
+	assert.doesNotMatch(JSON.stringify(resolved), /unused|never-forward/);
+	await assert.rejects(prepareAzure("https://pinned.invalid"), /authorized endpoint/);
+	runtime.getAuth = async () => ({ auth: { apiKey: "fixture", baseUrl: "https://other.invalid" }, env });
+	await assert.rejects(request(), /authorized endpoint/);
 });
 
 test("a changed credential generation invalidates unopened grants and later turns", async t => {
