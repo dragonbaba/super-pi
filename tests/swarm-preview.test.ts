@@ -9,6 +9,9 @@ import { setImmediate as tick } from "node:timers/promises";
 import { ALPHA_MODEL, alphaModelRuntime, alphaSession } from "./helpers/alpha-session.ts";
 import { alphaMessage, finalStream } from "./helpers/alpha-stream.ts";
 import { AssistantMessageEventStream } from "../packages/ai/src/utils/event-stream.ts";
+import { getModel } from "@super-pi/ai/compat";
+import { buildOpenAICodexRequestBody } from "../packages/ai/src/api/openai-codex-responses.ts";
+import toolClassification from "../packages/tool-classification/src/index.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { AssistantMessageComponent } from "../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
@@ -611,6 +614,42 @@ test("Chat Completions gets one request-local dispatch cue and none on tool resu
 	await f.session.prompt("next");
 	assert.deepEqual(counts, [1, 0, ...Array(9).fill(1), 0]);
 	assert.doesNotMatch(JSON.stringify(f.session.sessionManager.buildSessionContext().messages), /Swarm is active for this request/);
+});
+
+test("idle Swarm wake preserves the Astra developer prefix through tool search and the next request", async t => {
+	const model = getModel("openai-codex", "gpt-6.3-astra");
+	const prefixes: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		const body = buildOpenAICodexRequestBody(model, context, {}, "fixture");
+		prefixes.push(JSON.stringify([body.instructions, body.input?.[0], body.tools]));
+		if (prefixes.length === 2) return call(2, {
+			code: 'text((await tools.tool_search({query:"read_media",exact:true})).details.added)',
+		}, "codemode");
+		return response("ok");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true,
+		extensions: [toolClassification, (pi: ExtensionAPI) => pi.on("before_agent_start", e =>
+			e.prompt === "change" ? undefined : { systemPrompt: e.systemPrompt + "\nSTABLE_MARKER" })] });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = await f.session.enableInteractiveSwarm();
+	await f.session.prompt("first");
+	await f.session.waitForIdle();
+	assert.ok(!f.session.getActiveToolNames().includes("read_media"));
+	team.wake.raise("quiet", "1");
+	await tick();
+	await team.wake.drain();
+	await f.session.waitForIdle();
+	assert.ok(f.session.getActiveToolNames().includes("read_media"));
+	await f.session.prompt("next");
+	assert.equal(prefixes.length, 4);
+	assert.match(prefixes[0], /developer.*STABLE_MARKER.*Swarm coordinator/);
+	for (const prefix of prefixes) assert.ok(prefix === prefixes[0], "tool search must preserve effective instructions and tools");
+	await f.session.prompt("change");
+	assert.doesNotMatch(prefixes[4], /STABLE_MARKER/);
+	assert.match(prefixes[4], /Swarm coordinator/);
+	await f.session.stopSwarm();
+	assert.doesNotMatch(f.session.systemPrompt, /Swarm coordinator/);
 });
 
 test("ten idle prompts leave no Swarm instructions in history, replay or the stopped session", async t => {

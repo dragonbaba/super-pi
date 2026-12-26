@@ -3403,8 +3403,11 @@ export class AgentSession {
 		if (codemode) codemode.description = this._codemode.definition.description;
 		this.agent.state.tools = tools;
 
-		// Rebuild base system prompt with new tool set
+		// After settlement only the live prompt carries the accepted hook and Swarm instructions.
+		// Activating a nested tool during an idle wake must not replace them with an identical base.
+		const previousBase = this._baseSystemPrompt;
 		this._baseSystemPrompt = this._rebuildSystemPrompt(validToolNames);
+		if (swarm?.interactive && this._systemPromptOverride === undefined && previousBase === this._baseSystemPrompt) return;
 		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
 	}
 
