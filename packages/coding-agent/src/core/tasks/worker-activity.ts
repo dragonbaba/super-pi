@@ -22,6 +22,7 @@ export class WorkerClock {
 export type WorkerBlocker = "context_limit" | "approval" | "dispute" | "verification" | "repair" | "peer_stall" | "worker";
 
 export type QueueReason = "dependency" | "workspace" | "route" | "capacity" | "resident" | "draining";
+export type ToolWait = "file" | "command" | "read" | "write";
 export class WorkerRow {
 	queueReason?: QueueReason;
 	blocker?: WorkerBlocker;
@@ -52,7 +53,11 @@ export class WorkerActivity {
 	verifying = false;
 	// A team may have hot waiters from a previous round, independent of the visible rows.
 	resident = 0;
-	toolWait?: "file" | "command";
+	toolWait?: ToolWait;
+	toolWaitCount = 0;
+	toolWaitSince = 0;
+	toolWaitName?: string;
+	toolWaitWorker?: string;
 	paused = false;
 	closed = false;
 
@@ -113,9 +118,14 @@ export class WorkerActivity {
 		this.counts[phase]++;
 		this.notify(now);
 	}
-	setToolWait(reason?: "file" | "command"): void {
-		if (this.closed || this.toolWait === reason) return;
+	setToolWait(reason?: ToolWait, count = 0, since = 0, name?: string, worker?: string): void {
+		if (this.closed || this.toolWait === reason && this.toolWaitCount === count && this.toolWaitSince === since &&
+			this.toolWaitName === name && this.toolWaitWorker === worker) return;
 		this.toolWait = reason;
+		this.toolWaitCount = count;
+		this.toolWaitSince = since;
+		this.toolWaitName = name;
+		this.toolWaitWorker = worker;
 		this.notify(performance.now());
 	}
 	setResident(count: number): void {
@@ -139,6 +149,8 @@ export class WorkerActivity {
 		this.verifying = this.paused = false;
 		this.checks = this.resident = 0;
 		this.toolWait = undefined;
+		this.toolWaitCount = this.toolWaitSince = 0;
+		this.toolWaitName = this.toolWaitWorker = undefined;
 		this.notify(performance.now());
 		this.changed = undefined;
 	}

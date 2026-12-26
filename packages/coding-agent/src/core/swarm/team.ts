@@ -16,12 +16,12 @@ import { matchCommands, observation, requestFor, runChecks, type OpenVerificatio
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
 import { excerpt } from "./reports.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
-import { WorkerActivity, WorkerClock, type QueueReason, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
+import { WorkerActivity, WorkerClock, type QueueReason, type ToolWait, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
 import { addressKey } from "./members.ts";
 import { workerRuntime } from "./worker-runtime.ts";
 
 type Release = () => void;
-interface ToolTicket { serial: boolean; coordinator: boolean; key?: string; ready: Pending<Release> }
+interface ToolTicket { serial: boolean; coordinator: boolean; key?: string; ready: Pending<Release>; name: string; workerId?: string; since: number }
 type Factory = (grant: WorkerGrant, member: Member, events: WorkerEvents) => WorkerBackend;
 function resident(grant: WorkerGrant, member: Member, events: WorkerEvents) {
 	return new SubprocessWorker(grant, member, events);
@@ -125,7 +125,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	#authors = 0;
 	#activeTools = 0;
 	readonly #files = new Set<string>();
-	#serialTool = false;
+	readonly #fileReads = new Map<string, number>();
+	#keyedReaders = 0;
+	#serialTool?: ToolWait;
 	// At most one request per worker IPC channel plus the parent dispatcher’s active calls.
 	readonly #waitingTools = new Set<ToolTicket>();
 	#writer = false;
@@ -427,7 +429,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	/** A worker holds its role through handoff. The tool owns the shorter
 	 * conflict window, including cancellation and actual dispatch cleanup. */
 	acquireTool(name: string, input: unknown, exclusive: boolean, caller: "coordinator" | "investigation" | "author",
-		signal?: AbortSignal): Release | Promise<Release> {
+		signal?: AbortSignal, workerId?: string, readPath?: string): Release | Promise<Release> {
 		signal?.throwIfAborted();
 		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
 		const author = caller === "author";
@@ -445,56 +447,80 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		// Include queued calls in the drain count. Only single-file host operations
 		// have a precise target; broad mutations and arbitrary shells take a turn.
 		this.#readers++;
-		if (author && this.#authors > 1 && !exclusive && (name === "write" || name === "edit") &&
-			typeof args?.path === "string" && isAbsolute(args.path)) return this.acquireFile(args.path, signal);
-		return this.admitTool(serial, caller === "coordinator", undefined, signal);
+		if (!exclusive && this.#authors) {
+			if (author && (name === "write" || name === "edit") && typeof args?.path === "string" && isAbsolute(args.path))
+				return this.acquireFile(args.path, name, caller, signal, workerId);
+			if (name === "read" && readPath && isAbsolute(readPath))
+				return this.acquireFile(readPath, name, caller, signal, workerId);
+		}
+		return this.admitTool(serial, caller === "coordinator", name, undefined, signal, workerId);
 	}
-	private async acquireFile(path: string, signal?: AbortSignal): Promise<Release> {
+	private async acquireFile(path: string, name: string, caller: string, signal?: AbortSignal, workerId?: string): Promise<Release> {
 		let key: string | undefined;
+		const write = name !== "read";
 		try {
 			const canonical = await getMutationQueueKey(path, "first-missing");
-			// Hard links may name one object through unrelated paths.
-			let single: boolean;
-			try { single = (await stat(canonical)).nlink === 1; }
-			catch (error) { single = (error as NodeJS.ErrnoException).code === "ENOENT"; }
-			if (single) key = canonical + sep;
-		} catch { /* Unknown identity: serialize and leave errors to the actual tool. */ }
+			// Hard links may name one object through unrelated paths. A missing read
+			// or directory has no precise single-file identity.
+			try {
+				const info = await stat(canonical);
+				if (info.isFile() && info.nlink === 1) key = canonical + sep;
+			} catch (error) {
+				if (write && (error as NodeJS.ErrnoException).code === "ENOENT") key = canonical + sep;
+			}
+		} catch { /* Unknown identity: leave the operation broad. */ }
 		if (signal?.aborted || this.#closed) {
 			this.releaseRead();
 			throw Error("Operation aborted");
 		}
-		return this.admitTool(true, false, key, signal);
+		return this.admitTool(write, caller === "coordinator", name, key, signal, workerId);
 	}
-	private availableTool(serial: boolean, key?: string): boolean {
-		if (this.#serialTool) return false;
-		if (!this.#activeTools) return true;
-		if (!key) return !serial && !this.#files.size;
-		if (this.#activeTools !== this.#files.size) return false;
-		for (const path of this.#files) if (path.startsWith(key) || key.startsWith(path)) return false;
-		return true;
+	private toolConflict(serial: boolean, key?: string): ToolWait | undefined {
+		if (this.#serialTool) return this.#serialTool;
+		if (!this.#activeTools) return;
+		if (!key) {
+			if (this.#files.size) return "file";
+			return serial ? "read" : undefined;
+		}
+		for (const path of this.#files) if (path.startsWith(key) || key.startsWith(path)) return "file";
+		if (!serial) return;
+		if (this.#activeTools > this.#files.size + this.#keyedReaders) return "read";
+		for (const path of this.#fileReads.keys()) if (path.startsWith(key) || key.startsWith(path)) return "read";
+		return;
 	}
-	private admitTool(serial: boolean, coordinator: boolean, key?: string, signal?: AbortSignal): Release | Promise<Release> {
-		if (this.availableTool(serial, key)) {
+	private admitTool(serial: boolean, coordinator: boolean, name: string, key?: string, signal?: AbortSignal, workerId?: string): Release | Promise<Release> {
+		if (!this.toolConflict(serial, key)) {
 			// Independent files can pass a queued collision, never a command or a broad read.
-			if (!this.#waitingTools.size) return this.startTool(serial, coordinator, key);
+			if (!this.#waitingTools.size) return this.startTool(serial, coordinator, name, key);
 			if (key) {
 				let independent = true;
 				for (const ticket of this.#waitingTools) {
 					if (!ticket.key || ticket.key.startsWith(key) || key.startsWith(ticket.key)) { independent = false; break; }
 				}
-				if (independent) return this.startTool(serial, coordinator, key);
+				if (independent) return this.startTool(serial, coordinator, name, key);
 			}
 		}
-		return this.waitTool(serial, coordinator, key, signal);
+		return this.waitTool(serial, coordinator, name, key, signal, workerId);
 	}
-	private startTool(serial: boolean, coordinator: boolean, key?: string): Release {
+	private startTool(serial: boolean, coordinator: boolean, name: string, key?: string): Release {
 		this.#activeTools++;
+		if (key && !serial) {
+			this.#keyedReaders++;
+			this.#fileReads.set(key, (this.#fileReads.get(key) ?? 0) + 1);
+			return () => {
+				const left = this.#fileReads.get(key)! - 1;
+				if (left) this.#fileReads.set(key, left);
+				else this.#fileReads.delete(key);
+				this.#keyedReaders--;
+				this.releaseTool();
+			};
+		}
 		if (key) {
 			this.#files.add(key);
 			return () => { this.#files.delete(key); this.releaseTool(); };
 		}
 		if (!serial) return this.releaseTool;
-		this.#serialTool = true;
+		this.#serialTool = name === "bash" || name === "powershell" ? "command" : "write";
 		// The author already invalidates its candidate on handoff.
 		if (!coordinator) return this.releaseTool;
 		this.#dirty = true;
@@ -507,14 +533,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	};
 	private readonly releaseTool = (): void => {
 		this.#activeTools--;
-		this.#serialTool = false;
+		this.#serialTool = undefined;
 		this.releaseRead();
 		this.resumeTools();
 	};
-	private async waitTool(serial: boolean, coordinator: boolean, key?: string, signal?: AbortSignal): Promise<Release> {
-		const ticket = { serial, coordinator, key, ready: new Pending<Release>() };
+	private async waitTool(serial: boolean, coordinator: boolean, name: string, key?: string, signal?: AbortSignal, workerId?: string): Promise<Release> {
+		const ticket = { serial, coordinator, key, ready: new Pending<Release>(), name, workerId, since: performance.now() };
 		this.#waitingTools.add(ticket);
-		if (this.#waitingTools.size === 1) this.activity.setToolWait(key || this.#files.size ? "file" : "command");
 		const abort = () => {
 			if (!this.#waitingTools.delete(ticket)) return;
 			this.releaseRead();
@@ -522,18 +547,20 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.resumeTools();
 		};
 		signal?.addEventListener("abort", abort, { once: true });
+		this.resumeTools();
 		try { return await ticket.ready.promise; }
 		finally { signal?.removeEventListener("abort", abort); }
 	}
 	private resumeTools(): void {
 		if (this.#closed || (!this.#waitingTools.size && !this.activity.toolWait)) return;
 		for (const ticket of this.#waitingTools) {
-			if (!this.availableTool(ticket.serial, ticket.key)) {
-				this.activity.setToolWait(ticket.key || this.#files.size ? "file" : "command");
+			const reason = this.toolConflict(ticket.serial, ticket.key);
+			if (reason) {
+				this.activity.setToolWait(reason, this.#waitingTools.size, ticket.since, ticket.name, ticket.workerId);
 				return;
 			}
 			this.#waitingTools.delete(ticket);
-			ticket.ready.resolve(this.startTool(ticket.serial, ticket.coordinator, ticket.key));
+			ticket.ready.resolve(this.startTool(ticket.serial, ticket.coordinator, ticket.name, ticket.key));
 		}
 		this.activity.setToolWait();
 	}
@@ -546,7 +573,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (this.#serialTool || this.#files.size || this.#waitingTools.size || (write && (this.#readers || this.#pending.size)) || this.blocksParentReads) throw this.busy();
 		if (write) { this.#writer = this.#dirty = true; return this.releaseWrite; }
 		this.#readers++;
-		return this.startTool(false, false);
+		return this.startTool(false, false, name);
 	}
 	private busy(): Error {
 		const prefix = "Swarm workspace is busy. ";

@@ -22,9 +22,14 @@ for (const name of ["source", "caller", "review", "tests"]) {
 	activity.update(name, name, "working");
 }
 let frame: string[] | undefined;
+const waits = process.argv.includes("--waits");
 function run(count: number, changing: boolean) {
 	for (let i = 0; i < count; i++) {
-		if (changing) activity.update("review", "", i % 2 ? "working" : "review");
+		if (changing) {
+			if (!waits) activity.update("review", "", i % 2 ? "working" : "review");
+			else if (i % 2) activity.setToolWait();
+			else activity.setToolWait("read", 2, performance.now(), "edit", "review");
+		}
 		const next = dock.render(120);
 		if (next !== frame) frames++;
 		frame = next;
@@ -71,7 +76,7 @@ try {
 	assert.equal(dock.timed, false);
 	assert.equal(activity.rows.size, 0);
 	for (const ref of refs) assert.equal(ref.deref(), undefined);
-	console.log(JSON.stringify({ base: currentCommit(), node: process.version, stable, transitions,
+	console.log(JSON.stringify({ base: currentCommit(), node: process.version, waits, stable, transitions,
 		released: refs.length, postGcHeap: process.memoryUsage().heapUsed }));
 } finally {
 	dock.dispose();

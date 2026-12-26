@@ -140,7 +140,7 @@ export interface SubagentExecutionOptions {
     /** Swarm duty restricts file tools independently of the route's authority to run writable shells. */
     investigation?: boolean;
 	/** Exact nested invocations already covered by a team workspace lease. */
-	delegated?: Set<string>;
+	delegated?: { add(id: string): void; delete(id: string): void };
     profile: SubagentExecutionProfile;
     toolCallId: string;
     tools: readonly string[];
@@ -193,7 +193,7 @@ export class SubagentExecution {
         this.verifiedReply = undefined;
         return match;
     }
-    private delegated?: Set<string>;
+    private delegated?: SubagentExecutionOptions["delegated"];
     readonly profile: SubagentExecutionProfile;
     readonly descriptors: Descriptor[] = [];
     private agent?: Agent;

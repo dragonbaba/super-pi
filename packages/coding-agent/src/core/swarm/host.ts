@@ -10,6 +10,7 @@ import type { ToolDefinition } from "../extensions/types.ts";
 import type { OpenSubagentExecution, SubagentExecution } from "../files/subagent-execution.ts";
 import { WORKSPACE_TOOLS } from "../files/subagent-parent-client.ts";
 import { primaryDelegationRoot } from "../files/native-delegation.ts";
+import { peekToolPathBinding } from "../files/tool-path-authorization.ts";
 import type { ModelRuntime } from "../model-runtime.ts";
 import { isHostPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
 import type { SettingsManager } from "../settings-manager.ts";
@@ -211,8 +212,7 @@ export class SwarmHost {
 	readonly #calls = new Set<string>();
 	// Only the approved verification channel owns a whole-workspace tool lease.
 	readonly #verification = new Set<string>();
-	readonly #investigations = new Set<string>();
-	readonly #authors = new Set<string>();
+	readonly #delegated = new Map<string, { workerId: string; investigation: boolean }>();
 	readonly #posts = new Map<string, { key: string; id: string }>();
 	// Every accepted batch occupies at least one team slot for the rest of this host's lifetime.
 	readonly #spawns = new Map<string, { digest: string; accepted: { name: string; workerId: string }[] }>();
@@ -450,7 +450,12 @@ export class SwarmHost {
 		const options = this.#options;
 		const { runtime, mode, record, scheduler } = options;
 		const investigation = member.capability !== "implementer";
-		const delegated = investigation ? this.#investigations : this.#authors;
+		const owners = this.#delegated;
+		const owner = { workerId, investigation };
+		const delegated = {
+			add(key: string) { owners.set(key, owner); },
+			delete(key: string) { owners.delete(key); },
+		};
 		const provider = model.provider, modelId = model.id;
 		const totals = this.#usage, route = member.route;
 		const credentials = runtime.credentialSignal?.(provider);
@@ -523,9 +528,13 @@ export class SwarmHost {
 		if (this.#verification.has(id)) return;
 		const scheduler = this.#options.scheduler;
 		if (scheduler.acquireTool) {
-			const caller = this.#authors.has(id) ? "author" : this.#investigations.has(id) ? "investigation" : "coordinator";
+			const owner = this.#delegated.get(id);
+			const caller = owner ? owner.investigation ? "investigation" : "author" : "coordinator";
 			const guestWrite = (name === "edit" || name === "write") && !isHostPermissionMode(this.#options.mode);
-			return scheduler.acquireTool(name, input, exclusive || guestWrite, caller, signal);
+			// Reuse the authorized target. Raw read paths can resolve to a different spelling.
+			const readPath = name === "read" && isHostPermissionMode(this.#options.mode) && input && typeof input === "object"
+				? peekToolPathBinding(input, name, id)?.canonical : undefined;
+			return scheduler.acquireTool(name, input, exclusive || guestWrite, caller, signal, owner?.workerId, readPath);
 		}
 		return scheduler.enterParent?.(name, input, exclusive);
 	}
@@ -574,6 +583,7 @@ export class SwarmHost {
 		this.#grants = new WeakMap();
 		this.#posts.clear();
 		this.#spawns.clear();
+		this.#delegated.clear();
 		this.#usage.clear();
 		this.#admission.dispose();
 		this.endTurn();
