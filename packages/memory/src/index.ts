@@ -78,8 +78,35 @@ export default function (pi: ExtensionAPI) {
     ? defaultGlobalDir
     : configuredMemoryDir;
 
-  const store = new MemoryStore({ ...config, memoryDir: globalDir });
   const globalSkillsDir = path.join(globalDir, "skills");
+  function projectSkills(project: ProjectSkillInfo) {
+    return new SkillStore({
+      globalSkillsDir, piGlobalSkillsDir: path.join(agentRoot, "skills"),
+      projectSkillsDir: project.skillsDir, projectName: project.name,
+    });
+  }
+
+  pi.on("resources_discover", (event, ctx) => {
+    const project = detectProjectSkills(config.projectsMemoryDir, (event as { cwd?: string }).cwd ?? ctx.cwd);
+    return projectSkillPaths(globalSkillsDir, project);
+  });
+
+  // Skill roots and JSONL history work independently of the persistent memory stores.
+  if (config.memoryMode === "off") {
+    let sessionCwd: string | undefined;
+    function skillsFor(cwd = sessionCwd) {
+      return projectSkills(detectProjectSkills(config.projectsMemoryDir, cwd));
+    }
+    pi.on("session_start", async (_event, ctx) => {
+      sessionCwd = ctx.cwd;
+      await skillsFor(sessionCwd).ensureDiscoveredRoots();
+    });
+    registerSkillTool(pi, skillsFor);
+    registerSessionSearchTool(pi);
+    return;
+  }
+
+  const store = new MemoryStore({ ...config, memoryDir: globalDir });
   const dbManager = new DatabaseManager(globalDir);
   const projectsRoot = resolveProjectsRoot(config.projectsMemoryDir);
   const promptAppender = new StablePromptAppender();
@@ -102,10 +129,7 @@ export default function (pi: ExtensionAPI) {
 
   function bindProject(project: ProjectSkillInfo) {
     const projectName = project.name;
-    const skillStore = new SkillStore({
-      globalSkillsDir, piGlobalSkillsDir: path.join(agentRoot, "skills"),
-      projectSkillsDir: project.skillsDir, projectName,
-    });
+    const skillStore = projectSkills(project);
     const skills = createLazySkillsHandler(pi, skillStore);
     const projectStore = project.memoryDir
       ? new MemoryStore({ ...config, memoryCharLimit: config.projectCharLimit, memoryDir: project.memoryDir })
@@ -144,11 +168,6 @@ export default function (pi: ExtensionAPI) {
   // Compaction or tree navigation can drop the digest from the live context.
   pi.on("session_compact", (_event, ctx) => { refreshDigestPresence(ctx); });
   pi.on("session_tree", (_event, ctx) => { refreshDigestPresence(ctx); });
-
-  pi.on("resources_discover", (event, ctx) => {
-    const project = detectProjectSkills(config.projectsMemoryDir, (event as { cwd?: string }).cwd ?? ctx.cwd);
-    return projectSkillPaths(globalSkillsDir, project);
-  });
 
   // ── 2. Inject one session-frozen memory policy/snapshot. The combined string
   // is reused on ordinary turns and rebuilt only if Pi changes its base prompt.

@@ -163,6 +163,8 @@ System Prompt (constant)            First prompt of a session context
 └──────────────────────────────┘
 ```
 
+Set `"memoryMode": "off"` in `~/.sp/agent/config/hermes-memory-config.json` and reload the extension to disable persistent memory. The extension skips memory stores and indexes, prompt hooks, `memory`, `memory_search`, and `/memory`. Skill discovery, `skill_manage`, and JSONL `session_search` remain available. Existing files and messages already recorded in a session are preserved. Restore `"digest"` and reload to enable memory again.
+
 Set `"memoryMode": "policy-only"` to send the policy without the digest. Set `"memoryPolicyStyle"` to `"full"`, `"compact"`, `"custom"`, or `"none"` to choose policy verbosity. Set `"memoryMode": "legacy-inject"` to restore the old behavior that injects MEMORY.md, USER.md, project memory, and recent failures into the prompt.
 
 ## Failure Memory
@@ -419,7 +421,7 @@ Create `~/.sp/agent/config/hermes-memory-config.json`:
 
 | Setting | Default | Description |
 |---|---|---|
-| `memoryMode` | `digest` | Prompt behavior: `digest` sends the constant policy plus one hidden memory digest per session context; `policy-only` sends only the policy; `legacy-inject` restores full memory prompt injection |
+| `memoryMode` | `digest` | `off` disables memory while keeping skills and session search. `digest` sends the constant policy plus one hidden digest per session context. `policy-only` sends only the policy. `legacy-inject` injects full memory into the system prompt. |
 | `memoryPolicyStyle` | `full` | Policy text used in `digest` and `policy-only` modes: `full` preserves the default v0.7 policy; `compact` uses shorter built-in guidance; `custom` uses `memoryPolicyCustomText`; `none` injects no policy text |
 | `memoryPolicyCustomText` | unset | Custom policy text used when `memoryPolicyStyle` is `custom`; blank or missing text falls back to `compact` |
 | `memoryCharLimit` | `5000` | Max characters in MEMORY.md |

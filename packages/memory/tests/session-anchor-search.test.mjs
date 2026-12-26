@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -25,7 +25,7 @@ test("registered history search reads JSONL without an index for default and ret
   const originalGetDb = DatabaseManager.prototype.getDb;
   DatabaseManager.prototype.getDb = () => { throw new Error("history search must not open SQLite"); };
   try {
-    for (const config of [{}, { sessionSearch: { variant: "legacy" } }, { sessionSearch: { variant: "anchors" } }]) {
+    for (const config of [{}, { memoryMode: "off" }, { sessionSearch: { variant: "legacy" } }, { sessionSearch: { variant: "anchors" } }]) {
       await writeFile(join(configDir, "hermes-memory-config.json"), JSON.stringify(config));
       const harness = createExtensionHarness();
       extension(harness.api);
@@ -45,6 +45,36 @@ test("registered history search reads JSONL without an index for default and ret
   } finally {
     DatabaseManager.prototype.getDb = originalGetDb;
   }
+});
+
+test("memory off skips stores, commands and prompt hooks while preserving project skills", async t => {
+  const { MemoryStore } = await import("../dist/store/memory-store.js");
+  t.mock.method(MemoryStore.prototype, "loadFromDisk", () => assert.fail("memory file read"));
+  t.mock.method(DatabaseManager.prototype, "getDb", () => assert.fail("memory index opened"));
+  const configDir = join(agentDirectory, "config"), cwd = join(agentDirectory, "off-project");
+  await mkdir(configDir, { recursive: true });
+  await mkdir(join(cwd, ".git"), { recursive: true });
+  await writeFile(join(configDir, "hermes-memory-config.json"), JSON.stringify({ memoryMode: "off" }));
+  const harness = createExtensionHarness();
+  extension(harness.api);
+  assert.deepEqual([...harness.tools.keys()].sort(), ["session_search", "skill_manage"]);
+  assert.equal(harness.commands.has("memory"), false);
+  assert.deepEqual([...harness.handlers.keys()].sort(), ["resources_discover", "session_start"]);
+  await emitAll(harness, "session_start", {}, { cwd });
+  const discover = harness.handlers.get("resources_discover")[0];
+  const { skillPaths } = await discover({}, { cwd });
+  assert.equal(skillPaths.length, 2);
+  const skills = harness.tools.get("skill_manage");
+  const result = await skills.execute("create", {
+    action: "create", scope: "project", name: "test-skill", description: "Check discovery", content: "Run a local test.",
+  }, undefined, undefined, { cwd });
+  assert.equal(result.details.success, true, JSON.stringify(result.details));
+  assert.match(await readFile(join(skillPaths[1], "test-skill", "SKILL.md"), "utf8"), /Run a local test/);
+  const other = join(agentDirectory, "another-project");
+  await mkdir(join(other, ".git"), { recursive: true });
+  const second = await discover({ cwd: other }, { cwd });
+  assert.notEqual(second.skillPaths[1], skillPaths[1]);
+  await emitAll(harness, "session_shutdown", {}, { cwd });
 });
 
 async function withSessionDirectory(run) {
