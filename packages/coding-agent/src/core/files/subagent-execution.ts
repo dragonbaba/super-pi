@@ -163,6 +163,25 @@ export function allowsDelegatedTool(name: string, mode: SessionPermissionMode, w
 
 function observeToolEvent(_event: AgentEvent): void { /* Completion is returned to the task, never to a parent provider turn. */ }
 
+function delegatedDescriptor(name: string, definition: ToolDefinition): Descriptor {
+    const { label, parameters } = definition;
+    // Only project the managed shell. Sandbox tools already have their own schema and deadlines.
+    if (name === "bash" || name === "powershell") {
+        const properties = (parameters as TSchema & { properties?: Record<string, TSchema> }).properties;
+        if (properties?.background) {
+            const { background: _background, ...foreground } = properties;
+            if (foreground.timeout) foreground.timeout = { ...foreground.timeout,
+                description: "Optional deadline in seconds for the whole command. Omit by default." };
+            return { name, label, parameters: { ...parameters, properties: foreground },
+                description: "Run a foreground " + label + " command under parent policy. Use native workspace tools for file queries. " +
+                    "Check details.shellExecution.exitCode and truncation before relying on the combined stdout/stderr. Ask the parent to manage long-running tasks." };
+        }
+    }
+    return { name, label, description: name === "file_result"
+        ? "Page only outcomes executed for this delegated task while its parent owner is active. Cannot query unrelated parent records, read files or restore file versions."
+        : definition.description, parameters };
+}
+
 /** One task owns one active request. Every request reuses the native dispatcher and releases its scope. */
 export class SubagentExecution {
     private sandbox?: WorkspaceSandboxTools;
@@ -216,9 +235,7 @@ export class SubagentExecution {
             const tool = tools.get(name);
             if (!definition || !tool) throw new Error(`Parent tool is unavailable: ${name}`);
             this.tools.push(tool);
-            this.descriptors.push({ name, label: definition.label, description: name === "file_result"
-                ? "Page only outcomes executed for this delegated task while its parent owner is active. Cannot query unrelated parent records, read files or restore file versions."
-                : definition.description, parameters: definition.parameters });
+            this.descriptors.push(delegatedDescriptor(name, definition));
         }
         this.parentSignal.addEventListener("abort", this.revoke, { once: true });
     }
@@ -231,8 +248,12 @@ export class SubagentExecution {
         // Only structured path fields change base. Shell source is passed through unchanged.
         if (name === "file_result") this.assertOwnResult(args.ref);
         else if (name === "bash" || name === "powershell") {
-            // Child profiles do not expose tasks controls. Preserve that existing background admission rule.
-            if (args.background === true) throw new Error("Subagent shells require foreground execution; the child has no shell task-management tools");
+            // A stale model call is a recoverable input error. Throwing here tears down the whole IPC channel.
+            if (args.background === true) return Promise.resolve({
+                role: "toolResult", toolCallId: this.delegationPrefix + ++this.sequence + ":nested:1", toolName: name,
+                content: [{ type: "text", text: "Not executed. Subagent shells require foreground execution. Omit background or ask the parent to manage the task." }],
+                isError: true, executionStatus: "not_executed", details: {}, timestamp: Date.now(),
+            });
             if (args.cwd !== undefined) args.cwd = resolve(this.profile.cwd, args.cwd);
             else if (this.profile.cwd !== this.profile.workspace) args.cwd = this.profile.cwd;
         }

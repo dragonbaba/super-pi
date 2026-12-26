@@ -10,13 +10,21 @@ import { createExtensionRuntime, ExtensionRunner, loadExtensionFromFactory } fro
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { promptFixture } from "./helpers/prompt-fixture.ts";
 
+test("workspace choices reflect selected capabilities including nested tools", () => {
+	const selectedTools = ["codemode"];
+	const subset = buildSystemPrompt({ ...promptFixture(), selectedTools, nestedTools: ["find", "read"] });
+	assert.match(subset, /read for known paths.*find for file names/);
+	assert.doesNotMatch(subset, /grep for file contents|edit for precise changes|Use a shell for builds/);
+	assert.doesNotMatch(buildSystemPrompt(promptFixture("empty")), /Prefer native workspace tools/);
+});
+
 test("native composition preserves current golden bytes and owns five immutable segments", () => {
 	// Frozen prompt bytes, including intentional tool guidance; normalize only the installation path.
 	const golden = {
-		default: "186d4f519fb840147d94a312000e6c62003eb51f8f77ca2b2f39d38178474c5c",
+		default: "3dae29270e6649f0abffa0d7d3e46ba037d04f1fd1eb3b924e869667ac66573b",
 		custom: "502bd8b859df2b38a5ce8d78645036ece28d350a6d9a66ac8ea8a9a834a29a7d",
 		empty: "ba9929d53f5a6cfe575fcbecfc79d46f6ce2d2a287a3a52bec852a279d1a3754",
-		nested: "aec433746062882bc93ddc31f2c624204f7ab3678a73366f3de3c719ac639655",
+		nested: "0a8012d3b503a2932fc281f055be932a9412e3ad0cb7d071ebcc26f775117403",
 	};
 	for (const [kind, hash] of Object.entries(golden)) {
 		const options = promptFixture(kind), composition = buildSystemPromptComposition(options);

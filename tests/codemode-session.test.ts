@@ -1053,6 +1053,7 @@ test("SDK defaults to Codemode declarations and native control tools, retaining 
 	assert.doesNotMatch(toolsSection, /- (read|bash|powershell|edit|write):/);
 	assert.match(prompt, /For read inside codemode:/);
 	assert.match(prompt, /Use available search tools directly/, "general search guidance follows the discoverable ordinary catalog");
+	assert.match(prompt, /find for file names.*includeIgnored.*grep for file contents.*ls for a shallow directory overview/);
 	assert.equal(outcome.results[0]?.isError, false, JSON.stringify(outcome.results[0]?.content));
 	assert.match(JSON.stringify(outcome.results[0]?.content), /hello/);
 	assert.match(JSON.stringify(outcome.results[0]?.content), /native-minimal/);

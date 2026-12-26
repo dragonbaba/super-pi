@@ -3,6 +3,7 @@
  */
 
 import { getReadmePath } from "../config.ts";
+import { workspaceToolGuidance } from "./files/investigation.ts";
 import { escapeXml, formatSkillsForPrompt, type Skill } from "./skills.ts";
 
 function addUniqueGuideline(guidelines: string[], guideline: string): void {
@@ -161,6 +162,8 @@ function buildDefaultPrompt({ selectedTools, nestedTools, toolSnippets, promptGu
 	const hasGrep = hasToolCapability(tools, nestedTools, "grep");
 	const hasFind = hasToolCapability(tools, nestedTools, "find");
 	const hasLs = hasToolCapability(tools, nestedTools, "ls");
+	const guidance = workspaceToolGuidance(tools, nestedTools);
+	if (guidance) addUniqueGuideline(guidelinesList, guidance);
 	if (hasBash || hasPowerShell || hasGrep) {
 		addUniqueGuideline(guidelinesList, "Use available search tools directly; do not run rg/fd version or availability probes before searches. Reuse verified environment facts; investigate only after an actual executable error or a change of execution environment.");
 	}

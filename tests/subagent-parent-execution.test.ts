@@ -859,8 +859,15 @@ test("hosted bash inherits parent policy without bashRiskReason, honors deny rul
   assert.match(JSON.stringify(denyCall?.content), /POLICY_BLOCKED/);
 
   const bg = await fixture(t, "trusted-host", true, undefined, "host-write");
-  const bgRun = await bg.run(`await tools.bash({command:"printf 'bg\\\\n'",background:true});`, "writer");
-  assert.match(JSON.stringify(bgRun), /foreground execution/);
+  const bgRun = await bg.run(`text(await callTool("bash",{command:"echo stale > stale.txt",cwd:".",background:true},{allowFailure:true}));
+    text((await tools.read({path:"sample.txt"})).content);`, "writer");
+  assert.equal(bgRun?.isError, false, JSON.stringify(bgRun));
+  const results = (await bg.observations()).filter(entry => entry.event === "result");
+  const rejected = results.find(entry => entry.name === "bash");
+  assert.equal(rejected?.isError, true, JSON.stringify(results));
+  assert.match(JSON.stringify(rejected.content), /foreground execution/);
+  assert.equal(results.find(entry => entry.name === "read")?.isError, false);
+  await assert.rejects(fs.stat(join(bg.cwd, "stale.txt")), { code: "ENOENT" });
 });
 
 test("child-guard fails closed into standalone checks unless SP_SUBAGENT_PARENT_EXECUTION=1 and hasParentExecution are both true", async () => {
