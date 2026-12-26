@@ -128,7 +128,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #fileReads = new Map<string, number>();
 	#keyedReaders = 0;
 	#serialTool?: ToolWait;
-	// At most one request per worker IPC channel plus the parent dispatcher’s active calls.
+	// One IPC request per worker, including bounded nested reads, plus the parent's active calls.
 	readonly #waitingTools = new Set<ToolTicket>();
 	#writer = false;
 	#dirty = false;

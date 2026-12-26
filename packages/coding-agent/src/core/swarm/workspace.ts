@@ -2,7 +2,7 @@ import { NestedToolDispatch, type AgentTool, type AgentToolCall, type NestedTool
 import { Value } from "typebox/value";
 import { CodemodeController } from "../codemode.ts";
 import { CODEMODE_NAME, CODEMODE_PARAMETERS } from "../codemode-constants.ts";
-import type { WorkspaceEndpoint } from "../files/subagent-execution.ts";
+import type { SubagentExecution, WorkspaceEndpoint } from "../files/subagent-execution.ts";
 import type { WorkerGrant } from "./host.ts";
 
 const script = {
@@ -13,10 +13,10 @@ const script = {
 function residentStore(): void { /* Never write a worker's private data to the coordinator's store. */ }
 function dispatchOnly(): never { throw Error("Use the delegated workspace dispatcher"); }
 
-/** A resident owns its own lazy VM and store. Every child goes through the same
- * serial, revocable parent endpoint as a direct call, including during batch(). */
+/** A resident owns its own lazy VM and store. One script may group native host
+ * reads through the same revocable parent endpoint as a direct call. */
 export class SwarmWorkspace implements WorkspaceEndpoint {
-	private readonly owner: WorkspaceEndpoint;
+	private readonly owner: SubagentExecution;
 	private readonly grant: WorkerGrant;
 	readonly descriptors;
 	get profile() { return this.owner.profile; }
@@ -24,22 +24,26 @@ export class SwarmWorkspace implements WorkspaceEndpoint {
 	private readonly tools: AgentTool[] = [];
 	private scripts?: CodemodeController;
 	private running?: AbortController;
+	private childSignal?: AbortSignal;
 	private pending?: Promise<NestedToolResultMessage>;
 	private sequence = 0;
 	private closed = false;
-	constructor(owner: WorkspaceEndpoint, grant: WorkerGrant) {
+	constructor(owner: SubagentExecution, grant: WorkerGrant) {
 		this.owner = owner;
 		this.grant = grant;
 		this.descriptors = [...owner.descriptors, script];
 	}
 	private readonly getTools = () => this.tools;
 	private readonly cancelChild = () => this.owner.cancelRequest();
-	private readonly invoke = async (call: AgentToolCall, tool: AgentTool | undefined, signal: AbortSignal) => {
+	private readonly invoke = (call: AgentToolCall, tool: AgentTool | undefined, signal: AbortSignal) => {
 		signal.throwIfAborted();
 		if (!tool) throw Error("Tool is outside the delegated profile: " + call.name);
-		signal.addEventListener("abort", this.cancelChild, { once: true });
-		try { return await this.owner.execute(call.name, call.arguments, call.review); }
-		finally { signal.removeEventListener("abort", this.cancelChild); }
+		// One signal per dispatch. Settling a sibling must not detach cancellation for the others.
+		if (!this.childSignal) {
+			this.childSignal = signal;
+			signal.addEventListener("abort", this.cancelChild, { once: true });
+		}
+		return this.owner.execute(call.name, call.arguments, call.review, signal);
 	};
 	execute(name: string, input: unknown): Promise<NestedToolResultMessage> {
 		if (this.closed || this.running) throw Error("Worker workspace is closed or busy");
@@ -50,8 +54,10 @@ export class SwarmWorkspace implements WorkspaceEndpoint {
 	}
 	private async run(code: string): Promise<NestedToolResultMessage> {
 		if (!this.scripts) {
-			for (const descriptor of this.owner.descriptors)
-				this.tools.push({ ...descriptor, executionMode: "sequential", execute: dispatchOnly });
+			for (const descriptor of this.owner.descriptors) {
+				const executionPath = this.owner.concurrentReadPath(descriptor.name);
+				this.tools.push({ ...descriptor, executionPath, executionMode: executionPath ? "parallel" : "sequential", execute: dispatchOnly });
+			}
 			this.scripts = new CodemodeController(residentStore);
 			this.scripts.setTools(this.tools);
 		}
@@ -66,6 +72,8 @@ export class SwarmWorkspace implements WorkspaceEndpoint {
 			return { ...result, role: "toolResult", toolCallId: id, toolName: CODEMODE_NAME, timestamp: Date.now() };
 		} finally {
 			await dispatch.close();
+			this.childSignal?.removeEventListener("abort", this.cancelChild);
+			this.childSignal = undefined;
 			controller.clearReadEvidence();
 			this.running = undefined;
 			this.pending = undefined;

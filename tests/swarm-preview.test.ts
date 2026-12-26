@@ -537,9 +537,14 @@ test("round reminders distinguish alerts and single-phase strategies from handof
 
 test("one user request can delegate a second round after reading the first round's evidence", { timeout: 30000 }, async t => {
 	let requests = 0;
+	const partners = [new Pending<void>(), new Pending<void>()];
 	const server = createServer(async (req, res) => {
 		for await (const _chunk of req) { /* Drain the request. */ }
 		const id = ++requests;
+		// Neither wave can finish its first worker until its partner is in flight.
+		const partner = partners[(id - 1) >> 1];
+		if (partner && id % 2) await partner.promise;
+		else partner?.resolve();
 		res.writeHead(200, { "content-type": "text/event-stream" });
 		res.end("data: " + JSON.stringify({ id: "round-" + id, choices: [{ index: 0,
 			delta: { content: "evidence " + id }, finish_reason: "stop" }] }) + "\n\ndata: [DONE]\n\n");
