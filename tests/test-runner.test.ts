@@ -20,7 +20,7 @@ const NESTED_RUNNER_ENV = { ...process.env, NODE_TEST_CONTEXT: undefined, SP_TES
 
 function runRunner(root: string, ...extra: string[]) {
 	return spawnSync(process.execPath, [join(process.cwd(), "scripts", "test.mjs"),
-		"--suite", "unit", "--root", root, "--skip-memory", ...extra], {
+		"--suite", "unit", "--root", root, ...extra], {
 		encoding: "utf8", env: NESTED_RUNNER_ENV,
 	});
 }
@@ -66,7 +66,6 @@ test("test runner preserves a failing child exit code and names the exact file",
 				"unit",
 				"--root",
 				root,
-				"--skip-memory",
 			],
 			{ encoding: "utf8", env: NESTED_RUNNER_ENV },
 		);
@@ -103,7 +102,7 @@ test('isolated GC fixture', () => {
 });
 `);
 		const child = spawnSync(process.execPath, [join(process.cwd(), "scripts", "test.mjs"),
-			"--root", root, "--skip-memory"], {
+			"--root", root], {
 			encoding: "utf8", env: NESTED_RUNNER_ENV,
 		});
 		assert.equal(child.status, 0, `${child.stdout}\n${child.stderr}`);
@@ -249,7 +248,7 @@ process.exit(7);
 `);
 		writeFileSync(join(root, "c-later.test.ts"), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(later)}, '');`);
 		child = spawn(process.execPath, [join(process.cwd(), "scripts", "test.mjs"),
-			"--root", root, "--skip-memory", "--jobs", "2"], { env: NESTED_RUNNER_ENV, stdio: ["ignore", "pipe", "pipe"] });
+			"--root", root, "--jobs", "2"], { env: NESTED_RUNNER_ENV, stdio: ["ignore", "pipe", "pipe"] });
 		let stderr = "";
 		child.stderr!.on("data", chunk => { stderr += chunk; });
 		completion = new Promise((resolve, reject) => { child!.once("error", reject); child!.once("close", resolve); });
@@ -269,7 +268,7 @@ process.exit(7);
 	}
 });
 
-test("runner lists the memory unit exactly once across shards", () => {
+test("runner lists only discovered files exactly once across shards", () => {
 	const root = mkdtempSync(join(tmpdir(), "super-pi-test-manifest-"));
 	try {
 		writeFileSync(join(root, "a.test.ts"), "");
@@ -282,7 +281,7 @@ test("runner lists the memory unit exactly once across shards", () => {
 				assert.equal(result.status, 0, result.stderr);
 				listed.push(...result.stdout.trim().split(/\r?\n/).filter(Boolean));
 			}
-			assert.deepEqual(listed.sort(), ["@super-pi/memory workspace", "a.test.ts", "b.test.ts"]);
+			assert.deepEqual(listed.sort(), ["a.test.ts", "b.test.ts"]);
 		}
 	} finally { rmSync(root, { recursive: true, force: true }); }
 });

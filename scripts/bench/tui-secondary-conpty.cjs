@@ -89,7 +89,7 @@ function start() {
 	fs.mkdirSync(path.join(agent, "config"), { recursive: true });
 	fs.writeFileSync(path.join(agent, "config", "settings.json"), JSON.stringify({ theme, enableInstallTelemetry: false }));
 	const manager = pathToFileURL(path.resolve("packages/mcp-bridge/src/manager.js")).href;
-	const skills = pathToFileURL(path.resolve("packages/memory/dist/handlers/skills-command.js")).href;
+	const skills = pathToFileURL(path.resolve("packages/extensions/skills/skills-command.ts")).href;
 	fs.writeFileSync(ext, 'import { chooseMcpAction } from "' + manager + '";\nimport { SkillsManagerModal } from "' +
 		skills + '";\nexport default ' + fixture.toString());
 	const env = {

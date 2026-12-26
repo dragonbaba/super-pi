@@ -1,3 +1,5 @@
+> 本文中的持久记忆功能、配置和指令仅作历史记录，已停止使用。现行用法见[独立技能和会话搜索](../packages/extensions/skills/README.md)。
+
 本方案建议保留 CodeMode 作为日常编排入口，把当前权限体系收敛为一个明确授权入口和可验证的会话执行边界；将文件正确性、任务生命周期、工具目录、提示词组合和模型请求协调交回原生层，逐步退役承担这些职责的扩展入口。
 
 > 历史记录。会话管理现使用 [`/manage-sessions`](../packages/extensions/session-management/README.md)。

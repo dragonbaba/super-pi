@@ -1,3 +1,5 @@
+> 本文中的持久记忆功能、配置和指令仅作历史记录，已停止使用。现行用法见[独立技能和会话搜索](../../packages/extensions/skills/README.md)。
+
 # 记忆批量清理验证
 
 日期：2026-11-13；基线：A 的合并提交 `5df268b5568266508461e62c8b29044b4f1c7648`。C 在 [PR #298](https://github.com/dragonbaba/super-pi/pull/298) 交付；本记录说明本机验证，最终 head 的审核、六个原有 CI 分片及合并状态以该 PR 为准。

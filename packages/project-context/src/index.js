@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
-  ensureHermesProjectMemory,
   getIndexState,
   getStatus,
   initializeProject,
@@ -51,8 +50,6 @@ function statusText(status, lastIndex) {
   lines.push(`AGENTS.md: ${mark(pathExists(path.join(status.root, "AGENTS.md")))}`);
   lines.push(`Index: ${status.indexState}`);
   if (lastIndex?.root === status.root) lines.push(`Last index build: ${lastIndex.text}`);
-  lines.push(`Hermes scope: ${sanitizeUiText(status.hermes.name ?? "none", 120)} (${status.hermes.exists ? "memory exists" : "no saved project memory"})`);
-  if (!status.hermes.rootAligned) lines.push("Hermes warning: non-Git nested cwd may split memory; start Pi from the initialized root.");
   return lines.join("\n");
 }
 
@@ -99,7 +96,7 @@ export default function projectContextExtension(pi) {
 export function registerProjectCommands(pi) {
   let lastIndex;
   pi.registerCommand("project-status", {
-    description: "Show project identity, published index status, and Hermes scope",
+    description: "Show project identity and published index status",
     handler: async (_args, ctx) => {
       try {
         ctx.ui.notify(statusText(getStatus(ctx.cwd), lastIndex), "info");
@@ -115,18 +112,9 @@ export function registerProjectCommands(pi) {
       try {
         const result = initializeProject(ctx.cwd);
         const action = result.alreadyInitialized ? "already initialized" : "initialized";
-        let memory;
-        let memoryFailed = false;
-        try {
-          const hermes = ensureHermesProjectMemory(result.root, ctx.cwd);
-          memory = hermes.created ? "created" : "preserved";
-        } catch (error) {
-          memoryFailed = true;
-          memory = `not prepared: ${errorText(error)}`;
-        }
         lastIndex = await buildIndex(ctx, result);
-        ctx.ui.notify(`Project ${action}: ${sanitizeUiText(result.root, 220)}\nAGENTS.md: ${result.agents}\nHermes project memory: ${memory}\nIndex: ${lastIndex.text}`,
-          memoryFailed || lastIndex.failed ? "warning" : "info");
+        ctx.ui.notify(`Project ${action}: ${sanitizeUiText(result.root, 220)}\nAGENTS.md: ${result.agents}\nIndex: ${lastIndex.text}`,
+          lastIndex.failed ? "warning" : "info");
       } catch (error) {
         ctx.ui.notify(errorText(error), "error");
       }

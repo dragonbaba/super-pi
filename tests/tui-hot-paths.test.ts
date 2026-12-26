@@ -239,7 +239,7 @@ test("secondary panel input, rendering and paging avoid transient callbacks, wra
 	checkMethods(dir + "session-selector.ts", ["render", "handleInput"], "SessionList");
 	checkMethods("packages/tui/src/components/dialog-pages.ts", ["layout", "move", "update"]);
 	checkMethods("packages/tui-kit/src/components/rendering.ts", ["render", "limit"], "MenuWindow");
-	checkMethods("packages/memory/src/handlers/skills-command.ts", ["render", "handleInput", "row", "addNotes", "syncQueryFromInput"], "SkillsManagerModal");
+	checkMethods("packages/extensions/skills/skills-command.ts", ["render", "handleInput", "row", "addNotes", "syncQueryFromInput"], "SkillsManagerModal");
 });
 
 test("module-level input, rendering and search helpers use stable callbacks", () => {
@@ -249,7 +249,7 @@ test("module-level input, rendering and search helpers use stable callbacks", ()
 	checkFunctions(dir + "menu-panel.ts", ["panelRow", "metadataSpace", "labelSpace", "panelTitle", "panelHint"]);
 	checkFunctions(dir + "selector-text.ts", ["hasChoiceText"]);
 	checkFunctions("packages/coding-agent/src/modes/interactive/theme/theme.ts", ["restoreSelection"]);
-	checkFunctions("packages/memory/src/handlers/skills-command.ts", ["filterSkillRows", "skillSearchText"]);
+	checkFunctions("packages/extensions/skills/skills-command.ts", ["filterSkillRows", "skillSearchText"]);
 	checkFunctions("packages/tui/src/stdin-buffer.ts", ["isTerminalReport", "batchKey", "compoundRead", "canReplayEdits", "readText", "extractCompleteSequences"]);
 	checkFunctions("packages/tui/src/components/editor.ts", ["decodePastedControl"]);
 	checkMethods("packages/tui/src/components/editor.ts", ["acceptPaste"], "Editor");

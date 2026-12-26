@@ -1,3 +1,5 @@
+> Historical note. Persistent memory has been retired. See [native skills and session search](../../packages/extensions/skills/README.md).
+
 # Project memory follows the session directory
 
 An SDK host launched in a different repository could list its own project memory in the session. A nested repository initialized after first lookup also inherited its parent's cached identity.

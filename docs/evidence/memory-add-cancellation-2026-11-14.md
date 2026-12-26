@@ -1,3 +1,5 @@
+> 本文中的持久记忆功能、配置和指令仅作历史记录，已停止使用。现行用法见[独立技能和会话搜索](../../packages/extensions/skills/README.md)。
+
 # 记忆添加的取消边界
 
 日期：2026-11-14。基线 main `d370715a0dfc34972b9bc45a98a422a461cd14ce`，Node 26.13.0 / Windows。只修复显式 memory add 的取消语义，含 failure 分支。

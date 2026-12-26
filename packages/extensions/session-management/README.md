@@ -25,4 +25,4 @@ The native host publishes one PID-backed lease per active AgentSession, includin
 
 Raw SDK callers use `dispose()` followed by `await waitForSessionLeaseRelease()` to observe completion or failure. Protection covers the configured lease domain, not arbitrary third-party deletion entry points. Native `/resume` commands and their existing deletion behavior are unchanged.
 
-The manager does not modify memory Markdown, project memory, skills or SQLite memory entries. Session-derived terminal text is sanitized, and the list renders only its bounded viewport and active detail cache.
+The legacy lease path preserves protection for older live clients. Session management leaves skills and previously saved data untouched. Session-derived terminal text is sanitized, and the list renders only its bounded viewport and active detail cache.

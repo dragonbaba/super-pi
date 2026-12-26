@@ -1,3 +1,5 @@
+> 本文中的持久记忆功能、配置和指令仅作历史记录，已停止使用。现行用法见[独立技能和会话搜索](../../packages/extensions/skills/README.md)。
+
 # 本机 OMP 与 Super Pi 工具清点
 
 下表为历史快照。后续的工具变化见 [ast_search 验证](ast-search.md)和[结构改写评估](omp-rewrite-behavior-evaluation.md)。

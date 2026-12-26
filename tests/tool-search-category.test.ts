@@ -65,14 +65,14 @@ test("exact lookup preserves availability, policy-owned controls and browser app
 
 test("category-prefixed searches cannot activate unrelated verb matches when the category is already active", async () => {
   const f = searchFixture([
-    { name: "memory_search", description: "Find stored knowledge" },
+    { name: "session_search", description: "Find past conversations" },
     { name: "browser_exec", description: "action add replace remove web content" },
   ]);
-  assert.deepEqual((await f.search("memory", 1)).details.added, ["memory_search"]);
-  assert.deepEqual((await f.search("memory action add replace remove", 1)).details.added, []);
+  assert.deepEqual((await f.search("sessions", 1)).details.added, ["session_search"]);
+  assert.deepEqual((await f.search("sessions action add replace remove", 1)).details.added, []);
   assert.equal(f.counters.activationCalls, 1);
   f.setActive(["tool_search"]);
-  assert.deepEqual((await f.search("memory: action add", 1)).details.added, ["memory_search"]);
+  assert.deepEqual((await f.search("sessions: action add", 1)).details.added, ["session_search"]);
 });
 
 test("browser debugging phrases retain precedence over a shorter browser category prefix", async () => {
@@ -103,7 +103,7 @@ test("Plan keyword lookup routes within its selection even with a configured uns
 });
 
 test("debug words do not override non-browser categories or borrow the browser approval pause", async () => {
-  for (const [category, name] of [["memory", "memory_search"], ["delegation", "subagent"], ["skills", "skill_manage"], ["mcp", "mcp_search_tools"], ["navigation", "lsp_navigate"]]) {
+  for (const [category, name] of [["sessions", "session_search"], ["delegation", "subagent"], ["skills", "skill_manage"], ["mcp", "mcp_search_tools"], ["navigation", "lsp_navigate"]]) {
     const f = searchFixture([
       { name, description: "category fixture" },
       { name: "chrome_devtools_evaluate", description: "devtools settings" },
@@ -123,7 +123,7 @@ test("production activation and exhausted-category discovery preserve the fixed 
   const custom = (name: string, description: string) => ({ name, label: name, description, parameters: Type.Object({}),
     execute: async () => ({ content: [{ type: "text" as const, text: "fixture" }] }) });
   const f = await sessionFixture(t, { g2: false, extensions: [toolClassification], customTools: [
-    custom("memory_search", "Find stored knowledge"), custom("browser_exec", "action add replace remove web content"),
+    custom("session_search", "Find past conversations"), custom("browser_exec", "action add replace remove web content"),
     custom("mcp_search_tools", "MCP directory"),
     { ...custom("mcp__blender__execute_code", "Execute Blender code"), mcpServer: "blender" },
   ] });
@@ -132,11 +132,11 @@ test("production activation and exhausted-category discovery preserve the fixed 
   f.session.setActiveToolsByName(["codemode", "tool_search"]);
   const prefix = () => f.session.agent.state.systemPrompt + "\n" + f.session.agent.state.tools.find(tool => tool.name === "codemode")!.description;
   const before = prefix();
-  const activated = (await f.run('await show((await tools.tool_search({query:"memory",limit:1})).ref);')).result;
+  const activated = (await f.run('await show((await tools.tool_search({query:"sessions",limit:1})).ref);')).result;
   assert.equal(activated.isError, false, body(activated.content));
-  assert.match(body(activated.content), /Activated conditional tools: memory_search/);
+  assert.match(body(activated.content), /Activated conditional tools: session_search/);
   const after = prefix(); assert.equal(after, before, "catalog activation must not expand the fixed provider entry");
-  const next = (await f.run('await show((await tools.tool_search({query:"memory action add replace remove",limit:1})).ref);')).result;
+  const next = (await f.run('await show((await tools.tool_search({query:"sessions action add replace remove",limit:1})).ref);')).result;
   assert.equal(next.isError, false, body(next.content));
   assert.doesNotMatch(body(next.content), /Activated conditional tools: browser_exec/);
   assert.equal(prefix(), after, "no unrelated activation or avoidable prompt-prefix change");

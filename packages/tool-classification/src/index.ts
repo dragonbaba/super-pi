@@ -49,7 +49,7 @@ const CATEGORY_ALIASES: Readonly<Record<string, readonly string[]>> = {
   web_search: ["web_search", "web search", "public web search", "网页搜索", "网络搜索"],
   browser_debug: ["browser_debug", "devtools", "cdp", "chrome devtools", "local preview", "localhost", "browser debugging", "浏览器调试", "本地预览", "本地页面预览", "前端调试"],
   delegation: ["delegation", "delegate", "subagent", "agent", "parallel", "委派", "子代理", "并行"],
-  memory: ["memory", "recall", "session", "history", "remember", "记忆", "回忆", "会话"],
+  sessions: ["sessions", "recall", "session", "history", "conversation", "记忆", "回忆", "会话"],
   skills: ["skill", "skills", "procedure", "workflow", "技能", "流程"],
   mcp: ["mcp", "remote", "integration", "external tool", "远程工具", "外部工具", "集成"],
   navigation: ["navigation", "lsp", "diagnostic", "symbol", "reference", "导航", "诊断", "符号", "引用"],
@@ -59,10 +59,10 @@ const CATEGORY_ENTRIES = Object.entries(CATEGORY_ALIASES);
 const CATEGORY_PREFIX_BOUNDARY = /[\s:]/u;
 const HAN = /\p{Script=Han}/u;
 const LOOKUP_VERBS = new Set(["搜索", "搜", "检索", "查询", "查找", "查", "寻找", "翻查"]);
-const MEMORY_TERMS = new Set(["记忆", "会话", "对话", "聊天", "回忆"]);
+const SESSION_TERMS = new Set(["记忆", "会话", "对话", "聊天", "回忆"]);
 const WEB_TERMS = new Set(["网页", "网络", "互联网", "公网"]);
 const SCOPE_SUFFIX = /^(?:$|[\s:：，、。！？]|里|中|上|内)/u;
-const MEMORY_SUFFIX = /^(?:记录|历史)/u;
+const SESSION_SUFFIX = /^(?:记录|历史)/u;
 const WEB_SUFFIX = /^(?:资料|信息|内容)/u;
 const OFFLINE_DIRECTIVE = /(?:不(?:要|许|得|可|允许)|别|勿|禁止|严禁|避免)\s*$/u;
 const OFFLINE_STATE = /(?:不(?:用|必|能|需要)?|无需|无须|无法|未)\s*$/u;
@@ -140,7 +140,7 @@ function categoryFor(name: string): string {
   if (name === "web_search") return "web_search";
   if (name.startsWith("chrome_devtools_")) return "browser_debug";
   if (name === "subagent" || name === "subagent_tasks") return "delegation";
-  if (name === "memory" || name === "memory_search" || name === "session_search") return "memory";
+  if (name === "session_search") return "sessions";
   if (name === "skill_manage") return "skills";
   if (name === "read_media") return "media";
   if (name === "mcp_search_tools") return "mcp";
@@ -212,12 +212,12 @@ function startsWithLookup(text: string): boolean {
 
 // Keep every occurrence for intent. Only scoring uses a deduplicated set of terms.
 // An offline lookup still ranks capabilities but cannot fall back to web search.
-function lookupScope(query: string): "memory" | "web_search" | "offline" | null | undefined {
+function lookupScope(query: string): "sessions" | "web_search" | "offline" | null | undefined {
   if (!HAN.test(query)) return undefined;
   let lookup = false;
   let offline = false;
   let offlineTopic = false;
-  let scope: "memory" | "web_search" | undefined;
+  let scope: "sessions" | "web_search" | undefined;
   let end = 0;
   for (const word of WORD_SEGMENTER.segment(query)) {
     if (!word.isWordLike || word.index < end) continue;
@@ -238,17 +238,17 @@ function lookupScope(query: string): "memory" | "web_search" | "offline" | null 
         // 请联网 can span modifiers even after an earlier lookup in another clause.
         scope = "web_search";
       }
-    } else if (!scope && (MEMORY_TERMS.has(term) || (!offlineTopic && WEB_TERMS.has(term)))) {
+    } else if (!scope && (SESSION_TERMS.has(term) || (!offlineTopic && WEB_TERMS.has(term)))) {
       // After 无需联网, a noun like 网页资料 cannot infer a web request across
       // intervening modifiers. Explicit 联网 directives above still take precedence.
       // Segmentation alone does not make the noun a scope (e.g. 聊天 in 聊天机器人).
       const suffix = query.slice(end);
-      const memory = MEMORY_TERMS.has(term);
-      if (SCOPE_SUFFIX.test(suffix) || (memory ? MEMORY_SUFFIX : WEB_SUFFIX).test(suffix) || startsWithLookup(suffix)) {
-        scope = memory ? "memory" : "web_search";
+      const sessions = SESSION_TERMS.has(term);
+      if (SCOPE_SUFFIX.test(suffix) || (sessions ? SESSION_SUFFIX : WEB_SUFFIX).test(suffix) || startsWithLookup(suffix)) {
+        scope = sessions ? "sessions" : "web_search";
       }
     }
-    if (scope === "memory" && lookup) return scope;
+    if (scope === "sessions" && lookup) return scope;
   }
   if (offline || (offlineTopic && !scope)) return "offline";
   return lookup ? scope ?? null : undefined;
@@ -300,7 +300,7 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
     description: "Search registered inactive Pi tools by capability and activate the best matches for this session. In Plan mode, search only reports tools in the selected plan. Use exact:true when checking a registered name, especially one from earlier history; this never activates category or description matches. Use when the stable core tools cannot perform the task. Use web search for keyword lookup through SearXNG when configured, and browser/browser_exec for reading or interacting with pages in the user's browser. Use browser_debug or a chrome_devtools_* name for local HTML/localhost preview, DOM/JavaScript inspection, UI validation, or an explicitly requested CDP endpoint; these tools can be activated here and may launch an isolated browser. Choose by task and required login/profile, not by which connection failed. Incomplete Browser Harness approval pauses automatic browser switching until user direction; a new CDP profile does not inherit the original login or establish its approval.",
     promptSnippet: "Search and activate conditional tools when the stable core tool pack is insufficient",
     parameters: Type.Object({
-      query: Type.String({ minLength: 1, maxLength: 200, description: "Capability, exact tool name, or category. Use memory for prior conversations or saved facts, web search for public lookup, browser for page interaction, browser_debug for local preview/DOM/JavaScript/CDP, delegation, skills, or mcp. Chinese lookups can name the search scope explicitly. For a server and capability, use mcp_search_tools with the original query after activation." }),
+      query: Type.String({ minLength: 1, maxLength: 200, description: "Capability, exact tool name, or category. Use sessions for prior conversations, web search for public lookup, browser for page interaction, browser_debug for local preview/DOM/JavaScript/CDP, delegation, skills, or mcp. Chinese lookups can name the search scope explicitly. For a server and capability, use mcp_search_tools with the original query after activation." }),
       exact: Type.Optional(Type.Boolean({ description: "Match only the exact registered name, without category or description matches. Use true to check a name remembered from session history; a missing name cannot be activated." })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 12, description: "Maximum tools to activate; defaults to 6." })),
     }, { additionalProperties: false }),
@@ -368,8 +368,8 @@ export default function toolClassificationExtension(pi: ExtensionAPI): void {
         if (category === undefined && browserDebug && toolCategory === "browser_debug") score += wordScoreLimit;
         if (category === undefined) {
           // Don't infer conversation retrieval from a topic (会话管理) or product name (Pi).
-          if (unscoped && toolCategory === "memory" && name !== query &&
-            !terms.includes("memory") && !terms.includes("session")) continue;
+          if (unscoped && toolCategory === "sessions" && name !== query &&
+            !terms.includes("sessions") && !terms.includes("session")) continue;
           const description = tool.description.toLowerCase().normalize("NFC");
           const categoryText = CATEGORY_SEARCH_TEXT[toolCategory] ?? toolCategory;
           for (const term of terms) {

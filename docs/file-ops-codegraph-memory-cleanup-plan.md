@@ -1,3 +1,5 @@
+> 本文中的持久记忆功能、配置和指令仅作历史记录，已停止使用。现行用法见[独立技能和会话搜索](../packages/extensions/skills/README.md)。
+
 # 文件复制/删除/移动、CodeGraph 退役与记忆批量清理计划
 
 > 历史记录。会话管理现使用 [`/manage-sessions`](../packages/extensions/session-management/README.md)。

@@ -7,7 +7,7 @@ import { menuOptions } from "./helpers/menu-allocation-fixture.ts";
 import { initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 
 const { createMenuScreenComponent } = await createJiti(import.meta.url).import<any>("../packages/tui-kit/src/components/index.ts");
-const skillsModule = "../packages/memory/dist/handlers/skills-command.js";
+const skillsModule = "../packages/extensions/skills/skills-command.ts";
 const { SkillsManagerModal, buildSkillRows } = await import(skillsModule);
 initTheme("light", false);
 

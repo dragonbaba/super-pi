@@ -80,7 +80,7 @@ runtime lineage. Those provenance records are retained alongside the source:
 | Codemode, imported from Pi v1.0.0 (`a13d35a74`) | [Codemode](packages/codemode/LICENSE-MIT) — Mario Zechner |
 | Goal, TUI kit, Plan mode, Chrome DevTools, LSP, Statusline | [Goal](packages/goal/LICENSE-MIT), [TUI kit](packages/tui-kit/LICENSE-MIT), [Plan mode](packages/plan-mode/LICENSE-MIT), [Chrome DevTools](packages/chrome-devtools/LICENSE-MIT), [LSP](packages/lsp/LICENSE-MIT), [Statusline](packages/statusline/LICENSE-MIT) — narumiruna |
 | OpenAI server compaction | [Compaction](packages/openai-server-compaction/LICENSE-MIT) — Alexis Gallagher |
-| Memory runtime lineage | [Memory](packages/memory/LICENSE-MIT) — Chandra Teja |
+| Skills and session search lineage | [Original license](packages/extensions/skills/LICENSE-MIT) — Chandra Teja |
 
 These attributions describe origins; they do not imply upstream endorsement of
 Super Pi or its license change.

@@ -1,6 +1,5 @@
 {
   "packages": [
-    "../../packages/memory",
     "../../packages/project-context",
     "../../packages/mcp-bridge",
     "../../packages/goal",

@@ -162,12 +162,12 @@ File editing uses scoped reads and identity checks. Snapshots, line anchors, and
 
 In host TUI/RPC sessions, Bash and PowerShell can use `background: true` with an explicit `cwd`; the Sandbox modes currently run foreground commands only. The model sees effective capacity before submission; `/tasks` and the direct `tasks` tool manage shell and subagent work together. Shell defaults are 16 running and 64 admitted commands, configurable up to 64/256. Commands keep normal authorization, bounded results and completion notifications, and stop on session shutdown. Persistent sessions restore bounded historical results after restart; missing completion is marked interrupted, without replaying work or restoring permissions. See [background task usage and limits](docs/background-tasks.md).
 
-### Goal, Plan, sessions, and memory
+### Goal, Plan, sessions, and skills
 
 - Plan mode starts with `/plan` or `--plan` and emphasizes read-only exploration, clarification, and a complete implementation plan. It narrows the available tools until the plan is accepted.
 - Goal mode uses `/goal` to manage a continuing objective, pause, resume, and completion state. Ordered Goal queues and managed-run RPC are experimental and off by default.
 - Sessions support continue, resume, fork, tree navigation, naming, import, and export. Session history is local durable data; each model request still receives only the context selected for that request.
-- Memory separates global memory, project memory, session search, and Skills. `/memory` provides reviewed extraction and an explicit bulk cleanup list with selection and confirmation; unselected Markdown bytes are preserved. Ordinary memory tool operations follow content checks and the current tool policy. Startup does not inject every historical memory into the system prompt.
+- [Native skills](packages/extensions/skills/README.md) use `~/.sp/agent/skills/` and the trusted project’s `.sp/skills/`. Use `/skills` or `skill_manage`. [Session search](packages/extensions/session-search/README.md) reads existing session files directly.
 
 Compaction organizes older context when the active model approaches its limit. It preserves a usable continuation boundary, but does not preserve every internal model state or promise identical behavior across providers.
 
@@ -211,7 +211,7 @@ Scrolling up shows `↓ Back to bottom · Esc`. Click it or press Escape to foll
 | `~/.sp/agent/config/auth.json` | Stored provider API-key and OAuth credentials; never commit |
 | `~/.sp/agent/config/models.json` | Custom providers, model catalogs, and capability overrides |
 | `~/.sp/agent/config/mcp.json` | Global MCP server configuration |
-| `~/.sp/agent/` | Sessions, memory, caches, model catalog state, and other runtime data |
+| `~/.sp/agent/` | Sessions, skills, caches, model catalog state, and other runtime data |
 | `<project>/.sp/config/` | Trusted project settings and extension configuration |
 | `<project>/.sp/extensions/`, `<project>/.sp/skills/`, `<project>/.sp/prompts/` | Project-local resources, subject to trust and startup flags |
 
@@ -249,11 +249,11 @@ Prefix diagnostics reuse identical work within one manifest build while observin
 
 ## Security, privacy, and known boundaries
 
-Configuration, sessions, and some memory are stored locally, but that does not mean input always stays on the machine. Prompts, tool schemas, file excerpts, tool results, and images may be sent to the selected provider; configured MCP servers receive the calls and data sent to them. Review provider, MCP, extension, and environment trust before use.
+Configuration, sessions, and skills are stored locally, but that does not mean input always stays on the machine. Prompts, tool schemas, file excerpts, tool results, and images may be sent to the selected provider; configured MCP servers receive the calls and data sent to them. Review provider, MCP, extension, and environment trust before use.
 
 Permission rules and project trust are application controls. The first two permission modes additionally isolate supported file and command tools in MXC ProcessContainer. Full host access permits explicit edits to external files and workspace metadata while retaining explicit denials, file-version checks and sensitive deletion protections; it does not restore old `full-access` grants. “Not executed” means a trusted pre-execution refusal; a backend failure after start must be understood from its actual result.
 
-Compaction reduces direct visibility of some older history. Memory and Project Context each have their own bounds and activation conditions; neither promises to understand an entire repository automatically or remember every session forever. Auxiliary Vision needs separate configuration. Provider-native compaction follows the extension's configuration and compatibility conditions, with `enabled` defaulting to `true` as described above. Both can create extra service calls and cost.
+Compaction reduces direct visibility of some older history. Project Context has its own scope and limits. Use session search to locate prior exchanges. Auxiliary Vision needs separate configuration. Provider-native compaction follows the extension's configuration and compatibility conditions, with `enabled` defaulting to `true` as described above. Both can create extra service calls and cost.
 
 ## Documentation, development, and contribution
 
@@ -272,7 +272,7 @@ npm run build:offline
 npm test
 ```
 
-`npm test` includes the unit, hot-path invariant and provider-contract suites plus the memory workspace once. `test:unit`, `test:hot` and `test:contract` select subsets for focused work; they are not extra gates before the full suite. The runner logs each file's start, exit and wall time, gives each child an isolated offline HOME/agent/session environment, and enables GC for the ownership regressions that require it. See [test execution and optional measurements](docs/testing.md) for the boundary between regression coverage and benchmarks.
+`npm test` includes the unit, hot-path invariant and provider-contract suites. `test:unit`, `test:hot` and `test:contract` select subsets for focused work; they are not extra gates before the full suite. The runner logs each file's start, exit and wall time, gives each child an isolated offline HOME/agent/session environment, and enables GC for the ownership regressions that require it. See [test execution and optional measurements](docs/testing.md) for the boundary between regression coverage and benchmarks.
 
 Development scratch files belong under `.task-tmp/<task-id>/`: logs, temporary fixtures, caches and resource manifests. Preserve acceptance evidence in `docs/` or `docs/evidence/`, then remove a task's recorded scratch files after its processes and handles have closed. Check for active tasks before emptying the shared directory. Deleting completed scratch data does not remove `packages/*/dist/`, installed dependencies in `node_modules/`, or runtime data in `~/.sp/agent/`; later tasks recreate their own temporary directories. See [AGENTS.md](AGENTS.md) for ownership and cleanup rules.
 
