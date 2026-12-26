@@ -1,20 +1,17 @@
+import { extractFrontmatter } from "@super-pi/coding-agent";
+import { isMap, parseDocument } from "yaml";
 import type { SkillDocument, SkillScope } from "./types.ts";
 
-import { isMap, parseDocument } from "yaml";
-
-const HEADER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
-
 export function parseFrontmatter(raw: string) {
-  const match = HEADER.exec(raw);
-  const found = match !== null;
-  const header = parseDocument(found ? match[1] : "{}");
+  const { yamlString, body } = extractFrontmatter(raw);
+  const header = parseDocument(yamlString || "{}");
   if (header.errors.length || !isMap(header.contents)) throw new Error("Invalid skill frontmatter");
   const meta: Record<string, string> = {};
   for (const key of ["name", "description", "display_name", "version", "created", "updated"]) {
     const value = header.get(key);
     if (typeof value === "string" || typeof value === "number") meta[key] = String(value);
   }
-  return { header, meta, body: raw.slice(found ? match[0].length : 0).replaceAll("\r\n", "\n").trim() };
+  return { header, meta, body: body.trim() };
 }
 
 // Retain native skill settings, including disable-model-invocation and nested metadata.

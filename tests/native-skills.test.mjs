@@ -61,6 +61,27 @@ test("native skills register without creating state, load through the host and s
   assert.equal(existsSync(join(agentDir, "projects-memory")), false);
 });
 
+test("a BOM and native newline variants retain manual-only metadata after patch, update and reload", async t => {
+  const { cwd, agentDir, run } = fixture(t);
+  const item = await run("create", { scope: "global", name: "manual-only", description: "Explicit command", content: "## Verify\nCheck." });
+  const skill_id = item.skillId;
+  const reload = () => loadSkills({cwd, agentDir, skillPaths: [], includeDefaults: true}).skills.find(x => x.name === "manual-only");
+  for (const newline of ["\r\n", "\r", "\n"]) {
+    for (const action of ["patch", "update"]) {
+      writeFileSync(item.path, "\uFEFF" + ["---", "name: manual-only", "description: Explicit command", "disable-model-invocation: true",
+        "metadata:", "  sample: keep", "---", "## Verify", "Check."].join(newline));
+      assert.equal(reload()?.disableModelInvocation, true);
+      const result = await run(action, { skill_id, section: "Verify", content: "Updated." });
+      assert.equal(result.success, true);
+      assert.equal(reload()?.disableModelInvocation, true);
+      const body = (await run("view", {skill_id})).body;
+      assert.match(body, /Updated/);
+      assert.doesNotMatch(body, /disable-model-invocation/);
+      assert.match(readFileSync(item.path, "utf8"), /sample: keep/);
+    }
+  }
+});
+
 test("skill scope moves retain companion files, and linked project roots cannot redirect writes", async t => {
   const { cwd, agentDir, run } = fixture(t);
   const globalSkillsDir = join(agentDir, "skills"), projectSkillsDir = join(cwd, ".sp", "skills");
