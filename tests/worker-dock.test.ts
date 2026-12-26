@@ -128,6 +128,24 @@ test("finished workers collapse the dock and a new assignment brings it back", t
 	assert.match(dock.render(120)[0], /团队 · 已开启/);
 });
 
+test("the Swarm dock counts currently sleeping members separately from task completions", t => {
+	const { dock, activity: a } = fixture();
+	t.after(() => dock.dispose());
+	for (const id of ["live", "sleep", "old"]) a.update(id, id, "queued");
+	a.update("live", "", "working");
+	a.update("sleep", "", "sleeping");
+	a.update("old", "", "done");
+	assert.match(dock.render(120)[0], /当前休眠 1.*累计完成 1/);
+	a.update("sleep", "", "queued");
+	assert.doesNotMatch(dock.render(120)[0], /休眠/);
+	a.update("sleep", "", "working");
+	a.update("sleep", "", "done");
+	assert.match(dock.render(120)[0], /累计完成 2/);
+	a.begin();
+	assert.match(dock.render(120)[0], /1\/1 工作中/);
+	assert.doesNotMatch(dock.render(120)[0], /休眠|完成/);
+});
+
 test("idle dock only shows outstanding decisions with a safe member label and the cause", t => {
 	const { dock, activity: a } = fixture();
 	t.after(() => dock.dispose());

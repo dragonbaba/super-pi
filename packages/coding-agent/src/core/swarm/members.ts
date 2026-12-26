@@ -49,7 +49,7 @@ function dependency(value: string, capability: Capability, earlier: readonly Swa
 	if (capability === "verifier") {
 		// Verifiers already wait for the whole batch. Only an exact restatement of
 		// that barrier is redundant. The original field is bounded by MAX_ADDRESS_CHARS.
-		const invalid = "Omit verifier after. Verification waits for all earlier authors.";
+		const invalid = "Omit verifier after. Verification waits for all authors in this batch.";
 		const authors = new Set<string>();
 		for (const item of earlier) if (item.capability === "implementer") authors.add(addressKey(item.name));
 		for (const name of key.split(",")) if (!authors.delete(name.trim())) throw Error(invalid);
@@ -60,7 +60,7 @@ function dependency(value: string, capability: Capability, earlier: readonly Swa
 	throw Error("Use after only for an author or observer depending on one earlier author. Run serial reads directly.");
 }
 
-function member(input: unknown, earlier: readonly SwarmMember[]): SwarmMember {
+function member(input: unknown) {
 	const item = record(input);
 	for (const key of Object.keys(item)) if (!fields.has(key)) throw Error("Unknown Swarm member field");
 	if (item.workspace !== undefined && item.workspace !== "inherit" || item.context !== undefined && item.context !== "fresh")
@@ -89,9 +89,9 @@ function member(input: unknown, earlier: readonly SwarmMember[]): SwarmMember {
 		: "Stop when the brief is satisfied or blocked.";
 	if (charter.length + scope.length + brief.length + deliverable.length + stopCondition.length > MAX_TASK_CHARS)
 		throw Error("Swarm assignment exceeds task budget");
-	const after = item.after === undefined ? undefined : dependency(text(item, "after", MAX_ADDRESS_CHARS), capability, earlier);
-	return Object.freeze({ name, after, charter, scope, brief, deliverable, stopCondition,
-		capability, route: text(item, "route", MAX_ADDRESS_CHARS), thinkingLevel, visibility, blindGroup });
+	const after = item.after === undefined ? undefined : text(item, "after", MAX_ADDRESS_CHARS);
+	return { name, after, charter, scope, brief, deliverable, stopCondition,
+		capability, route: text(item, "route", MAX_ADDRESS_CHARS), thinkingLevel, visibility, blindGroup } satisfies SwarmMember;
 }
 
 /** Copy only task data before any asynchronous lookup. Never accept an authority or model from the prompt. */
@@ -112,17 +112,33 @@ export function parseSpawn(input: unknown, build = false) {
 		requestId = request.requestId;
 	}
 	if (!request.members.length || request.members.length > HARD_MAX_TASKS) throw Error("Invalid Swarm batch capacity");
-	const members: SwarmMember[] = [];
+	// Snapshot each input once. Keep the submitted order for requestId matching.
+	const members = [];
+	const authors: SwarmMember[] = [];
 	for (const raw of request.members) {
-		const spec = member(raw, members);
-		if (spec.capability === "implementer" && request.members.length !== 1) {
-			if (!build) throw Error("Use one exclusive implementer in this mode. Review in the next phase.");
-			if (members.length && members[members.length - 1].capability !== "implementer")
-				throw Error("Place shared authors first, then observers and reviewers");
+		const spec = member(raw);
+		if (spec.capability === "implementer") {
+			if (!build && request.members.length !== 1)
+				throw Error("Use one exclusive implementer in this mode. Review in the next phase.");
+			// Preserve author order so a forward edge or cycle cannot become valid by sorting.
+			if (spec.after) spec.after = dependency(spec.after, spec.capability, authors);
+			authors.push(spec);
 		}
-		if (members[0]?.capability === "implementer" && spec.visibility !== "shared")
-			throw Error("Keep blind work separate. Authors and their reviewers must be shared");
 		members.push(spec);
 	}
-	return { members: Object.freeze(members), continueTurn: continued && request.continueTurn === true, requestId };
+	for (const spec of members) {
+		if (authors.length && spec.visibility !== "shared")
+			throw Error("Keep blind work separate. Authors and their reviewers must be shared");
+		if (spec.capability !== "implementer" && spec.after) spec.after = dependency(spec.after, spec.capability, authors);
+		Object.freeze(spec);
+	}
+	// The scheduler uses the leading author to install the batch review barrier.
+	// Preserve order within each role and leave pure reader batches untouched.
+	let dispatch: readonly SwarmMember[] = members;
+	if (authors.length && authors.length < members.length) {
+		for (const spec of members) if (spec.capability === "observer" || spec.capability === "observer-shell") authors.push(spec);
+		for (const spec of members) if (spec.capability === "verifier") authors.push(spec);
+		dispatch = Object.freeze(authors);
+	}
+	return { members: Object.freeze(members), dispatch, continueTurn: continued && request.continueTurn === true, requestId };
 }

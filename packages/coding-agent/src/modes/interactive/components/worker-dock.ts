@@ -168,8 +168,8 @@ export class WorkerDock {
 			}
 		}
 		if (this.work && c.waiting) text += " · 待命 " + c.waiting;
-		if (this.work && c.sleeping) text += " · 休眠 " + c.sleeping;
-		if (this.work && c.done) text += " · 完成 " + c.done;
+		if (this.work && c.sleeping) text += (this.team ? " · 当前休眠 " : " · 休眠 ") + c.sleeping;
+		if (this.work && c.done) text += (this.team ? " · 累计完成 " : " · 完成 ") + c.done;
 		if (c.stopping || this.work && c.stopped) text += " · 停止 " + (c.stopped + c.stopping);
 		this.suffix = text;
 		this.revision = a.revision;
