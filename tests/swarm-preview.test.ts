@@ -36,6 +36,59 @@ async function startTeam(ui: any) {
 	ui.extensionSelector.handleInput("\r");
 	await pending;
 }
+test("a delegated foreground shell rejects stale background calls without losing the worker", { timeout: 30000 }, async t => {
+	const requests: any[] = [];
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		requests.push(JSON.parse(body));
+		const index = requests.length;
+		const invalid = { command: "echo stale > should-never-exist.txt", background: true, cwd: "." };
+		const action = index === 1 ? ["bash", invalid] : index === 2 ? ["codemode", {
+			code: 'text(await callTool("bash",' + JSON.stringify(invalid) + ',{allowFailure:true}))',
+		}] : index === 3 ? ["read", { path: "input.txt" }] : undefined;
+		const delta = action ? { tool_calls: [{ index: 0, id: "shell-" + index, type: "function",
+			function: { name: action[0], arguments: JSON.stringify(action[1]) } }] } : { content: "finished" };
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "test-" + index, choices: [{ index: 0, delta,
+			finish_reason: action ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "foreground",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	let turn = 0;
+	const runtime = alphaModelRuntime(() => ++turn === 1 ? call(turn, { action: "spawn", members: [
+		{ name: "writer", route: "local", capability: "implementer", scope: "input.txt", brief: "check input" },
+	] }) : response("done"));
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	writeFileSync(join(f.root, "input.txt"), "still connected");
+	saveSwarmPool(join(f.root, "agent"), [{ id: "local", identity: modelIdentity(model), allowedUses: ["implementer"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	await f.internal.defaultEditor.onSubmit("/swarm check input");
+	const team = f.session.interactiveSwarm!;
+	await team.waitForIdle();
+	assert.equal(requests.length, 4);
+	assert.match(requests[0].messages[0].content, /find for file names.*grep for file contents.*Use only foreground shells/s);
+	const shells = requests[0].tools.filter((t: any) => ["bash", "powershell"].includes(t.function.name));
+	assert.ok(shells.length);
+	for (const tool of shells) {
+		assert.doesNotMatch(JSON.stringify(tool), /background/i);
+		assert.match(tool.function.description, /foreground/);
+		assert.ok(tool.function.parameters.properties.timeout);
+	}
+	for (const i of [1, 2]) assert.match(JSON.stringify(requests[i].messages.at(-1)), /foreground execution/);
+	assert.match(JSON.stringify(requests[3].messages.at(-1)), /still connected/);
+	assert.equal(team.status("writer").state, "completed");
+	assert.equal(existsSync(join(f.root, "should-never-exist.txt")), false);
+});
+
 test("interactive four-member batch overlaps two compiled authors and a researcher before review", { timeout: 30000 }, async t => {
 	const roster = ["melon", "service", "rosa", "audit"];
 	const members = roster.map((name, i) => ({ name, brief: "fixture-" + name, route: "local", scope: i < 2 ? "new-module/" + name + ".txt" : name + ".txt",
