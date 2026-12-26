@@ -22,6 +22,7 @@ import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts"
 import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
 import { commandsSchema, requestIdSchema } from "./verification-schema.ts";
 import type { SwarmTeam } from "./team.ts";
+import type { Wake } from "./wake.ts";
 import { AUTHOR_READY, POST_BYTES, REPORT_BYTES, supportsWorkerApi, type WorkerAuth } from "./protocol.ts";
 import { prepareWorkerAuth } from "./request-auth.ts";
 
@@ -157,12 +158,16 @@ const DIRECT_CALL = "Top-level tool only. Invoke swarm directly outside CodeMode
 const DISPATCH_REMINDER = "Swarm is active for this request. For independent scopes, call swarm with action spawn FIRST, before listing or reading files. " +
 	"Use listed routes directly. In one batch, send separate implementers followed by a verifier for edits when permitted, or separate observers for checks. " +
 	"Each shared member needs only name, route, capability, scope (file names) and brief (one sentence). Omit defaults. " +
-	"Skip for simple replies, follow-ups, indivisible tasks and explicit solo or serial requests.";
+	"On follow-ups check existing assignments first. Skip for simple replies, indivisible tasks and explicit solo or serial requests.";
 const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with independent scopes, your first call is swarm({"action":"spawn","members":[...]}) ' +
 	'to delegate them in parallel before inspecting files in CodeMode. Use the routes below directly. Only call models for additional model details. ' +
-	'On follow-ups reuse assigned work. Handle simple, indivisible, solo or serial requests directly without spawning. ' +
+	'On follow-ups reuse prior results and reassess new scope. Handle simple, indivisible, solo or serial requests directly without spawning. ' +
 	'For shared members send only name, route, capability, short scope and one brief including acceptance. Only an earlier implementer can be a dependency. Omit after for verifiers. ' +
 	'Blind members require visibility "blind" and blindGroup. ';
+const NEXT_ROUND = "After each handoff or new finding, reconcile evidence with the user's goal and outstanding assignments. " +
+	"Before doing the remaining work yourself, delegate independent unfinished scopes in parallel again. " +
+	"Use post(kind:work) with a fresh requestId for matching available shared waiting or hibernated members, or spawn new names for new scopes. " +
+	"Keep integration and serial work local. Respect explicit solo or serial requests. Stop when done or blocked without a path forward. Never duplicate work. ";
 const DISPATCH_GUIDANCE = "For a new split task, dispatch independent scopes now in one spawn. Use an observer per read-only scope. " +
 	"Members can share the same route. For authorized edits, assign shared implementers disjoint files, then list a shared verifier. " +
 	"Review waits for authors.";
@@ -374,7 +379,17 @@ export class SwarmHost {
 	taskPrompt(): string {
 		if (!this.#routePrompt) return "Swarm has no eligible routes. Work directly. Skip models and spawn.";
 		const strategy = this.#strategy() ?? "In this phase use at most one exclusive implementer. Keep review separate.";
-		return COORDINATOR_ROLE + strategy + "\nAvailable route IDs with permitted capabilities" + this.#routePrompt;
+		return COORDINATOR_ROLE + strategy + (this.#options.scheduler.controls?.ordered ? " " + NEXT_ROUND : "") +
+			"\nAvailable route IDs with permitted capabilities" + this.#routePrompt;
+	}
+
+	roundGuidance(items: readonly Wake[]): string {
+		if (!this.#routePrompt || !this.#options.scheduler.controls?.ordered) return "";
+		// Only a numbered quiet notice marks a handoff. Slow and stall alerts also use quiet.
+		for (const item of items) {
+			if (item.kind === "quiet" && Number.isSafeInteger(Number(item.id))) return NEXT_ROUND;
+		}
+		return "";
 	}
 
 	get dispatchReminder(): string | undefined {
