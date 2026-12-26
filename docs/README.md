@@ -67,6 +67,7 @@
 - [批量编辑和写入示例](codemode.md#批量编辑和写入)说明 `edit`、`write` 的两种模式和沙箱快照。[权限与批量写入回归](evidence/host-output-and-batch-guidance.md)记录验证结果。
 
 - [Codemode 使用说明](codemode.md)涵盖脚本变量作用域与结果恢复、中文联网主题与不联网查询的工具选择、可选工具与媒体格式发现、运行前提与文件版本检查、长输出保存和分页、顶层任务工具、树状卡片、图片、[音频引用](codemode.md#音频引用)与[本地 WAV 读取验证](evidence/astra-local-media.md)、[Windows 解码器查找](codemode.md#音频引用)、[压缩音频与轨道探测验证](evidence/astra-local-decoder.md)、[视频片段](codemode.md#视频片段)和[音画时间验证](evidence/astra-timed-frames.md)、批处理核验和分支存储。
+- [CodeMode 图片和分页回归](evidence/codemode-image-pagination.md)记录大图传递、末页判断和文本预算。
 - [CodeMode 执行前预防](evidence/codemode-preflight-guidance.md)记录模型说明与会话回归验证。
 - [CodeMode 脚本诊断与命令退出状态](evidence/codemode-runtime-diagnostics.md)记录语法错误、已执行命令的输出恢复和非零退出回归。
 - [CodeMode 源码运行边界](evidence/codemode-runtime-source-boundary-2026-11-17.md)：取消独立源码字符拦截，保留 VM、时间、协议和取消边界，验证完整长脚本与失败后的下一次执行。

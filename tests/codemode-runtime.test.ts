@@ -7,10 +7,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { CodemodeSandbox } from "../packages/codemode/src/runtime/host.ts";
 import { WorkerPool } from "../packages/codemode/src/runtime/worker-pool.ts";
 import { loadQuickJSWasm } from "../packages/codemode/src/wasm.ts";
-import { MAX_CALLS, MAX_TIMERS, MAX_OUTPUT_ITEMS } from "../packages/codemode/src/limits.ts";
+import { MAX_BRIDGE_CHARS, MAX_CALLS, MAX_TIMERS, MAX_OUTPUT_ITEMS, MAX_OUTPUT_CHARS, MAX_VALUE_CHARS } from "../packages/codemode/src/limits.ts";
 import { parseCodemodeSource } from "../packages/codemode/src/source.ts";
 import { BoundedJson } from "../packages/codemode/src/bounded-json.ts";
-import { BridgeBudget, isWorkerToHostMessage } from "../packages/codemode/src/runtime/protocol.ts";
+import { BridgeBudget, isHostToWorkerMessage, isWorkerToHostMessage } from "../packages/codemode/src/runtime/protocol.ts";
 import { assignCodemodeIdentifiers, renderToolSignature } from "../packages/codemode/src/declarations.ts";
 
 test("local bindings may shadow CodeMode globals without changing later scripts", async () => {
@@ -545,6 +545,23 @@ test("Codemode refuses invalid outer limits and bounds tool results before cross
 		assert.equal(result.ok, false);
 		assert.equal(result.calls[0]?.status, "error");
 	} finally { await sandbox.close(); }
+});
+
+test("only images can cross the text ceiling and still count against the cumulative bridge", () => {
+	const payload = "A".repeat(MAX_VALUE_CHARS + 1);
+	const result = { type: "result", id: 1, ok: true, payload };
+	assert.equal(isHostToWorkerMessage(result), false);
+	assert.equal(isHostToWorkerMessage({ ...result, image: true }), true);
+	assert.equal(isHostToWorkerMessage({ ...result, image: true, ok: false }), false);
+	assert.equal(isHostToWorkerMessage({ ...result, image: true, payload: "A".repeat(MAX_BRIDGE_CHARS + 1) }), false);
+	const budget = new BridgeBudget();
+	assert.ok(budget.consume({ type: "output", item: { type: "image", data: payload, mimeType: "image/png" } }));
+	assert.ok(budget.consume({ type: "output", item: { type: "text", text: "x".repeat(MAX_OUTPUT_CHARS) } }));
+	assert.ok(!budget.consume({ type: "output", item: { type: "text", text: "x" } }));
+	const images = new BridgeBudget();
+	const item = { type: "image", data: "A".repeat(MAX_BRIDGE_CHARS / 2), mimeType: "image/jpeg" } as const;
+	assert.ok(images.consume({ type: "output", item }));
+	assert.ok(!images.consume({ type: "output", item }));
 });
 
 test("Codemode validates protocol shapes and enforces cumulative budgets independently of VM helpers", () => {

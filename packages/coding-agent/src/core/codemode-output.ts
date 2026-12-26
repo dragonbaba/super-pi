@@ -111,15 +111,24 @@ export class CodemodeOutputs {
 			value = fields;
 		} else if (options.path) value = selectField(value, options.path);
 		let nextOffset: number | null = null;
-		if (options.offset !== undefined || options.limit !== undefined) {
+		const paged = options.offset !== undefined || options.limit !== undefined;
+		if (paged) {
 			if (!Array.isArray(value) && typeof value !== "string") throw new TypeError("readOutput offset/limit requires an array or text field");
 			const offset = options.offset ?? 0, end = Math.min(value.length, offset + (options.limit ?? value.length));
 			nextOffset = end < value.length ? end : null; value = value.slice(offset, end);
 		}
-		try { return this.serializer.encode({ data: value, complete: record.reference.complete, nextOffset }, MAX_VALUE_CHARS); }
-		catch (error) {
+		const sourceComplete = record.reference.complete;
+		try {
+			const complete = nextOffset === null ? sourceComplete : false;
+			return this.serializer.encode({ data: value, complete, nextOffset, sourceComplete: paged ? sourceComplete : undefined }, MAX_VALUE_CHARS);
+		} catch (error) {
 			if (!(error instanceof RangeError)) throw error;
-			throw new Error("[OUTPUT_SELECTION_TOO_LARGE] Select a smaller path or offset/limit page within the existing CodeMode bridge budget. Do not rerun completed tools.");
+			// A large string trips the normal encoder's lower bound before emission.
+			if (!paged && format === "text" && record.reference.format === "text" && sourceComplete === true && typeof value === "string") {
+				const image = this.serializer.encodeCapturedImage(value);
+				if (image) return image;
+			}
+			throw new Error("[OUTPUT_SELECTION_TOO_LARGE] Select a smaller path or offset/limit page. Continue until nextOffset is null. For large images read the saved image file. Do not rerun completed tools.");
 		}
 	}
 }

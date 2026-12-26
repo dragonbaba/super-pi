@@ -27,6 +27,7 @@ test("data reads use the complete capture rather than decorated display, and det
 		assert.equal(captured.outputs[0].complete, true);
 		const page = await read(owner, captured.outputs[0].ref, { format: "json", path: ["results"], offset: 2, limit: 4 });
 		assert.deepEqual(page.data.map((item: any) => item.id), [2, 3, 4, 5]); assert.equal(page.nextOffset, 6);
+		assert.equal(page.complete, false); assert.equal(page.sourceComplete, true);
 		const original = JSON.parse;
 		let parses = 0;
 		t.mock.method(JSON, "parse", (text: string) => {
@@ -41,6 +42,24 @@ test("data reads use the complete capture rather than decorated display, and det
 		writeFileSync(source.path, json.replace('"completed"', '"corrupted"'));
 		await assert.rejects(owner.read(captured.outputs[0].ref, options), /OUTPUT_CHANGED/);
 	} finally { owner.clear(); await output.discardTempFile(); }
+});
+
+test("ordinary long output and incomplete or paged images keep the per-value ceiling", async () => {
+	const owner = new CodemodeOutputs();
+	const output = new OutputAccumulator({ captureData: true });
+	const data = "/9j/" + "A".repeat(1024 * 1024);
+	output.append(Buffer.from(data + " mixed log")); output.finish(); await output.closeTempFile();
+	try {
+		const content = attachCapturedOutput([{ type: "text", text: "preview" }], output.capture());
+		const mixed = await owner.capture(result(content), "mixed");
+		await assert.rejects(owner.read(mixed.outputs[0].ref, {}), /OUTPUT_SELECTION_TOO_LARGE/);
+		await assert.rejects(owner.read(mixed.outputs[0].ref, { limit: data.length }), /OUTPUT_SELECTION_TOO_LARGE/);
+		const partial = await owner.capture(result(content, false), "partial");
+		const last = await read(owner, partial.outputs[0].ref, { offset: data.length });
+		assert.equal(last.sourceComplete, false);
+		assert.equal(last.complete, false);
+		assert.equal(last.nextOffset, null);
+	} finally { owner.close(); await output.discardTempFile(); }
 });
 
 test("MCP structured data remains separate from mixed display text, with bounded large-field selection", async t => {

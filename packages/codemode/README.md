@@ -79,8 +79,11 @@ Configured globals and namespaces must not shadow a VM built-in or bridge helper
 (for example `JSON` or `Math.read`); the sandbox constructor rejects these names.
 
 Limits are defined in `src/limits.ts`: 60 s default / 300 s maximum, 256 MiB VM
-memory, 256 bridge calls, 1 Mi output characters,
-and 8 Mi cumulative bridge characters in each direction. The host controller adds
+memory, 256 bridge calls, 1 Mi text output characters,
+and 8 Mi cumulative bridge characters in each direction. Script images count
+against the cumulative limit and the item count. A complete captured Base64
+image may use the larger reply budget. Ordinary JSON replies, return values
+and text keep their existing limits. The host controller adds
 four-way trusted-read concurrency and serial mutation execution. The coding
 agent reuses one Worker per sandbox, with a fresh QuickJS VM, bridge budget and
 message port for every script. Low-level callers opt in with `reuseWorker: true`
