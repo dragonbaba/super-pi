@@ -58,6 +58,7 @@ export function buildPromptContext(
   projectStore: MemoryStore | null,
   projectName: string,
 ): string {
+  if (config.memoryMode === "off") return "";
   // Digest mode keeps the system prompt to the constant policy; saved memory is
   // sent once per session context as a message (see memory-digest.ts).
   if (config.memoryMode !== "legacy-inject") {

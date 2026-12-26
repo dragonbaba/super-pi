@@ -11,12 +11,13 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
 
 export interface MemoryConfig {
   /**
-   * Prompt memory mode. Default: digest.
+   * Memory mode. Default: digest.
+   * - off: skip memory stores, tools, command and injection. Keep skills and session search.
    * - digest: constant policy in the system prompt plus one hidden memory digest message per session context.
    * - policy-only: constant policy only.
    * - legacy-inject: full memory files in the system prompt.
    */
-  memoryMode: "digest" | "policy-only" | "legacy-inject";
+  memoryMode: "off" | "digest" | "policy-only" | "legacy-inject";
   /** Policy prompt style used by digest and policy-only modes. Default: full */
   memoryPolicyStyle?: "full" | "compact" | "custom" | "none";
   /** Custom policy prompt text used when memoryPolicyStyle is custom */

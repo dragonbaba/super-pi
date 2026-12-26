@@ -58,7 +58,7 @@ export function loadConfig(configPath = DEFAULT_CONFIG_PATH): MemoryConfig {
       );
       let hasLegacyAutoConsolidate = false;
       let hasMemoryOverflowStrategy = false;
-      if (parsed.memoryMode === "digest" || parsed.memoryMode === "policy-only" || parsed.memoryMode === "legacy-inject") {
+      if (parsed.memoryMode === "off" || parsed.memoryMode === "digest" || parsed.memoryMode === "policy-only" || parsed.memoryMode === "legacy-inject") {
         config.memoryMode = parsed.memoryMode;
       }
       if (
