@@ -1,5 +1,7 @@
 # 文件复制/删除/移动、CodeGraph 退役与记忆批量清理计划
 
+> 历史记录。会话管理现使用 [`/manage-sessions`](../packages/extensions/session-management/README.md)。
+
 - 日期：2026-11-12（同日第三版，补齐第二轮审阅发现的实施边界）
 - 源码基线：`main` = `104355803`
 - 状态：B 已在 [PR #296](https://github.com/dragonbaba/super-pi/pull/296) 合并为 `f6fe77936da78244128e265802325a86cf76d401`。A 已在 [PR #297](https://github.com/dragonbaba/super-pi/pull/297) 完成最终提交 `903f0f6` 的无发现审核和六个原有 CI 分片，合并为 `5df268b5568266508461e62c8b29044b4f1c7648`；本地 main 同步后 12 包串行离线构建通过，见[A 的证据与测量限制](evidence/file-operations-v3-2026-11-13.md)。C 的原始字节删除、跨项目对账和懒加载多选已实施，在 [PR #298](https://github.com/dragonbaba/super-pi/pull/298) 交付，见[C 的验证证据](evidence/memory-bulk-cleanup-2026-11-13.md)；最终提交的审核、CI 和合并状态以对应 PR 为准。三项各自一个 PR，按第 5 节逐项交付。

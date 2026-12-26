@@ -1,5 +1,7 @@
 # Session 批量删除验收
 
+> 历史记录。会话管理现使用 [`/manage-sessions`](../../packages/extensions/session-management/README.md)。
+
 ## 范围与复现轴
 
 - 现有 `/memory-sessions` 列表只支持单选，并只排除当前会话；其他进程占用的会话仍会进入可选列表。删除仍依赖已经停写的会话索引并移入回收目录。

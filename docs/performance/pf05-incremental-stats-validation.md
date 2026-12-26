@@ -1,5 +1,7 @@
 # PF05 增量统计验证
 
+> Historical validation. Use [`/session-status`](../evidence/cache-turn-profile.md) for current session statistics.
+
 日期：2026-11-05。基线 `8cc7ffcf6656848cc1d14c42ce7cfc3302d33c37`。[PR #223](https://github.com/dragonbaba/super-pi/pull/223) 已合并为 `3d2ea7088d3f0b956f68eb818ded165515dbb3ba`；审查 head `8e5af249ac58da9d3904d8499c942a491625b073` 无发现，CI `41970416768` 六项全部通过。审查/合并树均为 `742d4e5177c2b411ac5ee873cd58904b40e3a750`。完整原始样本、失败、源码/构建摘要及复现驱动见 [PF05 证据](../evidence/performance-pf05-incremental-stats-2026-11-05.json)。遵循[总方案](../super-pi-performance-followup-plan.md)、[PF00 门禁](pf00-baseline-validation.md)及[分配契约](hot-path-allocation-contract.md)。
 
 ## 复现、语义和调用链
