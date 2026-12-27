@@ -33,5 +33,5 @@ export class FakeCodexWebSocket {
     queueMicrotask(() => { for (const event of events) this.emit("message", { data: JSON.stringify(event) }); });
   }
   close(): void { this.readyState = 3; FakeCodexWebSocket.closes++; }
-  private emit(type: string, event: unknown): void { for (const listener of this.listeners.get(type) ?? []) listener(event); }
+  protected emit(type: string, event: unknown): void { for (const listener of this.listeners.get(type) ?? []) listener(event); }
 }

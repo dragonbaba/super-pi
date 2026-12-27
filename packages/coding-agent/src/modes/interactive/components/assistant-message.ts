@@ -47,6 +47,7 @@ export class AssistantMessageComponent extends Container {
 	private lastMessage?: AssistantMessage;
 	private hasToolCalls = false;
 	private isStreaming = false;
+	private retried = false;
 	private codePaint?: MessageCodePaint;
 
 	enableCodePaint(queue: CodePaintQueue, repaint: (owner: AssistantMessageComponent) => void): void {
@@ -91,6 +92,12 @@ export class AssistantMessageComponent extends Container {
 		if (message) {
 			this.updateContent(message);
 		}
+	}
+
+	markRetried(): void {
+		if (this.retried || this.lastMessage?.stopReason !== "error") return;
+		this.retried = true;
+		this.updateContent(this.lastMessage, false);
 	}
 
 	override invalidate(): void {
@@ -369,13 +376,14 @@ export class AssistantMessageComponent extends Container {
 				let notice = theme.fg("muted", "Operation aborted");
 				if (reason && !ORDINARY_ABORT_MESSAGE.test(reason)) notice += "\n" + theme.fg("error", reason);
 				this.contentContainer.addChild(new Text(notice, this.outputPad, 0));
-			} else if (message.stopReason === "error") {
+			} else if (message.stopReason === "error" && (!this.retried || hasVisibleContent)) {
 				const errorMsg = message.errorMessage || "Unknown error";
 				if (this.allocationMetrics) {
 					this.allocationMetrics.textInstances++;
 				}
 				this.contentContainer.addChild(this.acquireStreamingSpacer());
-				this.contentContainer.addChild(new Text(theme.fg("error", `Error: ${errorMsg}`), this.outputPad, 0));
+				const notice = this.retried ? theme.fg("muted", "Interrupted response") : theme.fg("error", `Error: ${errorMsg}`);
+				this.contentContainer.addChild(new Text(notice, this.outputPad, 0));
 			}
 		}
 		this.streamingSpacers.length = this.nextStreamingSpacer;

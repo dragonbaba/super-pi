@@ -27,6 +27,7 @@ export const streamedToolArgumentOwnership = "mutation-with-generation" as const
 import { capabilityCacheRetention, contextForModelCapabilities, getModelCapabilities } from "../model-capabilities.ts";
 import { clampThinkingLevel } from "../models.ts";
 import { appendAssistantMessageDiagnostic, createAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
+import { recordProviderFailure } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { observeEffectiveDispatch } from "../utils/effective-dispatch.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
@@ -103,11 +104,13 @@ type PiMessagesErrorBody = {
 
 export class PiMessagesResponseError extends Error {
 	code?: string;
+	readonly status?: number;
 	readonly diagnosticDetails: Record<string, unknown>;
 
 	constructor(message: string, code: string | undefined, diagnosticDetails: Record<string, unknown>) {
 		super(message);
 		this.name = "PiMessagesResponseError";
+		if (typeof diagnosticDetails.status === "number") this.status = diagnosticDetails.status;
 		this.code = code;
 		this.diagnosticDetails = diagnosticDetails;
 	}
@@ -382,6 +385,7 @@ function createErrorEvent(model: Model<"pi-messages">, error: unknown, aborted: 
 		timestamp,
 	};
 
+	recordProviderFailure(assistantMessage, error);
 	if (!aborted && error instanceof PiMessagesResponseError) {
 		appendAssistantMessageDiagnostic(
 			assistantMessage,

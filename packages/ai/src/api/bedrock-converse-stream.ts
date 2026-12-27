@@ -56,7 +56,7 @@ import type {
 
 export const streamedToolArgumentOwnership = "mutation-with-generation" as const;
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
-import { normalizeProviderError } from "../utils/error-body.ts";
+import { normalizeProviderError, recordProviderFailure } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { observeEffectiveDispatch, summarizeCacheMarkerMetadata } from "../utils/effective-dispatch.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
@@ -348,6 +348,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 		} catch (error) {
 			for (const block of blocks) if (block.type === "toolCall") block.toolArgsGeneration = undefined;
 			output.stopReason = options.signal?.aborted ? "aborted" : "error";
+			recordProviderFailure(output, error);
 			output.errorMessage = formatBedrockError(error);
 			if (output.stopReason === "error") {
 				appendBedrockFailureDiagnostic(output, error, responseRequestId);

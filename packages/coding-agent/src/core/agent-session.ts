@@ -5,7 +5,7 @@ import { compactionEndpoint, thresholdProgress } from "./compaction/threshold-pr
 import { withLocalCompactionMaintenance } from "./compaction/normalize-checkpoint.ts";
 import { IMAGE_KEEP_BYTES, IMAGE_STEP_BYTES, RequestImageBudget, supportsRequestImageBudgetApi } from "./request-image-budget.ts";
 import { estimateContextTokensFromParts, isRequestBodyTooLarge } from "@super-pi/ai";
-import { COMPACTION_CHARS_PER_TOKEN, getAutoCompactionThreshold } from "@super-pi/agent-core";
+import { type AgentTurnRecovery, COMPACTION_CHARS_PER_TOKEN, getAutoCompactionThreshold } from "@super-pi/agent-core";
 import { WorkspaceSandboxTools } from "./sandbox/workspace-tools.ts";
 import { SandboxNetworkSession } from "./sandbox/network-policy.ts";
 import { getAgentDir } from "../config.ts";
@@ -1983,7 +1983,7 @@ export class AgentSession {
 						this._swarm && event.message.role === "assistant" &&
 							(event.message.stopReason === "error" || event.message.stopReason === "aborted") &&
 							this.isSwarmControl(this._swarm.host.definition.name) ? this._swarm.host.definition.name : undefined,
-						this._swarmAssistant);
+						this._swarmAssistant, this._retryAttempt > 0);
 					if (this._swarm && event.message.role === "assistant") this._swarm.host.observeAssistant(entryId, event.message);
 				}
 				if (this._evidenceLedger && event.message.role === "toolResult") this._admitCompletedReadEvidence(event.message);
@@ -3679,6 +3679,7 @@ export class AgentSession {
 				onAccepted?.(true);
 				return;
 			}
+			const recovery: AgentTurnRecovery = {};
 			await this.agent.prompt(messages, () => {
 				admitted = true;
 				needsSettlement = true;
@@ -3694,12 +3695,13 @@ export class AgentSession {
 				this._pendingSettledAborted = undefined;
 				this._agentRunAbortRequested = false;
 				onAccepted?.(true);
-			});
+			}, recovery);
 			for (;;) {
 				const allowQueuedWake = !this._lastAssistantMessage?.errorMessage?.includes("Image submission blocked:");
 				if (await this._handlePostAgentRun()) {
 					if (!this._canResumeAgentRun()) break;
-					await this.agent.continue(true);
+					if (!this._retryAttempt) recovery.scope = undefined;
+					await this.agent.continue(true, recovery);
 					continue;
 				}
 				// Settlement owns its cleanup even if an extension hook throws.
@@ -3708,7 +3710,8 @@ export class AgentSession {
 				needsSettlement = true;
 				// Cancellation or queue edits can arrive across the await above.
 				if (!this._canContinueQueuedMessages()) break;
-				await this.agent.continue(true);
+				recovery.scope = undefined;
+				await this.agent.continue(true, recovery);
 			}
 		} catch (error) {
 			if (!admitted) onAccepted?.(false);

@@ -657,6 +657,7 @@ export interface UserMessage {
 export interface CodexRequestTrace {
 	adapterBuild: string;
 	transport: "sse" | "websocket-full" | "websocket-delta";
+	recovery?: "reconnected" | "temporary-sse";
 	instructions: "leading-developer" | "top-level" | "absent";
 	history: "unavailable" | "settings-changed" | "compaction" | "prefix-retained" | "changed";
 	firstChangedItem?: number;

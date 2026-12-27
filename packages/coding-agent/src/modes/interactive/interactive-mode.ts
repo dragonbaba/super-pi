@@ -785,6 +785,7 @@ export class InteractiveMode {
 
 	// Auto-retry state
 	private retryEscapeHandler?: () => void;
+	private retryCandidate?: AssistantMessageComponent;
 	private readonly onRetryEscape = (): void => { if (!this.returnToBottomOnEscape()) this.session.abortRetry(); };
 
 	// Messages queued while compaction is running
@@ -2507,6 +2508,7 @@ export class InteractiveMode {
 	}
 
 	private renderCurrentSessionState(): void {
+		this.retryCandidate = undefined;
 		this.loadedResourcesContainer.clear();
 		this.chatContainer.clear();
 		this.nextTranscriptItemNumber = 0;
@@ -4560,6 +4562,7 @@ export class InteractiveMode {
 						}
 						this.maybeShowCacheMissNotice(this.streamingMessage);
 					}
+					if (this.streamingMessage.stopReason === "error") this.retryCandidate = this.streamingComponent;
 					this.streamingItem?.complete();
 					this.streamingItem = undefined;
 					this.streamingItemId = undefined;
@@ -4669,6 +4672,7 @@ export class InteractiveMode {
 				return this.flushAgentEndFrames();
 
 			case "agent_settled":
+				this.retryCandidate = undefined;
 				return;
 
 			case "compaction_start": {
@@ -4720,11 +4724,12 @@ export class InteractiveMode {
 			}
 
 			case "auto_retry_start": {
+				this.collapseRetryError();
 				// Set up escape to abort retry
 				this.retryEscapeHandler = this.defaultEditor.onEscape;
 				this.defaultEditor.onEscape = this.onRetryEscape;
 				this.showStatusIndicator(
-					new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs),
+					new RetryStatusIndicator(this.ui, event.attempt, event.maxAttempts, event.delayMs, event.errorMessage),
 				);
 				this.ui.requestRender();
 				break;
@@ -4742,6 +4747,7 @@ export class InteractiveMode {
 					// In-flight cancellation already has a terminal assistant row.
 					if (event.finalError) this.showStatus(event.finalError);
 				} else if (!event.success) {
+					this.collapseRetryError();
 					this.showError(`Retry failed after ${event.attempt} attempts: ${event.finalError || "Unknown error"}`);
 				}
 				this.ui.requestRender();
@@ -5502,7 +5508,13 @@ export class InteractiveMode {
 		this.chatContainer.addChild(component);
 	}
 
-	private addMessageToChat(message: AgentMessage, options?: { populateHistory?: boolean }, swarmThinking = false): void {
+	private collapseRetryError(): void {
+		const component = this.retryCandidate;
+		this.retryCandidate = undefined;
+		if (component && this.chatContainer.invalidateRetainedChild(component)) component.markRetried();
+	}
+
+	private addMessageToChat(message: AgentMessage, options?: { populateHistory?: boolean }, swarmThinking = false, retried = false): void {
 		switch (message.role) {
 			case "bashExecution": {
 				const component = new BashExecutionComponent(message.command, this.ui, message.excludeFromContext, this.outputPad);
@@ -5613,6 +5625,7 @@ export class InteractiveMode {
 					undefined,
 					swarmThinking,
 				);
+				if (retried) assistantComponent.markRetried();
 				this.addCompletedTranscriptItem(assistantComponent, "assistant");
 				break;
 			}
@@ -5703,7 +5716,8 @@ export class InteractiveMode {
 			this.updateEditorBorderColor();
 		}
 
-		for (const item of items) {
+		for (let index = 0; index < items.length; index++) {
+			const item = items[index]!;
 			if (isCustomSessionEntry(item)) {
 				finalizeRebuildReadGroup();
 				this.addCustomEntryToChat(item);
@@ -5712,7 +5726,10 @@ export class InteractiveMode {
 
 			const message = "role" in item ? item : item.message;
 			if (message.role === "assistant") {
-				this.addMessageToChat(message, undefined, !("role" in item) && item.swarmThinking === true);
+				const next = items[index + 1];
+				const retried = message.stopReason === "error" && !("role" in item) && next !== undefined &&
+					!("role" in next) && next.type === "message" && next.retryOf === item.id && next.parentId === item.id;
+				this.addMessageToChat(message, undefined, !("role" in item) && item.swarmThinking === true, retried);
 				for (const content of message.content) {
 					if ((content.type === "text" && content.text.trim()) || (content.type === "thinking" && content.thinking.trim())) {
 						finalizeRebuildReadGroup();
@@ -5822,8 +5839,9 @@ export class InteractiveMode {
 				// The archived calls/results are already present on this branch. A retained
 				// tail belongs to model context and must not duplicate them in the transcript.
 				if (!isLocalCompactionMaintenance(entry)) items.push(createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp));
-			} else if (entry.type === "custom" || (entry.type === "message" && entry.swarmThinking === true &&
-				entry.message.role === "assistant" && entry.message.content != null)) {
+			} else if (entry.type === "custom" || (entry.type === "message" && entry.message.role === "assistant" &&
+				(entry.swarmThinking === true || entry.retryOf !== undefined || entry.message.stopReason === "error") &&
+				entry.message.content != null)) {
 				items.push(entry);
 			} else {
 				for (const message of sessionEntryToContextMessages(entry)) items.push(message);
@@ -9131,6 +9149,7 @@ export class InteractiveMode {
 	}
 
 	private async performStop(): Promise<void> {
+		this.retryCandidate = undefined;
 		this.clearCacheOverlapCursor();
 		this.workerDock?.dispose();
 		this.programStatus?.dispose();

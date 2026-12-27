@@ -41,6 +41,11 @@ import type {
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
+/** One prompt's retry handoff. Never attach routing state to a journal message. */
+export interface AgentTurnRecovery {
+	scope?: { startedAt: number };
+}
+
 const RESOLVED_VOID_PROMISE = Promise.resolve();
 const NO_TOOLS: readonly AgentTool<any>[] = Object.freeze([]);
 
@@ -161,7 +166,9 @@ export async function runAgentLoop(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	recovery?: AgentTurnRecovery,
 ): Promise<AgentMessage[]> {
+	if (recovery) recovery.scope = undefined;
 	const newMessages: AgentMessage[] = [...prompts];
 	const currentContext: AgentContext = {
 		...context,
@@ -175,7 +182,7 @@ export async function runAgentLoop(
 		await emit({ type: "message_end", message: prompt });
 	}
 
-	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
+	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), recovery);
 	return newMessages;
 }
 
@@ -185,6 +192,7 @@ export async function runAgentLoopContinue(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	recovery?: AgentTurnRecovery,
 ): Promise<AgentMessage[]> {
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
@@ -200,7 +208,7 @@ export async function runAgentLoopContinue(
 	await emit({ type: "agent_start" });
 	await emit({ type: "turn_start" });
 
-	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
+	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), recovery);
 	return newMessages;
 }
 
@@ -221,11 +229,13 @@ async function runLoop(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
+	recovery?: AgentTurnRecovery,
 ): Promise<void> {
 	let currentContext = initialContext;
 	let config = initialConfig;
 	let firstTurn = true;
-	let codexTurnScope = { startedAt: Date.now() };
+	let codexTurnScope = recovery?.scope ?? { startedAt: Date.now() };
+	if (recovery) recovery.scope = undefined;
 	let isFollowUp = false;
 	if (config.runControl?.requiresUserInput) {
 		await emit({ type: "agent_end", messages: newMessages, requiresUserInput: true }); return;
@@ -270,6 +280,9 @@ async function runLoop(
 			newMessages.push(message);
 
 			if (message.stopReason === "error" || message.stopReason === "aborted") {
+				if (recovery && message.stopReason === "error" && message.api === "openai-codex-responses") {
+					recovery.scope = codexTurnScope;
+				}
 				await emit({ type: "turn_end", message, toolResults: [] });
 				await emit({ type: "agent_end", messages: newMessages, requiresUserInput: config.runControl?.requiresUserInput });
 				return;

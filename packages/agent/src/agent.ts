@@ -17,7 +17,7 @@ import {
 	type EventDeliveryStats,
 	type EventSubscriptionOptions,
 } from "./event-delivery.ts";
-import { createDelegatedToolDispatch, runAgentLoop, runAgentLoopContinue, runHostToolDispatch } from "./agent-loop.ts";
+import { type AgentTurnRecovery, createDelegatedToolDispatch, runAgentLoop, runAgentLoopContinue, runHostToolDispatch } from "./agent-loop.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import { isModelToolSelection, selectModelTools } from "./tool-exposure.ts";
 import type {
@@ -531,20 +531,20 @@ export class Agent {
 	}
 
 	/** Start a new prompt from text, a single message, or a batch of messages. */
-	async prompt(message: AgentMessage | AgentMessage[], onAccepted?: () => void): Promise<void>;
+	async prompt(message: AgentMessage | AgentMessage[], onAccepted?: () => void, recovery?: AgentTurnRecovery): Promise<void>;
 	async prompt(input: string, images?: ImageContent[]): Promise<void>;
-	async prompt(input: string | AgentMessage | AgentMessage[], imagesOrAccepted?: ImageContent[] | (() => void)): Promise<void> {
+	async prompt(input: string | AgentMessage | AgentMessage[], imagesOrAccepted?: ImageContent[] | (() => void), recovery?: AgentTurnRecovery): Promise<void> {
 		if (this.activeRun) {
 			throw new Error(
 				"Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.",
 			);
 		}
 		const messages = this.normalizePromptInput(input, typeof imagesOrAccepted === "function" ? undefined : imagesOrAccepted);
-		await this.runPromptMessages(messages, { onAccepted: typeof imagesOrAccepted === "function" ? imagesOrAccepted : undefined });
+		await this.runPromptMessages(messages, { onAccepted: typeof imagesOrAccepted === "function" ? imagesOrAccepted : undefined }, recovery);
 	}
 
 	/** Continue the transcript; settlement may consume queued messages before a new model request. */
-	async continue(consumeQueued = false): Promise<void> {
+	async continue(consumeQueued = false, recovery?: AgentTurnRecovery): Promise<void> {
 		if (this.activeRun) {
 			throw new Error("Agent is already processing. Wait for completion before continuing.");
 		}
@@ -557,20 +557,20 @@ export class Agent {
 		if (consumeQueued || lastMessage.role === "assistant") {
 			const queuedSteering = this.steeringQueue.drain();
 			if (queuedSteering.length > 0) {
-				await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
+				await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true }, recovery);
 				return;
 			}
 
 			const queuedFollowUps = this.followUpQueue.drain();
 			if (queuedFollowUps.length > 0) {
-				await this.runPromptMessages(queuedFollowUps);
+				await this.runPromptMessages(queuedFollowUps, undefined, recovery);
 				return;
 			}
 
 			if (lastMessage.role === "assistant") throw new Error("Cannot continue from message role: assistant");
 		}
 
-		await this.runContinuation();
+		await this.runContinuation(recovery);
 	}
 
 	private normalizePromptInput(
@@ -595,6 +595,7 @@ export class Agent {
 	private async runPromptMessages(
 		messages: AgentMessage[],
 		options: { skipInitialSteeringPoll?: boolean; onAccepted?: () => void } = {},
+		recovery?: AgentTurnRecovery,
 	): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
 			await runAgentLoop(
@@ -604,11 +605,12 @@ export class Agent {
 				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
+				recovery,
 			);
 		}, false, options.onAccepted);
 	}
 
-	private async runContinuation(): Promise<void> {
+	private async runContinuation(recovery?: AgentTurnRecovery): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
 			await runAgentLoopContinue(
 				this.createContextSnapshot(),
@@ -616,6 +618,7 @@ export class Agent {
 				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
+				recovery,
 			);
 		});
 	}
