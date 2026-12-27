@@ -5,6 +5,7 @@ import { getMutationQueueKey } from "../tools/file-mutation-queue.ts";
 import type { Usage } from "@super-pi/ai";
 import type { ProviderFailure } from "@super-pi/ai";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
+import type { NativeMutationScope } from "../files/session-files.ts";
 import { canShareShellReadLease, findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
 import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit, type MemberIdentity } from "./board.ts";
@@ -21,7 +22,20 @@ import { addressKey } from "./members.ts";
 import { workerRuntime } from "./worker-runtime.ts";
 
 type Release = () => void;
-interface ToolTicket { serial: boolean; coordinator: boolean; key?: string; ready: Pending<Release>; name: string; workerId?: string; since: number }
+// A batch owns one ticket and one active slot, regardless of its target count.
+type ToolKey = string | readonly string[];
+interface ToolTicket { serial: boolean; coordinator: boolean; key?: ToolKey; ready: Pending<Release>; name: string; workerId?: string; since: number }
+function conflictsWithPath(key: ToolKey, path: string): boolean {
+	if (typeof key === "string") return path.startsWith(key) || key.startsWith(path);
+	for (const target of key) if (path.startsWith(target) || target.startsWith(path)) return true;
+	return false;
+}
+function overlaps(left: ToolKey, right: ToolKey): boolean {
+	if (typeof left === "string") return conflictsWithPath(right, left);
+	if (typeof right === "string") return conflictsWithPath(left, right);
+	// Only the coordinator can hold a batch reservation. Never pass another batch.
+	return true;
+}
 type Factory = (grant: WorkerGrant, member: Member, events: WorkerEvents) => WorkerBackend;
 function resident(grant: WorkerGrant, member: Member, events: WorkerEvents) {
 	return new SubprocessWorker(grant, member, events);
@@ -125,7 +139,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	#authors = 0;
 	#coordinatorEdit = false;
 	#activeTools = 0;
-	readonly #files = new Set<string>();
+	readonly #files = new Set<ToolKey>();
 	readonly #fileReads = new Map<string, number>();
 	#keyedReaders = 0;
 	#serialTool?: ToolWait;
@@ -430,7 +444,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	/** A worker holds its role through handoff. The tool owns the shorter
 	 * conflict window, including cancellation and actual dispatch cleanup. */
 	acquireTool(name: string, input: unknown, exclusive: boolean, caller: "coordinator" | "investigation" | "author",
-		signal?: AbortSignal, workerId?: string, target?: string): Release | Promise<Release> {
+		signal?: AbortSignal, workerId?: string, target?: string | NativeMutationScope): Release | Promise<Release> {
 		signal?.throwIfAborted();
 		if (this.#closed) throw Error("Swarm team closed. Stop dispatching work.");
 		const author = caller === "author";
@@ -440,9 +454,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (mutation) {
 			if (caller === "investigation") throw Error("A file mutation requires an author lease");
 			if (!author) {
-				if (!exclusive && (name === "edit" || name === "write") && target && isAbsolute(target) &&
-					this.#running && !this.#stableReaders && !this.#authors && !this.#pending.size && !this.#coordinatorEdit)
-					return this.acquireCoordinatorEdit(target, name, signal);
+				if (!exclusive && target && this.#running && !this.#stableReaders && !this.#authors && !this.#pending.size && !this.#coordinatorEdit) {
+					if (typeof target === "string") {
+						if ((name === "edit" || name === "write") && isAbsolute(target))
+							return this.acquireCoordinatorEdit(target, name, signal);
+					} else if (target.operation === name) return this.acquireCoordinatorEdit(target.paths, name, signal);
+				}
 				return this.enterParent(name, input);
 			}
 		}
@@ -450,18 +467,17 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const args = input as { command?: unknown; background?: boolean; path?: unknown } | undefined;
 		if (shell && args?.background && caller !== "coordinator") throw Error("Background shell tasks require the coordinator's task manager");
 		const serial = mutation || shell && (exclusive || typeof args?.command !== "string" || !canShareShellReadLease(name, args.command));
-		// Include queued calls in the drain count. Only single-file host operations
-		// have a precise target; broad mutations and arbitrary shells take a turn.
+		// Include queued calls in the drain count. Broad mutations and arbitrary shells take a turn.
 		this.#readers++;
 		if (!exclusive) {
 			if (author && this.#authors && (name === "write" || name === "edit") && typeof args?.path === "string" && isAbsolute(args.path))
 				return this.acquireFile(args.path, name, caller, signal, workerId);
-			if (name === "read" && target && isAbsolute(target) && (caller === "investigation" || this.#authors || this.#coordinatorEdit))
+			if (name === "read" && typeof target === "string" && isAbsolute(target) && (caller === "investigation" || this.#authors || this.#coordinatorEdit))
 				return this.acquireFile(target, name, caller, signal, workerId);
 		}
 		return this.admitTool(serial, caller === "coordinator", name, undefined, signal, workerId);
 	}
-	private async acquireCoordinatorEdit(path: string, name: string, signal?: AbortSignal): Promise<Release> {
+	private async acquireCoordinatorEdit(path: ToolKey | undefined, name: string, signal?: AbortSignal): Promise<Release> {
 		// Reserve before path resolution so new authors and stable reviews cannot race the queue.
 		this.#coordinatorEdit = true;
 		this.#readers++;
@@ -477,56 +493,71 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			throw error;
 		}
 	}
-	private async acquireFile(path: string, name: string, caller: string, signal?: AbortSignal, workerId?: string): Promise<Release> {
-		let key: string | undefined;
-		const write = name !== "read";
+	private async fileKey(path: string, write: boolean): Promise<string | undefined> {
+		if (!isAbsolute(path)) return;
 		try {
 			const canonical = await getMutationQueueKey(path, "first-missing");
 			// Hard links may name one object through unrelated paths. A missing read
 			// or directory has no precise single-file identity.
 			try {
 				const info = await stat(canonical);
-				if (info.isFile() && info.nlink === 1) key = canonical + sep;
+				if (info.isFile() && info.nlink === 1) return canonical + sep;
 			} catch (error) {
-				if (write && (error as NodeJS.ErrnoException).code === "ENOENT") key = canonical + sep;
+				if (write && (error as NodeJS.ErrnoException).code === "ENOENT") return canonical + sep;
 			}
 		} catch { /* Unknown identity: leave the operation broad. */ }
+	}
+	private async acquireFile(path: ToolKey | undefined, name: string, caller: string, signal?: AbortSignal, workerId?: string): Promise<Release> {
+		const write = name !== "read";
+		let key: ToolKey | undefined;
+		if (typeof path === "string") key = await this.fileKey(path, write);
+		else if (path?.length) {
+			// Resolve the entire batch before admission. Never hold a subset while waiting.
+			const keys: string[] = [];
+			for (const target of path) {
+				if (signal?.aborted || this.#closed) break;
+				const resolved = await this.fileKey(target, write);
+				if (!resolved) break;
+				keys.push(resolved);
+			}
+			if (keys.length === path.length) key = keys;
+		}
 		if (signal?.aborted || this.#closed) {
 			this.releaseRead();
 			throw Error("Operation aborted");
 		}
 		return this.admitTool(write, caller === "coordinator", name, key, signal, workerId);
 	}
-	private toolConflict(serial: boolean, key?: string): ToolWait | undefined {
+	private toolConflict(serial: boolean, key?: ToolKey): ToolWait | undefined {
 		if (this.#serialTool) return this.#serialTool;
 		if (!this.#activeTools) return;
 		if (!key) {
 			if (this.#files.size) return "file";
 			return serial ? "read" : undefined;
 		}
-		for (const path of this.#files) if (path.startsWith(key) || key.startsWith(path)) return "file";
+		for (const path of this.#files) if (overlaps(path, key)) return "file";
 		if (!serial) return;
 		if (this.#activeTools > this.#files.size + this.#keyedReaders) return "read";
-		for (const path of this.#fileReads.keys()) if (path.startsWith(key) || key.startsWith(path)) return "read";
+		for (const path of this.#fileReads.keys()) if (conflictsWithPath(key, path)) return "read";
 		return;
 	}
-	private admitTool(serial: boolean, coordinator: boolean, name: string, key?: string, signal?: AbortSignal, workerId?: string): Release | Promise<Release> {
+	private admitTool(serial: boolean, coordinator: boolean, name: string, key?: ToolKey, signal?: AbortSignal, workerId?: string): Release | Promise<Release> {
 		if (!this.toolConflict(serial, key)) {
 			// Independent files can pass a queued collision, never a command or a broad read.
 			if (!this.#waitingTools.size) return this.startTool(serial, coordinator, name, key);
 			if (key) {
 				let independent = true;
 				for (const ticket of this.#waitingTools) {
-					if (!ticket.key || ticket.key.startsWith(key) || key.startsWith(ticket.key)) { independent = false; break; }
+					if (!ticket.key || overlaps(ticket.key, key)) { independent = false; break; }
 				}
 				if (independent) return this.startTool(serial, coordinator, name, key);
 			}
 		}
 		return this.waitTool(serial, coordinator, name, key, signal, workerId);
 	}
-	private startTool(serial: boolean, coordinator: boolean, name: string, key?: string): Release {
+	private startTool(serial: boolean, coordinator: boolean, name: string, key?: ToolKey): Release {
 		this.#activeTools++;
-		if (key && !serial) {
+		if (typeof key === "string" && !serial) {
 			this.#keyedReaders++;
 			this.#fileReads.set(key, (this.#fileReads.get(key) ?? 0) + 1);
 			return () => {
@@ -563,7 +594,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.releaseRead();
 		this.resumeTools();
 	};
-	private async waitTool(serial: boolean, coordinator: boolean, name: string, key?: string, signal?: AbortSignal, workerId?: string): Promise<Release> {
+	private async waitTool(serial: boolean, coordinator: boolean, name: string, key?: ToolKey, signal?: AbortSignal, workerId?: string): Promise<Release> {
 		const ticket = { serial, coordinator, key, ready: new Pending<Release>(), name, workerId, since: performance.now() };
 		this.#waitingTools.add(ticket);
 		const abort = () => {

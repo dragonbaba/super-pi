@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -159,7 +159,8 @@ test("interactive four-member batch overlaps two compiled authors and a research
 	go.resolve();
 	await team.waitForIdle();
 	assert.equal(beforeAudit, 2);
-	const bound = calls.mock.calls.find(c => c.arguments[0] === "read" && c.arguments[6]?.endsWith("independent.txt"));
+	const bound = calls.mock.calls.find(c => c.arguments[0] === "read" && typeof c.arguments[6] === "string" &&
+		c.arguments[6].endsWith("independent.txt"));
 	assert.ok(bound?.arguments[5], "native read carries its authorized target and the delegated worker identity");
 	assert.equal(bound.arguments[3], "investigation");
 	assert.equal(team.epoch, 2);
@@ -1197,6 +1198,58 @@ test("notes support call-scoped receipts while work keeps explicit retry protect
 	assert.match(results[8], /^[a-f0-9-]{36}$/);
 	assert.notEqual(results[8], results[1]);
 	assert.equal(post.mock.callCount(), 3);
+});
+
+test("CodeMode file_batch edits four independent targets during two observer turns", async t => {
+	const team = heldTeam(2);
+	const paths = ["manifest.json", "overrides.json", "index.json", "publish.py"];
+	const inputs = [
+		{ action: "spawn", continueTurn: true, members: [
+			{ ...assignment.members[0], scope: "logic.ts" },
+			{ ...assignment.members[0], name: "art", scope: "art.ts", brief: "Check the effect in draw.ts" },
+		] },
+		{ code: `const paths = ${JSON.stringify(paths)};
+			await batch(paths.map(path => ({tool:"read",args:{path}})));
+			const operations = paths.map(path => ({operation:"edit",path,edits:[{oldText:"before",newText:"after"}]}));
+			text((await tools.file_batch({operations})).content)` },
+		{ code: 'await tools.file_batch({operations:[{operation:"copy",path:"publish.py",destination:"copied.py"},{operation:"write",mode:"create",path:"new.py",content:"created"}]})' },
+		{ code: 'await tools.file_batch({operations:[{operation:"move",path:"copied.py",destination:"snapshot.py"},{operation:"delete",path:"new.py"}]})' },
+	];
+	const replies: string[] = [];
+	let turn = 0;
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && last.content[0]?.type === "text") replies.push(last.content[0].text);
+		const index = turn++;
+		return index < inputs.length ? call(index + 1, inputs[index]!, index ? "codemode" : "swarm") : response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	for (const path of paths) writeFileSync(join(f.root, path), "before");
+	await f.session.startSwarm(team);
+	const admissions = t.mock.method(team, "acquireTool");
+	await f.session.prompt("inspect two files and update four independent ones");
+	for (const entry of f.sessionManager.getBranch()) if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.isError) {
+		assert.fail(JSON.stringify(entry.message.content).slice(0, 1200));
+	}
+	assert.equal(team.active(), 2);
+	const batches = admissions.mock.calls.filter(c => c.arguments[0] === "file_batch");
+	assert.equal(batches.length, 3);
+	const scope = batches[0].arguments[6];
+	assert.ok(scope && typeof scope !== "string");
+	// Windows can expose TEMP through an 8.3 alias. Native authorization binds the resolved paths.
+	const canonicalRoot = realpathSync.native(f.root);
+	assert.deepEqual(scope.paths, paths.map(path => join(canonicalRoot, path)));
+	for (const mixed of batches.slice(1)) assert.deepEqual(mixed.arguments[6], { operation: "file_batch" });
+	assert.match(JSON.parse(replies[0]).guidance, /file_batch.*scope/);
+	assert.match(replies[1], /file_batch: completed/);
+	assert.equal(replies.length, inputs.length);
+	for (const reply of replies.slice(1)) assert.match(reply, /CODEMODE_OK/);
+	for (const path of paths) assert.equal(readFileSync(join(f.root, path), "utf8"), "after");
+	assert.equal(existsSync(join(f.root, "copied.py")), false);
+	assert.equal(existsSync(join(f.root, "new.py")), false);
+	assert.equal(readFileSync(join(f.root, "snapshot.py"), "utf8"), "after");
 });
 
 test("continueTurn reminds the coordinator about claimed files before a disjoint CodeMode edit", async t => {

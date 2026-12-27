@@ -9,9 +9,10 @@ import type { ExtensionRunner } from "../extensions/runner.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
 import type { OpenSubagentExecution, SubagentExecution } from "../files/subagent-execution.ts";
 import { WORKSPACE_TOOLS } from "../files/subagent-parent-client.ts";
+import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import { primaryDelegationRoot } from "../files/native-delegation.ts";
 import { peekToolPathBinding } from "../files/tool-path-authorization.ts";
-import { peekSingleMutationTarget } from "../files/session-files.ts";
+import { type NativeMutationScope, peekMutationScope } from "../files/session-files.ts";
 import type { ModelRuntime } from "../model-runtime.ts";
 import { isHostPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
 import type { SettingsManager } from "../settings-manager.ts";
@@ -166,7 +167,7 @@ const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with ind
 	'On follow-ups reuse prior results and reassess new scope. Handle simple, indivisible, solo or serial requests directly without spawning. ' +
 	'For shared members send only name, route, capability, short scope and one brief including acceptance. The host orders roles. Authors may depend on an earlier author. Omit after for verifiers. ' +
 	'Blind members require visibility "blind" and blindGroup. ';
-const FILE_OWNERSHIP = "Name known file paths in each scope. Before any edit or write, including CodeMode, check active scopes, briefs and later work posts. " +
+const FILE_OWNERSHIP = "Name known file paths in each scope. Before any edit, write or file_batch (including CodeMode), check every source and destination against active scopes, briefs and later work posts. " +
 	"Edit only independent files. For overlap or uncertainty use swarm wait once, handle the handoff and re-read before editing. Never bypass via shell. ";
 const NEXT_ROUND = "After each handoff or new finding, reconcile evidence with the user's goal and outstanding assignments. " +
 	"Before doing the remaining work yourself, delegate independent unfinished scopes in parallel again. " +
@@ -540,14 +541,15 @@ export class SwarmHost {
 		if (scheduler.acquireTool) {
 			const owner = this.#delegated.get(id);
 			const caller = owner ? owner.investigation ? "investigation" : "author" : "coordinator";
-			const guestWrite = (name === "edit" || name === "write") && !isHostPermissionMode(this.#options.mode);
+			const host = isHostPermissionMode(this.#options.mode);
+			const mutation = isFileMutationOperation(name);
 			// Schedule the target bound by native policy without consuming its one-call authorization.
-			let target: string | undefined;
-			if (isHostPermissionMode(this.#options.mode)) {
+			let target: string | NativeMutationScope | undefined;
+			if (host) {
 				if (name === "read" && input && typeof input === "object") target = peekToolPathBinding(input, name, id)?.canonical;
-				else if (!owner && (name === "write" || name === "edit")) target = peekSingleMutationTarget(input, id, name);
+				else if (!owner && mutation) target = peekMutationScope(input, id, name);
 			}
-			return scheduler.acquireTool(name, input, exclusive || guestWrite, caller, signal, owner?.workerId, target);
+			return scheduler.acquireTool(name, input, exclusive || (!host && mutation), caller, signal, owner?.workerId, target);
 		}
 		return scheduler.enterParent?.(name, input, exclusive);
 	}

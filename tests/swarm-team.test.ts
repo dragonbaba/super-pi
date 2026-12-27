@@ -622,6 +622,89 @@ test("coordinator edits respect live file leases and hand off a fresh epoch to r
 	assert.throws(() => edit(b), /stable snapshot/);
 });
 
+test("a coordinator batch queues all targets as one ticket, including the last path", { timeout: 5000 }, async t => {
+	const { team, accept, events } = fixture();
+	const files = createOwnedTaskFixture("coordinator-batch-");
+	t.after(async () => { files.cleanup(); await team.drain(); });
+	accept(member("left"), member("right"));
+	await tick();
+	const a = join(files.root, "a"), b = join(files.root, "b"), c = join(files.root, "c");
+	for (const path of [a, b, c]) writeFileSync(path, "unchanged");
+	const read = (path: string, worker = "id-left") => team.acquireTool("read", {}, false, "investigation", undefined, worker, path);
+	const scope = { operation: "file_batch", paths: [a, b] } as const;
+	const batch = (signal?: AbortSignal) => team.acquireTool("file_batch", {}, false, "coordinator", signal, undefined, scope);
+	const epoch = team.epoch;
+	const first = await read(b), second = await read(b, "id-right");
+	let waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
+	const controller = new AbortController();
+	const cancelled = batch(controller.signal);
+	await waiting.promise;
+	assert.equal(team.activity.toolWaitCount, 1);
+	controller.abort();
+	await assert.rejects(Promise.resolve(cancelled), /aborted/);
+	assert.equal(team.activity.toolWaitCount, 0);
+	assert.equal(team.epoch, epoch);
+	(await read(a))();
+
+	waiting = new Pending<void>();
+	const pending = batch();
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "read");
+	(await read(c))();
+	first();
+	assert.equal(team.activity.toolWait, "read");
+	second();
+	const release = await pending;
+	assert.equal(team.evidence(epoch), "stale");
+	waiting = new Pending<void>();
+	const conflicting = read(a);
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "file");
+	(await read(c))();
+	accept({ ...member("review"), capability: "verifier" });
+	await tick();
+	assert.ok(!events.includes("turn review"));
+	release();
+	(await conflicting)();
+	await tick();
+	assert.equal(team.epoch, epoch + 1);
+	assert.ok(events.includes("turn review"));
+	assert.throws(() => batch(), /stable snapshot/);
+});
+
+test("broad coordinator operations serialize with live tools and keep stable or unauthorized turns fenced", { timeout: 5000 }, async t => {
+	const { team, accept } = fixture();
+	const files = createOwnedTaskFixture("coordinator-broad-");
+	t.after(async () => { files.cleanup(); await team.drain(); });
+	accept(member("left"), member("right"));
+	await tick();
+	const a = join(files.root, "a"), b = join(files.root, "b");
+	writeFileSync(a, "one"); writeFileSync(b, "two");
+	linkSync(b, join(files.root, "alias"));
+	const scope = { operation: "file_batch", paths: [b] } as const;
+	assert.throws(() => team.acquireTool("file_batch", scope, false, "coordinator"), /busy/);
+	assert.throws(() => team.acquireTool("file_batch", {}, true, "coordinator", undefined, undefined, scope), /busy/);
+	assert.throws(() => team.acquireTool("file_batch", {}, false, "investigation", undefined, "id-left", scope), /author lease/);
+	assert.throws(() => team.acquireTool("move", {}, false, "coordinator", undefined, undefined, scope), /busy/);
+	for (const target of [scope, { operation: "file_batch" }, { operation: "move" }, { operation: "delete" }, { operation: "copy" }] as const) {
+		const reader = await team.acquireTool("read", {}, false, "investigation", undefined, "id-left", a);
+		const waiting = new Pending<void>();
+		team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
+		const pending = team.acquireTool(target.operation, {}, false, "coordinator", undefined, undefined, target);
+		await waiting.promise;
+		assert.equal(team.activity.toolWait, "read");
+		reader();
+		const release = await pending;
+		assert.throws(() => team.enterParent("read", {}), /busy/);
+		release();
+		assert.equal(team.activity.toolWaitCount, 0);
+	}
+	accept(member("blind", "group"));
+	await tick();
+	assert.throws(() => team.acquireTool("file_batch", {}, false, "coordinator", undefined, undefined, scope), /stable snapshot/);
+});
+
 test("bound native reads overlap unrelated writes and retain every conflicting lease", { timeout: 5000 }, async t => {
 	const { team, accept, finish } = fixture();
 	const files = createOwnedTaskFixture("read-write-");
