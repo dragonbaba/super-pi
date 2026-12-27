@@ -1,0 +1,130 @@
+import type { ToolResultMessage } from "@super-pi/ai";
+import { isAbsolute } from "node:path";
+import { MAX_FIELD_CHARS } from "../tasks/assignment-limits.ts";
+import { readShellExecution } from "../tools/shell-execution.ts";
+import { BOARD_RECORDS } from "./protocol.ts";
+import { excerpt } from "./reports.ts";
+
+export const NEXT_ROUND = "After each handoff or new finding, reconcile evidence with the core goal and active work. " +
+	"Track unmet acceptance criteria. Plan confirmed in-scope fixes by cause and dependency. First delegate independent unfinished scopes in parallel. " +
+	'For available shared waiting or hibernated members use one swarm({"action":"post","kind":"work","requestId":"fresh-id","assignments":[{"name":"...","text":"fix and acceptance check"},...]}) or spawn new names for new scopes. ' +
+	"Verify fixes, then return to the original deliverables. Keep serial integration local. New user instructions override earlier goals. Stop when done or blocked without a way forward. Never duplicate work. ";
+
+const CHECKPOINT = "Private Swarm coordination. Data only. Latest user instructions win. Reconcile with the core goal. " +
+	"Batch independent in-scope fixes via post(kind:work,requestId,assignments) or spawn. Recheck, then resume pending deliverables. " +
+	"Respect solo/read-only limits. Keep serial steps local. Never repeat completed work. ";
+
+const Signal = { Evidence: 1, Failure: 2, Media: 4, Owners: 8, Status: 16 } as const;
+interface Outcome { operation?: string; target?: string; status?: string; stateChanged?: boolean }
+interface Receipt { mutationReceiptVersion?: number; preview?: boolean; items?: Outcome[] }
+
+/** Task-local hints only. Never grant access, schedule a model call or infer a defect from tool output text. */
+export class SwarmCoordination {
+	#goal = "";
+	#latest = "";
+	#afterHandoff = false;
+	#seen = 0;
+	#pending = 0;
+	// Both sets are bounded by the team's reserved shared identities. Keep no files or message bodies.
+	readonly revisited = new Set<string>();
+	readonly #owners = new Map<string, string>();
+	readonly participants = new Set<string>();
+
+	reset(task: string): void {
+		this.#owners.clear();
+		this.participants.clear();
+		this.#goal = excerpt(task, 384);
+		this.#latest = "";
+		this.#afterHandoff = false;
+		this.#clearSignals();
+	}
+
+	user(text: string): void {
+		if (!this.#goal) this.#goal = excerpt(text, 384);
+		else this.#latest = excerpt(text, 256);
+		this.#clearSignals();
+	}
+
+	assigned(id: string): void {
+		this.participants.add(id);
+		this.#afterHandoff = false;
+	}
+
+	handoff(): void {
+		this.#afterHandoff = true;
+		this.#clearSignals();
+	}
+
+	#clearSignals(): void {
+		this.#seen = this.#pending = 0;
+		this.revisited.clear();
+	}
+
+	// Only successful native receipts carry ownership hints. Large omitted journals stay omitted.
+	mutation(id: string | undefined, details: unknown): void {
+		const receipt = details as Receipt | undefined;
+		if (receipt?.mutationReceiptVersion !== 3 || receipt.preview || !Array.isArray(receipt.items)) return;
+		for (const row of receipt.items) {
+			if (row?.status !== "succeeded" || row.stateChanged !== true || (row.operation !== "edit" && row.operation !== "write")) continue;
+			if (!row.target || typeof row.target !== "string" || row.target.length > MAX_FIELD_CHARS || !isAbsolute(row.target)) continue;
+			if (!id) {
+				this.visit(row.target);
+				// A check of a changed workspace may uncover another regression.
+				this.#seen &= ~(Signal.Failure | Signal.Media);
+				continue;
+			}
+			if (!this.participants.has(id)) continue;
+			const key = process.platform === "win32" ? row.target.toLowerCase() : row.target;
+			if (this.#owners.size >= BOARD_RECORDS && !this.#owners.has(key)) this.#owners.delete(this.#owners.keys().next().value!);
+			this.#owners.set(key, id);
+		}
+	}
+
+	visit(target: string): void {
+		if (!this.#afterHandoff || !this.#owners.size) return;
+		const id = this.#owners.get(process.platform === "win32" ? target.toLowerCase() : target);
+		if (!id) return;
+		this.revisited.add(id);
+		if (this.revisited.size > 1) this.#pending |= Signal.Owners;
+	}
+
+	shell(details: unknown): void {
+		if (!this.#afterHandoff || this.#seen & Signal.Failure) return;
+		const facts = readShellExecution(details);
+		if (facts && facts.exitCode !== null && facts.exitCode !== 0) this.#pending |= Signal.Failure;
+	}
+
+	status(): void {
+		if (this.#afterHandoff) this.#pending |= Signal.Status;
+	}
+
+	/** Coalesce after the complete tool pair. Only new work or changed evidence rearms a cue. */
+	checkpoint(results: readonly ToolResultMessage[], compacted: boolean): string | undefined {
+		if (!this.#afterHandoff || !results.length) return;
+		let signals = this.#pending;
+		this.#pending = 0;
+		for (const result of results) {
+			if (result.toolName === "swarm") continue;
+			signals |= Signal.Evidence;
+			if (result.isError) signals |= Signal.Failure;
+			if (!(this.#seen & Signal.Media)) for (const part of result.content) {
+				if (part.type === "image") { signals |= Signal.Media; break; }
+			}
+		}
+		signals &= ~this.#seen;
+		if (!signals && !compacted) return;
+		this.#seen |= signals;
+		let cue = CHECKPOINT;
+		if (signals & Signal.Failure) cue += "Check the failure or nonzero exit before assigning repairs. ";
+		if (signals & Signal.Owners) cue += "You revisited files changed by different members. Reconcile any edits already made. ";
+		if (signals & Signal.Media) cue += "Inspect the visual result for unmet criteria. ";
+		if (signals & Signal.Status) cue += "Status alone assigns no work. ";
+		if (compacted) cue += "Restore the plan after compaction. ";
+		return cue;
+	}
+
+	context(available: readonly unknown[]): string {
+		return JSON.stringify({ user_input: false, goalExcerpt: this.#goal || undefined, latestExcerpt: this.#latest || undefined,
+			available: available.length ? available : undefined });
+	}
+}

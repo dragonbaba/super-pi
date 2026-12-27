@@ -54,6 +54,87 @@ function fixture(maxConcurrent = FIXTURE_CONCURRENCY, route = 16, deliver?: Deli
 
 const exhausted = { status: "blocked", text: "unfinished observation", cold: true, contextLimit: true } as const;
 
+test("parallel follow-ups admit all or none, renew sleeping authors together and fence review", async t => {
+	const { team, accept, finish, events } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build release");
+	const authors = ["weather", "street", "night"];
+	accept(...authors.map(name => member(name, undefined, true)), { ...member("review"), capability: "verifier" });
+	await tick();
+	const ready = { status: "waiting", text: "ready", cold: true } as const;
+	for (const name of authors) finish(name, ready);
+	await tick();
+	finish("review", ready);
+	await team.waitForIdle();
+	const assignments = ["review", ...authors].map(name => ({ name, text: "check " + name }));
+	assert.equal(team.status("weather").state, "hibernated");
+	for (const invalid of [{ name: "unknown", text: "test" }, { name: "night", text: " " },
+		{ name: "street", text: "different" }, { name: "night", text: "雨".repeat(POST_BYTES) }]) {
+		assert.throws(() => team.postBatch([...assignments.slice(0, -1), invalid]));
+		assert.equal(team.queued, 0);
+	}
+	for (let wave = 2; wave <= 4; wave++) {
+		team.postBatch(assignments);
+		assert.throws(() => team.postBatch(assignments), /available/);
+		await tick();
+		assert.equal(team.active(), 3);
+		assert.equal(team.status("review").queueReason, "dependency");
+		for (const name of authors) {
+			const id = "id-" + name;
+			const page = JSON.parse(team.board(id, { op: "read" }));
+			assert.deepEqual(page.messages.map((m: { text: string }) => m.text), ["check " + name]);
+			team.board(id, { op: "read", cursor: page.cursor });
+			finish(name, ready);
+		}
+		await tick();
+		assert.equal(team.status("review").state, "working");
+		finish("review", ready);
+		await team.waitForIdle();
+		assert.equal(events.filter(e => e.startsWith("renew ")).length, 4 * (wave - 1));
+	}
+	assert.equal(team.summary().failed, 0);
+});
+
+test("coordination keeps the goal through compaction and isolates fresh tasks, previews and failed writes", async t => {
+	const { team } = fixture();
+	t.after(() => team.drain());
+	const plan = team.coordination;
+	team.selectTask("deliver package");
+	plan.assigned("one");
+	plan.assigned("two");
+	const results: import("@super-pi/ai").ToolResultMessage[] = [
+		{ role: "toolResult", toolCallId: "id", toolName: "codemode", isError: false, timestamp: 0,
+			content: [{ type: "text", text: "evidence" }] },
+	];
+	assert.equal(plan.checkpoint(results, true), undefined);
+	const file = (name: string, preview = false, status = "succeeded") => ({ mutationReceiptVersion: 3, preview,
+		items: [{ target: join(process.cwd(), name), operation: "edit", stateChanged: true, status }] });
+	plan.mutation("one", file("a"));
+	plan.mutation("two", file("b", true));
+	plan.mutation("two", file("c", false, "failed_no_change"));
+	plan.handoff();
+	plan.user("also check daylight");
+	assert.match(plan.checkpoint(results, false)!, /goal/);
+	for (const path of ["a", "b", "c"]) plan.visit(join(process.cwd(), path));
+	assert.equal(plan.checkpoint(results, false), undefined);
+	assert.match(plan.checkpoint(results, true)!, /compaction/);
+	assert.match(team.coordinationContext(), /deliver package.*also check daylight/);
+	plan.mutation("two", file("b"));
+	plan.mutation(undefined, file("b"));
+	assert.match(plan.checkpoint(results, false)!, /different members/);
+	assert.equal(plan.checkpoint(results, false), undefined);
+	results[0]!.content = [{ type: "image", data: "ignored", mimeType: "image/png" }];
+	assert.match(plan.checkpoint(results, false)!, /visual/);
+	assert.equal(plan.checkpoint(results, false), undefined);
+	plan.mutation(undefined, file("b"));
+	assert.match(plan.checkpoint(results, false)!, /visual/);
+	team.selectTask("different request");
+	assert.doesNotMatch(team.coordinationContext(), /package|daylight/);
+	assert.equal(plan.checkpoint(results, true), undefined);
+	team.revoke();
+	assert.doesNotMatch(team.coordinationContext(), /different/);
+});
+
 test("ordinary prompts preserve running and sealed blind work until reveal", async t => {
 	const { team, accept, finish } = fixture(4, 16, async () => true);
 	t.after(() => team.drain());

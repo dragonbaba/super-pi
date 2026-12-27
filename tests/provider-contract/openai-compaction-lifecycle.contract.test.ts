@@ -968,6 +968,7 @@ test("direct WebSocket continuation binds final tier to a successful response on
 });
 
 async function fixture(codex = false, fail?: "remote" | "summary", modelId = "gpt-5.1", extra?: {
+  swarm?: boolean;
   headers?: (headers: Record<string, string | null | undefined>) => void;
   tool?: (session: any) => Promise<void>;
   customEnd?: () => Promise<void>;
@@ -981,6 +982,7 @@ async function fixture(codex = false, fail?: "remote" | "summary", modelId = "gp
   const root = mkdtempSync(join(tmpdir(), "compaction-lifecycle-"));
   const settings = SettingsManager.inMemory({ compaction: { enabled: false, keepRecentTokens: 128, reserveTokens: 128 },
     retry: { enabled: false }, transport: "sse", providerRetry: { maxRetries: 0 } } as any);
+  if (extra?.swarm) settings.setPermissionModeForSession("host-write");
   const astra = codex && modelId === "gpt-6.3-astra";
   const model: any = { id: codex && !astra ? "gpt-5.1-codex" : modelId, name: "fixture", api: codex ? "openai-codex-responses" : "openai-responses",
     provider: codex ? "openai-codex" : "openai", baseUrl: codex ? "https://chatgpt.com/backend-api" : "https://api.openai.com/v1",
@@ -1056,7 +1058,7 @@ async function fixture(codex = false, fail?: "remote" | "summary", modelId = "gp
       provider: model.provider, model: model.id, usage: responsesUsage, stopReason: "stop", timestamp: i });
   }
   const { session } = await createAgentSession({ cwd: root, agentDir: root, settingsManager: settings, sessionManager: manager,
-    resourceLoader, model, modelRuntime: runtime, extensionRunnerOptions: extra?.runnerOptions, noTools: extra?.tool ? "builtin" : "all",
+    resourceLoader, model, modelRuntime: runtime, extensionRunnerOptions: extra?.runnerOptions, noTools: extra?.swarm ? undefined : extra?.tool ? "builtin" : "all",
     customTools: extra?.tool ? [{ name: "note", modelOnly: true, label: "Note", description: "direct wire fixture", parameters: { type: "object", properties: {} },
       execute: async () => { await extra.tool!(session); return { content: [{ type: "text", text: "TOOL_RESULT_SENTINEL" }], details: {} }; } }] : undefined });
   await session.bindExtensions({});
@@ -2773,6 +2775,36 @@ test("Astra keeps wake instructions through tools, threshold compaction and chec
     try { await f.release(); }
     finally { globalThis.WebSocket = originalWebSocket; FakeCodexWebSocket.replies = undefined; FakeCodexWebSocket.sentBodies = []; }
   }
+});
+
+test("Astra resumes the Swarm goal after automatic compaction without replaying the finished tool", async () => {
+  let executed = 0;
+  const f = await fixture(true, undefined, "gpt-6.3-astra", { swarm: true, tool: async () => { executed++; } });
+  try {
+    f.runtime.getAvailableSnapshot = () => [f.model];
+    const team = await f.session.enableInteractiveSwarm();
+    team.selectTask("ship the weather demo");
+    await f.session.prompt("/swarm ship the weather demo");
+    f.settings.setCompactionEnabled(true);
+    f.requestTool(55000);
+    team.wake.raise("quiet", "1");
+    await new Promise<void>(resolve => queueMicrotask(resolve));
+    await team.wake.drain();
+    await f.session.waitForIdle();
+    assert.equal(executed, 1);
+    assert.equal(f.manager.getEntries().filter(entry => entry.type === "compaction").length, 1);
+    const first = f.requests[0].payload.input[0];
+    const next = f.requests.at(-1)!.payload.input;
+    assert.deepEqual(next[0], first);
+    assert.match(JSON.stringify(next.at(-1)), /Restore the plan after compaction.*ship the weather demo/);
+    const compact = f.requests.at(-2)!.payload.input;
+    assert.equal(compact.filter((item: any) => item.type === "function_call_output" && item.call_id === "call_note").length, 1);
+    assert.equal(next.filter((item: any) => item.type === "compaction").length, 1);
+    assert.equal(next.filter((item: any) => item.type === "function_call_output").length, 0);
+    await f.session.prompt("finish the checks");
+    assert.equal(executed, 1);
+    assert.doesNotMatch(JSON.stringify(f.requests.at(-1)!.payload.input.at(-1)), /Private Swarm coordination/);
+  } finally { await f.release(); }
 });
 
 test("Codex SSE preserves wake instructions for manual compaction and rejects actual preview drift", async () => {

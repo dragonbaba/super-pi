@@ -1082,6 +1082,84 @@ test("an exclusive spawn hands off before the next CodeMode search, read and not
 	assert.doesNotMatch(f.internal.chatContainer.render(120).join("\n"), /Swarm workspace is busy|Use post with/);
 });
 
+test("Swarm rechecks local evidence, CodeMode owner overlap and nonzero exits before parallel follow-ups", { timeout: 30000 }, async t => {
+	const authors = ["rain", "street", "dusk"];
+	const counts = new Map<string, number>();
+	const active = new Set<string>();
+	const ready = new Pending<void>();
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		const name = authors.find(key => body.includes("initial-" + key))!;
+		const step = (counts.get(name) ?? 0) + 1;
+		counts.set(name, step);
+		if (step === 4) {
+			active.add(name);
+			if (active.size === authors.length) ready.resolve();
+			await ready.promise;
+		}
+		const tool = step === 1 ? ["write", { path: name + ".ts", content: "before" }] :
+			step === 2 ? ["board_post", { kind: "note", to: "coordinator", text: "ready", wait: true }] :
+			step === 4 ? ["board_read", {}] : undefined;
+		const delta = tool ? { tool_calls: [{ index: 0, id: "worker-" + step, type: "function",
+			function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] } : { content: "done" };
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "reply-" + step, choices: [{ index: 0, delta,
+			finish_reason: tool ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { ready.resolve(); server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "replan",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const work = { action: "post", kind: "work", requestId: "repair-2",
+		assignments: authors.map(name => ({ name, text: "check updated " + name })) };
+	const finished = new Pending<void>();
+	const inputs: string[] = [];
+	const prompts = new Set<string | undefined>();
+	const runtime = alphaModelRuntime((_model, context) => {
+		prompts.add(context.systemPrompt);
+		inputs.push(JSON.stringify(context.messages.at(-1)));
+		const turn = inputs.length;
+		switch (turn) {
+			case 1: return call(turn, { action: "spawn", members: authors.map(name => ({ name, capability: "implementer",
+				brief: "initial-" + name, route: "local", scope: name + " layer" })) });
+			case 2: return call(turn, { action: "read" });
+			case 3: case 4: return call(turn, { code: 'text("local evidence")' }, "codemode");
+			case 5: return call(turn, { code: 'await batch(["rain.ts","street.ts","dusk.ts"].map(path => ({tool:"read",args:{path}})))' }, "codemode");
+			case 6: return call(turn, { code: 'text((await tools.bash({command:"exit 7"})).content)' }, "codemode");
+			case 7: return call(turn, { action: "status" });
+			case 8: case 9: return call(turn, work);
+			case 10: return call(turn, { ...work, assignments: work.assignments.slice(1) });
+			default: finished.resolve(); return response("complete");
+		}
+	});
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	saveSwarmPool(join(f.root, "agent"), [{ id: "local", identity: modelIdentity(model), allowedUses: ["implementer"],
+		allowedThinking: ["off"], maxConcurrent: 3 }]);
+	await f.mode.init();
+	await f.internal.defaultEditor.onSubmit("/swarm deliver the weather demo");
+	await finished.promise;
+	await f.session.waitForIdle();
+	assert.equal(prompts.size, 1);
+	assert.match(inputs[1], /deliver the weather demo.*rain layer.*street layer.*dusk layer/);
+	assert.match(inputs[3], /Private Swarm coordination/);
+	assert.doesNotMatch(inputs[4], /Private Swarm coordination/);
+	assert.match(inputs[5], /different members.*revisited.*revisited.*revisited/);
+	assert.match(inputs[6], /nonzero exit/);
+	assert.match(inputs[7], /Status alone.*deliver the weather demo/);
+	assert.match(inputs[8], /Private Swarm status/);
+	assert.match(inputs[10], /Conflicting post requestId/);
+	assert.equal(active.size, 3);
+	assert.deepEqual([...counts.values()], [5, 5, 5]);
+	assert.equal(f.session.interactiveSwarm!.summary().done, 3);
+	assert.doesNotMatch(f.internal.chatContainer.render(140).join("\n"), /Private Swarm coordination/);
+});
+
 test("post(work) hands off again when a waiting writer resumes, and a retry does not run it twice", async t => {
 	const done = new Pending<{ status: "waiting"; text: string }>();
 	let runs = 0;
