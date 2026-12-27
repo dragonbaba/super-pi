@@ -26,6 +26,7 @@ export type ToolWait = "file" | "command" | "read" | "write";
 export class WorkerRow {
 	queueReason?: QueueReason;
 	blocker?: WorkerBlocker;
+	issue?: string;
 	readonly clock = new WorkerClock();
 	phase: WorkerPhase = "queued";
 	slow = false;
@@ -89,7 +90,7 @@ export class WorkerActivity {
 		this.paused = false;
 		this.notify(now);
 	}
-	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now(), blocker?: WorkerBlocker, queueReason?: QueueReason): void {
+	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now(), blocker?: WorkerBlocker, queueReason?: QueueReason, issue?: string): void {
 		if (this.closed) return;
 		let row = this.rows.get(id);
 		if (!row) {
@@ -104,7 +105,7 @@ export class WorkerActivity {
 			row = new WorkerRow(name);
 			this.rows.set(id, row);
 		} else {
-			if (row.phase === phase && row.slow === slow && row.blocker === blocker && row.queueReason === queueReason) return;
+			if (row.phase === phase && row.slow === slow && row.blocker === blocker && row.queueReason === queueReason && row.issue === issue) return;
 			this.counts[row.phase]--;
 			if (row.slow) this.slow--;
 		}
@@ -112,6 +113,7 @@ export class WorkerActivity {
 		else row.clock.pause(now);
 		row.phase = phase;
 		row.blocker = blocker;
+		row.issue = issue;
 		row.queueReason = queueReason;
 		row.slow = slow;
 		if (slow) this.slow++;

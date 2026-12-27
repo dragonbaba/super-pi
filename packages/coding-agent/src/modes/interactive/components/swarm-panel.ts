@@ -19,14 +19,16 @@ function plain(value: string): string { return safeMenuText(value).replace(bidi,
 
 function summary(row: Row, recent?: string): string {
 	if (row.visibility === "blind" && !row.submission) return "盲测尚未揭示";
-	return row.submission?.text ? plain(row.submission.text) : recent ?? "暂无公开结论";
+	if (row.skippedFor) return "前置成员 " + plain(row.skippedFor) + " 未完成，审查未执行";
+	const detail = row.issue ? plain(row.issue) : row.submission?.text ? plain(row.submission.text) : recent ?? "暂无公开结论";
+	return row.skippedReview ? "未执行审查 " + plain(row.skippedReview) + "\n" + detail : detail;
 }
 
 function label(row: Row): string {
 	if (row.queueReason) return queueLabels[row.queueReason];
 	if (row.slow) return "slow";
 	if (row.failure) return row.failure;
-	if (row.reason === "handed_off") return "已交回·未交卷";
+	if (row.reason === "handed_off") return row.issue ? "主控待处理" : "已交回·未交卷";
 	if (row.reason === "blocked") return blockerLabels[row.blocker ?? "worker"];
 	return row.reason && row.reason !== "normal" ? row.reason : row.state;
 }
@@ -54,6 +56,8 @@ export class SwarmPanel implements TeamView {
 	private selected = 0;
 	private offset = 0;
 	private input?: Input;
+	private blockerId?: string;
+	private declining = false;
 	private message = "";
 	private team?: SwarmTeam;
 	private tui?: TUI;
@@ -100,7 +104,7 @@ export class SwarmPanel implements TeamView {
 		const time = new Date(at).toTimeString().slice(0, 8);
 		const detail = kind + "  " + plain(text.slice(0, PREVIEW));
 		const line = time + "  " + from + (to ? " → " + to : "") + "  " + detail;
-		if (kind === "note" || kind === "repair" || kind === "recheck" || kind === "verification_result") {
+		if (kind === "note" || kind === "resolved" || kind === "repair" || kind === "recheck" || kind === "verification_result") {
 			const subject = kind === "verification_result" ? to : from;
 			if (this.indices.has(subject)) {
 				this.recent.set(subject, detail);
@@ -137,6 +141,7 @@ export class SwarmPanel implements TeamView {
 		this.displayed = undefined;
 		this.message = "";
 		this.paintedName = undefined;
+		this.blockerId = undefined;
 	}
 
 	acceptPaste(text: string): void {
@@ -155,6 +160,8 @@ export class SwarmPanel implements TeamView {
 		if (this.nav.apply({ kind: "back" }) === "closed") return this.close();
 		this.message = "";
 		this.input = undefined;
+		this.blockerId = undefined;
+		this.declining = false;
 		this.offset = 0;
 		this.painted = undefined;
 	}
@@ -167,7 +174,13 @@ export class SwarmPanel implements TeamView {
 				const text = this.input.getValue().trim();
 				if (!text || Buffer.byteLength(text) > POST_BYTES) { this.message = "请填写 1–" + POST_BYTES + " 字节的纠偏消息"; return; }
 				if (!team.wake.canWake) { this.message = "请先恢复 Swarm 任务"; return; }
-				team.post({ kind: "work", to: row.name, text });
+				if (this.blockerId !== team.status(row.name).blockerId) {
+					this.back();
+					this.message = "待处理事项已变更，请重新核对";
+					return;
+				}
+				if (this.blockerId) team.decide("resume", row.name, this.blockerId, text);
+				else team.post({ kind: "work", to: row.name, text });
 			} else team.kill(row.name);
 			this.back();
 			this.message = "已提交 · " + row.name;
@@ -219,6 +232,15 @@ export class SwarmPanel implements TeamView {
 				if (terminal(row)) this.message = "成员已结束";
 				else if (edit && (row.visibility === "blind" || row.reason === "quota")) this.message = "该成员不能接收纠偏";
 				else {
+					if (edit) {
+						const status = this.team!.status(row.name);
+						if (status.blocker === "verification" && !status.blockerId) {
+							this.message = "验证正在交接或执行，请等待结果";
+							return this.refresh();
+						}
+						this.blockerId = status.blockerId;
+						this.declining = status.blocker === "verification";
+					}
 					this.painted = undefined;
 					this.nav.apply({ kind: "to", screen: edit ? "steer" : "kill" });
 					if (edit) { this.input = new Input(); this.input.focused = true; }
@@ -256,7 +278,7 @@ export class SwarmPanel implements TeamView {
 				hint = "↑↓ 滚动  Tab 成员  Esc 返回  ·  最近 " + this.events.length + " 条";
 			} else if (!row) lines.push("暂无成员");
 			else if (screen === "steer" || screen === "kill") {
-				const action = (this.input ? "纠偏并唤醒 " : "确认终止 ") + row.name;
+				const action = (this.declining ? "退回验证申请并唤醒 " : this.input ? "纠偏并唤醒 " : "确认终止 ") + row.name;
 				lines.push(theme.fg("warning", truncatePanelText(action, width)));
 				if (this.input) lines.push(this.input.render(width)[0]);
 				hint = this.input ? "Enter 派发工作，可能产生费用  Esc 取消" : "Enter 确认终止  Esc 取消";

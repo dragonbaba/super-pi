@@ -134,25 +134,27 @@ export class WorkerDock {
 		this.work = a.running + c.starting + c.queued;
 		this.prefix = this.work ? this.label + " " + a.running + "/" + this.work + (a.toolWait ? " 已启动" : " 工作中") :
 			this.team && !a.rows.size && !a.resident ? "团队 · 已开启" : this.label;
-		this.alert = !!(a.paused || c.blocked || c.quota || c.failed || a.slow);
+		let blocked = 0, firstBlock: WorkerRow | undefined;
+		if (c.blocked) for (const row of a.rows.values()) {
+			if (row.phase !== "blocked" || row.blocker === "verification") continue;
+			firstBlock ??= row;
+			blocked++;
+		}
+		this.alert = !!(a.paused || blocked || c.quota || c.failed || a.slow);
 		let text = "";
 		if (a.paused) text = " · 自动汇报暂停";
-		else if (a.verifying) text = " · 执行验证";
-		else if (a.checks) text = " · 待验证 " + a.checks;
-		else if (c.quota) text = " · 额度不足 " + c.quota;
-		else if (c.blocked) {
-			text = " · 阻塞 " + c.blocked;
-			for (const row of a.rows.values()) {
-				if (row.phase !== "blocked") continue;
-				text += " · " + memberName(row) + " " + blockerLabels[row.blocker ?? "worker"];
-				break;
-			}
-		}
-		else if (a.slow) text = " · 响应较慢";
-		else if (c.repair) text = " · 返修中";
-		else if (c.review) text = " · 审查中";
-		if (this.team && (a.resident || this.work)) text += " · 驻留 " + a.resident;
+		if (c.quota) text += " · 额度不足 " + c.quota;
 		if (c.failed) text += " · 失败 " + c.failed;
+		if (firstBlock) {
+			const issue = firstBlock.issue && truncatePanelText(stripTerminalSequences(firstBlock.issue).replace(unsafe, " ").trim(), 38);
+			text += " · 阻塞 " + blocked + " · " + memberName(firstBlock) + " " + (issue || blockerLabels[firstBlock.blocker ?? "worker"]);
+		}
+		if (a.slow) text += " · 响应较慢";
+		if (a.verifying) text += " · 执行验证";
+		else if (a.checks) text += " · 待验证 " + a.checks;
+		else if (!text && c.repair) text = " · 返修中";
+		else if (!text && c.review) text = " · 审查中";
+		if (this.team && (a.resident || this.work)) text += " · 驻留 " + a.resident;
 		if (c.starting) text += " · 启动 " + c.starting;
 		if (a.toolWait) {
 			text += " · 工具排队 " + a.toolWaitCount + " · ";

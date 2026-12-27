@@ -146,6 +146,26 @@ test("the Swarm dock counts currently sleeping members separately from task comp
 	assert.doesNotMatch(dock.render(120)[0], /休眠|完成/);
 });
 
+test("queued dependencies and checks stay neutral while concurrent blockers show safe reasons", t => {
+	const { dock, activity: a } = fixture();
+	t.after(() => dock.dispose());
+	for (const id of ["review", "audit", "worker", "author"]) a.update(id, id, "queued");
+	a.update("worker", "", "working");
+	a.update("author", "", "working");
+	a.update("review", "", "blocked", false, 1000, "verification");
+	a.check(1, false);
+	a.update("audit", "", "queued", false, 1000, undefined, "dependency");
+	assert.match(dock.render(160)[0], /● 团队 2\/3 工作中 · 待验证 1.*排队 1 · audit 等待前置任务/);
+	a.update("author", "", "blocked", false, 1000, "worker", undefined, "配置\x1b[2J超出范围\n\u202e");
+	const mixed = dock.render(160)[0];
+	assert.match(mixed, /! 团队 .*阻塞 1 · author 配置超出范围 · 待验证 1/);
+	assert.doesNotMatch(mixed, /\x1b\[2J|\u202e|\n/);
+	a.update("author", "", "waiting");
+	assert.doesNotMatch(dock.render(160)[0], /!|阻塞|超出/);
+	a.update("worker", "", "failed");
+	assert.match(dock.render(160)[0], /! 团队 .*失败 1.*待验证 1/);
+});
+
 test("idle dock only shows outstanding decisions with a safe member label and the cause", t => {
 	const { dock, activity: a } = fixture();
 	t.after(() => dock.dispose());

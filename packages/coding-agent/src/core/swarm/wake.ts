@@ -24,6 +24,9 @@ export class WakeGate {
 		this.onHandoff = onHandoff;
 	}
 	withdrawHandoff(name: string): void { this.pending.delete("context_limit/" + name); }
+	withdrawEscalation(id: string): void {
+		if (this.pending.delete("escalation/" + id)) this.escalations--;
+	}
 	get watermark(): number { return this.delivered; }
 	get hasPending(): boolean { return this.pending.size > 0; }
 	get canWake(): boolean { return !!this.deliver && !this.paused && !this.stopped; }

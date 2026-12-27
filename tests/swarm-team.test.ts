@@ -1227,6 +1227,336 @@ const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck
 	commands: [{ tool: "bash" as const, cwd: ".", command: "npm test" }] };
 const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
 
+const blockedPost = { op: "post", post: { kind: "blocked", to: "coordinator", text: "config outside scope" } } as const;
+const resolvedPost = { op: "post", post: { kind: "resolved", to: "coordinator", text: "used local fixture" } } as const;
+
+test("two scope returns survive a note, a new wave, an empty inbox and compaction without parking either worker", async t => {
+	const { team, accept, finish, prompts } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("deliver both scopes");
+	accept(member("tests", undefined, true), { ...reviewer, name: "check1", workerId: "id-check1" as Member["workerId"] });
+	await tick();
+	const first = team.board("id-tests", blockedPost);
+	const initial = JSON.parse(team.read());
+	team.read(initial.cursor);
+	team.post({ to: "tests", kind: "note", text: "I'll integrate the configuration" });
+	assert.equal(team.status("tests").state, "working");
+	assert.equal(team.active(), 1);
+	team.board("id-tests", { op: "post", post: { to: "coordinator", kind: "note", text: "tests ready" } });
+	finish("tests", { status: "blocked", text: "partial", cold: true });
+	await team.waitForIdle();
+	assert.equal(team.status("check1").state, "killed");
+	assert.equal(team.status("tests").reason, "handed_off");
+	assert.equal(team.status("tests").state, "hibernated");
+	assert.equal(team.outcome("tests"), undefined);
+	assert.equal(team.activity.counts.blocked, 0);
+	team.read(JSON.parse(team.read()).cursor);
+	team.wake.acknowledge(team.wake.snapshot());
+	accept(member("surface", undefined, true), reviewer);
+	await tick();
+	const second = team.board("id-surface", { op: "post", post: { ...blockedPost.post, text: "controller outside scope" } });
+	finish("surface", { status: "blocked", text: "no edits", cold: true });
+	await team.waitForIdle();
+	const page = JSON.parse(team.read());
+	assert.equal(team.activity.counts.blocked, 1, "reading the page without a cursor does not confirm receipt");
+	assert.equal(team.status("review").state, "killed");
+	team.read(page.cursor);
+	assert.equal(team.activity.counts.blocked, 0);
+	assert.equal(team.status("surface").reason, "handed_off");
+	assert.equal(team.activity.counts.done, 0);
+	assert.equal(team.unfinished, true, "pending coordinator work still counts at shutdown");
+	assert.equal(team.canReplan, true);
+	team.wake.acknowledge(team.wake.snapshot());
+	accept(member("independent"));
+	await tick();
+	finish("independent");
+	await team.waitForIdle();
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.requestWait(), "no_active_work");
+	assert.deepEqual(JSON.parse(team.read()).messages, []);
+	team.coordination.handoff();
+	assert.match(team.coordination.checkpoint([{ toolName: "swarm" } as import("@super-pi/ai").ToolResultMessage], true)!, /compaction/);
+	const context = JSON.parse(team.coordinationContext());
+	assert.deepEqual(context.decisions.map((d: any) => [d.name, d.blockerId, d.issue, d.skippedReview]),
+		[["tests", first, "config outside scope", "check1"], ["surface", second, "controller outside scope", "review"]]);
+	assert.equal(prompts.length, 3, "no automatic retry or paid replacement review");
+	assert.equal(team.status("tests").owner, "coordinator");
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const panel = new SwarmPanel(team, { terminal: { rows: 24 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
+	assert.match(panel.render(120).join(""), /主控待处理.*未执行审查 check1.*config outside scope/);
+	assert.equal(team.decide("takeover", "tests", first).skippedReview, "check1");
+	assert.doesNotMatch(panel.render(120).join(""), /未执行审查 check1/);
+	panel.close();
+	assert.equal(team.decide("resume", "surface", second, "independent static report").skippedReview, "review");
+	await tick();
+	assert.equal(team.status("surface").state, "working");
+	assert.equal(prompts.length, 4);
+	assert.equal(JSON.parse(team.coordinationContext()).decisions, undefined);
+	finish("surface");
+	await team.waitForIdle();
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.unfinished, false);
+});
+
+test("an older page cannot transfer a replacement block, an approval or a verification", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("unrelated work");
+	accept(member("reader"), member("permission"), reviewer);
+	await tick();
+	team.board("id-reader", blockedPost);
+	team.board("id-permission", { op: "post", post: { ...blockedPost.post, kind: "approval" } });
+	team.board("id-review", request);
+	const page = JSON.parse(team.read());
+	const newer = team.board("id-reader", blockedPost);
+	for (const name of ["reader", "permission", "review"]) finish(name, { status: "blocked", text: "paused" });
+	await team.waitForIdle();
+	const next = JSON.parse(team.read(page.cursor));
+	assert.equal(team.status("reader").blockerId, newer);
+	assert.equal(team.status("reader").reason, "blocked");
+	team.read(next.cursor);
+	assert.equal(team.status("reader").reason, "handed_off");
+	assert.equal(team.status("permission").blocker, "approval");
+	assert.equal(team.status("review").blocker, "verification");
+	assert.equal(team.pendingChecks().length, 1);
+	team.selectTask("different goal");
+	assert.doesNotMatch(team.coordinationContext(), /config outside scope/);
+	assert.equal(team.status("reader").blockerId, newer);
+});
+
+test("a live author can clear just its own blocker before handing off to review", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build coverage");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	const first = team.board("id-author", blockedPost);
+	const snapshot = team.wake.snapshot();
+	const note = JSON.parse(team.post({ kind: "note", to: "author", text: "use fixture" }));
+	assert.equal(note.blockerId, first);
+	assert.match(note.guidance, /resume.*takeover/);
+	assert.equal(team.status("author").blockerId, first);
+	const second = team.board("id-author", blockedPost);
+	assert.throws(() => team.decide("takeover", "author", first), /matching/);
+	team.wake.acknowledge(snapshot);
+	assert.deepEqual(team.wake.snapshot().map(w => w.id), [second]);
+	team.board("id-author", resolvedPost);
+	assert.equal(team.wake.hasPending, false);
+	assert.throws(() => team.board("id-author", resolvedPost), /NO_BLOCK/);
+	assert.deepEqual(JSON.parse(team.read()).messages.map((m: any) => m.kind), ["blocked", "blocked", "resolved"]);
+	finish("author", { status: "waiting", text: "tests ready" });
+	await tick();
+	assert.equal(team.status("review").state, "working");
+	assert.equal(team.status("author").blockerId, undefined);
+});
+
+for (const when of ["active", "waiting", "cold"]) test("takeover keeps leases and accepts only the current issue while " + when, async t => {
+	const { team, accept, finish, prompts } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build tests");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	const id = team.board("id-author", blockedPost);
+	if (when === "active") {
+		assert.equal(team.decide("takeover", "author", id).state, "working");
+		assert.equal(team.active(), 1);
+		assert.throws(() => team.enterParent("bash", { command: "npm test" }), /busy/);
+	}
+	finish("author", { status: "blocked", text: "incomplete", cold: when === "cold" ? true : undefined });
+	await team.waitForIdle();
+	if (when !== "active") {
+		assert.equal(team.activity.rows.get("id-author")?.issue, "config outside scope");
+		team.decide("takeover", "author", id);
+	}
+	assert.equal(team.activity.rows.get("id-author")?.issue, undefined);
+	assert.equal(team.status("author").reason, "handed_off");
+	assert.equal(team.status("review").state, "killed");
+	assert.equal(team.outcome("author"), undefined);
+	assert.equal(team.activity.counts.blocked, 0);
+	assert.equal(prompts.length, 1);
+	assert.throws(() => team.decide("resume", "author", id, "old"), /matching/);
+	team.post({ kind: "work", to: "author", text: "tests only" });
+	await tick();
+	assert.equal(prompts.length, 2);
+	const next = team.board("id-author", blockedPost);
+	assert.notEqual(next, id);
+	assert.throws(() => team.decide("takeover", "author", id), /matching/);
+	assert.equal(team.status("author").blockerId, next);
+});
+
+test("taking over before yield preserves the cancelled review without reopening the decision", async t => {
+	const { team, accept, finish, prompts } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build tests");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	const id = team.board("id-author", blockedPost);
+	team.decide("takeover", "author", id);
+	assert.equal(team.status("author").skippedReview, undefined);
+	assert.equal(team.status("review").queueReason, "dependency");
+	finish("author", { status: "blocked", text: "incomplete", cold: true });
+	await team.waitForIdle();
+	assert.equal(team.status("review").state, "killed");
+	assert.equal(team.status("author").skippedReview, "review");
+	assert.equal(team.status("author").blockerId, undefined);
+	assert.equal(team.inspect("author").skippedReview, "review");
+	assert.equal(team.activity.counts.blocked, 0);
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const panel = new SwarmPanel(team, { terminal: { rows: 24 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
+	assert.match(panel.render(120).join(""), /未执行审查 review/);
+	panel.close();
+	team.coordination.handoff();
+	assert.match(team.coordination.checkpoint([{ toolName: "swarm" } as import("@super-pi/ai").ToolResultMessage], true)!, /compaction/);
+	const context = JSON.parse(team.coordinationContext());
+	assert.equal(context.decisions, undefined);
+	assert.deepEqual(context.skippedReviews, [{ name: "review", author: "author" }]);
+	assert.equal(prompts.length, 1);
+	team.post({ kind: "work", to: "author", text: "new work" });
+	await tick();
+	assert.equal(team.status("author").skippedReview, undefined);
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, context.skippedReviews);
+	team.selectTask("different goal");
+	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews, undefined);
+});
+
+test("resume while working sends one assignment and an explicit resolution can close it this turn", async t => {
+	const { team, accept, finish, prompts } = fixture();
+	t.after(() => team.drain());
+	accept(member("a"));
+	await tick();
+	const id = team.board("id-a", blockedPost);
+	team.decide("resume", "a", id, "tests only");
+	assert.throws(() => team.decide("resume", "a", id, "duplicate"), /matching/);
+	const page = JSON.parse(team.board("id-a", { op: "read" }));
+	assert.deepEqual(page.messages.map((m: any) => m.text), ["tests only"]);
+	team.board("id-a", { op: "read", cursor: page.cursor });
+	team.board("id-a", resolvedPost);
+	finish("a", { status: "waiting", text: "done" });
+	await team.waitForIdle();
+	assert.equal(team.status("a").reason, "normal");
+	assert.equal(prompts.length, 1);
+});
+
+test("an unread resume for a previous blocker cannot consume a later decision in the same turn", async t => {
+	const { team, accept, finish, prompts } = fixture();
+	t.after(() => team.drain());
+	accept(member("reader"));
+	await tick();
+	const first = team.board("id-reader", blockedPost);
+	team.decide("resume", "reader", first, "first issue only");
+	const second = team.board("id-reader", blockedPost);
+	finish("reader", { status: "blocked", text: "different issue" });
+	await tick();
+	assert.equal(prompts.length, 1);
+	assert.equal(team.status("reader").blockerId, second);
+	team.decide("resume", "reader", second, "new assignment");
+	await tick();
+	assert.equal(prompts.length, 2);
+	finish("reader");
+	await team.waitForIdle();
+	assert.equal(prompts.length, 2);
+});
+
+test("self resolution cannot discard approvals, disputes or verification", async t => {
+	const { team, accept } = fixture();
+	t.after(() => team.drain());
+	accept(member("approval"), member("dispute"), reviewer);
+	await tick();
+	for (const kind of ["approval", "dispute"] as const) {
+		const sender = "id-" + kind;
+		const id = team.board(sender, { op: "post", post: { ...blockedPost.post, kind } });
+		assert.throws(() => team.board(sender, blockedPost), /NO_BLOCK/);
+		assert.throws(() => team.board(sender, resolvedPost), /NO_BLOCK/);
+		assert.throws(() => team.decide("takeover", kind, id), /matching/);
+	}
+	const check = team.board("id-review", request);
+	assert.throws(() => team.board("id-review", resolvedPost), /NO_BLOCK/);
+	assert.throws(() => team.decide("takeover", "review", check), /matching/);
+});
+
+for (const action of ["resume", "takeover"] as const) test("declining a check via " + action + " releases exactly one decision without execution", async t => {
+	const { team, accept, finish, prompts } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("release");
+	accept(reviewer, member("reader"));
+	await tick();
+	const id = team.board("id-review", request);
+	finish("review", { status: "blocked", text: "review", cold: true });
+	finish("reader", { status: "waiting", text: "available" });
+	await team.waitForIdle();
+	assert.equal(team.status("review").blockerId, id);
+	assert.equal(team.unfinished, true);
+	assert.equal(team.canReplan, true);
+	assert.match(JSON.parse(team.post({ kind: "note", to: "review", text: "wrong path" })).guidance, /resume.*takeover/);
+	assert.throws(() => team.decide("resume", "review", id, "\x01".repeat(POST_BYTES)), /capacity/);
+	assert.equal(team.pendingChecks().length, 1);
+	assert.throws(() => team.decide("takeover", "review", verification.requestId), /matching/);
+	team.invalidate();
+	assert.equal(team.pendingChecks()[0].stale, true);
+	team.decide(action, "review", id, action === "resume" ? "static review only" : undefined);
+	assert.equal(team.wake.snapshot().some(w => w.id === id), false);
+	assert.equal(team.pendingChecks().length, 0);
+	assert.equal(team.activity.checks, 0);
+	assert.equal(team.activity.counts.blocked, 0);
+	team.invalidate();
+	const result = await team.verify(verification.requestId, verification.commands, async () => assert.fail("executed"), new AbortController().signal);
+	assert.equal(result.status, "rejected");
+	assert.deepEqual(result.checks, []);
+	await tick();
+	if (action === "takeover") {
+		assert.equal(prompts.length, 2);
+		assert.equal(team.status("review").reason, "handed_off");
+		assert.equal(team.unfinished, false);
+		team.post({ kind: "work", to: "review", text: "new work" });
+		await tick();
+	}
+	assert.equal(prompts.length, 3);
+	const page = JSON.parse(team.board("id-review", { op: "read" }));
+	const reply = page.messages.find((m: any) => m.kind === "verification_result");
+	assert.equal(reply.verification.status, "rejected");
+	assert.match(reply.text, action === "resume" ? /static review only/ : /took over/);
+	assert.equal(JSON.parse(team.board("id-review", request)).status, "rejected");
+	team.board("id-review", { op: "read", cursor: page.cursor });
+	const next = team.board("id-review", { op: "post", post: { ...request.post, verification: { ...verification, requestId: "corrected" } } });
+	finish("review", { status: "blocked", text: "waiting" });
+	await team.waitForIdle();
+	assert.throws(() => team.decide(action, "review", id, "late"), /matching/);
+	assert.equal(team.status("review").blockerId, next);
+	team.postBatch([{ name: "reader", text: "independent investigation" }]);
+	await tick();
+	assert.equal(team.active(), 1);
+	assert.equal(team.canReplan, false);
+	assert.equal(team.activity.checks, 1);
+});
+
+test("declining a second verifier never drops the first verifier's exclusive execution", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(reviewer, { ...member("other"), capability: "verifier" });
+	await tick();
+	const first = team.board("id-review", request);
+	const second = team.board("id-other", { op: "post", post: { ...request.post, verification: { ...verification, requestId: "other" } } });
+	for (const name of ["review", "other"]) finish(name, { status: "blocked", text: "check" });
+	await team.waitForIdle();
+	const gate = new Pending<void>();
+	const running = team.verify(verification.requestId, verification.commands, async () => {
+		await gate.promise;
+		throw Error("denied");
+	}, new AbortController().signal);
+	try {
+		assert.throws(() => team.decide("takeover", "review", first), /matching/);
+		team.decide("takeover", "other", second);
+		assert.equal(team.activity.checks, 1);
+		assert.equal(team.activity.verifying, true);
+		assert.equal(team.canReplan, false);
+		assert.throws(() => team.enterParent("write", {}), /busy/);
+	} finally { gate.resolve(); }
+	assert.equal((await running).status, "blocked");
+	assert.equal(team.activity.verifying, false);
+});
+
 test("Swarm panel observes without acknowledging, hides blind evidence and retains no closed view", async t => {
 	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
 	const { stripTerminalSequences, visibleWidth } = await import("@super-pi/tui");
@@ -1285,6 +1615,36 @@ test("Swarm panel observes without acknowledging, hides blind evidence and retai
 	}
 	await team.drain();
 	assert.deepEqual(panel.render(100), []);
+});
+
+test("panel correction targets only the displayed check and never runs it", async t => {
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const { team, accept, finish } = fixture(2, 2, async () => true);
+	t.after(() => team.drain());
+	accept(reviewer);
+	await tick();
+	const panel = new SwarmPanel(team, { terminal: { rows: 24 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
+	for (const stale of [true, false]) {
+		const requestId = stale ? "old" : "fresh";
+		const id = team.board("id-review", { op: "post", post: { ...request.post, verification: { ...verification, requestId } } });
+		finish("review", { status: "blocked", text: "check" });
+		await team.waitForIdle();
+		panel.handleInput("e");
+		panel.acceptPaste("static only");
+		assert.match(panel.render(100).join(""), /退回验证申请并唤醒/);
+		if (stale) team.decide("takeover", "review", id);
+		panel.handleInput("\r");
+		if (stale) {
+			assert.match(panel.render(100).join(""), /事项已变更/);
+			team.post({ kind: "work", to: "review", text: "new" });
+		}
+		await tick();
+		assert.equal(team.checkStatus(requestId).result?.status, "rejected");
+		const page = JSON.parse(team.board("id-review", { op: "read" }));
+		assert.equal(page.messages.some((m: any) => m.text === "static only"), !stale);
+		team.board("id-review", { op: "read", cursor: page.cursor });
+	}
 });
 
 test("Swarm panel failures cannot reject an accepted letter or prevent drain", async () => {

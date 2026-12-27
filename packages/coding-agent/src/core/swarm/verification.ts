@@ -33,7 +33,7 @@ export interface VerificationResult {
 	inputDigest: string | null;
 	endDigest: string | null;
 	checks: CheckObservation[];
-	status: "unverified" | "stale" | "blocked" | "failed";
+	status: "unverified" | "stale" | "blocked" | "failed" | "rejected";
 }
 export type VerificationChannel = Pick<SubagentExecution, "execute" | "dispose"> & Partial<Pick<SubagentExecution, "matchesSandboxReply">>;
 export type OpenVerification = (request: VerificationRequest, assertCurrent: () => void, signal: AbortSignal) => Promise<VerificationChannel>;
