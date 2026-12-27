@@ -2,7 +2,7 @@ export const WORKER_REFRESH_MS = 5_000;
 
 /** Compact UI facts. Never retain a grant, task, result, board letter or worker process here. */
 export type WorkerPhase = "queued" | "starting" | "working" | "review" | "repair" | "waiting" |
-	"sleeping" | "blocked" | "quota" | "stopping" | "done" | "failed" | "stopped";
+	"sleeping" | "blocked" | "quota" | "stopping" | "done" | "failed" | "reassigned" | "recovered" | "stopped";
 
 export function executing(phase: WorkerPhase): boolean {
 	return phase === "working" || phase === "review" || phase === "repair";
@@ -35,7 +35,7 @@ export class WorkerRow {
 }
 
 function terminal(phase: WorkerPhase): boolean {
-	return phase === "done" || phase === "failed" || phase === "stopped";
+	return phase === "done" || phase === "failed" || phase === "reassigned" || phase === "recovered" || phase === "stopped";
 }
 
 /** One bounded set per overlapping group. Updates occur at transitions, never on model deltas. */
@@ -43,7 +43,7 @@ export class WorkerActivity {
 	readonly rows = new Map<string, WorkerRow>();
 	readonly counts: Record<WorkerPhase, number> = {
 		queued: 0, starting: 0, working: 0, review: 0, repair: 0, waiting: 0, sleeping: 0,
-		blocked: 0, quota: 0, stopping: 0, done: 0, failed: 0, stopped: 0,
+		blocked: 0, quota: 0, stopping: 0, done: 0, failed: 0, reassigned: 0, recovered: 0, stopped: 0,
 	};
 	changed?: () => void;
 	started = 0;

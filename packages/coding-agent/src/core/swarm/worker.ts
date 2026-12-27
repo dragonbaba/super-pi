@@ -7,7 +7,8 @@ import { verificationSchema } from "./verification-schema.ts";
 import { conclusion } from "./reports.ts";
 import { isContextOverflow } from "@super-pi/ai/utils/overflow";
 import { assertCheckpointJson, CheckpointCapacityError } from "../tasks/checkpoints.ts";
-import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, boardRejectionMessage, type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result, type WorkerAuth } from "./protocol.ts";
+import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, boardRejectionMessage, workerMaxRetries, workerTransport,
+	type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result, type WorkerAuth } from "./protocol.ts";
 
 // A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
 async function load(api: Api) {
@@ -60,7 +61,7 @@ const stream: StreamFn = async (model: Model<Api>, context, options) => {
 	// No retries, global environment mutation or credential stored in the Agent's model/history.
 	const target = grant.baseUrl ? { ...model, baseUrl: grant.baseUrl } : model;
 	const request = { ...options, apiKey: grant.apiKey, headers: grant.headers,
-		azureDeploymentName: grant.azureDeploymentName, maxRetries: 0, transport: "sse" as const };
+		azureDeploymentName: grant.azureDeploymentName, maxRetries: workerMaxRetries, transport: workerTransport } as const;
 	return adapter.streamSimple(target, context, request);
 };
 
@@ -158,9 +159,11 @@ function finish(current: Agent): Result {
 	}
 	if (last?.role !== "assistant") return { status: "failed" };
 	if (last.stopReason !== "stop") {
-		const failure = last.stopReason === "error" ? last.providerFailure : undefined;
-		if (!failure) return { status: "failed" };
-		return { status: failure === "quota" || failure === "rate_limit" ? "quota" : "failed", failure };
+		if (last.stopReason !== "error") return { status: "failed" };
+		const failure = last.providerFailure;
+		return { status: failure === "quota" || failure === "rate_limit" ? "quota" : "failed", failure,
+			diagnostic: { transport: workerTransport, maxRetries: workerMaxRetries,
+				httpStatus: last.providerHttpStatus, code: last.providerErrorCode } };
 	}
 	const report = conclusion(last.content);
 	if (!report.text.trim()) return { status: "failed" };

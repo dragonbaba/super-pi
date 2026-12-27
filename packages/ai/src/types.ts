@@ -701,6 +701,9 @@ export interface AssistantMessage {
 	deferred?: DeferredHandle;
 	errorMessage?: string;
 	providerFailure?: ProviderFailure;
+	/** Structured failure facts only. Never copy an arbitrary provider string or response body here. */
+	providerErrorCode?: string;
+	providerHttpStatus?: number;
 	rawStopReason?: string;
 	/** Provider indication that the model explicitly ended its turn; retained for diagnostics only. */
 	endTurn?: boolean;

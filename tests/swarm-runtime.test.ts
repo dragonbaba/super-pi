@@ -129,7 +129,8 @@ test("all adapters boot, a failed follow-up never replays a post, and cancellati
 			await worker.start();
 			assert.ok(worker.pid);
 			if (index === 0) {
-				assert.deepEqual(await worker.submit("post"), { status: "failed", failure: "transient" });
+				assert.deepEqual(await worker.submit("post"), { status: "failed", failure: "transient",
+					diagnostic: { transport: "sse", maxRetries: 0, httpStatus: 502 } });
 				assert.equal(requests, 2);
 			} else if (index === workerApis.length) {
 				const incoming = once(server, "request", { signal });

@@ -15,12 +15,24 @@ test("provider diagnostics ignore arbitrary numbers, prose and cancellations, pr
 	const target = message("429");
 	recordProviderFailure(target, new Error("429 rate_limit_exceeded 503"));
 	assert.equal(target.providerFailure, undefined);
+	assert.equal(target.providerErrorCode, undefined);
+	assert.equal(target.providerHttpStatus, undefined);
 	const aborted = message("cancelled", "aborted");
 	recordProviderFailure(aborted, Object.assign(new Error(), { status: 429 }));
 	assert.equal(aborted.providerFailure, undefined);
+	assert.equal(aborted.providerHttpStatus, undefined);
 	const socket = Object.assign(new Error(), { code: "ECONNRESET" });
 	recordProviderFailure(target, new Error("SDK", { cause: new TypeError("fetch failed", { cause: socket }) }));
 	assert.equal(target.providerFailure, "transient");
+	assert.equal(target.providerErrorCode, "ECONNRESET");
+	const http = message();
+	recordProviderFailure(http, Object.assign(new Error("private"), { status: 503, code: "secret", error: { type: "overloaded_error" } }));
+	assert.equal(http.providerHttpStatus, 503);
+	assert.equal(http.providerErrorCode, "overloaded_error");
+	const unknown = message();
+	recordProviderFailure(unknown, Object.assign(new Error("HTTP 502"), { status: 123456, code: "SECRET", type: "PRIVATE" }));
+	assert.equal(unknown.providerErrorCode, undefined);
+	assert.equal(unknown.providerHttpStatus, undefined);
 });
 
 test("Google SDK settlement preserves the transient finish reason and partial text", async t => {

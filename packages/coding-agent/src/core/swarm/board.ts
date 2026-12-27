@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ProviderFailure } from "@super-pi/ai";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
-import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, PAGE_BYTES, POST_BYTES, REPORT_BYTES, type Post } from "./protocol.ts";
+import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, PAGE_BYTES, POST_BYTES, REPORT_BYTES, type Post, type WorkerDiagnostic } from "./protocol.ts";
 import { excerpt } from "./reports.ts";
 import type { Member } from "./backend.ts";
 import type { VerificationRequest, VerificationResult } from "./verification.ts";
@@ -15,6 +15,7 @@ export interface Submission {
 	readonly route: string;
 	readonly exit: Exit;
 	readonly failure?: ProviderFailure;
+	readonly diagnostic?: WorkerDiagnostic;
 	readonly text: string;
 	readonly originalBytes?: number;
 	readonly seq: number;
@@ -26,6 +27,7 @@ interface Letter {
 	user_input: false;
 	from: string;
 	kind: Post["kind"] | "verification_result" | "recheck";
+	scope?: string;
 	text: string;
 	evidence?: string;
 	epoch?: number;
@@ -132,8 +134,9 @@ export class Board {
 		if (!id) throw Error("Unknown Swarm address");
 		return id;
 	}
-	post(sender: string, post: Post): { id: string; target: string } {
+	post(sender: string, post: Post, scope?: string): { id: string; target: string } {
 		const from = this.shared(sender);
+		if (scope !== undefined && (sender !== coordinator || post.kind !== "work")) throw Error("Only coordinator work may revise scope");
 		const target = this.resolve(post.to), to = this.shared(target);
 		if (sender === target) throw Error("Self-addressed work is not allowed");
 		switch (post.kind) {
@@ -156,7 +159,7 @@ export class Board {
 			if (this.#stall) throw new PeerWorkStalled(this.#stall);
 		}
 		const letter: Letter = { id: randomUUID(), source: from.member ? "worker" : "coordinator", user_input: false,
-			from: from.member?.name ?? coordinator, kind: post.kind, text: post.text };
+			from: from.member?.name ?? coordinator, kind: post.kind, text: post.text, scope };
 		this.enqueue(to, letter);
 		if (handoff) {
 			// Keep recent duplicate evidence bounded without stopping unrelated assignments.
@@ -275,13 +278,13 @@ export class Board {
 		} catch (error) { this.#records--; this.#bytes -= PAGE_BYTES; throw error; }
 		return id;
 	}
-	reply(result: VerificationResult, text?: string): void {
+	reply(result: VerificationResult, text?: string, scope?: string): void {
 		const to = this.shared(result.workerId);
 		if (!to.reserved) throw Error("No pending verification");
 		if (text !== undefined) measure(text);
 		const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator,
 			kind: "verification_result", text: text ?? (result.status === "rejected" ? "Coordinator took over. No checks ran. Do not retry."
-				: "Review observed results against expectedCheck"), verification: result };
+				: "Review observed results against expectedCheck"), verification: result, scope };
 		const bytes = this.measureLetter(letter, this.#bytes - PAGE_BYTES, this.#records - 1);
 		to.reserved = false;
 		this.#records--;
@@ -322,7 +325,8 @@ export class Board {
 			ack: "Pass cursor even if remaining=0" });
 	}
 	/** A terminal condition or a frozen initial submission, exactly once. */
-	finish(id: string, epoch: number, exit: Exit, text: string, originalBytes?: number, failure?: ProviderFailure): string | undefined {
+	finish(id: string, epoch: number, exit: Exit, text: string, originalBytes?: number, failure?: ProviderFailure,
+		diagnostic?: WorkerDiagnostic): string | undefined {
 		const inbox = this.#inboxes.get(id), member = inbox?.member;
 		if (!inbox || !member || inbox.final) throw Error("Missing or sealed Swarm submission");
 		let bytes = exit === "completed" ? measure(text, REPORT_BYTES) : 0;
@@ -343,6 +347,7 @@ export class Board {
 		this.#bytes -= POST_BYTES - bytes;
 		inbox.final = Object.freeze({ workerId: id, name: member.name, epoch, route: member.route, exit,
 			...(exit === "failed" && failure ? { failure } : {}),
+			...(exit === "failed" && diagnostic ? { diagnostic: Object.freeze(diagnostic) } : {}),
 			text: bytes ? text : "", ...(bytes && originalBytes ? { originalBytes } : {}), seq: ++this.#sequence, at: Date.now() });
 		if (member.blindGroup && --this.#groups.get(member.blindGroup)!.remaining === 0) return member.blindGroup;
 		return undefined;

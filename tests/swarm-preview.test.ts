@@ -1780,7 +1780,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 				const last = context.messages.at(-1);
 				assert.ok(last?.role === "toolResult" && last.content[0].type === "text");
 				const { name, blockerId } = JSON.parse(last.content[0].text).roster[0];
-				return call(turn, scenario === "resume" ? { action: "resume", name, blockerId, text: "static review only" } :
+				return call(turn, scenario === "resume" ? { action: "resume", name, blockerId, text: "static review only", scope: "layout.ts" } :
 					{ action: "takeover", name, blockerId });
 			}
 			case 5: return call(turn, verify);
@@ -1838,6 +1838,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 		assert.equal(requests.length, scenario === "resume" ? 4 : 2);
 		if (scenario === "resume") {
 			assert.match(JSON.stringify(requests.at(-1).messages), /static review only/);
+			assert.match(JSON.stringify(requests.at(-1).messages), /layout\.ts/);
 			assert.equal(team.outcome(member.name)?.text, "private-conclusion");
 		} else assert.equal(team.status(member.name).reason, "handed_off");
 		await submit("/swarm stop");

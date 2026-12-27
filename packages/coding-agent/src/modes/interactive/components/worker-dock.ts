@@ -5,6 +5,7 @@ import { theme } from "../theme/theme.ts";
 const phases: Record<WorkerPhase, string> = {
 	queued: "排队", starting: "启动", working: "工作", review: "审查", repair: "返修", waiting: "待命",
 	blocked: "阻塞", quota: "额度不足", sleeping: "休眠", stopping: "停止中", stopped: "已停止", done: "完成", failed: "失败",
+	reassigned: "已接管", recovered: "已恢复",
 };
 export const blockerLabels: Readonly<Record<WorkerBlocker, string>> = {
 	context_limit: "上下文已满", approval: "等待审批", dispute: "等待裁决", verification: "等待验证",
@@ -134,8 +135,12 @@ export class WorkerDock {
 		this.work = a.running + c.starting + c.queued;
 		this.prefix = this.work ? this.label + " " + a.running + "/" + this.work + (a.toolWait ? " 已启动" : " 工作中") :
 			this.team && !a.rows.size && !a.resident ? "团队 · 已开启" : this.label;
-		let blocked = 0, firstBlock: WorkerRow | undefined;
-		if (c.blocked) for (const row of a.rows.values()) {
+		let blocked = 0, firstBlock: WorkerRow | undefined, firstFailure: WorkerRow | undefined;
+		if (c.blocked || c.failed && this.team) for (const row of a.rows.values()) {
+			if (row.phase === "failed" && row.issue) {
+				firstFailure ??= row;
+				if (!c.blocked) break;
+			}
 			if (row.phase !== "blocked" || row.blocker === "verification") continue;
 			firstBlock ??= row;
 			blocked++;
@@ -145,6 +150,9 @@ export class WorkerDock {
 		if (a.paused) text = " · 自动汇报暂停";
 		if (c.quota) text += " · 额度不足 " + c.quota;
 		if (c.failed) text += " · 失败 " + c.failed;
+		if (firstFailure?.issue) text += " · " + memberName(firstFailure) + " " +
+			truncatePanelText(stripTerminalSequences(firstFailure.issue).replace(unsafe, " "), 26);
+		if (c.reassigned) text += " · 已接管 " + c.reassigned;
 		if (firstBlock) {
 			const issue = firstBlock.issue && truncatePanelText(stripTerminalSequences(firstBlock.issue).replace(unsafe, " ").trim(), 38);
 			text += " · 阻塞 " + blocked + " · " + memberName(firstBlock) + " " + (issue || blockerLabels[firstBlock.blocker ?? "worker"]);
@@ -172,6 +180,7 @@ export class WorkerDock {
 		if (this.work && c.waiting) text += " · 待命 " + c.waiting;
 		if (this.work && c.sleeping) text += (this.team ? " · 当前休眠 " : " · 休眠 ") + c.sleeping;
 		if (this.work && c.done) text += (this.team ? " · 累计完成 " : " · 完成 ") + c.done;
+		if (this.work && c.recovered) text += " · 已恢复 " + c.recovered;
 		if (c.stopping || this.work && c.stopped) text += " · 停止 " + (c.stopped + c.stopping);
 		this.suffix = text;
 		this.revision = a.revision;
@@ -194,7 +203,7 @@ export class WorkerDock {
 			return this.frame;
 		this.width = width;
 		this.tall = tall;
-		if (!live && this.team && a.rows.size && !a.unfinished && !a.counts.failed && !a.paused) {
+		if (!live && this.team && a.rows.size && !a.unfinished && !a.counts.failed && !a.counts.reassigned && !a.paused) {
 			this.stopTimer();
 			this.first = this.second = undefined;
 			this.firstText = this.secondText = this.prefix = this.suffix = "";
