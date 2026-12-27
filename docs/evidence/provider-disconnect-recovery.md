@@ -10,6 +10,8 @@ On base `70c482c34`, a Codex 1012 after streaming enabled SSE for the session. T
 
 Reproduce the focused cases after the offline build with `node --expose-gc --experimental-strip-types --test --test-concurrency=1 tests/codex-disconnect.test.ts tests/provider-disconnect.test.ts tests/provider-retry-policy.test.ts tests/swarm-worker.test.ts`.
 
+Countdown cancellation must show the original failure once, both live and after reload. The UI now folds it only when the next assistant message starts during retry. The added live assertion reproduced the missing error before the change. All 119 affected session, UI and source-invariant tests passed with a fresh offline build and Bun AOT.
+
 ## Transport comparison
 
 A separate 13-run synthetic session check covered uninterrupted, pre-output and mid-stream disconnects across four workloads plus repeated failure with one retry. Eight paired runs on the candidate compared automatic recovery with forced SSE after the third request dropped. Each pair had identical retry input, tool definitions and completed effects. Seven tool calls ran once each in the long cases and two in the short case. The long cases sent five deltas after reconnect. Counts sum the same-turn retry and remaining requests at send time, using UTF-8 WebSocket payload bytes or compressed HTTP body bytes. They exclude headers, framing, TLS and the next user prompt.
@@ -38,6 +40,8 @@ Same Windows x64 host, Node 26.13.0, base and candidate, one run each. The promp
 Frame peak RSS went from 108,900,352 to 110,796,800 bytes. The main sampled sites remained layoutComponent and renderComponentsViewport for frames, next and scheduleFlush for coalescing. The latter retained more heap in this sample. Both runs delivered one coalesced snapshot and the correct final updates with zero built-in listener Promises or rejection observers per update. All frames were written, pending and active bytes cleared, and all tracked frame references reached zero after disposal.
 
 Six real component cases each rendered 3,000 updates with zero new spacer, text, Markdown and slot objects in the measured counters. Spacers returned to zero. Candidate p95 ranged from 10.87 to 18.57 µs. Mixed text/tools rose from 10.48 to 11.85 µs and JSON from 14.30 to 15.76 µs. The maximum sampled bytes per update across cases went from 9,045 to 8,860. Timing and sampled allocations vary by workload.
+
+Repeating the four workloads with cancellation handling kept the deterministic counters above. Message and tool p95 were 0.028 and 0.147 µs. Queue p95 rose to 1.4 µs with 219 sampled bytes per frame. Frame p95 was 40.1 µs with 11,125 sampled bytes per frame, 105,091,072 bytes peak RSS and 1,715,808 bytes post-disposal heap delta. Coalesced heap delta was 452,856 bytes. The main frame and coalescing sites remained the same. Component p95 ranged from 10.27 to 17.89 µs.
 
 Run each benchmark with `node --expose-gc --experimental-strip-types` followed by the corresponding entry.
 

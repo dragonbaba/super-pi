@@ -128,12 +128,12 @@ test("Codex 1012 after stream start retries the pending response with full paire
 });
 
 test("cancelling Codex backoff issues no retry and leaves the journal intact", async () => {
-	const { calls, effects, retries, messages, rebuilt } = await simulate("cancelled");
+	const { calls, effects, retries, messages, live, rebuilt } = await simulate("cancelled");
 	assert.equal(calls.length, 2);
 	assert.deepEqual(effects, [1]);
 	assert.deepEqual(retries, ["auto_retry_start", "auto_retry_end"]);
 	assert.equal(messages.at(-1)?.stopReason, "error");
-	assert.match(rebuilt, /WebSocket closed 1012/);
+	for (const output of [live, rebuilt]) assert.equal(output.match(/WebSocket closed 1012/g)?.length, 1);
 });
 
 test("Codex 1012 before output uses SSE once without consuming session retries", async () => {

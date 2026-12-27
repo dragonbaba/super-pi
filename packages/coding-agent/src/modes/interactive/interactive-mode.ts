@@ -4459,6 +4459,11 @@ export class InteractiveMode {
 				break;
 
 			case "message_start":
+				// Backoff can be cancelled before a replacement assistant ever arrives.
+				if (this.retryCandidate) {
+					if (event.message.role === "assistant" && this.session.retryAttempt > 0) this.collapseRetryError();
+					else this.retryCandidate = undefined;
+				}
 				if (event.message.role === "custom") {
 					this.finalizeReadToolGroup();
 					this.addMessageToChat(event.message);
@@ -4724,7 +4729,6 @@ export class InteractiveMode {
 			}
 
 			case "auto_retry_start": {
-				this.collapseRetryError();
 				// Set up escape to abort retry
 				this.retryEscapeHandler = this.defaultEditor.onEscape;
 				this.defaultEditor.onEscape = this.onRetryEscape;
