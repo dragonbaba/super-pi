@@ -61,7 +61,7 @@ export interface TeamView extends BoardView {
 }
 interface Build {
 	remaining: number;
-	interrupted: boolean;
+	interruptedBy?: string;
 }
 interface Slot {
 	clock: WorkerClock;
@@ -93,6 +93,7 @@ interface Slot {
 	blockReceived?: boolean;
 	blockedThrough?: number;
 	skippedReview?: string;
+	skippedFor?: string;
 	handled?: "resume" | "takeover";
 	quotaFailure?: ProviderFailure;
 	check?: Check;
@@ -216,7 +217,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const submission = this.#board.outcome(workerId);
 		return { name, capability, charter, visibility, thinkingLevel, model: slot.model,
 			state: this.stateOf(slot), reason: slot.reason, queueReason: slot.queueReason, blocker: slot.blocker,
-			issue: slot.blockSummary, skippedReview: slot.skippedReview, epoch: slot.epoch, slow: slot.slow,
+			issue: slot.blockSummary, skippedReview: slot.skippedReview, skippedFor: slot.skippedFor, epoch: slot.epoch, slow: slot.slow,
 			failure: slot.quotaFailure ?? submission?.failure,
 			createdAt: slot.createdAt, workMs: slot.clock.elapsed(performance.now()), submission, tokens: slot.tokens, cacheRead: slot.cacheRead, cost: slot.cost };
 	}
@@ -310,7 +311,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch,
 			...(slot.queueReason ? { queueReason: slot.queueReason } : {}),
 			...(slot.blocker && slot.reason !== "handed_off" ? { blocker: slot.blocker } : {}),
-			...(slot.blockId ? { blockerId: slot.blockId, issue: slot.blockSummary, skippedReview: slot.skippedReview,
+			...(slot.skippedReview ? { skippedReview: slot.skippedReview } : {}),
+			...(slot.skippedFor ? { skippedFor: slot.skippedFor } : {}),
+			...(slot.blockId ? { blockerId: slot.blockId, issue: slot.blockSummary,
 				owner: slot.reason === "handed_off" ? coordinator : undefined } : {}),
 			...(slot.check?.state === "pending" && slot.state === "waiting" && !this.#handoffs.has(slot.check)
 				? { blockerId: slot.check.id, requestId: slot.check.request.requestId } : {}),
@@ -455,7 +458,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (opening) opening.group = batch.members[0].blindGroup;
 		this.#team = batch.teamId;
 		this.#root = batch.root;
-		const build = authors ? { interrupted: false, remaining: 0 } : undefined;
+		const build = authors ? { remaining: 0 } : undefined;
 		for (let i = 0; i < grants.length; i++) {
 			const member = batch.members[i];
 			const model = grants[i].model;
@@ -712,7 +715,21 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const write = slot.member.capability === "implementer";
 			const review = slot.member.capability === "verifier";
 			const prior = build && slot.member.after ? this.lookup(slot.member.after) : undefined;
-			if (prior?.initialFailed || (review && build?.interrupted)) { this.stop(slot); continue; }
+			if (prior?.initialFailed || (review && build?.interruptedBy !== undefined)) {
+				// The decision may already be closed. Record the actual cancellation on the reviewer.
+				if (review && build?.interruptedBy !== undefined && !slot.member.blindGroup) {
+					const author = this.#members.get(build.interruptedBy)!;
+					if (!author.member.blindGroup) {
+						slot.skippedFor = author.member.name;
+						if (author.state === "waiting") {
+							author.skippedReview ??= slot.member.name;
+							this.#view?.changed(author.member.name);
+						}
+					}
+				}
+				this.stop(slot);
+				continue;
+			}
 			const count = this.active(slot.member.route);
 			let reason: QueueReason | undefined;
 			if (prior?.build || (review && build?.remaining)) reason = "dependency";
@@ -884,13 +901,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const write = slot.member.capability === "implementer";
 		if (build && write) {
 			if (!success) {
-				build.interrupted = true;
+				build.interruptedBy ??= slot.member.workerId;
 				slot.initialFailed = true;
-				if (slot.blockId) for (const pending of this.#pending) {
-					if (pending.build !== build || pending.member.capability !== "verifier" || pending.member.blindGroup) continue;
-					slot.skippedReview = pending.member.name;
-					break;
-				}
 			}
 			build.remaining--;
 		}
@@ -977,7 +989,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		slot.state = "created";
 		if (batch) slot.build = batch;
 		else if (this.#ordered && slot.member.capability === "implementer" && slot !== this.#repair?.author)
-			slot.build = { remaining: 1, interrupted: false };
+			slot.build = { remaining: 1 };
 		this.progress(slot, "queued");
 		slot.reason = undefined;
 		this.#view?.changed(slot.member.name);
@@ -1178,6 +1190,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	coordinationContext(): string {
 		const available = [];
 		const decisions = [];
+		const skippedReviews = [];
 		const { revisited, participants } = this.coordination;
 		let remaining = 1024, total = 0;
 		for (const slot of this.#issues) {
@@ -1187,6 +1200,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			remaining -= slot.member.name.length + (slot.blockSummary?.length ?? 0) + (slot.skippedReview?.length ?? 0) + 128;
 			if (remaining < 0) continue;
 			decisions.push({ name: slot.member.name, blockerId: slot.blockId, issue: slot.blockSummary, skippedReview: slot.skippedReview });
+		}
+		// The cancelled member's identity survives a new assignment to its author, but never a task reset.
+		let omittedReviews = 0;
+		for (const id of participants) {
+			const slot = this.#members.get(id);
+			if (!slot?.skippedFor) continue;
+			remaining -= slot.member.name.length + slot.skippedFor.length + 32;
+			if (remaining < 0) omittedReviews++;
+			else skippedReviews.push({ name: slot.member.name, author: slot.skippedFor });
 		}
 		// Prefer actual file owners when a long-lived team exceeds the prompt excerpt budget.
 		let budget = 1024;
@@ -1201,7 +1223,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				available.push({ name: slot.member.name, role: slot.member.capability, scope, revisited: !pass || undefined });
 			}
 		}
-		return this.coordination.context(available, decisions, total);
+		return this.coordination.context(available, decisions, total, skippedReviews, omittedReviews);
 	}
 	/** One synchronous admission. All queues are populated before the pump can run. */
 	postBatch(work: readonly WorkAssignment[]): string {
@@ -1217,7 +1239,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const id = this.#board.assign(work);
 		this.#revision++;
 		this.#wakeWhenQuiet = true;
-		const build = this.#ordered && authors ? { remaining: authors, interrupted: false } : undefined;
+		const build = this.#ordered && authors ? { remaining: authors } : undefined;
 		for (const slot of slots) this.queue(slot, build);
 		return id;
 	}

@@ -19,8 +19,9 @@ function plain(value: string): string { return safeMenuText(value).replace(bidi,
 
 function summary(row: Row, recent?: string): string {
 	if (row.visibility === "blind" && !row.submission) return "盲测尚未揭示";
-	if (row.issue) return (row.skippedReview ? "未执行审查 " + plain(row.skippedReview) + "\n" : "") + plain(row.issue);
-	return row.submission?.text ? plain(row.submission.text) : recent ?? "暂无公开结论";
+	if (row.skippedFor) return "前置成员 " + plain(row.skippedFor) + " 未完成，审查未执行";
+	const detail = row.issue ? plain(row.issue) : row.submission?.text ? plain(row.submission.text) : recent ?? "暂无公开结论";
+	return row.skippedReview ? "未执行审查 " + plain(row.skippedReview) + "\n" + detail : detail;
 }
 
 function label(row: Row): string {

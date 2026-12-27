@@ -1385,6 +1385,42 @@ for (const when of ["active", "waiting", "cold"]) test("takeover keeps leases an
 	assert.equal(team.status("author").blockerId, next);
 });
 
+test("taking over before yield preserves the cancelled review without reopening the decision", async t => {
+	const { team, accept, finish, prompts } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build tests");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	const id = team.board("id-author", blockedPost);
+	team.decide("takeover", "author", id);
+	assert.equal(team.status("author").skippedReview, undefined);
+	assert.equal(team.status("review").queueReason, "dependency");
+	finish("author", { status: "blocked", text: "incomplete", cold: true });
+	await team.waitForIdle();
+	assert.equal(team.status("review").state, "killed");
+	assert.equal(team.status("author").skippedReview, "review");
+	assert.equal(team.status("author").blockerId, undefined);
+	assert.equal(team.inspect("author").skippedReview, "review");
+	assert.equal(team.activity.counts.blocked, 0);
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const panel = new SwarmPanel(team, { terminal: { rows: 24 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
+	assert.match(panel.render(120).join(""), /未执行审查 review/);
+	panel.close();
+	team.coordination.handoff();
+	assert.match(team.coordination.checkpoint([{ toolName: "swarm" } as import("@super-pi/ai").ToolResultMessage], true)!, /compaction/);
+	const context = JSON.parse(team.coordinationContext());
+	assert.equal(context.decisions, undefined);
+	assert.deepEqual(context.skippedReviews, [{ name: "review", author: "author" }]);
+	assert.equal(prompts.length, 1);
+	team.post({ kind: "work", to: "author", text: "new work" });
+	await tick();
+	assert.equal(team.status("author").skippedReview, undefined);
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, context.skippedReviews);
+	team.selectTask("different goal");
+	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews, undefined);
+});
+
 test("resume while working sends one assignment and an explicit resolution can close it this turn", async t => {
 	const { team, accept, finish, prompts } = fixture();
 	t.after(() => team.drain());
