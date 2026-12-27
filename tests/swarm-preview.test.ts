@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -1238,7 +1238,9 @@ test("CodeMode file_batch edits four independent targets during two observer tur
 	assert.equal(batches.length, 3);
 	const scope = batches[0].arguments[6];
 	assert.ok(scope && typeof scope !== "string");
-	assert.deepEqual(scope.paths, paths.map(path => join(f.root, path)));
+	// Windows can expose TEMP through an 8.3 alias. Native authorization binds the resolved paths.
+	const canonicalRoot = realpathSync.native(f.root);
+	assert.deepEqual(scope.paths, paths.map(path => join(canonicalRoot, path)));
 	for (const mixed of batches.slice(1)) assert.deepEqual(mixed.arguments[6], { operation: "file_batch" });
 	assert.match(JSON.parse(replies[0]).guidance, /file_batch.*scope/);
 	assert.match(replies[1], /file_batch: completed/);
