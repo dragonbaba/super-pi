@@ -46,7 +46,7 @@ function instructions(member: Member) {
 					"Only one team repair at a time. Never escalate REPAIR_BUSY. On recheck inspect the new version independently before final checks."
 				: "Report only what your observations support.",
 		member.capability === "verifier" && member.visibility === "shared"
-			? "For side-effecting checks or requested final verification after review, send board_post with kind verification_request to coordinator. Include a unique requestId, exact commands, workspace-relative candidate input files, expectedCheck and purpose in verification. End the turn immediately. On wake read the result, judge coverage and uncertainty. Do not repeat side effects."
+			? "For side-effecting checks or requested final verification after review, send board_post with kind verification_request to coordinator. Include a unique requestId, exact commands, workspace-relative candidate input files, expectedCheck and purpose in verification. End the turn immediately. On wake read the result, judge coverage and uncertainty. Rejected means nothing ran. Follow revised scope and use a fresh requestId for corrected checks. Do not repeat side effects."
 			: "Work from your assigned evidence.",
 		"Return one concise evidence-based conclusion, including uncertainty and file or command references. No raw logs. Put findings and limitations first. Maximum " + REPORT_BYTES + " UTF-8 bytes.",
 		JSON.stringify({ name: member.name, charter: member.charter, scope: member.scope, deliverable: member.deliverable,

@@ -15,6 +15,7 @@ export const AUTHOR_READY = 'board_post({to:"coordinator",kind:"note",text:"<bri
 export const REPAIR_BUSY = "[REPAIR_BUSY] Only one repair can run at a time. The first request still stands. Defer other findings until recheck.";
 const boardErrors = Object.freeze({
 	repair_busy: REPAIR_BUSY,
+	no_block: "[NO_BLOCK] Only your active ordinary blocker can be resolved. A note is informational. End the turn for a pending approval or verification.",
 	work_to_coordinator: "[WORK_TO_COORDINATOR] Work assigns a new task. For author readiness use " + AUTHOR_READY + ".",
 	repair_evidence: "[REPAIR_EVIDENCE] Only a verifier's repair accepts evidence. Put readiness details in note text.",
 	author_work: "[AUTHOR_WORK] Only a verifier can request repair from a waiting author. Use a note for information.",
@@ -51,7 +52,7 @@ export const workerApis = [
 export function supportsWorkerApi(api: Api): boolean {
 	return (workerApis as readonly string[]).includes(api);
 }
-export type PostKind = "note" | "work" | "repair" | "blocked" | "approval" | "dispute" | "verification_request";
+export type PostKind = "note" | "work" | "repair" | "blocked" | "resolved" | "approval" | "dispute" | "verification_request";
 export interface Post { to: string; kind: PostKind; text: string; evidence?: string; verification?: VerificationSpec }
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
 export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true; contextLimit?: true }

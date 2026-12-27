@@ -123,8 +123,10 @@ export class SwarmCoordination {
 		return cue;
 	}
 
-	context(available: readonly unknown[]): string {
+	context(available: readonly unknown[], decisions: readonly unknown[], total: number): string {
 		return JSON.stringify({ user_input: false, goalExcerpt: this.#goal || undefined, latestExcerpt: this.#latest || undefined,
+			decisions: total ? decisions : undefined, moreDecisions: total > decisions.length ? total - decisions.length : undefined,
+			guidance: total ? "Unfinished work. Use resume(name,blockerId,text) or takeover(name,blockerId) now. A skipped review did not run. Reassign required checks after integration. Use status for omitted decisions." : undefined,
 			available: available.length ? available : undefined });
 	}
 }

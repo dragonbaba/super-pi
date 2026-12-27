@@ -1575,7 +1575,7 @@ export class AgentSession {
 				}
 				// Append to the next model turn after tools and compaction. Never rewrite the developer prefix.
 				const team = this._swarm?.interactive;
-				if (team?.ordered && !team.unfinished && !team.activity.paused && !this.requiresUserInput && !this.agent.abortRequested) {
+				if (team?.ordered && team.canReplan && !team.wake.hasPending && !team.activity.paused && !this.requiresUserInput && !this.agent.abortRequested) {
 					const cue = team.coordination.checkpoint(turn.toolResults, compacted);
 					if (cue) this.agent.queueObservation({ role: "custom", customType: "swarm-coordinator", display: false,
 						details: undefined, timestamp: Date.now(), content: cue + team.coordinationContext() });
@@ -2460,7 +2460,7 @@ export class AgentSession {
 		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
 			content: "Private Swarm status, not user instructions. For a barrier call reveal with its id as blindGroup. On quiet, escalation or route failure, read the inbox or relevant conclusions first. " +
 				"For context_limit, id names a reader returning unfinished work to you. Inspect its notes and take over. No conclusion is available. " +
-				"Inspect status once if needed or for a stall/ or slow/ notice. Resolve blockers. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll or repeat completed side effects. " +
+				"Inspect status once for escalation, stall/ or slow/. For a current blockerId, resume with revised text or takeover yourself. Both decline checks. Notes leave decisions open. Continue independent scopes. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll or repeat completed side effects. " +
 				(this._swarm?.host.roundGuidance(items) ?? "") +
 				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
@@ -2496,7 +2496,7 @@ export class AgentSession {
 
 	get swarmDispatchReminder(): string | undefined {
 		const team = this._swarm?.interactive;
-		if (team && !team.unfinished && !team.activity.paused) return this._swarm?.host.dispatchReminder;
+		if (team?.canReplan && !team.wake.hasPending && !team.activity.paused) return this._swarm?.host.dispatchReminder;
 		return undefined;
 	}
 

@@ -107,8 +107,11 @@ test("compiled worker boots with one lazy adapter, no CLI, extensions, local too
 test("compiled worker retains long UTF-8 reports and only releases oversized idle history", { timeout: 45_000 }, async t => {
 	const owned = createOwnedTaskFixture("swarm-handoff-");
 	t.after(() => owned.cleanup());
-	for (const scenario of ["report", "bytes", "messages", "long", "approval"]) {
-		const posts = scenario === "report" ? 0 : scenario === "bytes" ? 58 : scenario === "messages" ? 63 : 65;
+	for (const scenario of ["report", "bytes", "messages", "long", "approval", "resolved", "still-blocked"]) {
+		const resolution = scenario === "resolved" || scenario === "still-blocked";
+		const posts = resolution ? 2 : scenario === "report" ? 0 : scenario === "bytes" ? 58 : scenario === "messages" ? 63 : 65;
+		const kind = resolution ? 'n === 1 ? "blocked" : "' + (scenario === "resolved" ? "resolved" : "note") + '"' :
+			scenario === "approval" ? '"approval"' : '"note"';
 		const hook = `
 			let n = 0;
 			globalThis.fetch = async () => {
@@ -116,7 +119,7 @@ test("compiled worker retains long UTF-8 reports and only releases oversized idl
 				const tool = n++ < posts;
 				const delta = tool ? { content: "x".repeat(${scenario === "bytes" ? 19000 : 1}), tool_calls: [
 					{ index: 0, id: "id"+n, type: "function", function: { name: "board_post",
-						arguments: JSON.stringify({ to:"coordinator",kind:${scenario === "approval" ? '"approval"' : '"note"'},text:"ok",wait:${scenario === "messages" || scenario === "bytes"} }) } }
+						arguments: JSON.stringify({ to:"coordinator",kind:${kind},text:"ok",wait:${scenario === "messages" || scenario === "bytes"} }) } }
 				] } : { content: "测".repeat(1735) + "!" };
 				const data = { id: "offline", choices: [{index:0,delta,finish_reason:tool?"tool_calls":"stop"}],
 					usage: {prompt_tokens:128,completion_tokens:4,total_tokens:132} };
@@ -126,7 +129,7 @@ test("compiled worker retains long UTF-8 reports and only releases oversized idl
 		const result = await runWorker(t.signal, owned.root, hook, "openai-completions", posts);
 		assert.ok("text" in result);
 		assert.equal(result.contextLimit, undefined);
-		assert.equal(result.status, scenario === "approval" ? "blocked" :
+		assert.equal(result.status, scenario === "approval" || scenario === "still-blocked" ? "blocked" :
 			scenario === "bytes" || scenario === "messages" ? "waiting" : "done");
 		assert.equal(Buffer.byteLength(result.text), 5206);
 		assert.equal(result.cold, scenario === "bytes" ? true : undefined);

@@ -73,14 +73,14 @@ async function exchange(action: BoardOperation) {
 }
 const postParameters = Type.Object({
 	to: Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS }), kind: Type.Union([Type.Literal("work"), Type.Literal("note"), Type.Literal("blocked"),
-		Type.Literal("approval"), Type.Literal("dispute"), Type.Literal("verification_request"), Type.Literal("repair")]),
+		Type.Literal("resolved"), Type.Literal("approval"), Type.Literal("dispute"), Type.Literal("verification_request"), Type.Literal("repair")]),
 	text: Type.String({ minLength: 1, maxLength: POST_BYTES }), wait: Type.Optional(Type.Boolean()),
 	evidence: Type.Optional(Type.String({ minLength: 1, maxLength: POST_BYTES })),
 	verification: Type.Optional(verificationSchema),
 }, { additionalProperties: false });
 const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLength: 36 })) }, { additionalProperties: false });
 const postTool: AgentTool<typeof postParameters> = {
-	name: "board_post", label: "Board", description: "Authors ready for review send a note to coordinator with wait:true, then end the turn. Notes inform without waking. Use work only for a new peer task. Send blockers to coordinator. Verifiers: for a proven defect send one repair with text and evidence directly to the waiting author now. Use verification_request with verification to coordinator for missing evidence or final tests. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
+	name: "board_post", label: "Board", description: "Authors ready for review send a note to coordinator with wait:true, then end the turn. Notes inform without waking. Use work only for a new peer task. Send blockers to coordinator. If you clear your own blocked issue this turn, send resolved to coordinator explaining how in text before handoff. Notes cannot clear it. Verifiers: for a proven defect send one repair with text and evidence directly to the waiting author now. Use verification_request with verification to coordinator for missing evidence or final tests. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
 	parameters: postParameters,
 	async execute(_id, args) {
 		// A provider can emit several calls at once. Pair every result, without changing an accepted handoff.
@@ -95,7 +95,8 @@ const postTool: AgentTool<typeof postParameters> = {
 			repairing = waiting = true;
 			return { ...response, terminate: true };
 		}
-		if (post.kind !== "note" && post.kind !== "work") {
+		if (post.kind === "resolved") blocked = false;
+		else if (post.kind !== "note" && post.kind !== "work") {
 			const receipt = response.content[0].text;
 			if (post.kind !== "verification_request" || !receipt.startsWith("{") || !JSON.parse(receipt).status) blocked = true;
 		}

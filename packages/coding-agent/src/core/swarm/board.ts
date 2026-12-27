@@ -142,7 +142,7 @@ export class Board {
 				if (from.member && to.member?.capability === "implementer") throw new BoardRejection("author_work");
 				break;
 			case "note": break;
-			case "blocked": case "approval": case "dispute":
+			case "blocked": case "resolved": case "approval": case "dispute":
 				if (target !== coordinator) throw Error("Requires coordinator");
 				break;
 			default: throw Error("Unsupported board event");
@@ -275,18 +275,22 @@ export class Board {
 		} catch (error) { this.#records--; this.#bytes -= PAGE_BYTES; throw error; }
 		return id;
 	}
-	reply(result: VerificationResult): void {
+	reply(result: VerificationResult, text?: string): void {
 		const to = this.shared(result.workerId);
 		if (!to.reserved) throw Error("No pending verification");
+		if (text !== undefined) measure(text);
+		const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator,
+			kind: "verification_result", text: text ?? (result.status === "rejected" ? "Coordinator took over. No checks ran. Do not retry."
+				: "Review observed results against expectedCheck"), verification: result };
+		const bytes = this.measureLetter(letter, this.#bytes - PAGE_BYTES, this.#records - 1);
 		to.reserved = false;
 		this.#records--;
 		this.#bytes -= PAGE_BYTES;
-		this.enqueue(to, { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator,
-			kind: "verification_result", text: "Review observed results against expectedCheck", verification: result });
+		this.commit(to, letter, bytes);
 	}
 
 	/** No cursor replays the current page. Only this inbox's issued token acknowledges its records. */
-	read(id: string, cursor?: string): string {
+	read(id: string, cursor?: string, onBlockReceipt?: (name: string, id: string) => void): string {
 		const inbox = this.shared(id);
 		if (cursor !== undefined && cursor !== inbox.ack) {
 			if (!inbox.page || cursor !== inbox.page.cursor)
@@ -296,6 +300,7 @@ export class Board {
 				const item = inbox.letters[i];
 				this.#bytes -= item.bytes;
 				if (item.letter.kind === "work") inbox.workAcknowledged++;
+				if (item.letter.kind === "blocked" && id === coordinator) onBlockReceipt?.(item.letter.from, item.letter.id);
 			}
 			this.#records -= count;
 			inbox.letters.splice(0, count);
