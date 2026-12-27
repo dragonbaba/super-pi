@@ -14,7 +14,7 @@ import type {
 } from "../types.ts";
 
 export const streamedToolArgumentOwnership = "mutation-with-generation" as const;
-import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
+import { formatProviderError, normalizeProviderError, recordProviderFailure } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { observeEffectiveDispatch } from "../utils/effective-dispatch.ts";
 import { headersToRecord } from "../utils/headers.ts";
@@ -126,6 +126,7 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 			stream.end();
 		} catch (error) {
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+			recordProviderFailure(output, error);
 			output.errorMessage = formatAzureOpenAIError(error);
 			annotateRequestBodyFailure(error, output);
 			stream.push({ type: "error", reason: output.stopReason, error: output });

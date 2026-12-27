@@ -16,6 +16,7 @@ import type {
 } from "../types.ts";
 
 export const streamedToolArgumentOwnership = "mutation-with-generation" as const;
+import { recordProviderFailure } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { observeEffectiveDispatch } from "../utils/effective-dispatch.ts";
 import { shortHash } from "../utils/hash.ts";
@@ -200,6 +201,7 @@ export const stream: StreamFunction<"mistral-conversations", MistralOptions> = (
 			stream.end();
 		} catch (error) {
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+			recordProviderFailure(output, error);
 			output.errorMessage = formatMistralError(error);
 			stream.push({ type: "error", reason: output.stopReason, error: output });
 			stream.end();

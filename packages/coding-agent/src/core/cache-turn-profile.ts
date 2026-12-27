@@ -20,8 +20,9 @@ export function latestCodexRequestSummary(branch: readonly SessionEntry[]): stri
 		const item = trace.firstChangedItem;
 		const position = trace.history === "changed" && item !== undefined && Number.isSafeInteger(item) && item > 0 ? ` at input item ${item}` : "";
 		const reason = trace.changedSetting ?? trace.fullReason;
+		const recovery = trace.recovery === "reconnected" || trace.recovery === "temporary-sse" ? ` (${trace.recovery})` : "";
 		const detail = typeof reason === "string" && TRACE_REASON.test(reason) ? ` (${reason})` : "";
-		return `${trace.transport}, instructions ${trace.instructions}, history ${trace.history}${position}${detail}, adapter ${trace.adapterBuild.slice(0, 16)}`;
+		return `${trace.transport}${recovery}, instructions ${trace.instructions}, history ${trace.history}${position}${detail}, adapter ${trace.adapterBuild.slice(0, 16)}`;
 	}
 	return undefined;
 }

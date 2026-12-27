@@ -50,7 +50,8 @@ import {
 	createAssistantMessageDiagnostic,
 	formatThrownValue,
 } from "../utils/diagnostics.ts";
-import { formatProviderError, normalizeProviderError, recordProviderFailure } from "../utils/error-body.ts";
+import { formatProviderError, normalizeProviderError, providerFailureFromCode, recordProviderFailure } from "../utils/error-body.ts";
+import { isTerminalProviderLimitError } from "../utils/retry.ts";
 import { requestBodyUtf8Bytes } from "../utils/request-body-observer.ts";
 import { annotateRequestBodyFailure } from "../utils/request-body-size.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
@@ -192,6 +193,7 @@ interface CodexTurnRouting {
     accountId: string;
     sessionId?: string;
     token?: string;
+    recovery?: "reconnect" | "sse";
 }
 function captureTurnState(routing: CodexTurnRouting | undefined, value: unknown): void {
     if (routing && !routing.token && typeof value === "string" && VISIBLE_HEADER.test(value))
@@ -202,7 +204,6 @@ const DEFAULT_CODEX_INSTRUCTIONS = "You are a helpful assistant.";
 const X_CODEX_ROUTING_HINT_HEADER = "x-codex-routing-hint";
 const X_CODEX_BETA_FEATURES_HEADER = "x-codex-beta-features";
 const REMOTE_COMPACTION_V2_FEATURE = "remote_compaction_v2";
-const TERMINAL_RATE_LIMIT_PATTERN = /GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|available balance|insufficient_quota|out of budget|quota exceeded|billing/i;
 const RETRYABLE_ERROR_PATTERN = /rate.?limit|overloaded|service.?unavailable|upstream.?connect|connection.?refused/i;
 const TRAILING_SLASHES_PATTERN = /\/+$/;
 const WSS_PROTOCOL_PATTERN = /^wss:/;
@@ -239,17 +240,14 @@ function assertSuccessfulOutput(output: AssistantMessage): asserts output is Suc
 // ============================================================================
 // Retry Helpers
 // ============================================================================
-function isTerminalRateLimitError(errorText: string) {
-    return TERMINAL_RATE_LIMIT_PATTERN.test(errorText);
-}
 function isRetryableError(status: number, errorText: string, code?: string) {
-    if (status === 413 || isCodexBodySizeCode(code)) return false;
-    if (status === 429 && isTerminalRateLimitError(errorText)) {
-        return false;
-    }
-    if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    if (status === 401 || status === 402 || status === 403 || status === 413 || isCodexBodySizeCode(code)) return false;
+    const failure = providerFailureFromCode(code);
+    if (failure === "auth" || failure === "quota" || isTerminalProviderLimitError(errorText)) return false;
+    if (status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
         return true;
     }
+    if (status >= 400 && status < 500) return failure === "rate_limit" || failure === "transient";
     return RETRYABLE_ERROR_PATTERN.test(errorText);
 }
 function getRetryAfterDelayMs(headers: Headers) {
@@ -509,11 +507,12 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
 			const transport = capabilities.websocketContinuation ? options?.transport || "auto" : "sse";
             let startEmitted = false;
             let failedWebSocketBytes: number | undefined;
-            const websocketDisabledForSession = transport !== "sse" && isWebSocketSseFallbackActive(owner, cacheSessionId);
-            if (websocketDisabledForSession) {
-                recordWebSocketSseFallback(owner, cacheSessionId);
+            const websocketDisabled = transport !== "sse" &&
+                (routing?.recovery === "sse" || isWebSocketSseFallbackActive(owner, cacheSessionId));
+            if (websocketDisabled) {
+                recordWebSocketSseFallback(owner, cacheSessionId, routing?.recovery === "sse");
             }
-            if (transport !== "sse" && !websocketDisabledForSession) {
+            if (transport !== "sse" && !websocketDisabled) {
                 let websocketStarted = false;
                 let retriedWebSocketConnectionLimit = false;
                 let retriedMissingWebSocketContinuation = false;
@@ -531,6 +530,10 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                             throw new Error("Request was aborted");
                         }
                         assertSuccessfulOutput(output);
+                        if (routing?.recovery === "reconnect") {
+                            if (output.codexRequestTrace) output.codexRequestTrace.recovery = "reconnected";
+                            routing.recovery = undefined;
+                        }
                         if (cacheSessionId && checkpoint && owner.replacements.get(cacheSessionId) === checkpoint) owner.replacements.delete(cacheSessionId);
                         stream.push({
                             type: "done",
@@ -555,21 +558,27 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                         if (aborted || (isCodexNonTransportError(error) && !connectionLimitBeforeStart)) {
                             throw error;
                         }
+                        // Never replay a started response here. The session owns backoff and
+                        // retries. A second failure of the fresh connection uses SSE for this turn.
+                        const oversized = error instanceof WebSocketCloseError && error.requestBytes !== undefined;
+                        const temporary = !oversized && (routing?.recovery === "reconnect" || isTemporarySocketClose(error));
+                        if (temporary && routing) routing.recovery = routing.recovery === "reconnect" ? "sse" : "reconnect";
                         appendAssistantMessageDiagnostic(output, createAssistantMessageDiagnostic("provider_transport_failure", error, {
                             configuredTransport: transport,
                             fallbackTransport: websocketStarted ? undefined : "sse",
+                            recovery: temporary ? routing?.recovery ?? "reconnect" : undefined,
                             eventsEmitted: websocketStarted,
                             phase: websocketStarted ? "after_message_stream_start" : "before_message_stream_start",
                             requestBytes: webSocketRequestBytes(error),
                         }));
                         recordWebSocketFailure(owner, cacheSessionId, error);
                         if (websocketStarted) {
-                            if (!(error instanceof WebSocketCloseError && error.requestBytes !== undefined)) activateWebSocketSseFallback(owner, cacheSessionId);
+                            if (!temporary && !oversized) activateWebSocketSseFallback(owner, cacheSessionId);
                             throw error;
                         }
                         if (error instanceof WebSocketCloseError && error.requestBytes !== undefined) {
                             failedWebSocketBytes = error.requestBytes;
-                        } else recordWebSocketSseFallback(owner, cacheSessionId);
+                        } else recordWebSocketSseFallback(owner, cacheSessionId, temporary);
                         break;
                     }
                 }
@@ -693,6 +702,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             }
             options.signal?.throwIfAborted();
             output.codexRequestTrace = requestTrace(body, "sse");
+            if (routing?.recovery && transport !== "sse") output.codexRequestTrace.recovery = "temporary-sse";
             if (checkpoint) {
                 output.codexRequestTrace.history = "compaction";
                 output.codexRequestTrace.fullReason = "compaction-replacement";
@@ -703,7 +713,8 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
         }
         catch (error) {
             output.stopReason = options?.signal?.aborted ? "aborted" : "error";
-            recordProviderFailure(output, error);
+            if (output.stopReason === "error" && isTemporarySocketClose(error)) output.providerFailure = "transient";
+            else recordProviderFailure(output, error);
             output.errorMessage = audioErrorMessage(formatProviderError(normalizeProviderError(error)),
                 error instanceof CodexApiError ? error.code : undefined);
             annotateRequestBodyFailure(error, output);
@@ -1409,10 +1420,10 @@ registerSessionResourceCleanup(cleanupOpenAICodexSessionResources);
 function isWebSocketSseFallbackActive(owner: CodexTransportOwner, sessionId: string | undefined): boolean {
     return sessionId ? owner.websocketSseFallbackSessions.has(sessionId) : false;
 }
-function recordWebSocketSseFallback(owner: CodexTransportOwner, sessionId: string | undefined): void {
+function recordWebSocketSseFallback(owner: CodexTransportOwner, sessionId: string | undefined, temporary = false): void {
     if (!sessionId || !owner.isActive)
         return;
-    activateWebSocketSseFallback(owner, sessionId);
+    if (!temporary) activateWebSocketSseFallback(owner, sessionId);
     const stats = getOrCreateWebSocketDebugStats(owner, sessionId);
     stats.sseFallbacks++;
 }
@@ -1458,6 +1469,10 @@ async function getWebSocketConstructor(env?: ProviderEnv): Promise<WebSocketCons
     if (typeof ctor !== "function")
         return null;
     return ctor as WebSocketConstructor;
+}
+function isTemporarySocketClose(error: unknown): boolean {
+    return error instanceof WebSocketCloseError &&
+        (error.code === 1006 || error.code === 1011 || error.code === 1012 || error.code === 1013 || error.code === 1014);
 }
 class WebSocketCloseError extends Error {
     requestBytes: number | undefined;

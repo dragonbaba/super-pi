@@ -89,6 +89,8 @@ export interface SessionMessageEntry extends SessionEntryBase {
 	swarmCallEntryId?: string;
 	/** Fold only this assistant's thinking in the transcript, including after restart. */
 	swarmThinking?: true;
+	/** Presentation only. Only a dispatched retry can supersede an adjacent failed response. */
+	retryOf?: string;
 	/** Keep the error visible. Interrupted assistants can have several calls and no result. */
 	swarmRedaction?: { assistantId: string; toolName: string; callIds: string[] };
 }
@@ -1237,7 +1239,7 @@ export class SessionManager {
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
 	appendMessage(message: Message | CustomMessage | BashExecutionMessage, swarmCallEntryId?: string,
-		undispatchedControl?: string, swarmThinking = false): string {
+		undispatchedControl?: string, swarmThinking = false, retry = false): string {
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.byId),
@@ -1246,6 +1248,12 @@ export class SessionManager {
 			message,
 		};
 		if (swarmThinking && message.role === "assistant") entry.swarmThinking = true;
+		if (retry && message.role === "assistant" && entry.parentId) {
+			const parent = this.byId.get(entry.parentId);
+			if (parent?.type === "message" && parent.message.role === "assistant" && parent.message.stopReason === "error") {
+				entry.retryOf = parent.id;
+			}
+		}
 		if (swarmCallEntryId && message.role === "toolResult") {
 			if (message.isError) entry.swarmRedaction = {
 				assistantId: swarmCallEntryId, toolName: message.toolName, callIds: [message.toolCallId],

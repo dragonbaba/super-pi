@@ -21,10 +21,20 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	// Generic quota/budget/billing exhaustion. `insufficient_quota` is OpenAI's
 	// quota/billing error code; the other strings cover common gateway wording.
 	"insufficient_quota",
+	"quota_exceeded",
+	"usage_limit_reached",
+	"usage_not_included",
 	"out of budget",
 	"quota exceeded",
 	"billing",
 ]);
+
+export function isTerminalProviderLimitError(text: string): boolean {
+	return NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(text);
+}
+
+// The direct Responses socket includes the close code even when no HTTP status survives.
+const TERMINAL_SOCKET_CLOSE = /^(?:OpenAI )?WebSocket closed (?:mid-request \(code=|before open \()?100[89]\b/i;
 
 const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Generic provider load, HTTP status, and server-side transient failures.
@@ -61,6 +71,8 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"getaddrinfo",
 	"ENOTFOUND",
 	"EAI_AGAIN",
+	// Some SDKs preserve only the platform error message and discard error.code.
+	"\\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_SOCKET)\\b",
 	"upstream.?connect",
 	"reset before headers",
 	"socket hang up",
@@ -242,7 +254,9 @@ export async function retryAssistantCall(
  */
 export function isRetryableAssistantError(message: AssistantMessage): boolean {
 	if (message.stopReason !== "error" || !message.errorMessage) return false;
+	const failure = message.providerFailure;
+	if (failure === "auth" || failure === "quota" || failure === "request") return false;
 	const errorMessage = message.errorMessage;
-	if (NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN.test(errorMessage) || isRequestBodyTooLarge(message)) return false;
-	return RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);
+	if (isTerminalProviderLimitError(errorMessage) || TERMINAL_SOCKET_CLOSE.test(errorMessage) || isRequestBodyTooLarge(message)) return false;
+	return failure === "transient" || RETRYABLE_PROVIDER_ERROR_PATTERN.test(errorMessage);
 }

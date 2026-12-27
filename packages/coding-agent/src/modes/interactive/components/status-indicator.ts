@@ -39,12 +39,16 @@ export class WorkingStatusIndicator extends StatusIndicator {
 	}
 }
 
+const SERVICE_RESTART = /^WebSocket closed (?:1012\b|mid-request \(code=1012\b)/;
+
 export class RetryStatusIndicator extends StatusIndicator {
 	private countdown: CountdownTimer | undefined;
 
-	constructor(ui: TUI, attempt: number, maxAttempts: number, delayMs: number) {
-		const retryMessage = (seconds: number) =>
-			`Retrying (${attempt}/${maxAttempts}) in ${seconds}s... (${keyText("app.interrupt")} to cancel)`;
+	constructor(ui: TUI, attempt: number, maxAttempts: number, delayMs: number, errorMessage?: string) {
+		const restart = errorMessage && SERVICE_RESTART.test(errorMessage);
+		const retryMessage = (seconds: number) => restart
+			? `服务重启，${seconds} 秒后重试 (${attempt}/${maxAttempts}) · ${keyText("app.interrupt")} 取消`
+			: `Retrying (${attempt}/${maxAttempts}) in ${seconds}s... (${keyText("app.interrupt")} to cancel)`;
 		super(
 			"retry",
 			ui,
