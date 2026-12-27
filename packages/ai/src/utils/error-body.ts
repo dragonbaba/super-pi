@@ -53,22 +53,28 @@ export function providerFailureFromCode(code: unknown): ProviderFailure | undefi
 
 // OpenAI exposes code/type directly, Anthropic may wrap its error envelope twice.
 // Do not infer routing decisions from display messages, request IDs or arbitrary body text.
-function classifyFailure(error: SdkErrorShape): ProviderFailure | undefined {
+function classifyFailure(error: SdkErrorShape, output: AssistantMessage): ProviderFailure | undefined {
 	const status = extractStatus(error);
+	if (status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599) output.providerHttpStatus = status;
+	let value: unknown = error;
+	let failure: ProviderFailure | undefined;
+	for (let i = 0; i < 3 && value && typeof value === "object"; i++) {
+		const entry = value as { code?: unknown; type?: unknown; error?: unknown };
+		const code = providerFailureFromCode(entry.code) ? entry.code : entry.type;
+		const kind = providerFailureFromCode(code);
+		if (kind && typeof code === "string" && (!failure || kind === "quota" || kind === "auth")) {
+			output.providerErrorCode = code;
+			failure = kind;
+			if (kind === "quota" || kind === "auth") break;
+		}
+		value = entry.error;
+	}
 	if (status === 402) return "quota";
 	if (status === 401 || status === 403) return "auth";
 	if (status === 413) return "request";
 	// Smithy can surface Bedrock throttling as a 400 with a named exception.
 	if (error.$metadata && error.name === "ThrottlingException") return "rate_limit";
-	let value: unknown = error;
-	let failure: ProviderFailure | undefined;
-	for (let i = 0; i < 3 && value && typeof value === "object"; i++) {
-		const entry = value as { code?: unknown; type?: unknown; error?: unknown };
-		const kind = providerFailureFromCode(entry.code) ?? providerFailureFromCode(entry.type);
-		if (kind === "quota" || kind === "auth") return kind;
-		failure ??= kind;
-		value = entry.error;
-	}
+	if (failure === "quota" || failure === "auth") return failure;
 	if (status === 429) return "rate_limit";
 	if (status === 408 || status === 500 || status === 502 || status === 503 || status === 504 || status === 529) return "transient";
 	if (failure) return failure;
@@ -76,13 +82,21 @@ function classifyFailure(error: SdkErrorShape): ProviderFailure | undefined {
 	// The SDK can wrap a failed fetch whose own cause is a socket error.
 	value = error.cause;
 	for (let i = 0; i < 2 && value instanceof Error; i++, value = value.cause) {
-		if (providerFailureFromCode((value as { code?: unknown }).code) === "transient") return "transient";
+		const code = (value as { code?: unknown }).code;
+		if (typeof code === "string" && providerFailureFromCode(code) === "transient") {
+			output.providerErrorCode = code;
+			return "transient";
+		}
 	}
 }
 
 export function recordProviderFailure(output: AssistantMessage, error: unknown): void {
 	if (output.stopReason !== "error" || !(error instanceof Error)) return;
-	const failure = classifyFailure(error) ?? providerFailureFromCode(output.rawStopReason);
+	let failure = classifyFailure(error, output);
+	if (!failure) {
+		failure = providerFailureFromCode(output.rawStopReason);
+		if (failure) output.providerErrorCode = output.rawStopReason;
+	}
 	if (failure) output.providerFailure = failure;
 }
 

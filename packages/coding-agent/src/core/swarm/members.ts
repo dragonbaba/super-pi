@@ -8,6 +8,7 @@ export type Capability = "observer" | "observer-shell" | "verifier" | "implement
 export interface SwarmMember {
 	readonly name: string;
 	readonly after?: string;
+	readonly replaces?: string;
 	readonly charter: string;
 	readonly scope: string;
 	readonly brief: string;
@@ -25,7 +26,7 @@ const reserved = new Set(["coordinator", "system", "host", "all"]);
 const controls = /[\p{Cc}\p{Cs}\p{Bidi_Control}]/u;
 // Assignment prose permits tab, LF and CR. Names, routes and enum values remain single-line.
 const proseControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Cs}\p{Bidi_Control}]/u;
-const fields = new Set(["name", "charter", "scope", "brief", "deliverable", "stopCondition",
+const fields = new Set(["name", "charter", "scope", "brief", "deliverable", "stopCondition", "replaces",
 	"capability", "after", "route", "thinkingLevel", "visibility", "blindGroup", "workspace", "context"]);
 
 export function addressKey(name: string): string {
@@ -60,6 +61,17 @@ function dependency(value: string, capability: Capability, earlier: readonly Swa
 	throw Error("Use after only for an author or observer depending on one earlier author. Run serial reads directly.");
 }
 
+function checkBudget(charter: string, scope: string, brief: string, deliverable: string, stop: string): void {
+	if (charter.length + scope.length + brief.length + deliverable.length + stop.length > MAX_TASK_CHARS)
+		throw Error("Swarm assignment exceeds task budget");
+}
+
+export function reviseScope<T extends SwarmMember>(current: T, scope: string): T {
+	text({ scope }, "scope", MAX_FIELD_CHARS, proseControls);
+	checkBudget(current.charter, scope, current.brief, current.deliverable, current.stopCondition);
+	return Object.freeze({ ...current, scope });
+}
+
 function member(input: unknown) {
 	const item = record(input);
 	for (const key of Object.keys(item)) if (!fields.has(key)) throw Error("Unknown Swarm member field");
@@ -87,10 +99,11 @@ function member(input: unknown) {
 		: "Report the result, evidence and remaining gaps.";
 	const stopCondition = Object.hasOwn(item, "stopCondition") ? text(item, "stopCondition", MAX_FIELD_CHARS, proseControls)
 		: "Stop when the brief is satisfied or blocked.";
-	if (charter.length + scope.length + brief.length + deliverable.length + stopCondition.length > MAX_TASK_CHARS)
-		throw Error("Swarm assignment exceeds task budget");
+	checkBudget(charter, scope, brief, deliverable, stopCondition);
 	const after = item.after === undefined ? undefined : text(item, "after", MAX_ADDRESS_CHARS);
-	return { name, after, charter, scope, brief, deliverable, stopCondition,
+	const replaces = item.replaces === undefined ? undefined : text(item, "replaces", MAX_ADDRESS_CHARS);
+	if (replaces && visibility !== "shared") throw Error("Blind members cannot replace shared work");
+	return { name, after, replaces, charter, scope, brief, deliverable, stopCondition,
 		capability, route: text(item, "route", MAX_ADDRESS_CHARS), thinkingLevel, visibility, blindGroup } satisfies SwarmMember;
 }
 

@@ -54,9 +54,18 @@ export function supportsWorkerApi(api: Api): boolean {
 }
 export type PostKind = "note" | "work" | "repair" | "blocked" | "resolved" | "approval" | "dispute" | "verification_request";
 export interface Post { to: string; kind: PostKind; text: string; evidence?: string; verification?: VerificationSpec }
+// The request policy describes what the worker configured, not a count of packets sent by an SDK.
+export const workerTransport = "sse";
+export const workerMaxRetries = 0;
+export interface WorkerDiagnostic {
+	readonly transport: typeof workerTransport;
+	readonly maxRetries: typeof workerMaxRetries;
+	readonly httpStatus?: number;
+	readonly code?: string;
+}
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
 export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true; contextLimit?: true }
-	| { status: "quota" | "failed"; failure?: ProviderFailure };
+	| { status: "quota" | "failed"; failure?: ProviderFailure; diagnostic?: WorkerDiagnostic };
 /** Only the resolved request fields cross IPC. Never forward the provider environment. */
 export interface WorkerAuth extends ModelAuth {
 	azureDeploymentName?: string;

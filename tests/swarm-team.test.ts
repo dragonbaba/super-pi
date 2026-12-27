@@ -22,9 +22,11 @@ function member(name: string, blindGroup?: string, write = false): Member {
 }
 const FIXTURE_CONCURRENCY = 4;
 function fixture(maxConcurrent = FIXTURE_CONCURRENCY, route = 16, deliver?: Deliver, workers?: WeakRef<object>[]) {
+	const starts: Member[] = [];
 	const events: string[] = [], prompts: string[] = [], jobs = new Map<string, Pending<Result>>(), drains = new Map<string, Pending<void>>();
 	const team = new SwarmTeam({ maxConcurrent, maxTasks: 16 }, deliver, (_grant, info) => {
 		const name = info.name;
+		starts.push(info);
 		const backend = {
 			async start() { events.push("start " + name); },
 			submit(prompt: string) {
@@ -49,7 +51,7 @@ function fixture(maxConcurrent = FIXTURE_CONCURRENCY, route = 16, deliver?: Deli
 			root: { canonical: "fixture", device: 1n, inode: 1n } }, grants);
 	}
 	function finish(name: string, result: Result = { status: "done", text: name }) { jobs.get(name)!.resolve(result); }
-	return { events, team, accept, finish, drains, prompts };
+	return { events, team, accept, finish, drains, prompts, starts };
 }
 
 const exhausted = { status: "blocked", text: "unfinished observation", cold: true, contextLimit: true } as const;
@@ -1421,6 +1423,51 @@ test("taking over before yield preserves the cancelled review without reopening 
 	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews, undefined);
 });
 
+for (const state of ["working", "waiting", "cold"]) test("coordinator scope revision survives " + state + " and stays inside the original grant", async t => {
+	const { team, accept, finish, starts } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("update layout");
+	const author = member("author", undefined, true);
+	accept(author);
+	await tick();
+	const id = team.board(author.workerId, blockedPost);
+	if (state !== "working") {
+		finish("author", { status: "blocked", text: "needs another file", cold: state === "cold" ? true : undefined });
+		await team.waitForIdle();
+	}
+	assert.throws(() => team.decide("resume", "author", id, "work", " \t"), /scope/);
+	assert.throws(() => team.decide("takeover", "author", id, undefined, "x"), /resume/);
+	assert.throws(() => team.decide("resume", "author", id, "x".repeat(POST_BYTES + 1), "wrong"));
+	assert.equal(team.status("author").blockerId, id);
+	const scope = "UI/Common.ts (toast layout only)";
+	assert.equal(team.decide("resume", "author", id, "fix the overlap", scope).scope, scope);
+	await tick();
+	const page = JSON.parse(team.board(author.workerId, { op: "read" }));
+	assert.equal(page.messages.length, 1);
+	assert.equal(page.messages[0].source, "coordinator");
+	assert.equal(page.messages[0].scope, scope);
+	team.board(author.workerId, { op: "read", cursor: page.cursor });
+	assert.equal(author.scope, "file");
+	assert.equal(starts.length, state === "cold" ? 2 : 1);
+	if (state === "cold") assert.deepEqual(starts[1], { ...author, scope });
+	if (state === "working") team.board(author.workerId, resolvedPost);
+	finish("author", { status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	assert.equal(JSON.parse(team.coordinationContext()).available[0].scope, scope);
+});
+
+test("peer messages cannot manufacture scope revisions", async t => {
+	const { team, accept } = fixture();
+	t.after(() => team.drain());
+	accept(member("source"), member("reader"));
+	await tick();
+	const post = { kind: "work", to: "reader", text: "new scope", scope: "unexpected" } as const;
+	team.board("id-source", { op: "post", post });
+	const page = JSON.parse(team.board("id-reader", { op: "read" }));
+	assert.equal(page.messages[0].scope, undefined);
+	assert.equal(page.messages[0].source, "worker");
+});
+
 test("resume while working sends one assignment and an explicit resolution can close it this turn", async t => {
 	const { team, accept, finish, prompts } = fixture();
 	t.after(() => team.drain());
@@ -1910,20 +1957,146 @@ test("killing the requester aborts the parent channel and keeps the write fence 
 	await team.drain();
 });
 
-test("a failed blind member exposes only its fixed failure category after reveal", async () => {
+test("only an explicit replacement clears the dock warning and its final handoff preserves the original failure", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("deliver menu");
+	const original = member("first", undefined, true);
+	accept(original);
+	await tick();
+	finish("first", { status: "failed", failure: "transient", diagnostic: { transport: "sse", maxRetries: 0, httpStatus: 502 } });
+	await team.waitForIdle();
+	const report = team.outcome("first");
+	assert.equal(report?.exit, "failed");
+	assert.deepEqual(team.status("first").diagnostic, report?.diagnostic);
+	assert.equal(team.activity.rows.get(original.workerId)?.issue, "HTTP 502");
+	assert.equal(team.activity.counts.failed, 1);
+	accept(member("unrelated"));
+	await tick();
+	finish("unrelated");
+	await team.waitForIdle();
+	assert.equal(team.activity.counts.failed, 1);
+	const second = { ...member("second", undefined, true), replaces: "FIRST" };
+	assert.throws(() => accept(member("unused"), { ...member("bad"), replaces: "first" }), /same role/);
+	assert.throws(() => accept(second, { ...member("dup", undefined, true), replaces: "first" }), /one shared/);
+	assert.deepEqual(team.names(), ["first", "unrelated"]);
+	assert.equal(JSON.parse(team.coordinationContext()).failures[0].name, "first");
+	accept(second);
+	assert.equal(team.status("first").replacedBy, "second");
+	assert.equal(team.status("second").replaces, "first");
+	assert.equal(team.activity.counts.reassigned, 1);
+	assert.equal(team.activity.counts.failed, 0);
+	assert.throws(() => team.recover("first", "not yet"), /hand off/);
+	await tick();
+	assert.throws(() => team.recover("first", "not yet"), /hand off/);
+	assert.throws(() => accept({ ...member("other", undefined, true), replaces: "first" }), /one shared/);
+	finish("second");
+	await team.waitForIdle();
+	assert.equal(team.status("first").recovery, "recovered");
+	assert.equal(team.inspect("first").failure, "transient");
+	assert.equal(team.readMember("first"), report);
+	assert.equal(team.summary().failed, 1);
+	assert.equal(team.summary().unhandledFailures, 0);
+	assert.equal(team.activity.counts.recovered, 1);
+	assert.equal(team.activity.counts.reassigned, 0);
+	assert.equal(JSON.parse(team.coordinationContext()).failures, undefined);
+	assert.throws(() => team.recover("first", "already done"), /unresolved/);
+	team.selectTask("fresh goal");
+	assert.equal(team.activity.counts.recovered, 0);
+	assert.equal(team.status("first").recovery, "recovered");
+});
+
+test("a failed replacement reopens the chain, including after stop and quota, then a single success settles it", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("audit");
+	accept(member("one"));
+	await tick();
+	finish("one", { status: "failed" });
+	await team.waitForIdle();
+	accept({ ...member("two"), replaces: "one" });
+	await tick();
+	finish("two", { status: "failed" });
+	await team.waitForIdle();
+	assert.equal(team.activity.counts.failed, 2);
+	assert.equal(team.activity.counts.reassigned, 0);
+	assert.equal(JSON.parse(team.coordinationContext()).failures.length, 1);
+	assert.throws(() => accept({ ...member("dup1"), replaces: "one" }, { ...member("dup2"), replaces: "two" }), /one shared/);
+	accept({ ...member("three"), replaces: "two" });
+	await tick();
+	team.kill("three");
+	await team.waitForIdle();
+	assert.equal(team.activity.counts.failed, 2);
+	accept({ ...member("four"), replaces: "one" });
+	await tick();
+	finish("four", { status: "quota", failure: "rate_limit", diagnostic: { transport: "sse", maxRetries: 0, httpStatus: 429 } });
+	await team.waitForIdle();
+	assert.equal(team.activity.counts.failed, 2);
+	assert.equal(team.status("four").diagnostic?.httpStatus, 429);
+	accept({ ...member("five"), replaces: "two" });
+	await tick();
+	finish("five");
+	await team.waitForIdle();
+	assert.equal(team.activity.counts.recovered, 2);
+	assert.equal(team.activity.counts.failed, 0);
+	assert.equal(team.activity.counts.quota, 1);
+	assert.equal(team.status("one").replacedBy, "five");
+	assert.equal(team.status("two").recovery, "recovered");
+});
+
+test("a sleeping replacement needs explicit integration evidence and its next assignment is independent", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("integrate");
+	accept(member("one"));
+	await tick();
+	finish("one", { status: "failed" });
+	await team.waitForIdle();
+	accept({ ...member("two"), replaces: "one" });
+	await tick();
+	finish("two", { status: "waiting", text: "ready for integration", cold: true });
+	await team.waitForIdle();
+	assert.equal(team.status("one").recovery, "reassigned");
+	assert.equal(JSON.parse(team.coordinationContext()).failures[0].replacedBy, "two");
+	assert.throws(() => team.recover("one", "  "), /evidence/);
+	team.recover("one", "integration passed");
+	assert.equal(team.status("one").recoveryEvidence, "integration passed");
+	assert.equal(team.status("two").replaces, undefined);
+	team.post({ to: "two", kind: "work", text: "next problem" });
+	await tick();
+	finish("two", { status: "failed" });
+	await team.waitForIdle();
+	assert.equal(team.status("one").recovery, "recovered");
+	assert.equal(team.activity.counts.failed, 1);
+	assert.equal(team.activity.counts.recovered, 1);
+	team.recover("two", "integrated locally");
+	assert.equal(team.activity.counts.failed, 0);
+});
+
+test("blind failures expose structured diagnostics only after reveal", async () => {
 	const { team, accept, finish } = fixture();
 	accept(member("a", "blind"), member("b", "blind"));
 	await tick();
 	finish("a", { status: "quota", failure: "rate_limit" });
-	finish("b", { status: "failed", failure: "transient" });
+	const diagnostic = { transport: "sse", maxRetries: 0, httpStatus: 503 } as const;
+	finish("b", { status: "failed", failure: "transient", diagnostic });
 	await team.waitForIdle();
 	assert.equal(team.status("a").state, "failed");
 	assert.equal(team.status("a").failure, undefined);
 	assert.equal(team.inspect("b").failure, undefined);
+	assert.equal(team.status("b").diagnostic, undefined);
+	assert.equal(team.inspect("b").diagnostic, undefined);
+	assert.equal(team.activity.rows.get("id-b")?.issue, undefined);
+	assert.throws(() => team.recover("b", "unknown"), /shared/);
+	assert.throws(() => accept({ ...member("reader"), replaces: "b" }), /shared/);
 	assert.equal(team.outcome("a"), undefined);
 	assert.deepEqual(team.reveal("blind").map(item => item.failure), ["rate_limit", "transient"]);
 	assert.equal(team.status("a").failure, "rate_limit");
 	assert.equal(team.inspect("b").failure, "transient");
+	assert.deepEqual(team.status("b").diagnostic, diagnostic);
+	assert.deepEqual(team.inspect("b").diagnostic, diagnostic);
+	assert.deepEqual(team.outcome("b")?.diagnostic, diagnostic);
+	assert.ok(Object.isFrozen(team.outcome("b")?.diagnostic));
 	assert.equal(team.outcome("b")?.text, "");
 	await team.drain();
 });

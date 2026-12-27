@@ -124,11 +124,13 @@ export class SwarmCoordination {
 	}
 
 	context(available: readonly unknown[], decisions: readonly unknown[], total: number,
-		skippedReviews: readonly unknown[], omittedReviews: number): string {
+		skippedReviews: readonly unknown[], omittedReviews: number, failures?: readonly unknown[], omittedFailures = 0): string {
 		return JSON.stringify({ user_input: false, goalExcerpt: this.#goal || undefined, latestExcerpt: this.#latest || undefined,
 			decisions: total ? decisions : undefined, moreDecisions: total > decisions.length ? total - decisions.length : undefined,
-			guidance: total ? "Unfinished work. Use resume(name,blockerId,text) or takeover(name,blockerId) now. Use status for omitted decisions." : undefined,
+			guidance: total ? "Unfinished work. Use resume(name,blockerId,text) or takeover(name,blockerId) now. Include scope to revise the file boundary. Use status for omitted decisions." : undefined,
 			skippedReviews: skippedReviews.length ? skippedReviews : undefined, moreSkippedReviews: omittedReviews || undefined,
+			failures, moreFailures: omittedFailures || undefined,
+			failureGuidance: failures || omittedFailures ? "Inspect partial work. If unassigned spawn a same-role member with replaces set to the failed name. Do not duplicate assigned work. After verifying local completion or handoff use recover(name,text) with evidence. Check status for omissions." : undefined,
 			reviewGuidance: skippedReviews.length || omittedReviews ? "These reviews did not run. Check later evidence and reassign only missing checks after integration. Use status for omitted reviews." : undefined,
 			available: available.length ? available : undefined });
 	}

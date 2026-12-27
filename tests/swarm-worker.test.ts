@@ -187,6 +187,7 @@ test("compiled workers classify structured HTTP and stream failures without retr
 		["openai-responses", 401, { message: "private" }, "auth"],
 		["openai-responses", 200, { code: "rate_limit_exceeded", message: "private" }, "rate_limit"],
 		["openai-codex-responses", 429, { type: "usage_limit_reached", message: "private" }, "quota"],
+		["openai-codex-responses", 503, { code: "private-id", message: "private" }, "transient"],
 		["anthropic-messages", 400, { type: "rate_limit_error", message: "private" }, "rate_limit"],
 		["anthropic-messages", 200, { type: "overloaded_error", message: "private" }, "transient"],
 		["google-generative-ai", 429, { code: 429, status: "RESOURCE_EXHAUSTED", message: "private" }, "rate_limit"],
@@ -203,8 +204,14 @@ test("compiled workers classify structured HTTP and stream failures without retr
 					headers:{"content-type":"${status === 200 ? "text/event-stream" : "application/json"}"}});
 			};`;
 		const result = await runWorker(t.signal, owned.root, hook, api);
-		assert.deepEqual(result, { status: failure === "rate_limit" || failure === "quota" ? "quota" : "failed", failure },
-			api + " " + status + " " + failure);
+		assert.ok(result && (result.status === "failed" || result.status === "quota"));
+		assert.equal(result.status, failure === "rate_limit" || failure === "quota" ? "quota" : "failed");
+		assert.equal(result.failure, failure, api + " " + status);
+		assert.equal(result.diagnostic?.transport, "sse");
+		assert.equal(result.diagnostic.maxRetries, 0);
+		if (status >= 400) assert.equal(result.diagnostic.httpStatus, status, api);
+		if (status === 200) assert.equal(result.diagnostic.code, "type" in error ? error.type : error.code);
+		assert.doesNotMatch(JSON.stringify(result), /private/);
 	}
 });
 
@@ -223,5 +230,5 @@ test("a provider outage after a board post neither repeats the tool nor replays 
 			return new Response("unavailable", {status:502});
 		};`;
 	assert.deepEqual(await runWorker(t.signal, owned.root, hook, "openai-completions", 1),
-		{ status: "failed", failure: "transient" });
+		{ status: "failed", failure: "transient", diagnostic: { transport: "sse", maxRetries: 0, httpStatus: 502 } });
 });

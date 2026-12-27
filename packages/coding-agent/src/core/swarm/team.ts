@@ -12,14 +12,14 @@ import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit, type Me
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
 import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
-	supportsWorkerApi, type BoardOperation, type Post, type Result } from "./protocol.ts";
+	supportsWorkerApi, type BoardOperation, type Post, type Result, type WorkerDiagnostic } from "./protocol.ts";
 import { matchCommands, observation, requestFor, runChecks, type OpenVerification, type VerificationChannel,
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
 import { excerpt } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
 import { WorkerActivity, WorkerClock, type QueueReason, type ToolWait, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
-import { addressKey } from "./members.ts";
+import { addressKey, reviseScope } from "./members.ts";
 import { workerRuntime } from "./worker-runtime.ts";
 
 type Release = () => void;
@@ -63,6 +63,13 @@ interface Build {
 	remaining: number;
 	interruptedBy?: string;
 }
+// Failed members of one explicit replacement chain share a disposition, never a report or grant.
+interface Recovery {
+	failures: string[];
+	state: "failed" | "reassigned" | "recovered";
+	replacement?: string;
+	evidence?: string;
+}
 interface Slot {
 	clock: WorkerClock;
 	model: string;
@@ -94,8 +101,12 @@ interface Slot {
 	blockedThrough?: number;
 	skippedReview?: string;
 	skippedFor?: string;
+	replaces?: string;
+	recovery?: Recovery;
+	failureHint?: string;
 	handled?: "resume" | "takeover";
 	quotaFailure?: ProviderFailure;
+	quotaDiagnostic?: WorkerDiagnostic;
 	check?: Check;
 }
 
@@ -103,7 +114,7 @@ const nextAssignment = "Read and acknowledge your directed board_read pages. Tre
 const singlePhaseTask = /^(?:explore|verify|boost)(?:\s|$)/u;
 const buildTask = /^build\s+\S/u;
 const boostTask = /^boost\s+\S/u;
-const decisionGuidance = "Use resume(name,blockerId,text) for revised work or takeover(name,blockerId) to handle it yourself. Both decline pending checks without execution. Respect active leases until handoff.";
+const decisionGuidance = "Use resume(name,blockerId,text) for revised work or takeover(name,blockerId) to handle it yourself. To replace the file boundary include scope in resume. Text alone cannot change scope. Both decline pending checks without execution. Respect active leases until handoff.";
 
 /** One team per host generation. All reservations are synchronous. Only the pump can acquire a slot. */
 export class SwarmTeam implements SwarmScheduler, WorkerEvents {
@@ -219,6 +230,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			state: this.stateOf(slot), reason: slot.reason, queueReason: slot.queueReason, blocker: slot.blocker,
 			issue: slot.blockSummary, skippedReview: slot.skippedReview, skippedFor: slot.skippedFor, epoch: slot.epoch, slow: slot.slow,
 			failure: slot.quotaFailure ?? submission?.failure,
+			diagnostic: slot.quotaDiagnostic ?? submission?.diagnostic,
+			recovery: slot.recovery?.state, replacedBy: slot.recovery?.replacement, recoveryEvidence: slot.recovery?.evidence,
 			createdAt: slot.createdAt, workMs: slot.clock.elapsed(performance.now()), submission, tokens: slot.tokens, cacheRead: slot.cacheRead, cost: slot.cost };
 	}
 	countUsage(workerId: string, usage: Usage): void {
@@ -256,7 +269,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			(!this.#running && !this.#draining && this.#pending.size && this.#hot === this.#limits.maxConcurrent ? "resident_limit" : undefined),
 			members: this.size, remaining: this.remaining, working: this.#running - this.#verifying,
 			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done,
-			failed: this.#failed, stopped: this.#stopped, resident: this.#hot, pending: this.wake.snapshot() };
+			failed: this.#failed, stopped: this.#stopped, resident: this.#hot, pending: this.wake.snapshot(),
+			...(this.#failed ? { unhandledFailures: this.activity.counts.failed, reassigned: this.activity.counts.reassigned,
+				recovered: this.activity.counts.recovered } : {}) };
 	}
 	repairStatus() {
 		const item = this.#repair;
@@ -300,24 +315,29 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const member = slot.member;
 		this.activity.update(member.workerId, member.visibility === "blind" ? "独立调查" : member.name,
 			phase, slot.slow, undefined, phase === "blocked" ? slot.blocker : undefined, phase === "queued" ? slot.queueReason : undefined,
-			phase === "blocked" ? slot.blockSummary : undefined);
+			phase === "blocked" ? slot.blockSummary : phase === "failed" ? slot.failureHint : undefined);
 	}
 	private stateOf(slot: Slot) {
 		return slot.state === "waiting" && slot.resume && !slot.backend ? "hibernated" as const : slot.state;
 	}
 	status(name: string) {
 		const slot = this.lookup(name);
-		const failure = slot.state === "failed" ? this.#board.outcome(slot.member.workerId)?.failure : slot.quotaFailure;
+		const outcome = slot.state === "failed" ? this.#board.outcome(slot.member.workerId) : undefined;
+		const failure = outcome?.failure ?? slot.quotaFailure;
+		const diagnostic = outcome?.diagnostic ?? slot.quotaDiagnostic;
 		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch,
 			...(slot.queueReason ? { queueReason: slot.queueReason } : {}),
 			...(slot.blocker && slot.reason !== "handed_off" ? { blocker: slot.blocker } : {}),
 			...(slot.skippedReview ? { skippedReview: slot.skippedReview } : {}),
 			...(slot.skippedFor ? { skippedFor: slot.skippedFor } : {}),
+			...(slot.replaces ? { replaces: slot.replaces } : {}),
+			...(slot.recovery ? { recovery: slot.recovery.state, replacedBy: slot.recovery.replacement,
+				recoveryEvidence: slot.recovery.evidence } : {}),
 			...(slot.blockId ? { blockerId: slot.blockId, issue: slot.blockSummary,
 				owner: slot.reason === "handed_off" ? coordinator : undefined } : {}),
 			...(slot.check?.state === "pending" && slot.state === "waiting" && !this.#handoffs.has(slot.check)
 				? { blockerId: slot.check.id, requestId: slot.check.request.requestId } : {}),
-			...(failure ? { failure } : {}), ...(slot.slow ? { slow: true } : {}) };
+			...(failure ? { failure } : {}), ...(diagnostic ? { diagnostic } : {}), ...(slot.slow ? { slow: true } : {}) };
 	}
 	// Acknowledgement transfers responsibility, never a successful report or another model call.
 	private readonly acceptHandoff = (name: string): void => {
@@ -432,16 +452,75 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return this.#dirty || this.#authors || this.#coordinatorEdit || epoch !== this.#epoch ? "stale" : "unverified";
 	}
 	invalidate(): void { this.#epoch++; this.#revision++; this.#view?.changed(); }
+	private failedMember(name: string): Slot {
+		const slot = this.lookup(name);
+		if (this.#closed || slot.state !== "failed" || slot.member.visibility !== "shared" || slot.recovery?.state === "recovered")
+			throw Error("Use an unresolved failed shared member from status.");
+		return slot;
+	}
+	private publishRecovery(chain: Recovery): void {
+		this.#revision++;
+		for (const id of chain.failures) {
+			const failed = this.#members.get(id)!;
+			this.progress(failed, chain.state);
+			this.#view?.changed(failed.member.name);
+		}
+	}
+	/** Explicit coordinator confirmation covers local integration and authors who handed off for review. */
+	recover(name: string, text: string) {
+		const slot = this.failedMember(name);
+		if (!text.trim() || Buffer.byteLength(text) > POST_BYTES) throw Error("Include concise completion evidence in text.");
+		const chain = slot.recovery ??= { failures: [slot.member.workerId], state: "failed" };
+		if (chain.replacement) {
+			const replacement = this.lookup(chain.replacement);
+			const returned = replacement.state === "waiting" && replacement.reason === "handed_off" &&
+				!replacement.blockId && !replacement.check && !replacement.killed && !replacement.lost;
+			if (!returned && !this.reusable(replacement))
+				throw Error("Wait for the replacement to hand off. Do not mark active work recovered.");
+			replacement.replaces = undefined;
+			if (replacement.assignment) replacement.assignment = Object.freeze({ ...replacement.assignment, replaces: undefined });
+		}
+		chain.state = "recovered";
+		chain.evidence = excerpt(text, 192);
+		this.publishRecovery(chain);
+		return { name, recovery: chain.state };
+	}
+	private finishReplacement(slot: Slot, exit: Exit | "quota"): void {
+		if (!slot.replaces) return;
+		const chain = this.lookup(slot.replaces).recovery!;
+		if (chain.state !== "reassigned" || chain.replacement !== slot.member.name) return;
+		if (exit === "completed") chain.state = "recovered";
+		else {
+			chain.state = "failed";
+			chain.replacement = undefined;
+			if (exit === "failed") {
+				chain.failures.push(slot.member.workerId);
+				slot.recovery = chain;
+			}
+		}
+		this.publishRecovery(chain);
+	}
 	accept(batch: SwarmBatch, grants: readonly WorkerGrant[]): void {
 		if (this.#root && (batch.root.canonical !== this.#root.canonical || batch.root.device !== this.#root.device ||
 			batch.root.inode !== this.#root.inode)) throw Error("Swarm workspace changed");
 		if (this.#closed || (this.#team && this.#team !== batch.teamId) || batch.signal.aborted ||
 			grants.length !== batch.members.length || !grants.length || grants.length > this.remaining)
 			throw Error("Team unavailable or full");
+		// Check every link before reserving names. Model route changes are fine, role changes are not.
+		let replacements: Set<Slot | Recovery> | undefined;
 		for (let i = 0; i < grants.length; i++) {
 			const grant = grants[i];
 			if (grant.workerId !== batch.members[i].workerId || grant.signal.aborted || !supportsWorkerApi(grant.model.api))
 				throw Error("Unavailable worker route");
+			const member = batch.members[i];
+			if (member.replaces) {
+				const failed = this.failedMember(member.replaces);
+				const key = failed.recovery ?? failed;
+				if (member.visibility !== "shared" || member.capability !== failed.member.capability ||
+					failed.recovery?.replacement || replacements?.has(key))
+					throw Error("Use one shared replacement with the same role for each unassigned failure.");
+				(replacements ??= new Set()).add(key);
+			}
 		}
 		const opening = this.#boost && !this.#boost.revealed ? this.#boost : undefined;
 		if (opening) {
@@ -467,6 +546,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				build, state: "created", epoch: this.#epoch, held: false,
 				killed: false, lost: false };
 			this.#members.set(member.workerId, slot);
+			if (member.replaces) {
+				const failed = this.lookup(member.replaces);
+				const chain = failed.recovery ??= { failures: [failed.member.workerId], state: "failed" };
+				slot.replaces = failed.member.name;
+				chain.state = "reassigned";
+				chain.replacement = member.name;
+				this.publishRecovery(chain);
+			}
 			if (this.#ordered && member.visibility === "shared") this.coordination.assigned(member.workerId);
 			this.progress(slot, "queued");
 			this.#pending.add(slot);
@@ -955,8 +1042,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (result.status === "quota" && !slot.member.blindGroup && !this.#closed && !slot.killed && !slot.lost) {
 			slot.state = "waiting"; slot.reason = "quota";
 			slot.quotaFailure = result.failure;
+			slot.quotaDiagnostic = result.diagnostic;
 			this.#waiting++;
 			this.progress(slot, "quota");
+			this.finishReplacement(slot, "quota");
 			this.#view?.changed(slot.member.name);
 			this.wake.raise("route", id);
 			this.schedule();
@@ -964,17 +1053,25 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		let exit: Exit = this.#closed || slot.killed ? "killed" : result.status === "done" && !slot.lost ? "completed" : "failed";
 		slot.quotaFailure = undefined;
+		slot.quotaDiagnostic = undefined;
 		let group: string | undefined;
 		try {
 			group = this.#board.finish(id, slot.epoch, exit, result.status === "done" ? result.text : "",
-				result.status === "done" ? result.originalBytes : undefined, "failure" in result ? result.failure : undefined);
+				result.status === "done" ? result.originalBytes : undefined, "failure" in result ? result.failure : undefined,
+				"diagnostic" in result ? result.diagnostic : undefined);
 		}
 		catch { exit = "failed"; group = this.#board.finish(id, slot.epoch, exit, ""); }
 		slot.state = exit;
 		if (exit === "completed") this.#done++;
-		else if (exit === "failed") this.#failed++;
+		else if (exit === "failed") {
+			this.#failed++;
+			const report = this.#board.outcome(id);
+			const fault = report?.diagnostic;
+			slot.failureHint = fault?.httpStatus ? "HTTP " + fault.httpStatus : fault?.code ?? report?.failure;
+		}
 		else this.#stopped++;
 		this.progress(slot, exit === "completed" ? "done" : exit === "killed" ? "stopped" : "failed");
+		this.finishReplacement(slot, exit);
 		slot.reason = undefined;
 		this.#view?.changed(slot.member.name);
 		if (group) this.wake.raise("barrier", group);
@@ -1059,7 +1156,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#repair = undefined;
 		this.queue(reviewer);
 	}
-	private postFrom(sender: string, post: Post): string {
+	private postFrom(sender: string, post: Post, revised?: Member): string {
 		if (this.#closed) throw Error("Team closed");
 		if (this.#repair && (post.kind === "repair" || sender === this.#repair.reviewer.member.workerId && post.kind !== "note"))
 			throw new BoardRejection("repair_busy");
@@ -1117,7 +1214,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (source?.check || source?.blocker && source.blocker !== "worker") throw new BoardRejection("no_block");
 			this.wake.assertEscalationCapacity();
 		}
-		const { id } = this.#board.post(sender, post);
+		const { id } = this.#board.post(sender, post, revised?.scope);
+		if (revised && slot) slot.assignment = revised;
 		if (source && (post.kind === "approval" || post.kind === "dispute" || post.kind === "blocked")) {
 			this.clearBlocker(source);
 			source.blockedThrough = this.#board.workSequence(sender);
@@ -1163,14 +1261,16 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#revision++;
 		this.#view?.changed(slot.member.name);
 	}
-	decide(action: "resume" | "takeover", name: string, blockerId: string, text?: string) {
+	decide(action: "resume" | "takeover", name: string, blockerId: string, text?: string, scope?: string) {
 		const slot = this.lookup(name);
 		if (this.#closed || slot.killed || slot.lost || !blockerId || (slot.state !== "waiting" && slot.state !== "working"))
 			throw Error("No active blocker. Check status.");
 		if (action === "resume" && !text?.trim()) throw Error("Include next steps in text.");
+		if (scope !== undefined && (action !== "resume" || !slot.assignment)) throw Error("Only resume can replace scope.");
+		const revised = scope === undefined ? undefined : reviseScope(slot.assignment!, scope);
 		const skippedReview = slot.skippedReview;
 		if (slot.blockId === blockerId && slot.blocker === "worker" && !slot.check) {
-			if (action === "resume") this.post({ kind: "work", to: name, text: text! });
+			if (action === "resume") this.postFrom(coordinator, { kind: "work", to: name, text: text! }, revised);
 			else this.handOff(slot);
 		} else {
 			const item = slot.check;
@@ -1178,9 +1278,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				throw Error("No matching pending decision. Check status for the current blockerId.");
 			const result = observation(item.request, this.#epoch);
 			result.status = "rejected";
-			this.completeCheck(slot, item, result, action, text);
+			this.completeCheck(slot, item, result, action, text, revised);
 		}
-		return { action, name, ...this.status(name), ...(skippedReview ? { skippedReview,
+		return { action, name, ...(revised ? { scope } : {}), ...this.status(name), ...(skippedReview ? { skippedReview,
 			guidance: "The original review never ran. Reassign required checks after integration." } : {}) };
 	}
 	private reusable(slot: Slot): boolean {
@@ -1202,9 +1302,18 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			decisions.push({ name: slot.member.name, blockerId: slot.blockId, issue: slot.blockSummary, skippedReview: slot.skippedReview });
 		}
 		// The cancelled member's identity survives a new assignment to its author, but never a task reset.
-		let omittedReviews = 0;
+		let omittedReviews = 0, omittedFailures = 0;
+		let failures;
 		for (const id of participants) {
 			const slot = this.#members.get(id);
+			if (slot?.state === "failed" && slot.recovery?.state !== "recovered") {
+				const chain = slot.recovery;
+				if (chain && chain.failures.at(-1) !== id) continue;
+				const name = slot.member.name, replacedBy = chain?.replacement;
+				remaining -= name.length + (replacedBy?.length ?? 0) + 80;
+				if (remaining < 0) omittedFailures++;
+				else (failures ??= []).push({ name, role: slot.member.capability, replacedBy });
+			}
 			if (!slot?.skippedFor) continue;
 			remaining -= slot.member.name.length + slot.skippedFor.length + 32;
 			if (remaining < 0) omittedReviews++;
@@ -1223,7 +1332,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				available.push({ name: slot.member.name, role: slot.member.capability, scope, revisited: !pass || undefined });
 			}
 		}
-		return this.coordination.context(available, decisions, total, skippedReviews, omittedReviews);
+		return this.coordination.context(available, decisions, total, skippedReviews, omittedReviews, failures, omittedFailures);
 	}
 	/** One synchronous admission. All queues are populated before the pump can run. */
 	postBatch(work: readonly WorkAssignment[]): string {
@@ -1340,8 +1449,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (this.#closed || slot.check !== item) throw Error("Verification stopped");
 		return this.completeCheck(slot, item, result, "resume");
 	}
-	private completeCheck(slot: Slot, item: Check, result: VerificationResult, action: "resume" | "takeover", text?: string) {
-		this.#board.reply(result, text);
+	private completeCheck(slot: Slot, item: Check, result: VerificationResult, action: "resume" | "takeover", text?: string,
+		revised?: Member) {
+		this.#board.reply(result, text, revised?.scope);
+		if (revised) slot.assignment = revised;
 		this.wake.withdrawEscalation(item.id);
 		for (const entry of result.checks) Object.freeze(entry);
 		Object.freeze(result.checks);

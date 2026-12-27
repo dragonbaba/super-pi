@@ -20,6 +20,13 @@ function plain(value: string): string { return safeMenuText(value).replace(bidi,
 function summary(row: Row, recent?: string): string {
 	if (row.visibility === "blind" && !row.submission) return "盲测尚未揭示";
 	if (row.skippedFor) return "前置成员 " + plain(row.skippedFor) + " 未完成，审查未执行";
+	const fault = row.diagnostic;
+	if (fault || row.replacedBy || row.recoveryEvidence) {
+		const history = fault ? (fault.httpStatus ? "HTTP " + fault.httpStatus + " · " : "") +
+			(fault.code ? plain(fault.code) + " · " : "") + "请求配置 " + fault.transport + " · 最多重试 " + fault.maxRetries : "";
+		return (row.replacedBy ? "接管成员 " + plain(row.replacedBy) + "\n" : "") +
+			(row.recoveryEvidence ? plain(row.recoveryEvidence) + "\n" : "") + history;
+	}
 	const detail = row.issue ? plain(row.issue) : row.submission?.text ? plain(row.submission.text) : recent ?? "暂无公开结论";
 	return row.skippedReview ? "未执行审查 " + plain(row.skippedReview) + "\n" + detail : detail;
 }
@@ -27,6 +34,8 @@ function summary(row: Row, recent?: string): string {
 function label(row: Row): string {
 	if (row.queueReason) return queueLabels[row.queueReason];
 	if (row.slow) return "slow";
+	if (row.recovery === "reassigned") return "已接管";
+	if (row.recovery === "recovered") return "已恢复";
 	if (row.failure) return row.failure;
 	if (row.reason === "handed_off") return row.issue ? "主控待处理" : "已交回·未交卷";
 	if (row.reason === "blocked") return blockerLabels[row.blocker ?? "worker"];

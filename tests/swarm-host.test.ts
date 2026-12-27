@@ -84,6 +84,43 @@ test("native admission reuses a released slot while keeping the previous address
 	await f.session.stopSwarm();
 });
 
+test("native controls link a replacement exactly once and settle a returned assignment with evidence", async t => {
+	const original = { ...member, name: "old", visibility: "shared", blindGroup: undefined };
+	const retry = { action: "spawn", requestId: "retry-1", continueTurn: true,
+		members: [{ ...original, name: "new", replaces: "old" }] };
+	const inputs = [
+		{ action: "spawn", members: [original], continueTurn: true }, retry, retry,
+		{ action: "recover", name: "old", text: "audit passed" },
+	];
+	let turn = 0, runs = 0;
+	const runtime = alphaModelRuntime(() => {
+		if (turn++ % 2) return finalStream(alphaMessage([{ type: "text", text: "done" }]));
+		const message = alphaMessage([{ type: "toolCall", id: "recovery-" + turn, name: "swarm",
+			arguments: inputs[(turn - 1) / 2] }]);
+		message.stopReason = "toolUse";
+		return finalStream(message);
+	});
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, undefined, (_grant, info) => ({
+		async start() {}, async submit() {
+			runs++;
+			return info.name === "old" ? { status: "failed", failure: "transient" } : { status: "waiting", text: "ready" };
+		},
+		cancel() {}, async close() {},
+	}));
+	await f.session.startSwarm(team);
+	for (const expected of ["failed", "reassigned", "reassigned", "recovered"] as const) {
+		await f.session.prompt("control " + turn);
+		await team.waitForIdle();
+		assert.equal(team.activity.counts[expected], 1);
+	}
+	assert.equal(team.status("old").recoveryEvidence, "audit passed");
+	assert.equal(runs, 2);
+	await f.session.stopSwarm();
+});
+
 test("idle team wake keeps the effective user prompt across coordinator tool turns only until the next user prompt", async t => {
 	const prompts: string[] = [];
 	const runtime = alphaModelRuntime((_model, context) => {

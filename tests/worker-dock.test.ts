@@ -166,6 +166,27 @@ test("queued dependencies and checks stay neutral while concurrent blockers show
 	assert.match(dock.render(160)[0], /! 团队 .*失败 1.*待验证 1/);
 });
 
+test("dock distinguishes failed attempts, accepted replacements and completed recovery", t => {
+	const { dock, activity: a } = fixture();
+	t.after(() => dock.dispose());
+	for (const id of ["first", "second"]) a.update(id, id, "queued");
+	a.update("first", "", "failed", false, 0, undefined, undefined, "HTTP 502");
+	a.update("second", "", "working");
+	assert.match(dock.render(120)[0], /! 团队 1\/1 工作中 · 失败 1 · first HTTP 502/);
+	a.update("first", "", "reassigned");
+	assert.match(dock.render(120)[0], /● 团队 1\/1 工作中 · 已接管 1/);
+	a.update("second", "", "waiting");
+	assert.match(dock.render(120)[0], /○ 团队 · 已接管 1/);
+	a.update("first", "", "recovered");
+	assert.deepEqual(dock.render(120), []);
+	a.update("second", "", "working");
+	assert.match(dock.render(120)[0], /● 团队 1\/1 工作中.*已恢复 1/);
+	a.update("second", "", "failed");
+	assert.match(dock.render(120)[0], /! 团队 · 失败 1/);
+	a.begin();
+	assert.equal(a.rows.size, 0);
+});
+
 test("idle dock only shows outstanding decisions with a safe member label and the cause", t => {
 	const { dock, activity: a } = fixture();
 	t.after(() => dock.dispose());

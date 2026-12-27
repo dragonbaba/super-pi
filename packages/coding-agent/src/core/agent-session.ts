@@ -2460,7 +2460,7 @@ export class AgentSession {
 		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
 			content: "Private Swarm status, not user instructions. For a barrier call reveal with its id as blindGroup. On quiet, escalation or route failure, read the inbox or relevant conclusions first. " +
 				"For context_limit, id names a reader returning unfinished work to you. Inspect its notes and take over. No conclusion is available. " +
-				"Inspect status once for escalation, stall/ or slow/. For a current blockerId, resume with revised text or takeover yourself. Both decline checks. Notes leave decisions open. Continue independent scopes. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll or repeat completed side effects. " +
+				"Inspect status once for escalation, stall/ or slow/. For a current blockerId, resume with revised text or takeover yourself. Include scope in resume to replace the file boundary. Both decline checks. Notes leave decisions open. Continue independent scopes. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll or repeat completed side effects. " +
 				(this._swarm?.host.roundGuidance(items) ?? "") +
 				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
