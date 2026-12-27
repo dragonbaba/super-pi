@@ -8,7 +8,7 @@ import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import type { NativeMutationScope } from "../files/session-files.ts";
 import { canShareShellReadLease, findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
-import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit, type MemberIdentity } from "./board.ts";
+import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit, type MemberIdentity, type WorkAssignment } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
 import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
@@ -16,6 +16,7 @@ import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pen
 import { matchCommands, observation, requestFor, runChecks, type OpenVerification, type VerificationChannel,
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
 import { excerpt } from "./reports.ts";
+import { SwarmCoordination } from "./coordination.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
 import { WorkerActivity, WorkerClock, type QueueReason, type ToolWait, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
 import { addressKey } from "./members.ts";
@@ -99,6 +100,7 @@ const boostTask = /^boost\s+\S/u;
 /** One team per host generation. All reservations are synchronous. Only the pump can acquire a slot. */
 export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly queues = true;
+	readonly coordination = new SwarmCoordination();
 	readonly #members = new Map<string, Slot>();
 	readonly #pending = new Set<Slot>();
 	readonly #routes = new Map<string, number>();
@@ -230,6 +232,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	/** Explicit interactive submission starts a fresh task. Accepted batches keep their own fences. */
 	selectTask(task: string): void {
 		this.activity.begin();
+		this.coordination.reset(task);
 		this.#board.resetHandoffs();
 		this.#findings.clear();
 		this.#build = buildTask.test(task);
@@ -419,6 +422,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				build, state: "created", epoch: this.#epoch, held: false,
 				killed: false, lost: false };
 			this.#members.set(member.workerId, slot);
+			if (this.#ordered && member.visibility === "shared") this.coordination.assigned(member.workerId);
 			this.progress(slot, "queued");
 			this.#pending.add(slot);
 			this.#view?.changed(member.name);
@@ -913,12 +917,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (exit === "failed") this.wake.raise("route", id);
 		this.schedule();
 	}
-	private queue(slot: Slot): void {
+	private queue(slot: Slot, batch?: Build): void {
+		if (this.#ordered && slot.member.visibility === "shared") this.coordination.assigned(slot.member.workerId);
 		this.forgetIdle(slot);
 		this.clearBlocker(slot);
 		if (slot.state === "waiting") this.#waiting--;
 		slot.state = "created";
-		if (this.#ordered && slot.member.capability === "implementer" && slot !== this.#repair?.author)
+		if (batch) slot.build = batch;
+		else if (this.#ordered && slot.member.capability === "implementer" && slot !== this.#repair?.author)
 			slot.build = { remaining: 1, interrupted: false };
 		this.progress(slot, "queued");
 		slot.reason = undefined;
@@ -1041,6 +1047,46 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return id;
 	}
 	post(post: Post): string { return this.postFrom(coordinator, post); }
+	private reusable(slot: Slot): boolean {
+		return slot.state === "waiting" && slot.reason === "normal" && !slot.killed && !slot.lost &&
+			!slot.member.blindGroup && !slot.check && slot !== this.#repair?.author && slot !== this.#repair?.reviewer;
+	}
+	coordinationContext(): string {
+		const available = [];
+		// Prefer actual file owners when a long-lived team exceeds the prompt excerpt budget.
+		const { revisited, participants } = this.coordination;
+		let budget = 1024;
+		for (let pass = 0; pass < 2 && budget > 0; pass++) {
+			for (const id of pass ? participants : revisited) {
+				if (pass && revisited.has(id)) continue;
+				const slot = this.#members.get(id);
+				if (!slot || !this.reusable(slot) || !slot.assignment) continue;
+				const scope = excerpt(slot.assignment.scope, 160);
+				budget -= slot.member.name.length + scope.length + 64;
+				if (budget < 0) break;
+				available.push({ name: slot.member.name, role: slot.member.capability, scope, revisited: !pass || undefined });
+			}
+		}
+		return this.coordination.context(available);
+	}
+	/** One synchronous admission. All queues are populated before the pump can run. */
+	postBatch(work: readonly WorkAssignment[]): string {
+		if (this.#closed || !work.length) throw Error("No available Swarm assignments");
+		const slots = [];
+		let authors = 0;
+		for (const item of work) {
+			const slot = this.lookup(item.name);
+			if (!this.reusable(slot)) throw Error("Batch work requires available shared waiting or hibernated members. Check status.");
+			if (slot.member.capability === "implementer") authors++;
+			slots.push(slot);
+		}
+		const id = this.#board.assign(work);
+		this.#revision++;
+		this.#wakeWhenQuiet = true;
+		const build = this.#ordered && authors ? { remaining: authors, interrupted: false } : undefined;
+		for (const slot of slots) this.queue(slot, build);
+		return id;
+	}
 	read(cursor?: string): string { return this.#board.read(coordinator, cursor); }
 	blindGroups() { return this.#board.blindGroups(); }
 	readMember(name: string) {
@@ -1168,6 +1214,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	revoke(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		this.coordination.reset("");
 		for (const ticket of this.#waitingTools) {
 			this.#readers--;
 			ticket.ready.reject(Error("Swarm team closed"));

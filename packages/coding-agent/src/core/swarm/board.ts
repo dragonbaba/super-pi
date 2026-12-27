@@ -36,6 +36,7 @@ interface Letter {
 export interface BoardView {
 	notice(at: number, from: string, to: string, kind: string, text: string): void;
 }
+export interface WorkAssignment { name: string; text: string }
 export type MemberIdentity = Pick<Member, "workerId" | "name" | "route" | "capability" | "visibility" |
 	"charter" | "thinkingLevel" | "blindGroup" | "after">;
 interface Inbox {
@@ -165,6 +166,27 @@ export class Board {
 		else if (post.kind === "work") this.resetHandoffs();
 		return { id: letter.id, target };
 	}
+	/** Reserve the whole coordinator batch before making any assignment visible. */
+	assign(work: readonly WorkAssignment[]): string {
+		this.shared(coordinator);
+		const batch = [];
+		const targets = new Set<Inbox>();
+		let bytes = this.#bytes;
+		for (const item of work) {
+			const to = this.shared(this.resolve(item.name));
+			if (!to.member || targets.has(to)) throw Error("Use distinct shared members for parallel work");
+			targets.add(to);
+			measure(item.text);
+			const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator, kind: "work", text: item.text };
+			const size = this.measureLetter(letter, bytes, this.#records + batch.length);
+			bytes += size;
+			batch.push({ to, letter, size });
+		}
+		const receipt = randomUUID();
+		for (const item of batch) this.commit(item.to, item.letter, item.size);
+		this.resetHandoffs();
+		return receipt;
+	}
 	/** Only the scheduler can stamp a repair or its reply with an observed workspace epoch. */
 	repair(sender: string, target: string, text: string, evidence: string, epoch: number): string {
 		const reviewer = this.shared(sender).member, author = this.shared(target);
@@ -196,9 +218,15 @@ export class Board {
 			kind: "recheck", replyTo, text, epoch });
 	}
 	private enqueue(to: Inbox, letter: Letter): void {
+		this.commit(to, letter, this.measureLetter(letter, this.#bytes, this.#records));
+	}
+	private measureLetter(letter: Letter, used: number, records: number): number {
 		const bytes = Buffer.byteLength(JSON.stringify(letter));
-		if (this.#records >= BOARD_RECORDS || this.#bytes + bytes > BOARD_BYTES || bytes > PAGE_CONTENT_BYTES)
+		if (records >= BOARD_RECORDS || used + bytes > BOARD_BYTES || bytes > PAGE_CONTENT_BYTES)
 			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
+		return bytes;
+	}
+	private commit(to: Inbox, letter: Letter, bytes: number): void {
 		this.#bytes += bytes; this.#records++;
 		const at = Date.now();
 		to.letters.push({ letter, bytes, at });

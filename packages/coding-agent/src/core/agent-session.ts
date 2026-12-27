@@ -1555,6 +1555,7 @@ export class AgentSession {
 			}
 			this._pendingCustomContextMessages.length = 0;
 			if (turn.toolResults.length > 0 && !signal?.aborted && !this.isCompacting) {
+				let compacted = false;
 				const settings = this.settingsManager.getCompactionSettings(this.model);
 				const contextWindow = this.model?.contextWindow ?? 0;
 				if (settings.enabled && contextWindow > 0) {
@@ -1569,7 +1570,15 @@ export class AgentSession {
 						if (!outcome.committed) this._blockUncommittedAutoCompaction(outcome);
 						this.assertAutomaticCompactionReady();
 						messages = this.agent.state.messages.slice();
+						compacted = true;
 					}
+				}
+				// Append to the next model turn after tools and compaction. Never rewrite the developer prefix.
+				const team = this._swarm?.interactive;
+				if (team?.ordered && !team.unfinished && !team.activity.paused && !this.requiresUserInput && !this.agent.abortRequested) {
+					const cue = team.coordination.checkpoint(turn.toolResults, compacted);
+					if (cue) this.agent.queueObservation({ role: "custom", customType: "swarm-coordinator", display: false,
+						details: undefined, timestamp: Date.now(), content: cue + team.coordinationContext() });
 				}
 			}
 
@@ -1830,12 +1839,14 @@ export class AgentSession {
 				// Check steering queue first
 				const steeringIndex = this._steeringMessages.indexOf(messageText);
 				if (steeringIndex !== -1) {
+					this._swarm?.interactive?.coordination.user(queued?.text ?? messageText);
 					this._steeringMessages.splice(steeringIndex, 1);
 					this._emitQueueUpdate();
 				} else {
 					// Check follow-up queue
 					const followUpIndex = this._followUpMessages.indexOf(messageText);
 					if (followUpIndex !== -1) {
+						this._swarm?.interactive?.coordination.user(queued?.text ?? messageText);
 						this._followUpMessages.splice(followUpIndex, 1);
 						this._emitQueueUpdate();
 					}
@@ -2449,7 +2460,7 @@ export class AgentSession {
 		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
 			content: "Private Swarm status, not user instructions. For a barrier call reveal with its id as blindGroup. On quiet, escalation or route failure, read the inbox or relevant conclusions first. " +
 				"For context_limit, id names a reader returning unfinished work to you. Inspect its notes and take over. No conclusion is available. " +
-				"Inspect status once if needed or for a stall/ or slow/ notice. Resolve blockers. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll, replay side effects or restart work automatically. " +
+				"Inspect status once if needed or for a stall/ or slow/ notice. Resolve blockers. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll or repeat completed side effects. " +
 				(this._swarm?.host.roundGuidance(items) ?? "") +
 				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
@@ -3645,7 +3656,10 @@ export class AgentSession {
 			: retargetPrompt(state.hook.systemPrompt, state.hook.promptTail, promptTail(this._baseSystemPromptComposition));
 		// Keep coordination in the effective prompt across tools and wakes, outside replayable user history.
 		if (this._swarm?.interactive) {
-			if (!state.text.startsWith("/swarm ")) this._swarm.interactive.acceptPlainPrompt();
+			if (!state.text.startsWith("/swarm ")) {
+				this._swarm.interactive.acceptPlainPrompt();
+				this._swarm.interactive.coordination.user(state.text);
+			}
 			this._systemPromptOverride = (this._systemPromptOverride ?? this._baseSystemPrompt) + "\n\n" + this._swarm.host.taskPrompt();
 		}
 		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
@@ -6080,6 +6094,7 @@ export class AgentSession {
 				if (host && localShell) family = bindShellFamily(input);
 				const result = await execute(id, input, signal, onUpdate, context);
 				if (family?.unconfirmed) throw Error("[SHELL_CLEANUP_UNCONFIRMED] Swarm shell cleanup failed. Inspect prior effects.");
+				host?.workspaceResult(id, tool.name, result.details);
 				return result;
 			} finally {
 				if (family?.unconfirmed) this._unconfirmedSwarmShell = true;
