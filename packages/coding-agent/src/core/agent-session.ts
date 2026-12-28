@@ -5741,7 +5741,7 @@ export class AgentSession {
 			ledger.counters.realReadExecutions++;
 			return execute(callId, args, signal, onUpdate);
 		}
-		if (!args || typeof args.path !== "string" || args.path.length > 4096 ||
+		if (!args || args.preview || this._swarm?.host.isVerification(callId) || typeof args.path !== "string" || args.path.length > 4096 ||
 			(args.offset !== undefined && (!Number.isSafeInteger(args.offset) || args.offset < 1)) ||
 			(args.limit !== undefined && (!Number.isSafeInteger(args.limit) || args.limit < 1)) ||
 			(args.cursor !== undefined && (typeof args.cursor !== "string" || args.cursor.length > 8192)) ||
@@ -6143,7 +6143,7 @@ export class AgentSession {
 			}
 		} else {
 			baseToolDefinitions = createAllToolDefinitions(this._cwd, {
-					read: { autoResizeImages },
+					read: { autoResizeImages, isVerification: id => this._swarm?.host.isVerification(id) === true },
 					mediaUsage: this._mediaUsage,
 					bash: { commandPrefix: shellCommandPrefix, shellPath },
 					powershell: {

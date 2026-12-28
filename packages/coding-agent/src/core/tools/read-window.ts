@@ -2,6 +2,8 @@ import { createHash, createHmac } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { MEDIA_HEADER_BYTES, mediaFileNotice } from "../../utils/media-signature.mjs";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "./truncate.ts";
+import { windowReadNotice } from "../files/read-range.ts";
 
 export const READ_SMALL_FILE_BYTES = 256 * 1024;
 export const READ_CHUNK_BYTES = 256 * 1024;
@@ -134,6 +136,7 @@ interface Cursor {
 export interface ReadWindowInput { offset?: number; limit?: number; cursor?: string }
 export interface ReadWindowResult {
 	text: string;
+	fileBytes?: number;
 	startByte: number;
 	nextByte: number;
 	endByte: number;
@@ -147,11 +150,12 @@ export interface ReadWindowResult {
 }
 
 /** Shared producer/proof projection; preserve the exact byte-window continuation text. */
-export function formatReadWindowText(text: string, window: Omit<ReadWindowResult, "text">): string {
+export function formatReadWindowText(text: string, window: Omit<ReadWindowResult, "text">,
+  notice = window.cursor ? windowReadNotice(window) : undefined): string {
   let output = text;
   if (window.startsPartial) output = `[Continuation starts partway through line ${window.startLine}; this is a partial-line suffix.]\n${output}`;
   if (window.binary) output += "\n\n[Binary NUL detected in this byte range; displayed as UTF-8 with replacement.]";
-  if (window.cursor) output += `\n\n[${window.partial ? `Line ${window.nextLine} is partial` : `Read through line ${window.nextLine - 1}`}; more file content remains. Continue with the same path and cursor=${window.cursor}.]`;
+  if (window.cursor) output = `${notice}\n${output}\n\n[cursor=${window.cursor}]`;
   return output;
 }
 
@@ -172,10 +176,48 @@ function generation(info: BigIntStats): string {
 	return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.birthtimeNs}`;
 }
 
+/** Called inside the authorized native read, never from a model-selected mode. */
+export async function fingerprintRead(path: string, signal?: AbortSignal) {
+	checkAbort(signal);
+	const canonical = await realpath(path);
+	const handle = await open(canonical, "r");
+	try {
+		const info = await handle.stat({ bigint: true });
+		if (!info.isFile() || info.size > BigInt(Number.MAX_SAFE_INTEGER)) return "unsupported";
+		const size = Number(info.size);
+		const hash = createHash("sha256");
+		const buffer = Buffer.allocUnsafe(Math.min(size + 1, READ_CHUNK_BYTES));
+		let position = 0;
+		while (true) {
+			checkAbort(signal);
+			const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+			if (!bytesRead) break;
+			if (position + bytesRead > size) return "changed";
+			const bytes = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
+			if (!position) {
+				try { rejectBinaryTextRead(bytes, bytesRead, size); }
+				catch { return "unsupported"; }
+			}
+			if (bytes.includes(0)) return "unsupported";
+			hash.update(bytes);
+			position += bytesRead;
+		}
+		checkAbort(signal);
+		const before = generation(info);
+		if (position !== size || generation(await handle.stat({ bigint: true })) !== before ||
+			await realpath(path) !== canonical || generation(await stat(canonical, { bigint: true })) !== before) return "changed";
+		checkAbort(signal);
+		return hash.digest("hex");
+	} finally {
+		await handle.close();
+	}
+}
+
 /** Simple small-file snapshot: bounded allocation and positional reads through EOF.
  * A changed or large file goes back to the window scanner, never to readFile.
  */
-export async function readSmallFileIfStable(path: string, signal?: AbortSignal, evidenceIdentity?: ValidatedReadIdentity, workspace?: string): Promise<Buffer | undefined> {
+export async function readSmallFileIfStable(path: string, signal?: AbortSignal, evidenceIdentity?: ValidatedReadIdentity, workspace?: string,
+	onRange?: (result: { content: [{ type: "text"; text: string }]; details: { notice: string } }) => void): Promise<Buffer | undefined> {
 	checkAbort(signal);
 	if (evidenceIdentity && workspace) {
 		try {
@@ -191,6 +233,12 @@ export async function readSmallFileIfStable(path: string, signal?: AbortSignal, 
 	const handle = await open(canonical, "r");
 	try {
 		const info = await handle.stat({ bigint: true });
+		if (onRange && info.isFile() && info.size > BigInt(DEFAULT_MAX_BYTES)) {
+			const page = info.size > BigInt(READ_SMALL_FILE_BYTES) ? READ_WINDOW_BYTES : DEFAULT_MAX_BYTES;
+			const notice = `[Partial read: ${info.size} B. First page at most ${page} B or ${DEFAULT_MAX_LINES} lines. At least ${info.size - BigInt(page)} B remain.]`;
+			onRange({ content: [{ type: "text", text: notice }], details: { notice } });
+			checkAbort(signal);
+		}
 		if (!info.isFile() || info.size > BigInt(READ_SMALL_FILE_BYTES)) return undefined;
 		// procfs/sysfs can report zero (or an upper bound) while returning data.
 		// One extra byte distinguishes a real EOF from a filled reported-size buffer.
@@ -288,7 +336,7 @@ export async function readWindow(
 	const cursor = input.cursor === undefined ? undefined : parseCursor(input.cursor, scope, canonicalWorkspace, session);
 	if (cursor && input.offset !== undefined) throw new ReadCursorError("invalid-cursor");
 	const offset = input.offset ? Math.max(1, Math.trunc(input.offset)) : 1;
-	const limit = input.limit === undefined ? 2000 : input.limit;
+	const limit = input.limit === undefined ? DEFAULT_MAX_LINES : input.limit;
 	if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(limit) || limit < 1) {
 		throw new Error("Large-file reads require an integer offset and a positive integer limit");
 	}
@@ -312,7 +360,7 @@ export async function readWindow(
 		let startByte = resumeByte;
 		let startLine = line;
 		let selected = !!cursor || offset === 1;
-		let remainingLines = Math.min(limit, 2000);
+		let remainingLines = Math.min(limit, DEFAULT_MAX_LINES);
 		let sourceBytes = 0;
 		let text = "";
 		let partial = false;
@@ -458,7 +506,7 @@ export async function readWindow(
 		}
 		if (evidenceIdentity && !binary) handoffIdentity(evidenceIdentity, canonical, info, `bytes ${startByte}-${position - (stoppedAtLine ? 1 : 0)}; lines ${startLine}-${line - (stoppedAtLine ? 1 : 0)}; window policy v1`);
 		if (evidenceIdentity && !binary && sourceHash) mutationSource(evidenceIdentity, startByte, position - (stoppedAtLine ? 1 : 0), sourceHash.digest("hex"));
-		return { text, startByte, endByte: position - (stoppedAtLine ? 1 : 0), nextByte: position, startLine, nextLine: line, partial, startsPartial: cursor?.partial ?? false, done, cursor: nextCursor, binary };
+		return { text, fileBytes: size, startByte, endByte: position - (stoppedAtLine ? 1 : 0), nextByte: position, startLine, nextLine: line, partial, startsPartial: cursor?.partial ?? false, done, cursor: nextCursor, binary };
 	} finally {
 		await handle.close();
 		counters.fileCloses++;

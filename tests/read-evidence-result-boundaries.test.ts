@@ -138,6 +138,24 @@ async function builtinGuardFixture(t: test.TestContext) {
   async function call(name:string,args:any){ const id=`builtin-${++calls}`;await runner.emit({type:"turn_start"} as never);manager.appendMessage({role:"assistant",content:[{type:"toolCall",id,name,arguments:args}],timestamp:0} as never);return session.agent.dispatchHostTool({type:"toolCall",id,name,arguments:args}); }
   return { cwd, session, manager, call };
 }
+test("range preview cannot enable edits and the ordinary truncation header has no line anchor", async t => {
+  const f = await builtinGuardFixture(t), path = join(f.cwd, "range.txt");
+  const original = "first-source-line\n" + "line\n".repeat(2300);
+  writeFileSync(path, original);
+  const plan = await f.call("read", {path, preview:true});
+  assert.equal(plan.isError, false);
+  assert.doesNotMatch(JSON.stringify(plan.content), /first-source-line|snapshot=/);
+  assert.match(JSON.stringify(plan.content), /2001-2302/);
+  const edit = {path, edits:[{oldText:"first-source-line", newText:"changed"}]};
+  assert.equal((await f.call("edit", edit)).isError, true);
+  assert.equal(readFileSync(path, "utf8"), original);
+  const page = await f.call("read", {path});
+  assert.equal(page.isError, false);
+  assert.ok(page.content[0].type === "text");
+  assert.match(page.content[0].text, /^\[Showing lines [^\n]+\n1#[^|]+\|first-source-line\n2#/);
+  assert.equal((await f.call("edit", edit)).isError, false);
+});
+
 for (const operation of ["edit", "write"]) test(`built-in read with mutation and permission guards only: ${operation}`, async t => {
   const { cwd, call } = await builtinGuardFixture(t);
   writeFileSync(join(cwd,"builtin-file"),"before");

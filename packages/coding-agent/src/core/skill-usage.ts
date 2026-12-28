@@ -11,6 +11,10 @@ import { resolveToCwd } from "./tools/path-utils.ts";
 const READ_NOTICE = /^\[(?:\d+ more lines in file\.|Showing lines |Read through line |Line \d+ is partial|Binary NUL detected)/u;
 
 function hasBodyPreview(text: string): boolean {
+	if (text.startsWith("[Showing lines ") || text.startsWith("[Read through line ") || text.startsWith("[Line ")) {
+		const end = text.indexOf("\n");
+		if (end >= 0) text = text.slice(end + 1);
+	}
 	const { yamlString, body } = extractFrontmatter(text);
 	return yamlString !== null && body.length > 0 && !READ_NOTICE.test(body);
 }

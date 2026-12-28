@@ -2117,6 +2117,12 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 			["denied", "partial", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario) ? "blocked" :
 			scenario === "nonzero" ? "failed" : "stale");
 		assert.equal(result.startEpoch, scenario === "late" ? 1 : 0);
+		if (scenario === "partial") {
+			assert.match(result.diagnostic!, /incomplete read before checks/);
+			assert.ok(result.diagnostic!.includes(verification.inputs[0]));
+			assert.equal(result.checks.length, 0);
+		}
+		if (scenario === "late") assert.match(result.diagnostic!, /new requestId/);
 		assert.equal(result.endEpoch, ["readonly", "partial"].includes(scenario) ? 0 : scenario === "drift" ? 2 : 1);
 		assert.equal(await run(), result);
 		assert.equal(calls, scenario === "late" || scenario === "partial" ? 0 : 1);
@@ -2924,12 +2930,6 @@ test("peer dispatch accepts distinct tasks beyond twelve and stops once on dupli
 	await team.drain();
 });
 
-test("a slow response reports once without replay, including through pause and shutdown", async () => {
-	const { team, accept, finish, events } = fixture();
-	accept(member("reader"));
-	await tick();
-	team.wake.pause();
-	team.slow("id-reader");
 test("interrupting a slow author keeps the recovered work separate from the skipped review", async t => {
 	const { team, accept, finish, starts } = fixture();
 	t.after(() => team.drain());
@@ -2979,6 +2979,12 @@ test("response recovery withdraws only the matching alert, preserving other memb
 	await team.drain();
 });
 
+test("a slow response reports once without replay, including through pause and shutdown", async () => {
+	const { team, accept, finish, events } = fixture();
+	accept(member("reader"));
+	await tick();
+	team.wake.pause();
+	team.slow("id-reader");
 	assert.equal(team.status("reader").slow, true);
 	assert.deepEqual(team.wake.snapshot().map(item => item.id), ["slow/id-reader"]);
 	team.wake.acknowledge(team.wake.snapshot());

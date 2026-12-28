@@ -13,7 +13,7 @@ import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } 
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
 import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result, type WorkerDiagnostic } from "./protocol.ts";
-import { matchCommands, observation, requestFor, runChecks, type OpenVerification, type VerificationChannel,
+import { matchCommands, observation, requestFor, runChecks, staleVerification, type OpenVerification, type VerificationChannel,
 	type VerificationRequest, type VerificationResult } from "./verification.ts";
 import { excerpt } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
@@ -1541,7 +1541,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private currentResult(result: VerificationResult): VerificationResult {
 		if (result.status !== "rejected" && result.status !== "stale" && this.evidence(result.endEpoch) === "stale")
-			return { ...result, status: "stale" };
+			return { ...result, status: "stale", diagnostic: staleVerification };
 		return result;
 	}
 	async verify(requestId: string, commands: unknown, open: OpenVerification, signal: AbortSignal,
@@ -1576,7 +1576,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 					if (tool === "bash" && hasPrefix?.() || findNonReadOnlyShellSegment(tool, command) !== undefined)
 						this.#dirty = true;
 				}, lease);
-			} catch { result.status = "blocked"; }
+			} catch {
+				result.status = "blocked";
+				result.diagnostic = lease.aborted ? "Verification cancelled." : !channel ? "Could not open the authorized verification channel."
+					: `Verification interrupted after ${result.checks.length} command attempts.`;
+			}
 			finally {
 				try { await channel?.dispose(); }
 				catch {
@@ -1585,7 +1589,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				}
 				item.controller = undefined;
 				// Compare against the input epoch before releasing our own conservative write fence.
-				if (this.#epoch !== request.targetEpoch) result.status = "stale";
+				if (this.#epoch !== request.targetEpoch) {
+					result.status = "stale";
+					result.diagnostic = staleVerification;
+				}
 				this.releaseWrite();
 				result.endEpoch = this.#epoch;
 			}

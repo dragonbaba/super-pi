@@ -33,6 +33,7 @@ export interface VerificationResult {
 	inputDigest: string | null;
 	endDigest: string | null;
 	checks: CheckObservation[];
+	diagnostic?: string;
 	status: "unverified" | "stale" | "blocked" | "failed" | "rejected";
 }
 export type VerificationChannel = Pick<SubagentExecution, "execute" | "dispose"> & Partial<Pick<SubagentExecution, "matchesSandboxReply">>;
@@ -71,25 +72,52 @@ export function matchCommands(request: VerificationRequest, commands: unknown): 
 	}
 }
 
-// Compare only the authorized text view. No direct filesystem reads or claim of a stable snapshot.
-async function digest(channel: VerificationChannel, paths: readonly string[], check: () => void): Promise<string | null> {
+const sha256 = /^[a-f0-9]{64}$/;
+export const staleVerification = "Workspace changed. Review prior checks and request fresh verification on the current workspace with a new requestId. Do not replay completed work.";
+
+// Hash only through the authorized tool. Custom readers must provide a complete text view.
+async function digest(channel: VerificationChannel, paths: readonly string[], check: () => void,
+	observation: VerificationResult, stage: "before" | "after"): Promise<string | null> {
 	const hash = createHash("sha256");
 	for (const path of paths) {
 		check();
-		const result = await channel.execute("read", { path });
+		let result;
+		try { result = await channel.execute("read", { path }); }
+		catch {
+			check();
+			observation.diagnostic = `Input read failed ${stage} checks: ${JSON.stringify(path)}.`;
+			return null;
+		}
 		check();
 		const details = result.details as ReadToolDetails | undefined;
-		if (result.isError || details?.truncation?.truncated || details?.window?.cursor || details?.window?.binary) return null;
+		const native = details?.verificationDigest;
+		let issue: string | undefined;
+		if (result.isError) issue = "read failed or denied";
+		else if (details?.truncation?.truncated || details?.window?.cursor || details?.preview) issue = "incomplete read";
+		else if (details?.window?.binary || native === "unsupported") issue = "unsupported input";
+		else if (native === "changed") issue = "input changed during read";
+		else if (native !== undefined && (typeof native !== "string" || !sha256.test(native))) issue = "invalid fingerprint";
+		if (issue) {
+			observation.diagnostic = `Input ${issue} ${stage} checks: ${JSON.stringify(path)}.`;
+			return null;
+		}
 		hash.update(path).update("\0");
+		if (native !== undefined) {
+			hash.update(native).update("\0");
+			continue;
+		}
 		let observed = false;
 		for (const block of result.content) {
-			if (block.type !== "text") return null;
+			if (block.type !== "text" || block.text.includes("\0")) { observed = false; break; }
 			// Editable reads append a new opaque snapshot handle on each call.
 			if ("readBoundary" in block && block.readBoundary === "metadata") continue;
 			observed = true;
 			hash.update(block.text).update("\0");
 		}
-		if (!observed) return null;
+		if (!observed) {
+			observation.diagnostic = `Missing or non-text input ${stage} checks: ${JSON.stringify(path)}.`;
+			return null;
+		}
 	}
 	return hash.digest("hex");
 }
@@ -97,12 +125,12 @@ async function digest(channel: VerificationChannel, paths: readonly string[], ch
 export function observation(request: VerificationRequest, epoch: number): VerificationResult {
 	return { requestId: request.requestId, executor: "coordinator", workerId: request.workerId, scopeId: request.scopeId,
 		targetEpoch: request.targetEpoch, startEpoch: epoch, endEpoch: epoch, inputDigest: null, endDigest: null,
-		status: request.targetEpoch === epoch ? "blocked" : "stale", checks: [] };
+		...(request.targetEpoch === epoch ? { status: "blocked" as const } : { status: "stale" as const, diagnostic: staleVerification }), checks: [] };
 }
 
 export async function runChecks(request: VerificationRequest, result: VerificationResult, channel: VerificationChannel,
 	check: () => void, markDirty: (tool: CheckCommand["tool"], command: string) => void, signal: AbortSignal): Promise<void> {
-	result.inputDigest = await digest(channel, request.inputs, check);
+	result.inputDigest = await digest(channel, request.inputs, check, result, "before");
 	if (!result.inputDigest) return;
 	let complete = true;
 	for (let i = 0; i < request.commands.length; i++) {
@@ -142,8 +170,15 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 			break;
 		}
 	}
-	result.endDigest = await digest(channel, request.inputs, check);
-	if (result.endDigest && result.endDigest !== result.inputDigest) result.status = "stale";
+	result.endDigest = await digest(channel, request.inputs, check, result, "after");
+	if (result.endDigest && result.endDigest !== result.inputDigest) {
+		result.status = "stale";
+		result.diagnostic = "Input content changed. " + staleVerification;
+	}
 	else if (result.checks.some(entry => entry.status === "exited" && entry.exitCode !== 0)) result.status = "failed";
 	else if (complete && result.endDigest) result.status = "unverified";
+	else if (!result.diagnostic) {
+		const last = result.checks.at(-1)!;
+		result.diagnostic = `Command ${last.index + 1}: ${last.status}, output complete=${last.outputComplete}. Inspect recorded execution before any new request.`;
+	}
 }

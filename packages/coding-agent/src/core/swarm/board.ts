@@ -284,6 +284,7 @@ export class Board {
 		if (text !== undefined) measure(text);
 		const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator,
 			kind: "verification_result", text: text ?? (result.status === "rejected" ? "Coordinator took over. No checks ran. Do not retry."
+				: result.status === "blocked" ? "Check the diagnostic and existing results. Resolve the cause before a new request. Never repeat this requestId."
 				: "Review observed results against expectedCheck"), verification: result, scope };
 		const bytes = this.measureLetter(letter, this.#bytes - PAGE_BYTES, this.#records - 1);
 		to.reserved = false;

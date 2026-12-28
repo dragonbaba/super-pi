@@ -5,7 +5,8 @@ import { isUtf8 } from "node:buffer";
 import { lstat, open, realpath } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { TextDecoder } from "node:util";
-import { DEFAULT_MAX_BYTES, formatSize, truncateHead } from "../tools/truncate.ts";
+import { formatSize, truncateHead } from "../tools/truncate.ts";
+import { truncatedReadNotice } from "./read-range.ts";
 import { generateDiffString, generateUnifiedPatch } from "../tools/edit-diff.ts";
 import type { ReadToolDetails, ReadToolInput } from "../tools/read.ts";
 import { resolveToolPath, sha256 } from "./file-path.ts";
@@ -357,13 +358,7 @@ function nativeReadProjection(bytes: Buffer, input: ReadToolInput): NativeReadPr
   if (truncation.truncated) {
     outputLines = truncation.outputLines;
     const endLine = firstLine + outputLines - 1;
-    const nextOffset = endLine + 1;
-    text = truncation.content;
-    if (truncation.truncatedBy === "lines") {
-      text += `\n\n[Showing lines ${firstLine}-${endLine} of ${allLines.length}. Use offset=${nextOffset} to continue.]`;
-    } else {
-      text += `\n\n[Showing lines ${firstLine}-${endLine} of ${allLines.length} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
-    }
+    text = truncatedReadNotice(firstLine, endLine, allLines.length, truncation.truncatedBy!) + "\n" + truncation.content;
   } else if (userLimitedLines !== undefined && startIndex + userLimitedLines < allLines.length) {
     outputLines = userLimitedLines;
     const remaining = allLines.length - (startIndex + userLimitedLines);
@@ -399,6 +394,13 @@ async function matchesReadSource(canonicalPath: string, result: SnapshotReadResu
   catch { return false; } // Optional annotation must not fail a completed read.
 }
 
+function anchoredRead(displayed: string, first: number, count: number, details?: ReadToolDetails): string {
+  if (!details?.window?.cursor && !details?.truncation?.truncated) return formatSnapshotReadText(displayed, first, count);
+  // The projection has already matched the producer. Its first row is a range notice, never editable source.
+  const start = displayed.indexOf("\n") + 1;
+  return displayed.slice(0, start) + formatSnapshotReadText(displayed.slice(start), first, count);
+}
+
 export async function issueSnapshotForRead(
   sessionId: string,
   cwd: string,
@@ -406,6 +408,7 @@ export async function issueSnapshotForRead(
   result: SnapshotReadResult,
   revisions: FileRevisions = snapshotStore(),
 ): Promise<string | undefined> {
+  if (input.preview || result.details?.preview || result.details?.verificationDigest !== undefined) return undefined;
   const generation = revisions.generation;
   const source = (result.content as any)[MUTATION_READ_SOURCE] as MutationReadSource | undefined;
   const notice = source?.spellingNotice;
@@ -448,7 +451,7 @@ export async function issueSnapshotForRead(
     result.content[0] = {
       type: "text",
       readBoundary: "lines",
-      text: formatSnapshotReadText(displayed, firstSeenLine, lastSeenLine - firstSeenLine + 1),
+      text: anchoredRead(displayed, firstSeenLine, lastSeenLine - firstSeenLine + 1, result.details),
     };
     if (notice) result.content.pop();
     const annotation = lines.length === 0
@@ -486,7 +489,7 @@ export async function issueSnapshotForRead(
   result.content[0] = {
     type: "text",
     readBoundary: "lines",
-    text: formatSnapshotReadText(displayed, compact.firstSeenLine, compact.visibleLines.length),
+    text: anchoredRead(displayed, compact.firstSeenLine, compact.visibleLines.length, result.details),
   };
   if (notice) result.content.pop();
   const annotation = `${SNAPSHOT_EDIT_ANNOTATION_PREFIX} snapshot=${id}; editable lines=${compact.firstSeenLine}-${compact.lastSeenLine}. Use this snapshot and its LINE#ID anchors together.`;

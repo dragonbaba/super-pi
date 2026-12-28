@@ -27,6 +27,9 @@ test("discovery probes short headers, preserves split UTF-8 and reloads without 
 				content: [{ type: "text", text: head + "[guide](guide.md)" }] } },
 		] as SessionEntry[];
 		assert.deepEqual(collectSkillUsage(direct, discover().skills, root), { expandedBlocks: 0, readCalls: 1, bodyPreviews: 1 });
+		const ranged = [direct[0], { type: "message", message: { role: "toolResult", toolName: "read", toolCallId: "r", isError: false,
+			content: [{ type: "text", text: "[Showing lines 1-5 of 12 (5 lines limit). Lines 6-12 omitted. Continue with offset=6.]\n" + head + "Body" }] } }] as SessionEntry[];
+		assert.equal(collectSkillUsage(ranged, discover().skills, root).bodyPreviews, 1);
 		assert.equal(collectSkillUsage(direct.slice(1), discover().skills, root).readCalls, 0);
 	}
 	const head = "---\nname: example\n# ";

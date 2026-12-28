@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { open, realpath } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { TextDecoder } from "node:util";
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize } from "../tools/truncate.ts";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../tools/truncate.ts";
+import { truncatedReadNotice } from "./read-range.ts";
 import type { ReadToolInput, ReadToolDetails } from "../tools/read.ts";
 import { formatReadWindowText } from "../tools/read-window.ts";
 
@@ -264,10 +265,7 @@ export async function captureCompactSnapshot(
       else if (!last.eol || window.endByte !== last.end - 1) return undefined;
       projectedText = formatReadWindowText(content, window);
     } else if (truncatedBy) {
-      const nextOffset = lastSeenLine + 1;
-      projectedText = truncatedBy === "lines"
-        ? `${content}\n\n[Showing lines ${firstSeenLine}-${lastSeenLine} of ${nativeTotalLines}. Use offset=${nextOffset} to continue.]`
-        : `${content}\n\n[Showing lines ${firstSeenLine}-${lastSeenLine} of ${nativeTotalLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
+      projectedText = truncatedReadNotice(firstSeenLine, lastSeenLine, nativeTotalLines, truncatedBy) + "\n" + content;
     } else if (requestedLimit !== undefined && startLine - 1 + selectedSpan < nativeTotalLines) {
       const remaining = nativeTotalLines - (startLine - 1 + selectedSpan);
       projectedText = `${content}\n\n[${remaining} more lines in file. Use offset=${startLine + selectedSpan} to continue.]`;
