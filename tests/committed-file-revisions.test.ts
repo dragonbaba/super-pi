@@ -112,8 +112,13 @@ test("continuation preserves 2-MiB per-file and 128-entry/8-MiB cache limits",as
   }
   assert.ok(f.service.revisions.residentBytes<=8*1024*1024);assert.equal(f.service.revisions.size,4);
   const path=join(f.root,"beyond-limit.txt");await writeFile(path,"one\n"+("x".repeat(1023)+"\n").repeat(2048));const source=await f.read(path);
-  const first=source.result.content[0];assert.ok(first.type==="text");const anchor=/^(1#[A-F0-9]{4})\|/u.exec(first.text)![1]!;
+  const first=source.result.content[0];assert.ok(first.type==="text");
+  const match=/^\[Read through line 1\.[^\n]+\]\n(1#[A-F0-9]{4})\|one\n/u.exec(first.text);
+  assert.ok(match,"the oversized file must still expose the first source anchor after its range notice");
+  const anchor=match[1];
   const large=await f.run("edit",{path,snapshot:source.id,edits:[{kind:"replace",start:anchor,newLines:["ONE"]}]},"beyond");
   assert.equal(large.ok,true);assert.equal(large.revisionContinuation,"unavailable");
   await assert.rejects(f.service.prepare("edit",{path,edits:[{oldText:"ONE",newText:"y"}]}),/REVISION_REQUIRED/);
+  const reread=(await f.read(path)).result.content[0];assert.ok(reread.type==="text");
+  assert.match(reread.text,/^\[Read through line 1\.[^\n]+\]\n1#[A-F0-9]{4}\|ONE\n/u);
 });
