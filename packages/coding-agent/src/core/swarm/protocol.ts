@@ -64,7 +64,7 @@ export interface WorkerDiagnostic {
 	readonly code?: string;
 }
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
-export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true; contextLimit?: true }
+export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true; contextLimit?: true; interrupted?: true }
 	| { status: "quota" | "failed"; failure?: ProviderFailure; diagnostic?: WorkerDiagnostic };
 /** Only the resolved request fields cross IPC. Never forward the provider environment. */
 export interface WorkerAuth extends ModelAuth {
@@ -75,12 +75,14 @@ export type ParentPacket =
 	| { op: "start"; model: Model<Api>; workerId: string; systemPrompt: string; shared: boolean; thinking: ModelThinkingLevel }
 	| { op: "turn"; id: number; prompt: string }
 	| { op: "auth"; id: number; value: WorkerAuth }
+	| { op: "interrupt"; id: number; progress: number }
 	| { op: "board"; id: number; value: string; rejected: boolean }
 	| { op: "stop" };
 export type ChildPacket =
 	| { op: "ready" }
 	| { op: "error" }
 	| { op: "auth"; id: number }
+	| { op: "progress"; id: number; progress: number }
 	| { op: "board"; id: number; action: BoardOperation }
 	| { op: "usage"; id: number; usage: Usage }
 	| { op: "result"; id: number; result: Result };

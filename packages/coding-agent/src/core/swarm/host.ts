@@ -52,6 +52,7 @@ const parameters = Type.Object({
 	action: Type.Union([Type.Literal("models"), Type.Literal("spawn"), Type.Literal("wait"), Type.Literal("status"), Type.Literal("read"),
 		Type.Literal("post"), Type.Literal("reveal"), Type.Literal("kill"), Type.Literal("verify"), Type.Literal("resume"), Type.Literal("takeover"),
 		Type.Literal("stop_command", { description: "Stop only the active member shell. Copy name and requestId from status.exclusiveCommand. Confirm a problem first. Waiting alone is normal." }),
+		Type.Literal("stop_request", { description: "Interrupt a confirmed stuck shared model request only. Use name and response.requestId from status.roster. Elapsed time alone is insufficient. Preserve the member for resume." }),
 		Type.Literal("recover", { description: "Failed shared member's name and verified completion evidence in text." })]),
 	blockerId: Type.Optional(Type.String({ minLength: 1, maxLength: 36,
 		description: "Use status.roster for resume or takeover. Both decline pending checks without execution." })),
@@ -76,7 +77,7 @@ type Action = { action: "status" } | { action: "wait" } | { action: "read"; name
 	| { action: "post"; kind: "work"; requestId: string; assignments: WorkAssignment[] }
 	| { action: "resume" | "takeover"; name: string; blockerId: string; text?: string; scope?: string }
 	| { action: "recover"; name: string; text: string }
-	| { action: "kill"; name: string } | { action: "stop_command"; name: string; requestId: string }
+	| { action: "kill"; name: string } | { action: "stop_command" | "stop_request"; name: string; requestId: string }
 	| { action: "reveal"; blindGroup: string; offset?: number }
 	| { action: "verify"; requestId: string; commands: unknown };
 
@@ -87,6 +88,7 @@ function invalidFields(action: unknown): never {
 		case "reveal": throw Error("Use reveal with blindGroup only, plus a returned offset for another page.");
 		case "kill": throw Error("Use kill with name only.");
 		case "stop_command": throw Error("Use stop_command with name and requestId from status.exclusiveCommand.");
+		case "stop_request": throw Error("Use stop_request with name and response.requestId from status.roster.");
 		case "recover": throw Error("Use recover with the failed member's name and completion evidence in text.");
 		case "post": throw Error("Use post with name, kind and text. For work include a unique requestId. For note it is optional. For parallel work replace name and text with assignments [{name,text}, ...].");
 		case "verify": throw Error("Use verify with exactly requestId and commands.");
@@ -102,8 +104,8 @@ function control(input: Record<string, unknown>): Action {
 		case "status": if (keys === 1) return { action: "status" }; break;
 		case "wait": if (keys === 1) return { action: "wait" }; break;
 		case "kill": if (keys === 2 && input.name) return { action: "kill", name: input.name }; break;
-		case "stop_command":
-			if (keys === 3 && input.name && input.requestId) return { action: "stop_command", name: input.name, requestId: input.requestId };
+		case "stop_command": case "stop_request":
+			if (keys === 3 && input.name && input.requestId) return { action: input.action, name: input.name, requestId: input.requestId };
 			break;
 		case "recover": if (keys === 3 && input.name && input.text) return { action: "recover", name: input.name, text: input.text }; break;
 		case "resume": case "takeover":
@@ -156,7 +158,7 @@ export interface SwarmScheduler {
 	readonly controls?: Pick<SwarmTeam, "remaining" | "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readMember" | "post" | "reveal" | "kill" |
 		"checkStatus" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost" |
 		"postBatch" | "decide" | "recover" | "coordination" | "coordinationContext" | "authorContext" | "canReplan" |
-		"commandSignal" | "exclusiveCommand" | "stopCommand">;
+		"commandSignal" | "exclusiveCommand" | "stopCommand" | "stopRequest">;
 	readonly queues?: boolean;
 	assertLease?(workerId: string): void;
 	countUsage?(workerId: string, usage: Usage): void;
@@ -449,15 +451,24 @@ export class SwarmHost {
 		const team = this.#options.scheduler.controls;
 		if (!this.#routePrompt || !team?.ordered) return "";
 		// Pending decisions can replace a quiet notice. Live escalations and slow/stall alerts are not handoffs.
-		let route = false;
+		let route = false, slow = false, interrupted = false, handoff = false;
 		for (const item of items) {
 			if (item.kind === "route") route = true;
-			if (item.kind === "quiet" && Number.isSafeInteger(Number(item.id)) || item.kind === "escalation" && team.canReplan) {
-				team.coordination.handoff();
-				return NEXT_ROUND + team.coordinationContext() + " ";
-			}
+			if (item.kind === "quiet" && item.id.startsWith("slow/")) slow = true;
+			if (item.kind === "quiet" && item.id.startsWith("interrupted/")) interrupted = true;
+			if (item.kind === "quiet" && Number.isSafeInteger(Number(item.id)) || item.kind === "escalation" && team.canReplan)
+				handoff = true;
 		}
-		return route ? "Check status once for the failed member and any partial work. " + team.coordinationContext() + " " : "";
+		let guidance = "";
+		if (handoff) {
+			team.coordination.handoff();
+			guidance = NEXT_ROUND;
+		}
+		if (route) guidance += "Check status once for the failed member and any partial work. Arrange skipped reviews after recovery. ";
+		if (interrupted) guidance += "Inspect status and partial work. Resume or take over the interrupted task with its blockerId. Reassign skipped reviews. ";
+		if (slow) guidance += "Check status.roster once. Reassess the goal and dispatch independent work now if available. Keep active scopes and review dependencies intact. " +
+			"Awaiting means no output yet, stalled means output paused. Never interrupt on time alone. For a confirmed stuck request use stop_request(name,response.requestId). ";
+		return guidance ? guidance + team.coordinationContext() + " " : "";
 	}
 
 	get dispatchReminder(): string | undefined {
@@ -490,6 +501,10 @@ export class SwarmHost {
 				team.stopCommand(cmd.name, cmd.requestId);
 				return JSON.stringify({ stoppingCommand: cmd.requestId, name: cmd.name, guidance: "Cleanup pending. Leave the member running. Check partial effects before any further edits." });
 			case "recover": return JSON.stringify(team.recover(cmd.name, cmd.text));
+			case "stop_request":
+				team.stopRequest(cmd.name, cmd.requestId);
+				return JSON.stringify({ stoppingRequest: cmd.requestId, name: cmd.name,
+					guidance: "Wait for handoff. New progress invalidates this request. Inspect partial work before resume or takeover. Reassign skipped reviews. Do not replay tools." });
 			case "resume": case "takeover": return JSON.stringify(team.decide(cmd.action, cmd.name, cmd.blockerId, cmd.text, cmd.scope));
 			case "verify": {
 				const signal = AbortSignal.any([grant.signal, execution ?? grant.signal, this.#controller.signal]);

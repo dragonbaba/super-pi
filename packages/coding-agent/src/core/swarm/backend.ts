@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import type { Api, Model } from "@super-pi/ai";
 import { SubagentExecutionServer } from "../files/subagent-execution.ts";
 import { GIT_BASH_PIPE_GUIDANCE, workspaceToolGuidance } from "../files/investigation.ts";
@@ -13,10 +14,13 @@ export type Member = SwarmBatch["members"][number];
 export interface WorkerEvents {
 	spawned?(pid: number): void;
 	slow?(workerId: string): void;
+	responseChanged?(workerId: string): void;
 	board(workerId: string, operation: BoardOperation): string;
 	lost(workerId: string): void;
 }
 export interface WorkerBackend {
+	readonly response?: { phase: "awaiting" | "streaming" | "stalled" | "stopping"; requestId?: string };
+	stopRequest?(requestId: string): boolean;
 	start(): Promise<void>;
 	submit(prompt: string): Promise<Result>;
 	cancel(): void;
@@ -72,7 +76,10 @@ export class SubprocessWorker implements WorkerBackend {
 	private resolving?: Promise<void>;
 	private readyTimer?: NodeJS.Timeout;
 	private responseTimer?: NodeJS.Timeout;
-	private warned = false;
+	private request = 0;
+	private progress = 0;
+	private warning?: string;
+	private interrupting = false;
 	private killTimer?: NodeJS.Timeout;
 	private turn = 0;
 	private sequence = 0;
@@ -122,7 +129,6 @@ export class SubprocessWorker implements WorkerBackend {
 		this.check();
 		if (!this.proc || this.boot || this.reply) throw Error("Worker not ready");
 		const pending = this.reply = new Pending<Result>();
-		this.warned = false;
 		this.send({ op: "turn", id: ++this.turn, prompt });
 		return pending.promise;
 	}
@@ -133,25 +139,52 @@ export class SubprocessWorker implements WorkerBackend {
 		} catch { this.fail(); }
 	}
 	private readonly sent = (error: Error | null): void => { if (error) this.fail(); };
-	// One deadline per model request. Tool execution, approvals and hot waiting have no response timer.
+	get response(): WorkerBackend["response"] {
+		if (!this.request) return;
+		return { phase: this.interrupting ? "stopping" : !this.progress ? "awaiting" : this.warning ? "stalled" : "streaming",
+			requestId: this.warning };
+	}
+	stopRequest(requestId: string): boolean {
+		if (!this.request || !requestId || requestId !== this.warning || this.member.visibility !== "shared") return false;
+		if (!this.interrupting) {
+			this.interrupting = true;
+			this.send({ op: "interrupt", id: this.request, progress: this.progress });
+		}
+		return true;
+	}
+	// One advisory inactivity timer per live request. Never interrupt, retry or count tool time here.
 	private readonly slowResponse = (): void => {
 		this.responseTimer = undefined;
-		if (this.reply && !this.lifetime.signal.aborted && !this.grant.signal.aborted) {
-			this.warned = true;
+		if (this.request && this.reply && !this.lifetime.signal.aborted && !this.grant.signal.aborted) {
+			this.warning = randomUUID();
 			this.events.slow?.(this.grant.workerId);
 		}
 	};
-	private clearResponseTimer(): void {
+	private responseChanged(): void {
+		this.warning = undefined;
+		this.interrupting = false;
+		this.events.responseChanged?.(this.grant.workerId);
+	}
+	private endResponse(): void {
+		if (!this.request) return;
 		clearTimeout(this.responseTimer);
 		this.responseTimer = undefined;
+		this.request = this.progress = 0;
+		this.responseChanged();
+	}
+	private armResponse(): void {
+		if (this.responseTimer) this.responseTimer.refresh();
+		else if (this.events.slow) this.responseTimer = setTimeout(this.slowResponse, SLOW_RESPONSE_MS).unref();
 	}
 	private async authorize(id: number) {
 		try {
 			const value = await this.grant.requestAuth(this.lifetime.signal);
 			this.check();
 			if (!this.reply) throw Error("Request expired");
-			this.clearResponseTimer();
-			if (this.events.slow && !this.warned) this.responseTimer = setTimeout(this.slowResponse, SLOW_RESPONSE_MS).unref();
+			this.endResponse();
+			this.request = id;
+			this.armResponse();
+			this.events.responseChanged?.(this.grant.workerId);
 			this.send({ op: "auth", id, value });
 		} catch { this.fail(); }
 		finally { this.resolving = undefined; }
@@ -170,8 +203,14 @@ export class SubprocessWorker implements WorkerBackend {
 					if (packet.id !== ++this.sequence) return this.fail();
 					this.resolving = this.authorize(packet.id);
 					return;
+				case "progress":
+					if (!this.request || packet.id !== this.request || packet.progress !== this.progress + 1) return this.fail();
+					this.progress = packet.progress;
+					if (this.warning || this.progress === 1) this.responseChanged();
+					this.armResponse();
+					return;
 				case "usage":
-					this.clearResponseTimer();
+					this.endResponse();
 					this.grant.recordUsage(packet.id, packet.usage);
 					return;
 				case "board": {
@@ -187,7 +226,7 @@ export class SubprocessWorker implements WorkerBackend {
 					return;
 				}
 				case "result":
-					this.clearResponseTimer();
+					this.endResponse();
 					if (packet.id !== this.turn) return this.fail();
 					this.check();
 					this.reply.resolve(packet.result); this.reply = undefined;
@@ -210,7 +249,7 @@ export class SubprocessWorker implements WorkerBackend {
 		if (this.lifetime.signal.aborted) return;
 		this.lifetime.abort();
 		this.grant.signal.removeEventListener("abort", this.fail);
-		this.clearResponseTimer();
+		this.endResponse();
 		clearTimeout(this.readyTimer);
 		const error = Error("Worker disconnected or stopped. Check previous tool effects before retrying.");
 		this.boot?.reject(error); this.boot = undefined;

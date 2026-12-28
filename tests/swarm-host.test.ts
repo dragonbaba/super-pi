@@ -84,6 +84,63 @@ test("native admission reuses a released slot while keeping the previous address
 	await f.session.stopSwarm();
 });
 
+test("native stop_request targets one current shared model call and cannot control a blind member", async t => {
+	const worker = { ...member, name: "reader", visibility: "shared", blindGroup: undefined };
+	const inputs = [
+		{ action: "spawn", members: [worker], continueTurn: true },
+		{ action: "status" },
+		{ action: "stop_request", name: "reader", requestId: "stale" },
+		{ action: "stop_request", name: "reader", requestId: "slow", text: "extra" },
+		{ action: "stop_request", name: "reader", requestId: "slow" },
+		{ action: "spawn", members: [member], continueTurn: true },
+		{ action: "stop_request", name: member.name, requestId: "slow" },
+	];
+	const results: string[] = [];
+	let turn = 0, stops = 0;
+	const runtime = alphaModelRuntime((_model, context) => {
+		if (turn++ % 2) {
+			results.push(JSON.stringify(context.messages.at(-1)));
+			return finalStream(alphaMessage([{ type: "text", text: "done" }]));
+		}
+		const message = alphaMessage([{ type: "toolCall", id: "stop-" + turn, name: "swarm",
+			arguments: inputs[(turn - 1) / 2] }]);
+		message.stopReason = "toolUse";
+		return finalStream(message);
+	});
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = new SwarmTeam({ maxConcurrent: 2, maxTasks: 2 }, undefined, (_grant, info, events) => {
+		const job = new Pending<{ status: "done"; text: string }>();
+		return {
+			response: { phase: "stalled", requestId: "slow" },
+			async start() {}, submit() { events.slow?.(info.workerId); return job.promise; },
+			stopRequest(id: string) {
+				if (id !== "slow") return false;
+				stops++;
+				job.resolve({ status: "done", text: "completed concurrently" });
+				return true;
+			},
+			cancel() { job.resolve({ status: "done", text: "stop" }); }, async close() {},
+		};
+	});
+	await f.session.startSwarm(team);
+	for (const [i] of inputs.entries()) {
+		await f.session.prompt("control " + i);
+		await nextTask();
+		if (i === 4) await team.waitForIdle();
+	}
+	assert.match(results[1], /stalled.*requestId/);
+	assert.match(results[2], /No matching slow/);
+	assert.match(results[3], /Use stop_request/);
+	assert.match(results[4], /stoppingRequest/);
+	assert.match(results[6], /No matching slow/);
+	assert.equal(team.status(member.name).response, undefined);
+	for (const row of team.activity.rows.values()) if (row.slow) assert.equal(row.issue, undefined);
+	assert.equal(stops, 1);
+	await f.session.stopSwarm();
+});
+
 test("native controls link a replacement exactly once and settle a returned assignment with evidence", async t => {
 	const original = { ...member, name: "old", visibility: "shared", blindGroup: undefined };
 	const retry = { action: "spawn", requestId: "retry-1", continueTurn: true,

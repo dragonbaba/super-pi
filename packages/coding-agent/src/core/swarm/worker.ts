@@ -3,6 +3,7 @@ import { Agent } from "@super-pi/agent-core/agent";
 import { Type, type Api, type Model } from "@super-pi/ai";
 import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
+import { WORKER_REFRESH_MS } from "../tasks/worker-activity.ts";
 import { verificationSchema } from "./verification-schema.ts";
 import { conclusion } from "./reports.ts";
 import { isContextOverflow } from "@super-pi/ai/utils/overflow";
@@ -23,7 +24,28 @@ async function load(api: Api) {
 	}
 }
 
+// One packet and one send gate per request. Opening the gate alone sends nothing.
+let response: Extract<ChildPacket, { op: "progress" }> | undefined;
+let progressGate: NodeJS.Timeout | undefined;
+let progressDue = false;
+let interrupted = false;
+function allowProgress(): void { progressDue = true; }
+function endResponse(): void {
+	clearTimeout(progressGate);
+	progressGate = undefined;
+	progressDue = false;
+	response = undefined;
+}
 function assistantEnd(event: AgentEvent): boolean {
+	if (progressDue && response && event.type === "message_update") {
+		const part = event.assistantMessageEvent;
+		if ((part.type === "text_delta" || part.type === "thinking_delta" || part.type === "toolcall_delta") && part.delta) {
+			progressDue = false;
+			progressGate!.refresh();
+			response.progress++;
+			send(response);
+		}
+	}
 	return event.type === "message_end" && event.message.role === "assistant";
 }
 function send(packet: ChildPacket): void {
@@ -44,8 +66,9 @@ let board: Pending<string> | undefined;
 let unsubscribe: (() => void) | undefined;
 
 function report(event: AgentEvent): void {
-	if (event.type === "message_end" && event.message.role === "assistant" && event.message.usage)
-		send({ op: "usage", id: ++usage, usage: event.message.usage });
+	if (event.type !== "message_end" || event.message.role !== "assistant") return;
+	endResponse();
+	if (event.message.usage) send({ op: "usage", id: ++usage, usage: event.message.usage });
 }
 
 let shared = false;
@@ -58,6 +81,9 @@ const stream: StreamFn = async (model: Model<Api>, context, options) => {
 	const grant = await pending.promise;
 	options?.signal?.throwIfAborted();
 	if (closing) throw Error("Worker stopped");
+	response = { op: "progress", id: sequence, progress: 0 };
+	progressDue = true;
+	progressGate = setTimeout(allowProgress, WORKER_REFRESH_MS).unref();
 	// No retries, global environment mutation or credential stored in the Agent's model/history.
 	const target = grant.baseUrl ? { ...model, baseUrl: grant.baseUrl } : model;
 	const request = { ...options, apiKey: grant.apiKey, headers: grant.headers,
@@ -175,17 +201,31 @@ async function submit(id: number, prompt: string) {
 	if (!current || working || id !== ++turn)
 		throw Error("Invalid worker turn");
 	working = true;
+	interrupted = false;
 	readyNote = undefined;
 	waiting = blocked = repairing = false;
 	await current.prompt(prompt);
 	await current.waitForIdle();
 	working = false;
+	endResponse();
+	if (!closing && interrupted) {
+		// Keep completed assistant/tool pairs. A partial response must never become a future tool call.
+		const messages = current.state.messages;
+		const last = messages.at(-1);
+		if (last?.role === "assistant" && (last.stopReason === "aborted" || last.stopReason === "error")) {
+			messages.pop();
+			send({ op: "result", id, result: handoff(current, { status: "blocked", interrupted: true,
+				text: "Model request interrupted. Check partial work before resuming." }) });
+			return;
+		}
+	}
 	if (!closing) send({ op: "result", id, result: finish(current) });
 }
 
 async function close() {
 	if (closing) return;
 	closing = true;
+	endResponse();
 	agent?.abort();
 	auth?.reject(Error("Stopped")); auth = undefined;
 	board?.reject(Error("Stopped")); board = undefined;
@@ -205,6 +245,13 @@ function receive(packet: ParentPacket | string) {
 	switch (packet.op) {
 		case "start": void start(packet).catch(failed); break;
 		case "turn": void submit(packet.id, packet.prompt).catch(failed); break;
+		case "interrupt":
+			// A response can advance, finish or start a tool before this IPC message arrives.
+			if (shared && response && response.id === packet.id && response.progress === packet.progress && !interrupted) {
+				interrupted = true;
+				agent?.abort();
+			}
+			break;
 		case "auth":
 			if (!auth || packet.id !== sequence) return failed();
 			auth.resolve(packet.value); auth = undefined;
