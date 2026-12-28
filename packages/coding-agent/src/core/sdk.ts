@@ -550,6 +550,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	};
 
 	agent = new Agent({
+		userTurnObservation: () => session.swarmUserObservation(),
 		initialState: {
 			systemPrompt: "",
 			model,

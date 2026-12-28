@@ -34,11 +34,12 @@ const STALE = "[STALE_STATE] File invocation belongs to a released or changed se
 type FileToolName = FileOperation | "file_batch";
 export type SandboxFileServiceFactory = (event: ToolCallEvent, ctx: ExtensionContext, canonicalPaths: readonly string[]) => FileMutationService;
 
-/** Only a transferred native invocation may request scheduling alongside ordinary observers.
+/** Only a transferred native invocation may request scheduling alongside shared work.
  * A scope without paths requires the full workspace for the duration of the tool. */
 export interface NativeMutationScope {
   readonly operation: FileToolName;
   readonly paths?: readonly string[];
+  readonly preview?: true;
 }
 
 /** Scheduling hint only. Execution still consumes the original opaque token and revalidates it. */
@@ -105,14 +106,15 @@ class NativeFileInvocation implements ToolInvocationAuthorization {
       return items.length === 1 && !item.unprepared && item.paths.length === 1 ? item.target : undefined;
     }
     // Trees and mixed batches can affect destinations and descendants. Never project just their first path.
-    if (this.name !== "file_batch") return { operation: this.name };
+    const scope: NativeMutationScope = this.mutation!.dryRun ? { operation: this.name, preview: true } : { operation: this.name };
+    if (this.name !== "file_batch") return scope;
     const paths: string[] = [];
     for (const item of items) {
       if (item.unprepared || item.paths.length !== 1 || (item.operation !== "edit" && item.operation !== "write"))
-        return { operation: this.name };
+        return scope;
       paths.push(item.target);
     }
-    return { operation: this.name, paths };
+    return { ...scope, paths };
   }
   consume(args: unknown, id: string, name: string, signal?: AbortSignal): unknown {
     try {
