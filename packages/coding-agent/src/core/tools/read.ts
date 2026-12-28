@@ -363,19 +363,16 @@ export function createReadToolDefinition(
 								if (startLine >= allLines.length) {
 									throw new Error(`Offset ${offset} is beyond end of file (${allLines.length} lines total)`);
 								}
-								let selectedContent: string;
-								let userLimitedLines: number | undefined;
-								// If limit is specified by the user, honor it first. Otherwise truncateHead decides.
-								if (limit !== undefined) {
-									const endLine = Math.min(startLine + limit, allLines.length);
-									selectedContent = allLines.slice(startLine, endLine).join("\n");
-									userLimitedLines = endLine - startLine;
-								} else {
-									selectedContent = allLines.slice(startLine).join("\n");
+								const endLine = limit === undefined ? totalFileLines : Math.min(startLine + limit, totalFileLines);
+								if (preview && endLine <= startLine) {
+									resolve(previewResult("[Preview: No lines selected. Omit limit or use a positive line count.]"));
+									return;
 								}
+								const selectedContent = allLines.slice(startLine, endLine).join("\n");
 								// Apply truncation, respecting both line and byte limits.
 								const truncation = truncateHead(selectedContent);
-								const last = startLine + truncation.outputLines;
+								// The selected span includes empty rows that the logical output line count omits.
+								const last = truncation.truncated ? startLine + truncation.outputLines : endLine;
 								// No source row fits. Keep the requested spelling so distinct aliases remain identifiable.
 								const oversized = truncation.firstLineExceedsLimit
 									? `[Line ${startLineDisplay} of ${JSON.stringify(path)} is ${Buffer.byteLength(allLines[startLine], "utf-8")} B, exceeds ${DEFAULT_MAX_BYTES} B. Lines ${startLineDisplay}-${totalFileLines} omitted.]`
@@ -400,10 +397,10 @@ export function createReadToolDefinition(
 										_onUpdate({ content: [{ type: "text", text: missing }], details: { notice: missing } });
 									outputText = missing + "\n" + truncation.content;
 									details = { truncation, notice: missing };
-								} else if (userLimitedLines !== undefined && startLine + userLimitedLines < allLines.length) {
+								} else if (endLine < totalFileLines) {
 									// User-specified limit stopped early, but the file still has more content.
-									const remaining = allLines.length - (startLine + userLimitedLines);
-									const nextOffset = startLine + userLimitedLines + 1;
+									const remaining = totalFileLines - endLine;
+									const nextOffset = endLine + 1;
 									outputText = `${truncation.content}\n\n[${remaining} more lines in file. Use offset=${nextOffset} to continue.]`;
 								} else {
 									// No truncation and no remaining user-limited content.

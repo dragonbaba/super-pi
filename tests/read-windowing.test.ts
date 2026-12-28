@@ -57,6 +57,28 @@ test("range preview discloses no body and ordinary overflows announce the missin
 	assert.match(next.details!.notice!, /16384, 32768\)/);
 }));
 
+test("range previews advance past selected blank rows and stop at EOF", async () => fixture(async (path, directory) => {
+	const reader = createReadToolDefinition(directory);
+	const ctx = {} as ExtensionContext;
+	const preview = async (offset?: number, limit?: number) => {
+		const result = await reader.execute("plan", { path, preview: true, offset, limit }, undefined, undefined, ctx);
+		return result.details!.notice!;
+	};
+	await writeFile(path, "");
+	assert.match(await preview(), /Lines 1-1 of 1 \(0 B\)\. End of file\./);
+	for (const source of ["one\n", "one\r\n"]) {
+		await writeFile(path, source);
+		assert.match(await preview(), /Lines 1-2 of 2 .*End of file\./);
+		assert.match(await preview(1, 1), /Lines 1-1 of 2 .*offset=2/);
+		assert.match(await preview(2), /Lines 2-2 of 2 \(0 B\)\. End of file\./);
+	}
+	await writeFile(path, "one\n\ntwo");
+	assert.match(await preview(1, 2), /Lines 1-2 of 3 .*offset=3/);
+	assert.match(await preview(2, 1), /Lines 2-2 of 3 \(0 B\).*offset=3/);
+	assert.match(await preview(3, 1), /Lines 3-3 of 3 .*End of file\./);
+	assert.match(await preview(1, 0), /no lines selected/i);
+}));
+
 test("only a host-designated read fingerprints complete text and never issues content or edit evidence", async () => fixture(async (path, directory) => {
 	const reader = createReadToolDefinition(directory, { isVerification: id => id === "approved" });
 	const ctx = {} as ExtensionContext;
