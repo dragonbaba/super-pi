@@ -9,7 +9,9 @@ Windows 工作区的三个验证请求在首条命令前中断。基线 `b81ca90
 - [普通读取](../codemode.md)可用 `preview:true` 单独查看本页范围。预检在本地检查内容，返回值不含文件正文、编辑凭据或续读游标。超限提示位于正文前，不占源文件行号。已知文件大小超限时，默认本地整文件请求在批量读取前报告大小。确切行界需检查文本后才能知道。显式限制、分行、UTF-8、单行超限和行内续读分别处理。
 - [代跑验证](../native-swarm-design.md)通过原有授权通道识别宿主的验证请求。原生读取使用一个最多 256 KiB 的缓冲区流式计算完整输入摘要。前后两次读取分别检查文件身份、路径和长度。自定义读取不回退到直接访问本地文件。已阻断或过期的请求返回诊断，复用请求 ID 不会再次执行命令。
 - 候选只读重放在命令入口截断执行，原三次请求均成功取得摘要，17 次输入读取无正文，版本已过期的请求仍被拒绝。两个超限文件的预检与实际页一致，分别从第 1,133 和 1,043 行续读。未在原项目重新执行命令。
-- 本地模拟模型与实际宿主测试覆盖了超限输入、追加文件末尾、命令失败、重复验证及仅预检后编辑被拒绝。默认扩展下 CodeMode 预检后可正常读取、编辑。类型检查和 11 个包的离线构建通过，AOT 检查 5 个适配器，Bun 对可选的 `supports-color` 给出警告。扩展回归 700 通过、22 跳过、0 失败，含未运行的真实 MXC 与平台相关用例。热路径检查 140 通过。
+- 本地模拟模型与实际宿主测试覆盖了超限输入、追加文件末尾、命令失败、重复验证及仅预检后编辑被拒绝。默认扩展下 CodeMode 预检后可正常读取、编辑。类型检查和 11 个包的离线构建通过，AOT 检查 5 个适配器，Bun 对可选的 `supports-color` 给出警告。扩展回归 1,058 通过、42 跳过、0 失败，含未运行的真实 MXC 与平台相关用例。热路径检查 140 通过。
+
+- 100,000 字节的单行文件通过两个别名读取，原提示没有标明请求路径。现按请求时的拼写显示带引号的路径，避免将其拼入命令。Windows 实测删除首个别名后，两次读取第二个别名均只显示当前名称。另验证了窗口提示后的首行、续读行和超过 2 MiB 的编辑，保留不可续用的文件版本必须重新读取的约束。
 
 ## 分配和生命周期
 
@@ -31,7 +33,7 @@ Windows 工作区的三个验证请求在首条命令前中断。基线 `b81ca90
 $env:SP_SWARM_RUNTIME = 'bun-aot'
 npm run check
 npm run build:offline
-node --expose-gc --experimental-strip-types --test --test-concurrency=2 tests/read-windowing.test.ts tests/read-evidence-result-boundaries.test.ts tests/read-path-spellings.test.ts tests/read-spelling-notice.test.ts tests/tool-result-read-recovery.test.ts tests/swarm-preview.test.ts tests/swarm-team.test.ts tests/swarm-host.test.ts tests/swarm-runtime.test.ts tests/swarm-worker.test.ts tests/swarm-admission.test.ts tests/swarm-panel.test.ts tests/mutation-contract-recovery.test.ts tests/evidence-ledger-read.test.ts tests/evidence-ledger-session.test.ts tests/evidence-ledger-source-invariants.test.ts tests/worker-dock.test.ts tests/bundled-extensions.test.ts tests/skill-metadata-retention.test.ts tests/codemode-r2-description.test.ts tests/codemode-default-config.test.ts tests/codemode-independent-batch.test.ts tests/codemode-session.test.ts tests/tool-result-presentation-ui.test.ts tests/tool-loop-repeat.test.ts
+node --expose-gc --experimental-strip-types --test --test-concurrency=2 tests/native-file-revisions.test.ts tests/native-file-service.test.ts tests/read-evidence-result-boundaries.test.ts tests/read-windowing.test.ts tests/tool-result-read-recovery.test.ts tests/codemode-default-config.test.ts tests/committed-file-revisions.test.ts tests/evidence-ledger-read.test.ts tests/evidence-ledger-boundaries.test.ts tests/evidence-ledger-benefit-path.test.ts tests/read-spelling-notice.test.ts tests/mutation-contract-recovery.test.ts tests/file-batch.test.ts tests/batch-path-semantics.test.ts tests/batch-result-boundaries.test.ts tests/batch-review-boundaries.test.ts tests/file-change-recovery.test.ts tests/read-path-spellings.test.ts tests/swarm-preview.test.ts tests/swarm-team.test.ts tests/swarm-host.test.ts tests/swarm-runtime.test.ts tests/swarm-worker.test.ts tests/swarm-admission.test.ts tests/swarm-panel.test.ts tests/evidence-ledger-session.test.ts tests/evidence-ledger-source-invariants.test.ts tests/worker-dock.test.ts tests/bundled-extensions.test.ts tests/skill-metadata-retention.test.ts tests/codemode-r2-description.test.ts tests/codemode-independent-batch.test.ts tests/codemode-session.test.ts tests/tool-result-presentation-ui.test.ts tests/tool-loop-repeat.test.ts
 npm run test:hot
 node --expose-gc --experimental-strip-types scripts/bench/read-windowing.ts allocation
 node --expose-gc --experimental-strip-types scripts/bench/read-windowing.ts gc

@@ -376,24 +376,24 @@ export function createReadToolDefinition(
 								// Apply truncation, respecting both line and byte limits.
 								const truncation = truncateHead(selectedContent);
 								const last = startLine + truncation.outputLines;
+								// No source row fits. Keep the requested spelling so distinct aliases remain identifiable.
+								const oversized = truncation.firstLineExceedsLimit
+									? `[Line ${startLineDisplay} of ${JSON.stringify(path)} is ${Buffer.byteLength(allLines[startLine], "utf-8")} B, exceeds ${DEFAULT_MAX_BYTES} B. Lines ${startLineDisplay}-${totalFileLines} omitted.]`
+									: undefined;
 								const missing = truncation.truncated && truncation.outputLines > 0
 									? truncatedReadNotice(startLineDisplay, last, totalFileLines, truncation.truncatedBy!) : undefined;
 								if (preview) {
-									if (missing) { resolve(previewResult("[Preview] " + missing)); return; }
-									const note = truncation.firstLineExceedsLimit
-										? `Line ${startLineDisplay} exceeds ${DEFAULT_MAX_BYTES} B. Lines ${startLineDisplay}-${totalFileLines} omitted.`
-										: `Lines ${startLineDisplay}-${last} of ${totalFileLines} (${truncation.outputBytes} B).` +
-											(last < totalFileLines ? ` Lines ${last + 1}-${totalFileLines} remain. Continue with offset=${last + 1}.` : " End of file.");
+									if (oversized || missing) { resolve(previewResult("[Preview] " + (oversized ?? missing))); return; }
+									const note = `Lines ${startLineDisplay}-${last} of ${totalFileLines} (${truncation.outputBytes} B).` +
+										(last < totalFileLines ? ` Lines ${last + 1}-${totalFileLines} remain. Continue with offset=${last + 1}.` : " End of file.");
 									resolve(previewResult(`[Preview: ${note}]`));
 									return;
 								}
 								let outputText: string;
-								if (truncation.firstLineExceedsLimit) {
-									const firstLineSize = Buffer.byteLength(allLines[startLine], "utf-8");
-									const notice = `[Line ${startLineDisplay} is ${firstLineSize} B, exceeds ${DEFAULT_MAX_BYTES} B. Lines ${startLineDisplay}-${totalFileLines} omitted.]`;
-									outputText = notice + " Use a bounded byte range for this line." +
+								if (oversized) {
+									outputText = oversized + " Use a bounded byte range for this line." +
 										(startLineDisplay < totalFileLines ? ` Use offset=${startLineDisplay + 1} to skip it.` : "");
-									details = { truncation, notice };
+									details = { truncation, notice: oversized };
 								} else if (missing) {
 									// Byte overflow at offset 1 was already announced from the open descriptor.
 									if (_onUpdate && (!localTextBuffer || startLine || limit !== undefined || buffer.length <= DEFAULT_MAX_BYTES))

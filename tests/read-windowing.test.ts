@@ -37,7 +37,13 @@ test("range preview discloses no body and ordinary overflows announce the missin
 		assert.ok(page.content[0].type === "text" && page.content[0].text.startsWith(page.details!.notice + "\n秘密-body"));
 	}
 	await writeFile(path, "x".repeat(51201) + "\nshort");
-	const overflow = await reader.execute("single", { path }, undefined, undefined, ctx);
+	const requested = "./input.txt";
+	const preview = await reader.execute("preview", { path: requested, preview: true }, undefined, undefined, ctx);
+	const overflow = await reader.execute("single", { path: requested }, undefined, undefined, ctx);
+	for (const response of [preview, overflow]) {
+		assert.ok(response.content[0].type === "text" && response.content[0].text.includes(JSON.stringify(requested)));
+		assert.doesNotMatch(JSON.stringify(response.content), /x{32}/);
+	}
 	assert.match(overflow.details!.notice!, /51201 B.*Lines 1-2 omitted/);
 	assert.ok(overflow.content[0].type === "text" && overflow.content[0].text.includes("offset=2"));
 	await writeFile(path, "secret".repeat(50000));
