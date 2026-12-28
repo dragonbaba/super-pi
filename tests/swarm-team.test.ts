@@ -1272,6 +1272,115 @@ test("writer owns the entire phase through cancellation, new readers cannot jump
 	await team.drain();
 });
 
+test("a member command holds writes until cleanup while bound reads and command control remain available", { timeout: 5000 }, async t => {
+	const { team, accept } = fixture();
+	const files = createOwnedTaskFixture("command-owner-");
+	const tools = trackedTools();
+	t.after(async () => { tools.clear(); await team.drain(); files.cleanup(); });
+	team.selectTask("implement features");
+	accept(member("builder", undefined, true), member("art", undefined, true), reviewer);
+	await tick();
+	const path = join(files.root, "scene.txt");
+	writeFileSync(path, "snapshot");
+	const start = () => team.acquireTool("bash", { command: "npm run build" }, false, "author", undefined, "id-builder");
+	const parent = new AbortController();
+	const release = tools.hold(await start());
+	assert.equal(team.commandSignal("id-art", parent.signal, false), parent.signal);
+	const active = team.commandSignal("id-builder", parent.signal, false)!;
+	const command = team.summary().exclusiveCommand!;
+	assert.equal(command.name, "builder");
+	assert.equal(command.tool, "bash");
+	const requestId = command.requestId;
+	assert.ok(requestId);
+	assert.doesNotMatch(JSON.stringify(command), /npm|build"/);
+	assert.throws(() => team.stopCommand("art", requestId), /current/);
+	assert.throws(() => team.stopCommand("builder", "stale"), /current/);
+	assert.equal(active.aborted, false);
+	const first = tools.hold(await team.acquireTool("read", {}, false, "author", undefined, "id-art", path));
+	const second = tools.hold(await team.acquireTool("read", {}, false, "coordinator", undefined, undefined, path));
+	first();
+	const waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
+	const pending = team.acquireTool("edit", { path }, false, "author", undefined, "id-art");
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "command");
+	assert.equal(team.activity.commandOwner, "id-builder");
+	assert.equal(team.activity.toolWaitWorker, "id-art");
+	assert.equal(team.summary().exclusiveCommand?.waitingTools, 1);
+	team.stopCommand("builder", requestId);
+	assert.equal(active.aborted, true);
+	assert.equal(parent.signal.aborted, false);
+	assert.equal(team.summary().exclusiveCommand?.stopping, true);
+	assert.equal(team.activity.toolWait, "command");
+	assert.equal(team.status("builder").state, "working");
+	release();
+	assert.equal(team.summary().exclusiveCommand, undefined);
+	assert.equal(team.activity.commandOwner, undefined);
+	assert.equal(team.activity.toolWait, "read");
+	second();
+	(await pending)();
+	const next = tools.hold(await start());
+	const current = team.commandSignal("id-builder", parent.signal, false)!;
+	assert.notEqual(team.summary().exclusiveCommand?.requestId, requestId);
+	assert.throws(() => team.stopCommand("builder", requestId), /current/);
+	assert.equal(current.aborted, false);
+	parent.abort();
+	assert.equal(current.aborted, true);
+	next();
+});
+
+test("the command owner follows queued admission and keeps prefixed commands and broad reads fenced", async t => {
+	const { team, accept } = fixture();
+	const files = createOwnedTaskFixture("command-queue-");
+	const tools = trackedTools();
+	t.after(async () => { tools.clear(); await team.drain(); files.cleanup(); });
+	team.selectTask("implement changes");
+	accept(member("one", undefined, true), member("two", undefined, true));
+	await tick();
+	const path = join(files.root, "input.txt");
+	writeFileSync(path, "before");
+	const one = tools.hold(await team.acquireTool("powershell", { command: "npm test" }, false, "author", undefined, "id-one"));
+	team.commandSignal("id-one", undefined, false);
+	const two = team.acquireTool("bash", { command: "cat a" }, true, "author", undefined, "id-two");
+	const broad = team.acquireTool("grep", {}, false, "author", undefined, "id-one");
+	assert.equal(team.activity.commandOwner, "id-one");
+	one();
+	const release = tools.hold(await two);
+	team.commandSignal("id-two", undefined, true);
+	assert.equal(team.activity.commandOwner, "id-two");
+	assert.equal(team.activity.commandTool, "bash");
+	const waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWaitCount === 2) waiting.resolve(); };
+	const read = team.acquireTool("read", {}, false, "coordinator", undefined, undefined, path);
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "command");
+	release();
+	(await broad)();
+	(await read)();
+	assert.equal(team.activity.commandOwner, undefined);
+});
+
+test("command owner cancellation is private to shared members and team revocation drains the active lease", async t => {
+	const { team, accept } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("implement changes");
+	accept(member("writer", undefined, true));
+	await tick();
+	const release = await team.acquireTool("powershell", { command: "npm test" }, false, "author", undefined, "id-writer");
+	const signal = team.commandSignal("id-writer", undefined, false)!;
+	const pending = team.acquireTool("grep", {}, false, "coordinator");
+	assert.equal(team.activity.commandOwner, "id-writer");
+	const rejection = assert.rejects(Promise.resolve(pending), /closed/);
+	team.revoke();
+	try {
+		assert.equal(signal.aborted, true);
+		assert.equal(team.exclusiveCommand, undefined);
+		assert.equal(team.activity.commandOwner, undefined);
+		await rejection;
+	} finally { release(); }
+	await team.waitForIdle();
+});
+
 test("model shells wait for active tools, never for a reasoning reader or their own turn", async t => {
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());

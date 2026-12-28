@@ -59,6 +59,8 @@ export class WorkerActivity {
 	toolWaitSince = 0;
 	toolWaitName?: string;
 	toolWaitWorker?: string;
+	commandOwner?: string;
+	commandTool?: string;
 	paused = false;
 	closed = false;
 
@@ -120,14 +122,16 @@ export class WorkerActivity {
 		this.counts[phase]++;
 		this.notify(now);
 	}
-	setToolWait(reason?: ToolWait, count = 0, since = 0, name?: string, worker?: string): void {
+	setToolWait(reason?: ToolWait, count = 0, since = 0, name?: string, worker?: string, owner?: string, tool?: string): void {
 		if (this.closed || this.toolWait === reason && this.toolWaitCount === count && this.toolWaitSince === since &&
-			this.toolWaitName === name && this.toolWaitWorker === worker) return;
+			this.toolWaitName === name && this.toolWaitWorker === worker && this.commandOwner === owner && this.commandTool === tool) return;
 		this.toolWait = reason;
 		this.toolWaitCount = count;
 		this.toolWaitSince = since;
 		this.toolWaitName = name;
 		this.toolWaitWorker = worker;
+		this.commandOwner = owner;
+		this.commandTool = tool;
 		this.notify(performance.now());
 	}
 	setResident(count: number): void {
@@ -153,6 +157,7 @@ export class WorkerActivity {
 		this.toolWait = undefined;
 		this.toolWaitCount = this.toolWaitSince = 0;
 		this.toolWaitName = this.toolWaitWorker = undefined;
+		this.commandOwner = this.commandTool = undefined;
 		this.notify(performance.now());
 		this.changed = undefined;
 	}

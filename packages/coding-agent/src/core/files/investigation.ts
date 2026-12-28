@@ -1,6 +1,8 @@
 /** Shared by the lightweight worker, host and ordinary agent defaults. Explicit selections still apply. */
 export const INVESTIGATION_TOOLS = Object.freeze(["read", "grep", "find", "ls", "ast_search"] as const);
 
+export const GIT_BASH_PIPE_GUIDANCE = "For logs prefer native grep with glob and limit when available. Git Bash loops piped to head can hang. For finite output use sed -n '1,20p' without q to drain the pipe.";
+
 /** Built once per prompt from the visible catalog. Explicit selections may expose only a subset. */
 export function workspaceToolGuidance(tools: readonly string[], nested?: readonly string[]): string {
 	const choices: string[] = [];

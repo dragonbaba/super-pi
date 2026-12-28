@@ -6098,7 +6098,10 @@ export class AgentSession {
 					signal?.throwIfAborted();
 					host!.assertActive();
 				}
-				if (host && localShell) family = bindShellFamily(input);
+				if (host && localShell) {
+					family = bindShellFamily(input);
+					signal = host.memberCommandSignal(id, signal, exclusive);
+				}
 				const result = await execute(id, input, signal, onUpdate, context);
 				if (family?.unconfirmed) throw Error("[SHELL_CLEANUP_UNCONFIRMED] Swarm shell cleanup failed. Inspect prior effects.");
 				host?.workspaceResult(id, tool.name, result.details);
