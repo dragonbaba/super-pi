@@ -192,6 +192,7 @@
 - [P1-A.1 共享返修](native-swarm-design.md#52-定向协作与容量)说明如何定向请求作者修复、按版本回填并交给原验证者复查。
 - [Swarm 首轮派工](evidence/swarm-coordinator-start.md)记录 DeepSeek Flash 和 Astra 的直接派工实测、策略切换和请求提示的历史隔离。[精简成员参数](native-swarm-design.md#32-成员身份与动作)说明共享成员默认值与职责边界。
 - [共享工作区调度](native-swarm-design.md#42-共享工作区读写屏障)说明并行作者、可选 `after`、文件冲突和审查时机。[四人派工回归](evidence/swarm-parallel-dispatch.md)记录编译工作者、排队提示和分配测量。[双读者并行搜索](evidence/native-swarm-reader-paths.md)记录 Bash 路径列表的租约判断和授权边界。
+- [共享作者工作时的协调器编辑](evidence/swarm-author-integration.md)记录追加消息提醒、批次执行前的冲突提示、拆批处理与审查交接。
 - [P1-A.3 手动 Boost](native-swarm-design.md#51-独立首轮)说明首轮盲组和揭示条件。[失速处理](native-swarm-design.md#54-失速处理)说明派活去重、上限与慢响应提醒。
 - [P1-A.4 返修交接](native-swarm-design.md#52-定向协作与容量)与[完成唤醒](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明同批重复请求、过期撤回和省略 `wait` 时的行为。
 - [P1-A.4 自主验收](evidence/native-swarm-p1a4-acceptance.md)记录真实 Boost 盲测、Build 请求耗尽、聊天区展示和 MXC 代跑结果。

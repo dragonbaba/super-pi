@@ -149,6 +149,8 @@ export interface AgentOptions {
 	initialState?: Partial<Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">>;
 	convertToLlm?: AgentLlmConverter;
 	prepareModelRequest?: AgentLoopConfig["prepareModelRequest"];
+	/** Capture current session context once when a new user batch is delivered, including queued input. */
+	userTurnObservation?: () => AgentMessage | undefined;
 	transformContext?: AgentLoopConfig["transformContext"];
 	streamFn: StreamFn;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -349,6 +351,7 @@ export class Agent {
 		context: PrepareNextTurnContext,
 		signal?: AbortSignal,
 	) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
+	private readonly userTurnObservation?: AgentOptions["userTurnObservation"];
 	private activeRun?: ActiveRun;
 	private _abortRequested = false;
 	/** Session identifier forwarded to providers for cache-aware backends. */
@@ -370,6 +373,7 @@ export class Agent {
 		this.convertToLlm = runtimeOptions.convertToLlm ?? defaultConvertToLlm;
 		this.transformContext = runtimeOptions.transformContext;
 		this.prepareModelRequest = runtimeOptions.prepareModelRequest;
+		this.userTurnObservation = runtimeOptions.userTurnObservation;
 		this.streamFunction = runtimeOptions.streamFn ?? getDefaultStreamFn();
 		this.getApiKey = runtimeOptions.getApiKey;
 		this.onPayload = runtimeOptions.onPayload;
@@ -592,6 +596,20 @@ export class Agent {
 		return [{ role: "user", content, timestamp: Date.now() }];
 	}
 
+	private withUserObservation(messages: AgentMessage[]): AgentMessage[] {
+		if (!this.userTurnObservation) return messages;
+		for (let i = 0; i < messages.length; i++) {
+			if (messages[i].role !== "user") continue;
+			const observation = this.userTurnObservation();
+			if (!observation) break;
+			// Preserve caller ownership and the position of previously queued observations.
+			const batch = messages.slice();
+			batch.splice(i, 0, observation);
+			return batch;
+		}
+		return messages;
+	}
+
 	private async runPromptMessages(
 		messages: AgentMessage[],
 		options: { skipInitialSteeringPoll?: boolean; onAccepted?: () => void } = {},
@@ -599,7 +617,7 @@ export class Agent {
 	): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
 			await runAgentLoop(
-				messages,
+				this.withUserObservation(messages),
 				this.createContextSnapshot(),
 				this.createLoopConfig(options),
 				(event) => this.processEvents(event),
@@ -672,9 +690,9 @@ export class Agent {
 					skipInitialSteeringPoll = false;
 					return [];
 				}
-				return this.steeringQueue.drain();
+				return this.withUserObservation(this.steeringQueue.drain());
 			},
-			getFollowUpMessages: async () => this.followUpQueue.drain(),
+			getFollowUpMessages: async () => this.withUserObservation(this.followUpQueue.drain()),
 		};
 	}
 

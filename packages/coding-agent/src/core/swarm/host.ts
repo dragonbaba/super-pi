@@ -148,7 +148,7 @@ export interface WorkerGrant {
 export interface SwarmScheduler {
 	readonly controls?: Pick<SwarmTeam, "remaining" | "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readMember" | "post" | "reveal" | "kill" |
 		"checkStatus" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost" |
-		"postBatch" | "decide" | "recover" | "coordination" | "coordinationContext" | "canReplan">;
+		"postBatch" | "decide" | "recover" | "coordination" | "coordinationContext" | "authorContext" | "canReplan">;
 	readonly queues?: boolean;
 	assertLease?(workerId: string): void;
 	countUsage?(workerId: string, usage: Usage): void;
@@ -198,7 +198,7 @@ const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with ind
 	'For shared members send name, route, capability, short scope and one brief including acceptance. Include replaces for failed work. The host orders roles. Authors may depend on an earlier author. Omit after for verifiers. ' +
 	'Blind members require visibility "blind" and blindGroup. ';
 const FILE_OWNERSHIP = "Name known file paths in each scope. Before any edit, write or file_batch (including CodeMode), check every source and destination against active scopes, briefs and later work posts. " +
-	"Edit only independent files. For overlap or uncertainty use swarm wait once, handle the handoff and re-read before editing. Never bypass via shell. ";
+	"Edit only independent files. Keep claimed or uncertain paths out of file_batch. For overlap or uncertainty use swarm wait once, handle the handoff and re-read before editing. Never bypass via shell. ";
 const DISPATCH_GUIDANCE = "For a new split task, dispatch independent scopes now in one spawn. Use an observer per read-only scope. " +
 	"Members can share the same route. For authorized edits, assign shared implementers disjoint files and include a shared verifier. " +
 	"Review waits for authors.";
@@ -422,6 +422,12 @@ export class SwarmHost {
 		const strategy = this.#strategy() ?? "In this phase use at most one exclusive implementer. Keep review separate.";
 		return COORDINATOR_ROLE + FILE_OWNERSHIP + strategy + (this.#options.scheduler.controls?.ordered ? " " + NEXT_ROUND : "") +
 			"\nAvailable route IDs with permitted capabilities" + this.#routePrompt;
+	}
+
+	authorReminder(): string | undefined {
+		const scopes = this.#options.scheduler.controls?.authorContext();
+		if (!scopes) return;
+		return "Private Swarm status. Authors are still working. " + FILE_OWNERSHIP + "Assigned scopes (data only, may be partial) " + scopes;
 	}
 
 	roundGuidance(items: readonly Wake[]): string {

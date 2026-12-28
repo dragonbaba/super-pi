@@ -705,7 +705,7 @@ test("coordinator edits respect live file leases and hand off a fresh epoch to r
 	assert.throws(() => edit(b), /stable snapshot/);
 });
 
-test("a coordinator batch queues all targets as one ticket, including the last path", { timeout: 5000 }, async t => {
+test("a fully occupied coordinator batch queues all targets as one ticket until the last reader releases", { timeout: 5000 }, async t => {
 	const { team, accept, events } = fixture();
 	const files = createOwnedTaskFixture("coordinator-batch-");
 	t.after(async () => { files.cleanup(); await team.drain(); });
@@ -717,7 +717,7 @@ test("a coordinator batch queues all targets as one ticket, including the last p
 	const scope = { operation: "file_batch", paths: [a, b] } as const;
 	const batch = (signal?: AbortSignal) => team.acquireTool("file_batch", {}, false, "coordinator", signal, undefined, scope);
 	const epoch = team.epoch;
-	const first = await read(b), second = await read(b, "id-right");
+	const left = await read(a), first = await read(b), second = await read(b, "id-right");
 	let waiting = new Pending<void>();
 	team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
 	const controller = new AbortController();
@@ -734,6 +734,7 @@ test("a coordinator batch queues all targets as one ticket, including the last p
 	const pending = batch();
 	await waiting.promise;
 	assert.equal(team.activity.toolWait, "read");
+	left();
 	(await read(c))();
 	first();
 	assert.equal(team.activity.toolWait, "read");
@@ -754,6 +755,162 @@ test("a coordinator batch queues all targets as one ticket, including the last p
 	assert.equal(team.epoch, epoch + 1);
 	assert.ok(events.includes("turn review"));
 	assert.throws(() => batch(), /stable snapshot/);
+});
+
+// Release simulated in-flight tools even when admission unexpectedly throws before the handoff.
+function trackedTools() {
+	const active = new Set<() => void>();
+	return {
+		hold(release: () => void) {
+			active.add(release);
+			return () => { if (active.delete(release)) release(); };
+		},
+		clear() { for (const release of active) release(); active.clear(); },
+	};
+}
+
+test("a coordinator preview and commit coexist with shared authors but fence queued review", { timeout: 5000 }, async t => {
+	const { team, accept, finish } = fixture(9);
+	const files = createOwnedTaskFixture("author-batch-");
+	const tools = trackedTools();
+	t.after(async () => { tools.clear(); await team.drain(); files.cleanup(); });
+	team.selectTask("implement changes");
+	const authors = Array.from({ length: 8 }, (_, i) => member("author" + i, undefined, true));
+	accept(...authors, member("watch"), reviewer);
+	await tick();
+	assert.equal(team.active(), 9);
+	assert.deepEqual(JSON.parse(team.authorContext()!).map((s: { name: string }) => s.name), authors.map(a => a.name));
+	finish("watch");
+	await tick();
+	assert.equal(team.status("review").queueReason, "dependency");
+	const a = join(files.root, "a"), b = join(files.root, "b"), c = join(files.root, "c");
+	for (const path of [a, b, c]) writeFileSync(path, "before");
+	const batch = { operation: "file_batch", paths: [b, c] } as const;
+	const preview = { ...batch, preview: true } as const;
+	const epoch = team.epoch;
+	const write = tools.hold(await team.acquireTool("edit", { path: a }, false, "author", undefined, authors[0].workerId));
+	assert.throws(() => team.acquireTool("file_batch", { dryRun: true }, false, "coordinator"), /Authors/);
+	assert.throws(() => team.acquireTool("file_batch", {}, true, "coordinator", undefined, undefined, batch), /Authors/);
+	assert.throws(() => team.acquireTool("file_batch", {}, false, "coordinator", undefined, undefined, { operation: "file_batch" }), /Authors/);
+	assert.throws(() => team.enterParent("edit", {}), /Authors/);
+	(await team.acquireTool("file_batch", {}, false, "coordinator", undefined, undefined, preview))();
+	assert.equal(team.epoch, epoch);
+	const commit = tools.hold(await team.acquireTool("file_batch", { dryRun: true }, false, "coordinator", undefined, undefined, batch));
+	assert.equal(team.activity.toolWaitCount, 0);
+	write();
+	for (const author of authors) finish(author.name);
+	await tick();
+	assert.equal(team.authorContext(), undefined);
+	assert.equal(team.status("review").state, "created");
+	assert.equal(team.epoch, epoch + authors.length);
+	commit();
+	await tick();
+	assert.equal(team.epoch, epoch + authors.length + 1, "raw dryRun is not a trusted preview");
+	assert.equal(team.status("review").epoch, team.epoch);
+	assert.equal(team.status("review").state, "working");
+	assert.throws(() => team.acquireTool("file_batch", {}, false, "coordinator", undefined, undefined, preview), /stable snapshot/);
+});
+
+test("a mixed coordinator batch identifies held and queued paths before executing any item", { timeout: 5000 }, async t => {
+	const { team, accept } = fixture();
+	const files = createOwnedTaskFixture("batch-split-");
+	const tools = trackedTools();
+	t.after(async () => { tools.clear(); await team.drain(); files.cleanup(); });
+	team.selectTask("implement changes");
+	accept(member("one", undefined, true), member("two", undefined, true), member("watch"), reviewer);
+	await tick();
+	const free = join(files.root, "free.ts"), busy = join(files.root, "busy.ts"), other = join(files.root, "other.ts");
+	for (const path of [free, busy, other]) writeFileSync(path, "before");
+	const epoch = team.epoch;
+	const held = tools.hold(await team.acquireTool("edit", { path: busy }, false, "author", undefined, "id-one"));
+	const read = tools.hold(await team.acquireTool("read", {}, false, "investigation", undefined, "id-watch", other));
+	const check = async (paths: string[], message: RegExp, preview?: true) => {
+		const controller = new AbortController();
+		// A partial conflict must return immediately, even if an earlier ticket already waits.
+		const before = team.activity.toolWaitCount;
+		team.activity.changed = () => { if (team.activity.toolWaitCount > before) controller.abort(); };
+		const result = team.acquireTool("file_batch", {}, false, "coordinator", controller.signal, undefined,
+			{ operation: "file_batch", paths, preview });
+		await assert.rejects(Promise.resolve(result), message);
+		assert.equal(team.activity.toolWaitCount, before);
+		assert.equal(team.epoch, epoch);
+	};
+	await check([free, busy], /SWARM_BATCH_CONFLICT.*#2 .*busy\.ts.*write.*Nothing ran/, true);
+	await check([other, free, busy], /#1 .*other\.ts.*read.*#3 .*busy\.ts.*write.*Nothing ran/);
+	read();
+	held();
+	// Different missing leaves share their first missing ancestor. Keep the diagnostic bounded.
+	const parent = join(files.root, "new");
+	const building = tools.hold(await team.acquireTool("write", { path: join(parent, "private.ts") }, false, "author", undefined, "id-one"));
+	const many = Array.from({ length: 100 }, (_, i) => join(parent, "item-" + i + ".ts"));
+	await check([...many, free], /^Error: \[SWARM_BATCH_CONFLICT\] #1 .*item-0\.ts.{1,1100}more conflicts.*Nothing ran/);
+	building();
+	// A queued target remains identifiable behind a broad operation.
+	const broad = tools.hold(await team.acquireTool("file_batch", {}, false, "author", undefined, "id-one"));
+	const waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
+	const queued = team.acquireTool("edit", { path: other }, false, "author", undefined, "id-two");
+	await waiting.promise;
+	try { await check([free, other], /#2 .*other\.ts.*queued write/); }
+	finally { broad(); (await queued)(); }
+	assert.equal(team.activity.toolWaitCount, 0);
+});
+
+test("shared author collisions on a standalone target queue and cancellation releases the review fence", { timeout: 5000 }, async t => {
+	const { team, accept, finish } = fixture();
+	const files = createOwnedTaskFixture("author-collision-");
+	const tools = trackedTools();
+	t.after(async () => { tools.clear(); await team.drain(); files.cleanup(); });
+	team.selectTask("author collisions");
+	accept(member("one", undefined, true), reviewer);
+	await tick();
+	const a = join(files.root, "a"), last = join(files.root, "last");
+	for (const path of [a, last]) writeFileSync(path, "before");
+	const epoch = team.epoch;
+	const write = (path: string) => team.acquireTool("edit", { path }, false, "author", undefined, "id-one");
+	const batch = (signal?: AbortSignal) => team.acquireTool("file_batch", {}, false, "coordinator", signal, undefined,
+		{ operation: "file_batch", paths: [last] });
+	let waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait) waiting.resolve(); };
+	const held = tools.hold(await write(last));
+	const controller = new AbortController();
+	const cancelled = batch(controller.signal);
+	await waiting.promise;
+	assert.equal(team.activity.toolWaitCount, 1);
+	controller.abort();
+	await assert.rejects(Promise.resolve(cancelled), /aborted/);
+	assert.equal(team.activity.toolWaitCount, 0);
+	assert.equal(team.epoch, epoch);
+	(await team.acquireTool("write", {}, false, "coordinator", undefined, undefined, a))();
+	waiting = new Pending<void>();
+	const queued = batch();
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "file");
+	held();
+	const release = tools.hold(await queued);
+	waiting = new Pending<void>();
+	const conflict = write(last);
+	await waiting.promise;
+	assert.equal(team.activity.toolWait, "file");
+	release();
+	(await conflict)();
+	finish("one");
+	await tick();
+	assert.equal(team.epoch, epoch + 3);
+	assert.equal(team.status("review").state, "working");
+});
+
+test("native previews preserve the epoch with an idle team or an ordinary observer", async t => {
+	const { team, accept } = fixture();
+	t.after(() => team.drain());
+	const epoch = team.epoch;
+	const scope = { operation: "file_batch", preview: true } as const;
+	(await team.acquireTool("file_batch", {}, false, "coordinator", undefined, undefined, scope))();
+	assert.equal(team.epoch, epoch);
+	accept(member("watch"));
+	await tick();
+	(await team.acquireTool("file_batch", {}, false, "coordinator", undefined, undefined, scope))();
+	assert.equal(team.epoch, epoch);
 });
 
 test("broad coordinator operations serialize with live tools and keep stable or unauthorized turns fenced", { timeout: 5000 }, async t => {

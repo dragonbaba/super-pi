@@ -2494,6 +2494,13 @@ export class AgentSession {
 
 	get interactiveSwarm(): SwarmTeam | undefined { return this._swarm?.interactive; }
 
+	swarmUserObservation(): CustomMessage | undefined {
+		const current = this._swarm;
+		const content = current && !current.stopping && current.host.authorReminder();
+		if (content) return { role: "custom", customType: "swarm-coordinator", display: false,
+			details: undefined, timestamp: Date.now(), content };
+	}
+
 	get swarmDispatchReminder(): string | undefined {
 		const team = this._swarm?.interactive;
 		if (team?.canReplan && !team.wake.hasPending && !team.activity.paused) return this._swarm?.host.dispatchReminder;

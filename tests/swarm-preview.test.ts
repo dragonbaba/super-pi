@@ -1368,6 +1368,165 @@ test("notes support call-scoped receipts while work keeps explicit retry protect
 	assert.equal(post.mock.callCount(), 3);
 });
 
+test("an interrupted writer spawn reminds the coordinator and admits a native CodeMode preview then commit", { timeout: 15000 }, async t => {
+	const team = heldTeam(2);
+	team.selectTask("implement in parallel");
+	const paths = ["manifest.json", "project.cfg", "publish.py"];
+	const spawn = { action: "spawn", continueTurn: false, members: [
+		{ ...assignment.members[0], name: "author", scope: "owned.ts", capability: "implementer" },
+		{ ...assignment.members[0], name: "review", scope: "review.ts", capability: "verifier" },
+	] };
+	const code = `const paths = ${JSON.stringify(paths)};
+		await batch(paths.map(path => ({tool:"read",args:{path}})));
+		const operations = paths.map(path => ({operation:"edit",path,edits:[{oldText:"before",newText:"after"}]}));
+		const preview = await tools.file_batch({operations,dryRun:true});
+		if (preview.isError || preview.details.failed) throw Error("preview failed");
+		text((await tools.file_batch({operations})).content);`;
+	const seen: string[] = [], prompts: (string | undefined)[] = [];
+	let session: Awaited<ReturnType<typeof alphaSession>>["session"];
+	const runtime = alphaModelRuntime((_model, context) => {
+		seen.push(JSON.stringify(context.messages.slice(-2)));
+		prompts.push(context.systemPrompt);
+		switch (seen.length) {
+			case 1:
+				// Input arrives before the author has even acquired its turn.
+				void session.steer("also update the independent files");
+				return call(1, spawn);
+			case 2: return call(2, { code }, "codemode");
+			case 3: void session.followUp("check the handoff"); break;
+		}
+		return response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	session = f.session;
+	t.after(() => f.release());
+	await f.mode.init();
+	for (const path of paths) writeFileSync(join(f.root, path), "before");
+	await session.startSwarm(team);
+	const epoch = team.epoch;
+	const admissions = t.mock.method(team, "acquireTool");
+	await session.prompt("delegate the implementation");
+	for (const entry of f.sessionManager.getBranch()) if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.isError)
+		assert.fail(JSON.stringify(entry.message.content).slice(0, 1200));
+	assert.equal(seen.length, 4);
+	assert.match(seen[1], /Authors are still working.*file_batch.*owned\.ts.*also update the independent files/);
+	assert.doesNotMatch(seen[1], /review\.ts/);
+	assert.match(seen[2], /file_batch: completed/);
+	assert.match(seen[3], /Authors are still working.*owned\.ts.*check the handoff/);
+	assert.equal(team.status("review").queueReason, "dependency");
+	const batches = admissions.mock.calls.filter(c => c.arguments[0] === "file_batch");
+	const targets = paths.map(path => join(realpathSync.native(f.root), path));
+	assert.deepEqual(batches.map(batch => batch.arguments[6]), [
+		{ operation: "file_batch", paths: targets, preview: true }, { operation: "file_batch", paths: targets },
+	]);
+	assert.equal(team.epoch, epoch + 1);
+	for (const path of paths) assert.equal(readFileSync(join(f.root, path), "utf8"), "after");
+	await session.prompt("one more detail");
+	assert.match(seen[4], /Authors are still working.*owned\.ts.*one more detail/);
+	assert.equal(new Set(prompts).size, 1);
+	const notes = f.sessionManager.getBranch().filter(e => e.type === "custom_message" && e.customType === "swarm-coordinator" && !e.display);
+	assert.equal(notes.length, 3);
+	await session.stopSwarm();
+	await session.prompt("next task");
+	assert.equal(seen.length, 6);
+	assert.doesNotMatch(seen[5], /Authors are still working/);
+});
+
+test("a queued coordinator batch rechecks an author's new revision and never overwrites it", { timeout: 15000 }, async t => {
+	const team = heldTeam(2);
+	team.selectTask("implement changes");
+	const seen: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		seen.push(JSON.stringify(context.messages.slice(-2)));
+		switch (seen.length) {
+			case 1: return call(1, { action: "spawn", members: [
+				{ ...assignment.members[0], name: "author", scope: "owned.ts", capability: "implementer" },
+				{ ...assignment.members[0], name: "review", capability: "verifier" },
+			] });
+			case 2: return call(2, { code: 'text((await tools.read({path:"owned.ts"})).content)' }, "codemode");
+			case 4: return call(4, { code: `text((await tools.file_batch({operations:[
+				{operation:"edit",path:"owned.ts",edits:[{oldText:"before",newText:"coordinator"}]}
+			]})).content)` }, "codemode");
+		}
+		return response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const path = join(realpathSync.native(f.root), "owned.ts");
+	writeFileSync(path, "before");
+	await f.session.startSwarm(team);
+	await f.session.prompt("delegate");
+	await f.session.prompt("read the file");
+	assert.match(seen[2], /before/);
+	const waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait === "file") waiting.resolve(); };
+	const release = await team.acquireTool("edit", { path }, false, "author");
+	const attempted = f.session.prompt("attempt a conflicting edit");
+	try {
+		await Promise.race([attempted, waiting.promise]);
+		assert.equal(team.activity.toolWaitCount, 1);
+		writeFileSync(path, "before\nauthor change");
+	} finally { release(); }
+	await attempted;
+	assert.match(seen[4], /STALE|changed since|TARGET_CHANGED/);
+	assert.equal(readFileSync(path, "utf8"), "before\nauthor change");
+	assert.equal(team.activity.toolWaitCount, 0);
+	team.kill("author");
+	await tick();
+	await f.session.prompt("after handoff");
+	assert.doesNotMatch(seen[5], /Authors are still working/);
+});
+
+test("CodeMode identifies the occupied file in a mixed file_batch before preview or commit and accepts the split", { timeout: 15000 }, async t => {
+	const team = heldTeam(2);
+	team.selectTask("implement changes");
+	const paths = ["first.ts", "owned.ts", "last.ts"];
+	const operations = paths.map(path => ({ operation: "write", mode: "create", path, content: "created" }));
+	const independent = [operations[0], operations[2]];
+	const seen: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		seen.push(JSON.stringify(context.messages.at(-1)));
+		const turn = seen.length;
+		if (turn === 1) return call(turn, { action: "spawn", members: [
+			{ ...assignment.members[0], name: "author", scope: "owned.ts", capability: "implementer" },
+			{ ...assignment.members[0], name: "review", capability: "verifier" },
+		] });
+		if (turn === 2 || turn === 4 || turn === 6) {
+			const args = { operations: turn === 6 ? independent : operations, dryRun: turn === 2 };
+			return call(turn, { code: `text((await tools.file_batch(${JSON.stringify(args)})).content)` }, "codemode");
+		}
+		return response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	await f.session.prompt("delegate");
+	const epoch = team.epoch;
+	const busy = join(realpathSync.native(f.root), "owned.ts");
+	const release = await team.acquireTool("write", { path: busy }, false, "author");
+	let queued = false;
+	team.activity.changed = () => { if (!queued && team.activity.toolWait) { queued = true; release(); } };
+	try {
+		for (const prompt of ["preview", "commit"]) {
+			await f.session.prompt(prompt);
+			assert.equal(queued, false);
+			const result = seen.at(-1)!;
+			assert.match(result, /SWARM_BATCH_CONFLICT.*#2 .*owned\.ts.*write.*Nothing ran.*independent/);
+			assert.doesNotMatch(result, /first\.ts|last\.ts/);
+			assert.equal(team.epoch, epoch);
+			for (const path of paths) assert.equal(existsSync(join(f.root, path)), false);
+		}
+		await f.session.prompt("create independent files");
+		assert.match(seen.at(-1)!, /file_batch: completed/);
+		assert.equal(team.epoch, epoch + 1);
+		assert.equal(queued, false);
+		assert.equal(existsSync(busy), false);
+		for (const item of independent) assert.equal(readFileSync(join(f.root, item.path), "utf8"), "created");
+	} finally { if (!queued) release(); }
+});
+
 test("CodeMode file_batch edits four independent targets during two observer turns", async t => {
 	const team = heldTeam(2);
 	const paths = ["manifest.json", "overrides.json", "index.json", "publish.py"];
