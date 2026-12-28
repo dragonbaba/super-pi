@@ -4,6 +4,12 @@ export type WakeKind = "context_limit" | "barrier" | "escalation" | "quiet" | "r
 export interface Wake { readonly kind: WakeKind; readonly id: string; readonly version: number }
 export type Deliver = (items: readonly Wake[], signal: AbortSignal) => Promise<boolean>;
 
+function wakeKey(kind: WakeKind, id: string): string {
+	if (kind !== "quiet") return kind + "/" + id;
+	// A recovered request must not withdraw another slow member or a real quiet handoff.
+	return id.startsWith("slow/") ? id : kind;
+}
+
 /** A single owner delivers at most one private summary at a time. No timer or model call. */
 export class WakeGate {
 	private readonly pending = new Map<string, Wake>();
@@ -24,6 +30,7 @@ export class WakeGate {
 		this.onHandoff = onHandoff;
 	}
 	withdrawHandoff(name: string): void { this.pending.delete("context_limit/" + name); }
+	withdrawSlow(id: string): void { this.pending.delete("slow/" + id); }
 	withdrawEscalation(id: string): void {
 		if (this.pending.delete("escalation/" + id)) this.escalations--;
 	}
@@ -40,7 +47,7 @@ export class WakeGate {
 	releaseEscalation(): void { if (!this.stopped) this.reserved--; }
 	raise(kind: WakeKind, id: string): void {
 		if (this.stopped) return;
-		const key = kind === "quiet" ? kind : kind + "/" + id;
+		const key = wakeKey(kind, id);
 		if (this.pending.get(key)?.id === id) return;
 		if (kind === "escalation") {
 			this.assertEscalationCapacity();
@@ -80,7 +87,7 @@ export class WakeGate {
 	/** Also used when a busy Coordinator accepts a summary at its next request boundary. */
 	acknowledge(items: readonly Wake[]): void {
 		for (const item of items) {
-			const key = item.kind === "quiet" ? item.kind : item.kind + "/" + item.id;
+			const key = wakeKey(item.kind, item.id);
 			if (this.pending.get(key) !== item) continue;
 			this.pending.delete(key);
 			if (item.kind === "escalation") this.escalations--;

@@ -235,6 +235,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return { name, capability, charter, visibility, thinkingLevel, model: slot.model,
 			state: this.stateOf(slot), reason: slot.reason, queueReason: slot.queueReason, blocker: slot.blocker,
 			issue: slot.blockSummary, skippedReview: slot.skippedReview, skippedFor: slot.skippedFor, epoch: slot.epoch, slow: slot.slow,
+			response: visibility === "shared" ? slot.backend?.response?.phase : undefined,
 			failure: slot.quotaFailure ?? submission?.failure,
 			diagnostic: slot.quotaDiagnostic ?? submission?.diagnostic,
 			recovery: slot.recovery?.state, replacedBy: slot.recovery?.replacement, recoveryEvidence: slot.recovery?.evidence,
@@ -354,10 +355,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	status(name: string) {
 		const slot = this.lookup(name);
+		const response = slot.state === "working" && slot.member.visibility === "shared" && !slot.killed && !slot.lost
+			? slot.backend?.response : undefined;
 		const outcome = slot.state === "failed" ? this.#board.outcome(slot.member.workerId) : undefined;
 		const failure = outcome?.failure ?? slot.quotaFailure;
 		const diagnostic = outcome?.diagnostic ?? slot.quotaDiagnostic;
 		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch,
+			...(response ? { response: { model: slot.model, ...response } } : {}),
 			...(slot.queueReason ? { queueReason: slot.queueReason } : {}),
 			...(slot.blocker && slot.reason !== "handed_off" ? { blocker: slot.blocker } : {}),
 			...(slot.skippedReview ? { skippedReview: slot.skippedReview } : {}),
@@ -474,10 +478,31 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const slot = this.#members.get(id);
 		if (this.#closed || slot?.state !== "working" || slot.killed || slot.lost || slot.slow) return;
 		slot.slow = true;
-		this.activity.update(id, "", this.activity.rows.get(id)?.phase ?? "working", true);
+		const detail = slot.member.visibility === "shared" ? slot.grant?.model.id : undefined;
+		this.activity.update(id, "", this.activity.rows.get(id)?.phase ?? "working", true, undefined, undefined, undefined,
+			detail, slot.member.visibility === "shared" && slot.backend?.response?.phase === "stalled");
 		this.#view?.changed(slot.member.name);
 		this.#revision++;
 		this.wake.raise("quiet", "slow/" + id);
+	}
+	responseChanged(id: string): void {
+		const slot = this.#members.get(id);
+		if (!slot || this.#closed || slot.state !== "working") return;
+		if (slot.slow) {
+			slot.slow = false;
+			this.wake.withdrawSlow(id);
+			this.#revision++;
+			this.activity.update(id, "", this.activity.rows.get(id)?.phase ?? "working");
+		}
+		this.#view?.changed(slot.member.name);
+	}
+	stopRequest(name: string, requestId: string): void {
+		const slot = this.lookup(name);
+		if (this.#closed || slot.member.visibility !== "shared" || slot.state !== "working" || !slot.slow ||
+			slot.killed || slot.lost || !slot.backend?.stopRequest?.(requestId))
+			throw Error("No matching slow model request. Check status. Leave recovered work running.");
+		this.#revision++;
+		this.#view?.changed(name);
 	}
 	/** Without an isolated snapshot an unchanged in-process epoch is not positive proof. */
 	evidence(epoch: number): "stale" | "unverified" {
@@ -1035,12 +1060,22 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			grant.assertCurrent();
 		} catch { result = { status: "failed" }; }
 		slot.clock.pause(performance.now());
-		slot.slow = false;
+		if (slot.slow) this.responseChanged(member.workerId);
 		this.#running--;
 		if (member.capability === "verifier") this.#verifying--;
 		const count = this.active(member.route) - 1;
 		if (count) this.#routes.set(member.route, count);
 		else this.#routes.delete(member.route);
+		// An interrupted request is never a successful author handoff or permission to replay work.
+		if (result.status === "blocked" && result.interrupted && !this.#closed && !slot.lost && !slot.killed &&
+			!slot.blocker && !slot.check && slot !== this.#repair?.author && slot !== this.#repair?.reviewer) {
+			slot.blocker = "worker";
+			slot.blockId = randomUUID();
+			slot.blockSummary = result.text;
+			slot.blockedThrough = this.#board.workSequence(member.workerId);
+			this.#issues.add(slot);
+			this.wake.raise("quiet", "interrupted/" + member.workerId);
+		}
 		// Old coordinator work cannot answer an escalation that arrived after it was sent.
 		const again = !member.blindGroup && this.#board.pendingWork(member.workerId, Math.max(coveredWork, slot.blockedThrough ?? 0));
 		if (!this.#closed && !slot.lost && !slot.killed && !member.blindGroup &&

@@ -2930,6 +2930,55 @@ test("a slow response reports once without replay, including through pause and s
 	await tick();
 	team.wake.pause();
 	team.slow("id-reader");
+test("interrupting a slow author keeps the recovered work separate from the skipped review", async t => {
+	const { team, accept, finish, starts } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build tests");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	team.slow("id-author");
+	assert.equal(team.status("review").queueReason, "dependency");
+	finish("author", { status: "blocked", text: "Request interrupted", interrupted: true });
+	await team.waitForIdle();
+	const author = team.status("author");
+	assert.ok(author.blockerId);
+	assert.equal(author.skippedReview, "review");
+	assert.equal(team.status("review").skippedFor, "author");
+	assert.equal(team.status("review").state, "killed");
+	assert.equal(team.summary().failed, 0);
+	assert.equal(team.activity.slow, 0);
+	const receipt = team.decide("resume", "author", author.blockerId, "Inspect prior effects, then finish");
+	assert.equal(receipt.skippedReview, "review");
+	await tick();
+	finish("author");
+	await team.waitForIdle();
+	assert.equal(starts.length, 1);
+	assert.equal(team.status("author").state, "completed");
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "author" }]);
+});
+
+test("response recovery withdraws only the matching alert, preserving other members and quiet handoffs", async () => {
+	const { team, accept, finish } = fixture();
+	accept(member("a"), member("b"));
+	await tick();
+	team.wake.pause();
+	team.wake.raise("quiet", "42");
+	team.slow("id-a");
+	const stale = team.wake.snapshot();
+	team.slow("id-b");
+	team.responseChanged("id-a");
+	assert.deepEqual(team.wake.snapshot().map(item => item.id), ["42", "slow/id-b"]);
+	assert.equal(team.activity.slow, 1);
+	team.slow("id-a");
+	team.wake.acknowledge(stale);
+	assert.deepEqual(team.wake.snapshot().map(item => item.id), ["slow/id-b", "slow/id-a"]);
+	finish("a"); finish("b");
+	await team.waitForIdle();
+	assert.equal(team.activity.slow, 0);
+	assert.ok(!team.wake.snapshot().some(item => item.id.startsWith("slow/")));
+	await team.drain();
+});
+
 	assert.equal(team.status("reader").slow, true);
 	assert.deepEqual(team.wake.snapshot().map(item => item.id), ["slow/id-reader"]);
 	team.wake.acknowledge(team.wake.snapshot());

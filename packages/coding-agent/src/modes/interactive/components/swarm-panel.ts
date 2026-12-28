@@ -33,7 +33,10 @@ function summary(row: Row, recent?: string): string {
 
 function label(row: Row): string {
 	if (row.queueReason) return queueLabels[row.queueReason];
-	if (row.slow) return "slow";
+	if (row.response === "stopping") return "正在中止请求";
+	if (row.slow) return row.response === "stalled" ? "输出暂停" : row.response === "awaiting" ? "等待首个输出" : "响应较慢";
+	if (row.response === "streaming") return "正在接收输出";
+	if (row.response === "awaiting") return "等待模型响应";
 	if (row.recovery === "reassigned") return "已接管";
 	if (row.recovery === "recovered") return "已恢复";
 	if (row.failure) return row.failure;

@@ -31,18 +31,20 @@ test("Swarm progress forwards primitives without a roster walk or per-event clos
 	assert.equal(publishers, 1);
 });
 
-test("worker event filtering never allocates or publishes progress and uses one stable subscription", () => {
+test("worker event filtering only sends a rate-limited reused pulse without delta snapshots or listener allocation", () => {
 	const code = readFileSync(new URL("../packages/coding-agent/src/core/swarm/worker.ts", import.meta.url), "utf8");
 	const source = ts.createSourceFile("worker.ts", code, ts.ScriptTarget.Latest, true);
 	let filters = 0, subscriptions = 0;
 	function check(node: ts.Node) {
-		assert.ok(!ts.isCallExpression(node) && !ts.isNewExpression(node) && !ts.isFunctionLike(node)
+		assert.ok(!ts.isNewExpression(node) && !ts.isFunctionLike(node) && !ts.isAwaitExpression(node)
 			&& !ts.isObjectLiteralExpression(node) && !ts.isArrayLiteralExpression(node));
+		if (ts.isCallExpression(node)) assert.ok(["progressGate!.refresh()", "send(response)"].includes(node.getText()), node.getText());
 		ts.forEachChild(node, check);
 	}
 	function visit(node: ts.Node) {
 		if (ts.isFunctionDeclaration(node) && node.name?.text === "assistantEnd" && node.body) {
 			check(node.body);
+			assert.match(node.body.getText(), /if \(progressDue && response && event.type === "message_update"\)[^]*progressDue = false;[^]*progressGate!.refresh\(\);[^]*send\(response\)/);
 			assert.match(node.body.getText(), /event\.type === "message_end" && event\.message\.role === "assistant"/);
 			filters++;
 		}
@@ -136,7 +138,8 @@ test("compiled worker retains long UTF-8 reports and only releases oversized idl
 	}
 });
 
-async function runWorker(signal: AbortSignal, root: string, hook: string, api = "openai-completions", expectedPosts?: number) {
+async function runWorker(signal: AbortSignal, root: string, hook: string, api = "openai-completions", expectedPosts?: number,
+	pulses?: unknown[]) {
 	const account = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture" } })).toString("base64");
 	const apiKey = api === "openai-codex-responses" ? "fixture." + account + ".fixture" : "offline-fixture";
 	const proc = fork(workerEntry, [], { env: workerEnvironment(), stdio: ["ignore", "ignore", "ignore", "ipc"],
@@ -156,6 +159,7 @@ async function runWorker(signal: AbortSignal, root: string, hook: string, api = 
 			const m = packet as import("../packages/coding-agent/src/core/swarm/protocol.ts").ChildPacket;
 			if (m.op === "ready") proc.send({ op: "turn", id: 1, prompt: "check" });
 			if (m.op === "auth") proc.send({ op: "auth", id: m.id, value: { apiKey } });
+			if (m.op === "progress") pulses?.push(m);
 			if (m.op === "board") {
 				posts++;
 				proc.send({ op: "board", id: m.id, value: "ok", rejected: false });
@@ -174,6 +178,40 @@ async function runWorker(signal: AbortSignal, root: string, hook: string, api = 
 		terminate();
 	}
 }
+
+test("Codex SSE delivers all deltas with one content-free pulse per burst and no reset replay", async t => {
+	const owned = createOwnedTaskFixture("swarm-pulse-");
+	t.after(() => owned.cleanup());
+	const pulses: unknown[] = [];
+	const hook = `
+		let requests = 0;
+		globalThis.fetch = async () => {
+			if (++requests !== 1) process.exit(90);
+			const frame = value => 'data: ' + JSON.stringify(value) + '\\n\\n';
+			const item = { type:"message", id:"output", role:"assistant", content:[] };
+			const start = frame({type:"response.output_item.added",output_index:0,item});
+			const chunk = frame({type:"response.output_text.delta",output_index:0,delta:"x"});
+			item.content.push({type:"output_text",text:"x".repeat(1000),annotations:[]});
+			const end = frame({type:"response.output_item.done",output_index:0,item}) +
+				frame({type:"response.completed",response:{id:"test",status:"completed",output:[item]}});
+			return new Response(start + chunk.repeat(1000) + end,{headers:{"content-type":"text/event-stream"}});
+		};`;
+	const result = await runWorker(t.signal, owned.root, hook, "openai-codex-responses", 0, pulses);
+	assert.equal(result.status, "done");
+	assert.equal(result.text, "x".repeat(1000));
+	assert.deepEqual(pulses, [{ op: "progress", id: 1, progress: 1 }]);
+	const reset = `
+		let calls = 0;
+		globalThis.fetch = async () => {
+			if (++calls !== 1) process.exit(91);
+			throw Object.assign(new Error("connection reset"), { code:"ECONNRESET" });
+		};`;
+	const failed = await runWorker(t.signal, owned.root, reset, "openai-codex-responses", 0, pulses);
+	assert.equal(failed.status, "failed");
+	assert.equal(failed.failure, "transient");
+	assert.equal(failed.diagnostic?.code, "ECONNRESET");
+	assert.equal(pulses.length, 1);
+});
 
 test("compiled workers classify structured HTTP and stream failures without retrying or returning raw errors", { timeout: 45_000 }, async t => {
 	const owned = createOwnedTaskFixture("swarm-errors-");

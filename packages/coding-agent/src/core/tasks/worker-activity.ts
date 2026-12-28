@@ -30,6 +30,7 @@ export class WorkerRow {
 	readonly clock = new WorkerClock();
 	phase: WorkerPhase = "queued";
 	slow = false;
+	stalled = false;
 	readonly name: string;
 	constructor(name: string) { this.name = name; }
 }
@@ -92,7 +93,7 @@ export class WorkerActivity {
 		this.paused = false;
 		this.notify(now);
 	}
-	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now(), blocker?: WorkerBlocker, queueReason?: QueueReason, issue?: string): void {
+	update(id: string, name: string, phase: WorkerPhase, slow = false, now = performance.now(), blocker?: WorkerBlocker, queueReason?: QueueReason, issue?: string, stalled = false): void {
 		if (this.closed) return;
 		let row = this.rows.get(id);
 		if (!row) {
@@ -107,7 +108,7 @@ export class WorkerActivity {
 			row = new WorkerRow(name);
 			this.rows.set(id, row);
 		} else {
-			if (row.phase === phase && row.slow === slow && row.blocker === blocker && row.queueReason === queueReason && row.issue === issue) return;
+			if (row.phase === phase && row.slow === slow && row.stalled === stalled && row.blocker === blocker && row.queueReason === queueReason && row.issue === issue) return;
 			this.counts[row.phase]--;
 			if (row.slow) this.slow--;
 		}
@@ -118,6 +119,7 @@ export class WorkerActivity {
 		row.issue = issue;
 		row.queueReason = queueReason;
 		row.slow = slow;
+		row.stalled = stalled;
 		if (slow) this.slow++;
 		this.counts[phase]++;
 		this.notify(now);

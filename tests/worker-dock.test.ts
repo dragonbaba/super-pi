@@ -20,6 +20,21 @@ function fixture(team = true) {
 	return { dock, activity, ui };
 }
 
+test("slow model output identifies the member, distinguishes pauses and clears on recovery", t => {
+	const { dock, activity: a } = fixture();
+	t.after(() => dock.dispose());
+	a.update("reader", "reader", "queued");
+	a.update("reader", "", "working", true, undefined, undefined, undefined, "model\x1b[2J-a");
+	const first = stripVTControlCharacters(dock.render(120)[0]);
+	assert.match(first, /! .*reader 等待首个输出 · model-a/);
+	a.update("reader", "", "working", true, undefined, undefined, undefined, "model-a", true);
+	assert.match(dock.render(120)[0], /reader 输出暂停 · model-a/);
+	a.update("reader", "", "working");
+	assert.doesNotMatch(dock.render(120)[0], /! |输出|model-a/);
+	assert.equal(a.running, 1);
+	assert.equal(a.slow, 0);
+});
+
 test("team dock explains dependency, tool and route waits without changing execution counts", t => {
 	const { dock, activity: a } = fixture();
 	t.after(() => dock.dispose());

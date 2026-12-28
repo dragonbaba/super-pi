@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { getEventListeners, once } from "node:events";
 import { utimesSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { SubprocessWorker, type Member } from "../packages/coding-agent/src/core/swarm/backend.ts";
 import type { WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
-import { workerApis } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { Pending, SLOW_RESPONSE_MS, workerApis } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { launchWorker, selectWorkerRuntime, workerBinary, workerRuntime, workerStamp } from "../packages/coding-agent/src/core/swarm/worker-runtime.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
@@ -83,6 +84,92 @@ test("the selected executable uses IPC and exits cleanly on stop", { timeout: 15
 		t.signal.removeEventListener("abort", kill);
 		kill();
 	}
+});
+
+test("slow requests recover on progress and a precise interruption keeps the same worker and prior tool results", { timeout: 20000 }, async t => {
+	const owned = createOwnedTaskFixture("swarm-response-");
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 2 });
+	const replies = [new Pending<ServerResponse>(), new Pending<ServerResponse>(), new Pending<ServerResponse>()];
+	const requests: string[] = [];
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const data of req) body += data;
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		replies[requests.push(body) - 1].resolve(res);
+	});
+	t.after(async () => { server.close(); server.closeAllConnections(); await team.drain(); owned.cleanup(); });
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const arm = globalThis.setTimeout;
+	let warn: (() => void) | undefined;
+	t.mock.method(globalThis, "setTimeout", (callback: (...args: any[]) => void, ms: number, ...args: any[]) => {
+		const timer = arm(callback, ms, ...args);
+		if (ms === SLOW_RESPONSE_MS && callback.name === "slowResponse") warn = () => { clearTimeout(timer); callback(); };
+		return timer;
+	});
+	let boots = 0, usage = 0;
+	const grant = { workerId: member.workerId, signal: t.signal, maxConcurrent: 1, assertCurrent: () => team.assertLease(member.workerId),
+		model: { api: "openai-completions", id: "test-model", provider: "fixture", baseUrl: "http://127.0.0.1:" + address.port,
+			input: ["text"], contextWindow: 128000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+		async open() { boots++; return { profile: { mode: "read-only", cwd: owned.root }, descriptors: [], dispose() {} }; },
+		async requestAuth() { return { apiKey: "offline-fixture" }; }, recordUsage() { usage++; },
+	} as unknown as WorkerGrant;
+	function frame(delta: object, finish: string | null): string {
+		return "data: " + JSON.stringify({ id: "fixture", choices: [{ index: 0, delta, finish_reason: finish }] }) + "\n\n";
+	}
+	const done = "data: [DONE]\n\n";
+	team.accept({ members: [member], signal: t.signal, teamId: "session", generation: 1, bindings: [],
+		root: { canonical: owned.root, device: 1n, inode: 1n } }, [grant]);
+	const first = await replies[0].promise;
+	assert.ok(warn);
+	warn();
+	const old = team.status("reader").response!;
+	assert.equal(old.phase, "awaiting");
+	assert.ok(old.requestId);
+	assert.equal(team.activity.slow, 1);
+	first.end(frame({ tool_calls: [{ index: 0, id: "completed-1", type: "function",
+		function: { name: "board_post", arguments: JSON.stringify({ to: "coordinator", kind: "note", text: "sent once" }) } }] }, "tool_calls") + done);
+	const second = await replies[1].promise;
+	assert.equal(usage, 1);
+	assert.equal(team.activity.slow, 0);
+	assert.equal(team.wake.hasPending, false);
+	assert.throws(() => team.stopRequest("reader", old.requestId!), /No matching/);
+	warn();
+	const resumed = team.status("reader").response!.requestId!;
+	assert.notEqual(resumed, old.requestId);
+	second.write(frame({ content: "incomplete-text" }, null));
+	while (team.status("reader").response?.phase !== "streaming") await delay(5, undefined, { signal: t.signal });
+	assert.equal(team.activity.slow, 0);
+	assert.equal(team.wake.hasPending, false);
+	warn();
+	const stalled = team.status("reader").response!;
+	assert.equal(stalled.phase, "stalled");
+	assert.equal(team.activity.rows.get(member.workerId)?.stalled, true);
+	assert.throws(() => team.stopRequest("reader", resumed), /No matching/);
+	team.stopRequest("reader", stalled.requestId!);
+	team.stopRequest("reader", stalled.requestId!);
+	assert.equal(team.status("reader").response?.phase, "stopping");
+	await team.waitForIdle();
+	const handoff = team.status("reader");
+	assert.equal(handoff.state, "waiting");
+	assert.equal(handoff.reason, "blocked");
+	assert.equal(handoff.response, undefined);
+	assert.equal(team.activity.slow, 0);
+	assert.equal(requests.length, 2);
+	team.decide("resume", "reader", handoff.blockerId!, "Continue from completed work");
+	const third = await replies[2].promise;
+	assert.throws(() => team.stopRequest("reader", stalled.requestId!), /No matching/);
+	assert.match(requests[2], /completed-1/);
+	assert.doesNotMatch(requests[2], /incomplete-text/);
+	third.end(frame({ content: "done" }, "stop") + done);
+	await team.waitForIdle();
+	assert.equal(boots, 1);
+	assert.equal(team.status("reader").state, "completed");
+	assert.equal(team.activity.slow, 0);
+	assert.equal(requests.length, 3);
+	assert.equal(JSON.parse(team.read()).messages.filter((m: { text: string }) => m.text === "sent once").length, 1);
 });
 
 test("all adapters boot, a failed follow-up never replays a post, and cancellation drains the next worker",

@@ -592,7 +592,7 @@ test("round reminders distinguish alerts and single-phase strategies from handof
 	t.after(() => f.release());
 	await f.mode.init();
 	const team = await f.session.enableInteractiveSwarm();
-	for (const [task, id] of [["ordinary", "slow/one"], ["ordinary", "stall/one"], ["verify task", "1"],
+	for (const [task, id] of [["ordinary", "slow/one"], ["ordinary", "stall/one"], ["ordinary", "interrupted/one"], ["verify task", "1"],
 		["boost task", "2"], ["explore task", "3"], ["build task", "4"]]) {
 		team.selectTask(task);
 		team.wake.raise("quiet", id);
@@ -600,7 +600,10 @@ test("round reminders distinguish alerts and single-phase strategies from handof
 		await team.wake.drain();
 		await f.session.waitForIdle();
 	}
-	assert.deepEqual(reminders.map(text => text.includes("reconcile evidence")), [false, false, false, false, false, true]);
+	assert.deepEqual(reminders.map(text => text.includes("reconcile evidence")), [false, false, false, false, false, false, true]);
+	assert.match(reminders[0], /dispatch independent work.*Never interrupt on time alone.*stop_request/);
+	assert.doesNotMatch(reminders[1], /stop_request/);
+	assert.match(reminders[2], /interrupted task.*blockerId.*skipped reviews/);
 });
 
 test("an idle escalation keeps unrelated work in scope while the decision remains open", async t => {

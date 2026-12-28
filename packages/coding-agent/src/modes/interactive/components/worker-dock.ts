@@ -157,7 +157,15 @@ export class WorkerDock {
 			const issue = firstBlock.issue && truncatePanelText(stripTerminalSequences(firstBlock.issue).replace(unsafe, " ").trim(), 38);
 			text += " · 阻塞 " + blocked + " · " + memberName(firstBlock) + " " + (issue || blockerLabels[firstBlock.blocker ?? "worker"]);
 		}
-		if (a.slow) text += " · 响应较慢";
+		if (a.slow) {
+			for (const row of a.rows.values()) {
+				if (!row.slow) continue;
+				text += " · " + memberName(row) + (row.stalled ? " 输出暂停" : row.issue ? " 等待首个输出" : " 响应较慢");
+				if (row.issue) text += " · " + truncatePanelText(stripTerminalSequences(row.issue).replace(unsafe, ""), 22);
+				if (a.slow > 1) text += " +" + (a.slow - 1);
+				break;
+			}
+		}
 		if (a.verifying) text += " · 执行验证";
 		else if (a.checks) text += " · 待验证 " + a.checks;
 		else if (!text && c.repair) text = " · 返修中";
