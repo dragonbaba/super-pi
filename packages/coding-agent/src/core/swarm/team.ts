@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, sep } from "node:path";
 import { getMutationQueueKey } from "../tools/file-mutation-queue.ts";
@@ -168,6 +168,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #fileReads = new Map<string, number>();
 	#keyedReaders = 0;
 	#serialTool?: ToolWait;
+	#command?: {
+		workerId: string; name: string; tool: "bash" | "powershell";
+		control?: { requestId: string; controller: AbortController; allowReads: boolean };
+	};
 	// One IPC request per worker, including bounded nested reads, plus the parent's active calls.
 	readonly #waitingTools = new Set<ToolTicket>();
 	#writer = false;
@@ -266,8 +270,34 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#boost = boostTask.test(task) ? { revealed: false } : undefined;
 	}
 	get root() { return this.#root; }
+	get exclusiveCommand() {
+		const current = this.#command;
+		if (!current || this.#closed) return;
+		return { name: current.name, tool: current.tool, requestId: current.control?.requestId,
+			stopping: current.control?.controller.signal.aborted ?? false, waitingTools: this.#waitingTools.size };
+	}
+	/** Bind only the admitted member's local foreground process, never its turn or its next call. */
+	commandSignal(workerId: string, signal: AbortSignal | undefined, prefixed: boolean): AbortSignal | undefined {
+		const current = this.#command;
+		if (!current || current.workerId !== workerId || current.control || this.#closed) return signal;
+		const controller = new AbortController();
+		const allowReads = !prefixed && this.#authors > 0 && !this.#writer && !this.#stableReaders;
+		current.control = { requestId: randomUUID(), controller, allowReads };
+		this.#revision++;
+		if (allowReads) this.resumeTools();
+		return signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+	}
+	stopCommand(name: string, requestId: string): void {
+		const current = this.#command;
+		if (this.#closed || !current?.control || current.name !== name || current.control.requestId !== requestId)
+			throw Error("No matching current member command. Check status before acting.");
+		if (current.control.controller.signal.aborted) return;
+		this.#revision++;
+		// Only the execution owner's finally block may release the workspace after process cleanup.
+		current.control.controller.abort();
+	}
 	summary() {
-		return { epoch: this.#epoch, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
+		return { epoch: this.#epoch, exclusiveCommand: this.exclusiveCommand, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
 			(!this.#running && !this.#draining && this.#pending.size && this.#hot === this.#limits.maxConcurrent ? "resident_limit" : undefined),
 			members: this.size, remaining: this.remaining, working: this.#running - this.#verifying,
 			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done,
@@ -701,7 +731,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			". Nothing ran in this file_batch. Submit only independent files now. Wait for handoff and re-read conflicting files before editing.");
 	}
 	private toolConflict(serial: boolean, key?: ToolKey): ToolWait | undefined {
-		if (this.#serialTool) return this.#serialTool;
+		if (this.#serialTool) {
+			// Only native, single-file reads have a validated key. Writes, broad tools
+			// and stable review still wait for the entire command family to drain.
+			const control = this.#command?.control;
+			if (!serial && typeof key === "string" && control?.allowReads && !control.controller.signal.aborted) return;
+			return this.#serialTool;
+		}
 		if (!this.#activeTools) return;
 		if (!key) {
 			if (this.#files.size) return "file";
@@ -717,13 +753,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		batchPaths?: readonly string[]): Release | Promise<Release> {
 		if (!this.toolConflict(serial, key)) {
 			// Independent files can pass a queued collision, never a command or a broad read.
-			if (!this.#waitingTools.size) return this.startTool(serial, invalidate, name, key);
+			if (!this.#waitingTools.size) return this.startTool(serial, invalidate, name, key, workerId);
 			if (key) {
 				let independent = true;
 				for (const ticket of this.#waitingTools) {
 					if (!ticket.key || overlaps(ticket.key, key)) { independent = false; break; }
 				}
-				if (independent) return this.startTool(serial, invalidate, name, key);
+				if (independent) return this.startTool(serial, invalidate, name, key, workerId);
 			}
 		}
 		// Only inspect batches that would wait. Resolve every conflict against the same
@@ -737,7 +773,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		return this.waitTool(serial, invalidate, name, key, signal, workerId);
 	}
-	private startTool(serial: boolean, invalidate: boolean, name: string, key?: ToolKey): Release {
+	private startTool(serial: boolean, invalidate: boolean, name: string, key?: ToolKey, workerId?: string): Release {
 		this.#activeTools++;
 		if (typeof key === "string" && !serial) {
 			this.#keyedReaders++;
@@ -759,20 +795,31 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			};
 		}
 		if (!serial) return this.releaseTool;
-		this.#serialTool = name === "bash" || name === "powershell" ? "command" : "write";
+		if (name === "bash" || name === "powershell") {
+			this.#serialTool = "command";
+			const slot = workerId && this.#members.get(workerId);
+			if (slot && slot.held && slot.member.visibility === "shared") {
+				this.#command = { workerId: slot.member.workerId, name: slot.member.name, tool: name };
+				this.#revision++;
+			}
+		} else this.#serialTool = "write";
 		// Authors invalidate on handoff. Native previews never change the candidate.
-		if (!invalidate) return this.releaseTool;
+		if (!invalidate) return this.releaseSerial;
 		this.#dirty = true;
 		return this.releaseCommand;
 	}
 	private readonly releaseCommand = (): void => {
 		this.#dirty = false;
 		this.invalidate();
+		this.releaseSerial();
+	};
+	private readonly releaseSerial = (): void => {
+		this.#serialTool = undefined;
+		this.#command = undefined;
 		this.releaseTool();
 	};
 	private readonly releaseTool = (): void => {
 		this.#activeTools--;
-		this.#serialTool = undefined;
 		this.releaseRead();
 		this.resumeTools();
 	};
@@ -795,11 +842,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		for (const ticket of this.#waitingTools) {
 			const reason = this.toolConflict(ticket.serial, ticket.key);
 			if (reason) {
-				this.activity.setToolWait(reason, this.#waitingTools.size, ticket.since, ticket.name, ticket.workerId);
+				this.activity.setToolWait(reason, this.#waitingTools.size, ticket.since, ticket.name, ticket.workerId,
+					this.#command?.workerId, this.#command?.tool);
 				return;
 			}
 			this.#waitingTools.delete(ticket);
-			ticket.ready.resolve(this.startTool(ticket.serial, ticket.invalidate, ticket.name, ticket.key));
+			ticket.ready.resolve(this.startTool(ticket.serial, ticket.invalidate, ticket.name, ticket.key, ticket.workerId));
 		}
 		this.activity.setToolWait();
 	}
@@ -1555,6 +1603,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	revoke(): void {
 		if (this.#closed) return;
 		this.#closed = true;
+		this.#command?.control?.controller.abort();
 		this.coordination.reset("");
 		for (const ticket of this.#waitingTools) {
 			this.#readers--;

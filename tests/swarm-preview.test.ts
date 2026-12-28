@@ -92,6 +92,73 @@ test("a delegated foreground shell rejects stale background calls without losing
 	assert.equal(existsSync(join(f.root, "should-never-exist.txt")), false);
 });
 
+test("the coordinator stops only a current member shell and the same worker continues", { timeout: 30000 }, async t => {
+	const requests: any[] = [];
+	const server = createServer(async (req, res) => {
+		let body = "";
+		for await (const chunk of req) body += chunk;
+		requests.push(JSON.parse(body));
+		const step = requests.length;
+		const command = 'node -e "require(\'fs\').writeFileSync(\'started\',\'ready\');setTimeout(()=>{},15000)"';
+		const args = step === 1 ? { command } : { path: "proof.txt" };
+		const delta = step < 3 ? { tool_calls: [{ index: 0, id: "call-" + step, type: "function",
+			function: { name: step === 1 ? "bash" : "read", arguments: JSON.stringify(args) } }] } : { content: "finished" };
+		res.writeHead(200, { "content-type": "text/event-stream" });
+		res.end("data: " + JSON.stringify({ id: "reply-" + step, choices: [{ index: 0, delta,
+			finish_reason: step < 3 ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "control",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const seen: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		const last = context.messages.at(-1);
+		seen.push(JSON.stringify(context.messages.slice(-2)));
+		const turn = seen.length;
+		if (turn === 1) return call(turn, { action: "spawn", members: [
+			{ name: "writer", route: "local", capability: "implementer", scope: "proof.txt", brief: "check input" },
+		] });
+		if (turn === 2) return call(turn, { code: 'text((await tools.read({path:"proof.txt"})).content)' }, "codemode");
+		if (turn === 3) return call(turn, { action: "status" });
+		if (turn === 4 && last?.role === "toolResult" && last.content[0]?.type === "text") {
+			const owner = JSON.parse(last.content[0].text).exclusiveCommand;
+			if (owner) return call(turn, { action: "stop_command", name: owner.name, requestId: owner.requestId });
+		}
+		return response("done");
+	});
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	writeFileSync(join(f.root, "proof.txt"), "member still active");
+	saveSwarmPool(join(f.root, "agent"), [{ id: "local", identity: modelIdentity(model), allowedUses: ["implementer"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	await f.internal.defaultEditor.onSubmit("/swarm check input");
+	const team = f.session.interactiveSwarm!;
+	const deadline = performance.now() + 10000;
+	while (!existsSync(join(f.root, "started")) && performance.now() < deadline && team.unfinished)
+		await new Promise(resolve => setTimeout(resolve, 20));
+	assert.equal(team.exclusiveCommand?.name, "writer");
+	assert.equal(existsSync(join(f.root, "started")), true);
+	await f.session.prompt("stop the current shell only");
+	assert.match(seen[1], /Member shell.*writer.*stop the current shell/);
+	assert.match(seen[2], /member still active/);
+	assert.match(seen[3], /exclusiveCommand.*writer.*requestId/);
+	assert.doesNotMatch(seen[3], /writeFileSync/);
+	assert.match(seen[4], /stoppingCommand/);
+	await team.waitForIdle();
+	if (process.platform === "win32") assert.match(requests[0].messages[0].content, /Git Bash.*head.*sed/);
+	assert.equal(requests.length, 3);
+	assert.match(JSON.stringify(requests[1].messages.at(-1)), /SHELL_INTERRUPTED|aborted|cancelled/i);
+	assert.match(JSON.stringify(requests[2].messages.at(-1)), /member still active/);
+	assert.equal(team.status("writer").state, "completed");
+	assert.equal(team.exclusiveCommand, undefined);
+});
+
 test("interactive four-member batch overlaps two compiled authors and a researcher before review", { timeout: 30000 }, async t => {
 	const roster = ["melon", "service", "rosa", "audit"];
 	const members = roster.map((name, i) => ({ name, brief: "fixture-" + name, route: "local", scope: i < 2 ? "new-module/" + name + ".txt" : name + ".txt",

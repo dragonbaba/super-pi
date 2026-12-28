@@ -167,7 +167,8 @@ export class WorkerDock {
 		if (a.toolWait) {
 			text += " · 工具排队 " + a.toolWaitCount + " · ";
 			if (!a.toolWaitWorker && a.toolWaitName) text += "主控 " + a.toolWaitName + " ";
-			text += toolWaitLabels[a.toolWait];
+			const owner = a.commandOwner && a.rows.get(a.commandOwner);
+			text += owner && a.commandTool ? "等待 " + memberName(owner) + " 的 " + a.commandTool : toolWaitLabels[a.toolWait];
 		}
 		if (c.queued) {
 			text += " · 排队 " + c.queued;

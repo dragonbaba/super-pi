@@ -36,7 +36,16 @@ test("team dock explains dependency, tool and route waits without changing execu
 	assert.match(held[0], /3\/4 已启动.*工具排队 2.*等待文件操作.*排队 1/);
 	assert.match(held[1], /rosa edit 已等 00:12/);
 	assert.equal(dock.render(120), held);
+	a.setToolWait("command", 5, now - 12000, "read", "rosa", "melon", "bash");
+	const command = dock.render(120);
+	assert.match(command[0], /工具排队 5.*melon.*bash/);
+	assert.match(command[1], /rosa read 已等 00:12/);
+	assert.equal(dock.render(120), command);
+	a.setToolWait("command", 5, now - 12000, "read", "rosa", "service", "powershell");
+	assert.match(dock.render(120)[0], /service.*powershell/);
 	a.setToolWait("read", 1, now, "find", "service");
+	assert.equal(a.commandOwner, undefined);
+	assert.equal(a.commandTool, undefined);
 	assert.match(dock.render(120)[0], /等待读取结束/);
 	assert.match(dock.render(120)[1], /service find 已等 00:00/);
 	a.setToolWait();
