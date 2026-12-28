@@ -48,7 +48,7 @@ test("complete repository default configuration supports Codemode verification a
 		assert.ok(session._toolRegistry.has("mcp_search_tools"), "MCP extension must be enabled, not just imported");
 		assert.equal(session._toolRegistry.has("web_search"), false, "search remains opt-in when no instance is configured");
 		const scripts = [
-			'await show((await tools.read({path:"file.txt"})).ref)',
+			'const plan=await tools.read({path:"file.txt",preview:true,limit:1}); if (!plan.content[0].text.includes("offset=2") || JSON.stringify(plan).includes("hello")) throw Error("Expected only a range preview"); await show((await tools.read({path:"file.txt"})).ref)',
 			'const before = await tools.bash({command:"grep -q changed file.txt"}); if (before.details.shellExecution.exitCode !== 1) throw new Error("Expected no match before edit"); await tools.edit({path:"file.txt",edits:[{oldText:"hello",newText:"changed"}]});await tools.bash({command:"grep -q changed file.txt"});await show((await tools.read({path:"file.txt"})).ref)',
 		];
 		let index = 0;

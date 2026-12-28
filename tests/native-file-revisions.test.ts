@@ -138,7 +138,12 @@ test("native window and cursor reads issue bounded revisions; partial windows an
     const continuation = await f.read.execute("cursor", continuationInput, undefined, undefined, {} as never);
     assert.match((await issueSnapshotForRead("session", f.cwd, continuationInput, continuation, revisions))!, /editable lines=3-3/u);
     const first = result.content[0]; assert.equal(first.type, "text");
-    const start = /^(2#[A-F0-9]{4})\|/u.exec(first.text)![1];
+    const next = continuation.content[0]; assert.equal(next.type, "text");
+    // Each range notice precedes the source. Only the file line gets an editable anchor.
+    const anchor = /^\[Read through line 2\.[^\n]+\]\n(2#[A-F0-9]{4})\|中文😀\r?\n/u.exec(first.text);
+    assert.ok(anchor, "the first displayed source row must retain line 2 after the notice");
+    assert.match(next.text, /^\[Read through line 3\.[^\n]+\]\n3#[A-F0-9]{4}\|next\r?\n/u);
+    const start = anchor[1];
     await executeSnapshotLineEdit("session", f.cwd, f.path, id, [{ kind: "replace", start, newLines: ["changed"] }], undefined,
       { revisions, assertPathAllowed: () => realpath(f.path), previewOnly: true });
     assert.equal(await readFile(f.path, "utf8"), original.replace("中文😀", "changed"));

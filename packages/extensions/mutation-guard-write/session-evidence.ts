@@ -6,6 +6,7 @@ import { resolveToolPath } from "./core.ts";
 import type { MutationWriteGuard } from "./core.ts";
 import { READ_RESULT_ANNOTATION_PATTERN, SHA256_PATTERN, UNSAFE_RECEIPT_PATH_PATTERN } from "./regex.ts";
 import { restoreSnapshotReadText } from "./snapshot-line-protocol.ts";
+import { windowReadNotice } from "@super-pi/coding-agent/internal/files/read-range";
 const MAX_PENDING_TOOL_CALLS = 128;
 const RESTORED_TURN_GENERATION = -1;
 /** Admitted Codemode read: host binding plus the read's position in the persisted parent result. */
@@ -112,18 +113,26 @@ export function primaryReadResultText(content: unknown, detailsValue: unknown): 
   if (!Array.isArray(content) || content.length === 0) return undefined;
   const primary = content[0] as { type?: unknown; text?: unknown } | undefined;
   if (primary?.type !== "text" || typeof primary.text !== "string") return undefined;
-  const details = detailsValue as { truncation?: { truncated?: unknown } } | undefined;
-  if (details?.truncation?.truncated === true) return undefined;
+  const details = detailsValue as { truncation?: { truncated?: unknown }; preview?: boolean; verificationDigest?: string } | undefined;
+  if (details?.preview || details?.verificationDigest !== undefined || details?.truncation?.truncated === true) return undefined;
   for (let index = 1; index < content.length; index++) {
     const annotation = content[index] as { type?: unknown; text?: unknown } | undefined;
     if (annotation?.type !== "text"
       || typeof annotation.text !== "string"
       || !READ_RESULT_ANNOTATION_PATTERN.test(annotation.text)) return undefined;
   }
-  let text = restoreSnapshotReadText(primary.text);
+  let text = primary.text;
   const window = (detailsValue as any)?.window;
   if (window !== undefined) {
     if (!readEvidenceRange({}, detailsValue, text)) return undefined;
+    if (window.cursor !== undefined && window.fileBytes !== undefined) {
+      if (!Number.isSafeInteger(window.fileBytes) || !Number.isSafeInteger(window.nextByte)
+        || window.nextByte <= window.startByte || window.nextByte > window.fileBytes) return undefined;
+      const notice = windowReadNotice(window) + "\n";
+      if (!text.startsWith(notice)) return undefined;
+      text = text.slice(notice.length);
+    }
+    text = restoreSnapshotReadText(text);
     if (window.startsPartial) {
       const prefix = `[Continuation starts partway through line ${window.startLine}; this is a partial-line suffix.]\n`;
       if (!text.startsWith(prefix)) return undefined;
@@ -131,13 +140,14 @@ export function primaryReadResultText(content: unknown, detailsValue: unknown): 
     }
     if (window.cursor !== undefined) {
       if (typeof window.cursor !== "string" || window.cursor.length > 8192) return undefined;
-      const suffix = `\n\n[${window.partial ? `Line ${window.nextLine} is partial` : `Read through line ${window.nextLine - 1}`}; more file content remains. Continue with the same path and cursor=${window.cursor}.]`;
+      const suffix = window.fileBytes !== undefined ? `\n\n[cursor=${window.cursor}]`
+        : `\n\n[${window.partial ? `Line ${window.nextLine} is partial` : `Read through line ${window.nextLine - 1}`}; more file content remains. Continue with the same path and cursor=${window.cursor}.]`;
       if (!text.endsWith(suffix)) return undefined;
       text = text.slice(0, -suffix.length);
     }
     if (window.startsPartial) { const end = text.indexOf("\n"); if (end < 0) return undefined; text = text.slice(end + 1); }
     if (window.partial) { const end = text.lastIndexOf("\n"); if (end < 0) return undefined; text = text.slice(0, end + 1); }
-  }
+  } else text = restoreSnapshotReadText(text);
   return text;
 }
 async function legacyReadTarget(cwd: string, path: string): Promise<string | undefined> {

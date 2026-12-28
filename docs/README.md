@@ -195,6 +195,7 @@
 - [共享作者工作时的协调器编辑](evidence/swarm-author-integration.md)记录追加消息提醒、批次执行前的冲突提示、拆批处理与审查交接。
 - [成员命令占用与单独中止](evidence/swarm-command-owner.md)记录 Windows 管道卡住时的诊断、等待提示、单文件读取与中止后的交接。
 - [成员模型响应与恢复](evidence/swarm-model-response.md)记录流式进度、慢响应警告、单次请求中止与恢复验证。
+- [读取范围与验证摘要](evidence/swarm-read-range.md)记录原生读取预检、截断范围、完整输入校验与重放测试。
 - [P1-A.3 手动 Boost](native-swarm-design.md#51-独立首轮)说明首轮盲组和揭示条件。[失速处理](native-swarm-design.md#54-失速处理)说明派活去重、上限与慢响应提醒。
 - [P1-A.4 返修交接](native-swarm-design.md#52-定向协作与容量)与[完成唤醒](native-swarm-design.md#53-coordinator-唤醒与合并p0-c-内核p0-d-接入父会话)说明同批重复请求、过期撤回和省略 `wait` 时的行为。
 - [P1-A.4 自主验收](evidence/native-swarm-p1a4-acceptance.md)记录真实 Boost 盲测、Build 请求耗尽、聊天区展示和 MXC 代跑结果。

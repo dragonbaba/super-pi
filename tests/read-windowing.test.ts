@@ -19,6 +19,88 @@ async function fixture(run: (path: string, directory: string) => Promise<void>) 
 	finally { removeOwnedFixture(directory); }
 }
 
+test("range preview discloses no body and ordinary overflows announce the missing range before text", async () => fixture(async (path, directory) => {
+	const reader = createReadToolDefinition(directory);
+	const ctx = {} as ExtensionContext;
+	for (const source of ["秘密-body\n".repeat(2200), ("秘密-body" + "x".repeat(90) + "\n").repeat(600)]) {
+		await writeFile(path, source);
+		const preview = await reader.execute("plan", { path, preview: true }, undefined, undefined, ctx);
+		assert.doesNotMatch(JSON.stringify(preview), /秘密-body/);
+		const updates: string[] = [];
+		const record = (v: { details?: { notice?: string } }) => { updates.push(v.details!.notice!); };
+		const page = await reader.execute("page", { path }, undefined, Object.assign(record, { awaited: async (v: Parameters<typeof record>[0]) => record(v) }), ctx);
+		const next = page.details!.truncation!.outputLines + 1;
+		assert.match(page.details!.notice!, new RegExp(`Lines ${next}-.*omitted`));
+		assert.match(preview.details!.notice!, new RegExp(`offset=${next}`));
+		assert.equal(updates.length, 1);
+		assert.match(updates[0], source.length > 50000 ? /First page.*At least/ : /2001-2201 omitted/);
+		assert.ok(page.content[0].type === "text" && page.content[0].text.startsWith(page.details!.notice + "\n秘密-body"));
+	}
+	await writeFile(path, "x".repeat(51201) + "\nshort");
+	const requested = "./input.txt";
+	const preview = await reader.execute("preview", { path: requested, preview: true }, undefined, undefined, ctx);
+	const overflow = await reader.execute("single", { path: requested }, undefined, undefined, ctx);
+	for (const response of [preview, overflow]) {
+		assert.ok(response.content[0].type === "text" && response.content[0].text.includes(JSON.stringify(requested)));
+		assert.doesNotMatch(JSON.stringify(response.content), /x{32}/);
+	}
+	assert.match(overflow.details!.notice!, /51201 B.*Lines 1-2 omitted/);
+	assert.ok(overflow.content[0].type === "text" && overflow.content[0].text.includes("offset=2"));
+	await writeFile(path, "secret".repeat(50000));
+	const plan = await reader.execute("plan", { path, preview: true }, undefined, undefined, ctx);
+	assert.doesNotMatch(JSON.stringify(plan), /secret|read-v1\./);
+	assert.match(plan.details!.notice!, /0, 16384\) of 300000/);
+	const first = await reader.execute("first", { path }, undefined, undefined, ctx);
+	assert.match(first.details!.notice!, /16384, 300000\) remain/);
+	const cursor = first.details!.window!.cursor;
+	const next = await reader.execute("next", { path, cursor, preview: true }, undefined, undefined, ctx);
+	assert.match(next.details!.notice!, /16384, 32768\)/);
+}));
+
+test("range previews advance past selected blank rows and stop at EOF", async () => fixture(async (path, directory) => {
+	const reader = createReadToolDefinition(directory);
+	const ctx = {} as ExtensionContext;
+	const preview = async (offset?: number, limit?: number) => {
+		const result = await reader.execute("plan", { path, preview: true, offset, limit }, undefined, undefined, ctx);
+		return result.details!.notice!;
+	};
+	await writeFile(path, "");
+	assert.match(await preview(), /Lines 1-1 of 1 \(0 B\)\. End of file\./);
+	for (const source of ["one\n", "one\r\n"]) {
+		await writeFile(path, source);
+		assert.match(await preview(), /Lines 1-2 of 2 .*End of file\./);
+		assert.match(await preview(1, 1), /Lines 1-1 of 2 .*offset=2/);
+		assert.match(await preview(2), /Lines 2-2 of 2 \(0 B\)\. End of file\./);
+	}
+	await writeFile(path, "one\n\ntwo");
+	assert.match(await preview(1, 2), /Lines 1-2 of 3 .*offset=3/);
+	assert.match(await preview(2, 1), /Lines 2-2 of 3 \(0 B\).*offset=3/);
+	assert.match(await preview(3, 1), /Lines 3-3 of 3 .*End of file\./);
+	assert.match(await preview(1, 0), /no lines selected/i);
+}));
+
+test("only a host-designated read fingerprints complete text and never issues content or edit evidence", async () => fixture(async (path, directory) => {
+	const reader = createReadToolDefinition(directory, { isVerification: id => id === "approved" });
+	const ctx = {} as ExtensionContext;
+	const digest = async () => {
+		const result = await reader.execute("approved", { path }, undefined, undefined, ctx);
+		assert.deepEqual(result.content, []);
+		return result.details!.verificationDigest;
+	};
+	const body = "z".repeat(READ_CHUNK_BYTES * 2);
+	await writeFile(path, body + "a");
+	const first = await digest();
+	assert.match(first!, /^[a-f0-9]{64}$/);
+	await writeFile(path, body + "b");
+	assert.notEqual(await digest(), first);
+	const page = await reader.execute("ordinary", { path }, undefined, undefined, ctx);
+	assert.equal(page.details!.verificationDigest, undefined);
+	assert.ok(page.details!.window?.cursor);
+	await writeFile(path, body + "\0");
+	assert.equal(await digest(), "unsupported");
+	await assert.rejects(reader.execute("approved", { path, offset: 2 }, undefined, undefined, ctx), /entire input/);
+}));
+
 test("read identifies SQLite by its file header for whole files, large windows and custom reads", async () => fixture(async (path, directory) => {
 	const tool = createReadToolDefinition(directory);
 	const custom = createReadToolDefinition(directory, { operations: { readFile, access: async () => {} } });

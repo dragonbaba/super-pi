@@ -1968,7 +1968,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	const changed = scenario === "changed";
 	const nested = scenario === "subdirectory";
 	const commands = [{ tool: mxc ? "powershell" : "bash", cwd: nested ? "agent" : ".", command: mxc ?
-		"node check.cjs; exit $LASTEXITCODE" : (changed ? "echo changed > candidate.txt && " : "") +
+		"node check.cjs; exit $LASTEXITCODE" : (changed ? "echo changed >> candidate.txt && " : "") +
 		"echo checked >> executions.txt && echo proof-from-parent" }];
 	const spec = { requestId: "unit-check", commands, inputs: ["candidate.txt"], purpose: "measure", expectedCheck: "completion" };
 	const requests: any[] = [];
@@ -2027,7 +2027,9 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 		writeFileSync(join(f.root, "package.json"), '{"private":true,"type":"commonjs"}');
 		writeFileSync(join(f.root, "check.cjs"), 'require("node:fs").appendFileSync("executions.txt","checked");console.log("proof-from-parent")');
 	}
-	writeFileSync(join(f.root, "candidate.txt"), "candidate");
+	// A verifier must cover bytes invisible to the normal read page, without sending them to the model.
+	writeFileSync(join(f.root, "candidate.txt"), scenario === "stable" ? "private-file-body\n".repeat(3600) :
+		changed ? "private-file-body".repeat(20000) : "candidate");
 	saveSwarmPool(join(f.root, "agent"), [{ id: "reviewer", identity: modelIdentity(model), allowedUses: build ? ["implementer", "verifier"] : ["verifier"],
 		allowedThinking: ["off"], maxConcurrent: 1 }]);
 	await f.mode.init();
@@ -2088,6 +2090,7 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	}
 	assert.equal(result?.status, changed ? "stale" : "unverified", JSON.stringify(result));
 	assert.equal(result?.inputDigest === result?.endDigest, !changed);
+	assert.doesNotMatch(JSON.stringify(requests), /private-file-body/);
 	assert.equal(result?.checks[0].exitCode, 0);
 	if (scenario === "prefix") assert.match(result.checks[0].output, /prefix-applied/);
 	assert.equal(result?.endEpoch, build ? 2 : 1);

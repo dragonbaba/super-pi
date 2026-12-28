@@ -9,7 +9,7 @@ const field = Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS });
 export const commandsSchema = Type.Array(Type.Object({
 	tool: Type.Union([Type.Literal("bash"), Type.Literal("powershell")]),
 	command: Type.String({ minLength: 1, maxLength: POST_BYTES }),
-	cwd: field,
+	cwd: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "Workspace-relative. Use . for the project root." }),
 }, { additionalProperties: false }), { minItems: 1, maxItems: MAX_CHECKS });
 export const verificationSchema = Type.Object({
 	requestId: requestIdSchema, commands: commandsSchema,

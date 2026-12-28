@@ -257,6 +257,7 @@ export class SwarmHost {
 	readonly #calls = new Set<string>();
 	// Only the approved verification channel owns a whole-workspace tool lease.
 	readonly #verification = new Set<string>();
+	isVerification(id: string): boolean { return this.#verification.has(id); }
 	readonly #delegated = new Map<string, { workerId: string; investigation: boolean }>();
 	readonly #posts = new Map<string, { key: string; id: string }>();
 	// Every accepted batch occupies at least one team slot for the rest of this host's lifetime.
@@ -500,11 +501,11 @@ export class SwarmHost {
 			case "stop_command":
 				team.stopCommand(cmd.name, cmd.requestId);
 				return JSON.stringify({ stoppingCommand: cmd.requestId, name: cmd.name, guidance: "Cleanup pending. Leave the member running. Check partial effects before any further edits." });
-			case "recover": return JSON.stringify(team.recover(cmd.name, cmd.text));
 			case "stop_request":
 				team.stopRequest(cmd.name, cmd.requestId);
 				return JSON.stringify({ stoppingRequest: cmd.requestId, name: cmd.name,
 					guidance: "Wait for handoff. New progress invalidates this request. Inspect partial work before resume or takeover. Reassign skipped reviews. Do not replay tools." });
+			case "recover": return JSON.stringify(team.recover(cmd.name, cmd.text));
 			case "resume": case "takeover": return JSON.stringify(team.decide(cmd.action, cmd.name, cmd.blockerId, cmd.text, cmd.scope));
 			case "verify": {
 				const signal = AbortSignal.any([grant.signal, execution ?? grant.signal, this.#controller.signal]);
@@ -526,7 +527,9 @@ export class SwarmHost {
 						writable: mode !== "read-only", generation: boundary.generation }, tools, delegated: this.#verification,
 						signal: lease, assertCurrent: guard, toolCallId: grant.id });
 				}, signal, this.#options.hasShellPrefix);
-				if (result.status === "blocked") throw Error("Verification was blocked or incomplete. Read the requestId before retrying.");
+				if (result.status === "blocked") throw Error(`Verification was blocked (${JSON.stringify(result.requestId)}). ${result.diagnostic ?? ""} ` +
+					(result.checks.length ? "Inspect read(requestId) for recorded checks. " : "No commands ran. ") +
+					"Do not retry the same requestId.");
 				return JSON.stringify(result);
 			}
 		}

@@ -17,6 +17,8 @@ import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import { formatPathRelativeToCwdOrAbsolute } from "../../utils/paths.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../extensions/types.ts";
 import { checkPathSignal, probeToolPath, resolveReadPathAsync, resolveToCwd } from "./path-utils.ts";
+import { previewWindow, truncatedReadNotice, windowReadNotice } from "../files/read-range.ts";
+import { fingerprintRead, READ_SMALL_FILE_BYTES, READ_WINDOW_BYTES } from "./read-window.ts";
 import { consumeToolPathBinding } from "../files/tool-path-authorization.ts";
 import { ReadCursorError, readSmallFileIfStable, rejectBinaryTextRead, readWindow, formatReadWindowText, type ReadWindowResult } from "./read-window.ts";
 import { READ_EVIDENCE_CAPTURE, MUTATION_READ_SOURCE, attachReadIdentity, createValidatedReadIdentity, type ValidatedReadIdentity } from "./read-window.ts";
@@ -25,6 +27,7 @@ import { wrapToolDefinition } from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult, truncateHead } from "./truncate.ts";
 
 const readSchema = Type.Object({
+	preview: Type.Optional(Type.Boolean({ description: "Check the planned range only, without content or edit evidence." })),
 	path: Type.String({ description: "Path to the file to read (relative or absolute)" }),
 	offset: Type.Optional(Type.Number({ description: "Line number to start reading from (1-indexed)" })),
 	limit: Type.Optional(Type.Number({ description: "Maximum number of lines to read" })),
@@ -39,6 +42,9 @@ export const readToolSystemPromptContribution = {
 export type ReadToolInput = Static<typeof readSchema>;
 
 export interface ReadToolDetails {
+	notice?: string;
+	preview?: boolean;
+	verificationDigest?: string;
 	truncation?: TruncationResult;
 	window?: Omit<ReadWindowResult, "text">;
 }
@@ -70,19 +76,24 @@ const defaultReadOperations: ReadOperations = {
 };
 
 export interface ReadToolOptions {
+	/** Only the host can identify its verification dispatch. */
+	isVerification?: (id: string) => boolean;
 	/** Whether to auto-resize images to 2000x2000 max. Default: true */
 	autoResizeImages?: boolean;
 	/** Custom operations for file reading. Default: local filesystem */
 	operations?: ReadOperations;
 }
 
-type ReadRenderArgs = { path?: string; file_path?: string; offset?: number; limit?: number };
+type ReadRenderArgs = { path?: string; file_path?: string; offset?: number; limit?: number; preview?: boolean };
 
 function formatReadLineRange(args: ReadRenderArgs | undefined, theme: Theme): string {
-	if (args?.offset === undefined && args?.limit === undefined) return "";
+	const preview = args?.preview ? theme.fg("muted", " (range only)") : "";
+	if (args?.offset === undefined && args?.limit === undefined) return preview;
 	const startLine = args.offset ?? 1;
 	const endLine = args.limit !== undefined ? startLine + args.limit - 1 : "";
-	return theme.fg("warning", `:${startLine}${endLine ? `-${endLine}` : ""}`);
+	const overflow = args.limit !== undefined && args.limit > DEFAULT_MAX_LINES
+		? ` (lines ${startLine + DEFAULT_MAX_LINES}-${endLine} exceed one page)` : "";
+	return theme.fg("warning", `:${startLine}${endLine ? `-${endLine}` : ""}${overflow}`) + preview;
 }
 
 function formatReadCall(args: ReadRenderArgs | undefined, theme: Theme, cwd: string): string {
@@ -185,7 +196,8 @@ function formatReadResult(
 	isError: boolean,
 ): string {
 	if (!options.expanded && !isError) {
-		return "";
+		const notice = result.details?.notice;
+		return notice ? "\n" + theme.fg(result.details?.preview ? "muted" : "warning", notice) : "";
 	}
 
 	const rawPath = str(args?.file_path ?? args?.path);
@@ -201,7 +213,7 @@ function formatReadResult(
 		text += `${theme.fg("muted", `\n... (${remaining} more lines,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
 	}
 
-	const truncation = result.details?.truncation;
+	const truncation = result.details?.notice ? undefined : result.details?.truncation;
 	if (truncation?.truncated) {
 		if (truncation.firstLineExceedsLimit) {
 			text += `\n${theme.fg("warning", `[First line exceeds ${formatSize(truncation.maxBytes ?? DEFAULT_MAX_BYTES)} limit]`)}`;
@@ -226,6 +238,10 @@ function attachMutationReadSource<T extends { content: object[] }>(result: T, id
 	return result;
 }
 
+function previewResult(notice: string) {
+	return { content: [{ type: "text" as const, text: notice }], details: { notice, preview: true } };
+}
+
 export function createReadToolDefinition(
 	cwd: string,
 	options?: ReadToolOptions,
@@ -236,7 +252,7 @@ export function createReadToolDefinition(
 	const definition: ToolDefinition<typeof readSchema, ReadToolDetails | undefined> & { [READ_EVIDENCE_CAPTURE]?: () => boolean } = {
 		name: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Image results name the requested path before the attachment. Recognized audio and video files report the format and size without returning their contents. For local recordings discover read_media via tool_search if available. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. Large local files return bounded windows; use the returned cursor with the same path to continue, including partial lines.`,
+		description: `Read text or images (jpg, png, gif, webp, bmp). Images include the path. Audio/video report format and size only. Use tool_search for read_media. Text pages stop at ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024} KiB. Local files above ${READ_SMALL_FILE_BYTES / 1024} KiB use ${READ_WINDOW_BYTES / 1024} KiB windows. Optional preview:true checks the range without returning content. Follow the indicated offset or same-path cursor for more, including partial lines.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		parameters: readSchema,
@@ -247,10 +263,11 @@ export function createReadToolDefinition(
 			_onUpdate?,
 			ctx?,
 		) {
-			const { path, offset, limit, cursor } = input;
+			const { path, offset, limit, cursor, preview } = input;
+			const verifying = ops === defaultReadOperations && options?.isVerification?.(_toolCallId);
 			const grant = consumeToolPathBinding(input, "read", _toolCallId);
 			let spelling = grant?.spelling;
-			const evidenceIdentity = ops === defaultReadOperations ? createValidatedReadIdentity(true) : undefined;
+			const evidenceIdentity = ops === defaultReadOperations && !preview && !verifying ? createValidatedReadIdentity(true) : undefined;
 			const ledgerCapture = definition[READ_EVIDENCE_CAPTURE]?.() === true;
 			let resolvedLocalPath: string | undefined;
 			let localTextBuffer: Buffer | undefined;
@@ -263,18 +280,27 @@ export function createReadToolDefinition(
 				if (typeof selected !== "string") spelling = selected.spelling;
 				checkPathSignal(signal);
 				resolvedLocalPath = absolutePath;
+				if (verifying && (preview || cursor !== undefined || offset !== undefined || limit !== undefined))
+					throw Error("Verification requires an entire input");
 				if (cursor === undefined) {
 					await ops.access(absolutePath);
 					checkPathSignal(signal);
 					localMime = await detectSupportedImageMimeTypeFromFile(absolutePath);
 					checkPathSignal(signal);
-					if (!localMime) localTextBuffer = await readSmallFileIfStable(absolutePath, signal, evidenceIdentity, evidenceIdentity ? cwd : undefined);
+					if (verifying) {
+						const verificationDigest = localMime ? "unsupported" : await fingerprintRead(absolutePath, signal);
+						return { content: [], details: { verificationDigest } };
+					}
+					if (!localMime) localTextBuffer = await readSmallFileIfStable(absolutePath, signal, evidenceIdentity, evidenceIdentity ? cwd : undefined,
+						!preview && (offset ?? 1) === 1 && limit === undefined ? _onUpdate : undefined);
 				}
 				if (cursor !== undefined || (!localMime && localTextBuffer === undefined)) {
 					const window = await readWindow(absolutePath, cwd, ctx?.sessionManager?.getSessionId() || instanceScope, { offset, limit, cursor }, signal, undefined, evidenceIdentity);
-					const output = formatReadWindowText(window.text, window);
+					if (preview) return previewResult(previewWindow(window));
+					const notice = window.cursor ? windowReadNotice(window) : undefined;
+					const output = formatReadWindowText(window.text, window, notice);
 					const { text: _text, ...details } = window;
-					return attachMutationReadSource(attachReadIdentity({ content: [{ type: "text" as const, text: output }], details: { window: details } }, ledgerCapture ? evidenceIdentity : undefined), evidenceIdentity, spelling);
+					return attachMutationReadSource(attachReadIdentity({ content: [{ type: "text" as const, text: output }], details: { window: details, notice } }, ledgerCapture ? evidenceIdentity : undefined), evidenceIdentity, spelling);
 				}
 			}
 			return new Promise<{ content: (TextContent | ImageContent)[]; details: ReadToolDetails | undefined }>(
@@ -305,6 +331,7 @@ export function createReadToolDefinition(
 							let details: ReadToolDetails | undefined;
 							const nonVisionImageNote = getNonVisionImageNote(ctx?.model);
 							if (mimeType) {
+								if (preview) { resolve(previewResult(`[Preview: ${mimeType} image, no line range.]`)); return; }
 								// Read image as binary.
 								const buffer = await ops.readFile(absolutePath);
 								const processed = await processImage(buffer, mimeType, { autoResizeImages });
@@ -336,39 +363,44 @@ export function createReadToolDefinition(
 								if (startLine >= allLines.length) {
 									throw new Error(`Offset ${offset} is beyond end of file (${allLines.length} lines total)`);
 								}
-								let selectedContent: string;
-								let userLimitedLines: number | undefined;
-								// If limit is specified by the user, honor it first. Otherwise truncateHead decides.
-								if (limit !== undefined) {
-									const endLine = Math.min(startLine + limit, allLines.length);
-									selectedContent = allLines.slice(startLine, endLine).join("\n");
-									userLimitedLines = endLine - startLine;
-								} else {
-									selectedContent = allLines.slice(startLine).join("\n");
+								const endLine = limit === undefined ? totalFileLines : Math.min(startLine + limit, totalFileLines);
+								if (preview && endLine <= startLine) {
+									resolve(previewResult("[Preview: No lines selected. Omit limit or use a positive line count.]"));
+									return;
 								}
+								const selectedContent = allLines.slice(startLine, endLine).join("\n");
 								// Apply truncation, respecting both line and byte limits.
 								const truncation = truncateHead(selectedContent);
+								// The selected span includes empty rows that the logical output line count omits.
+								const last = truncation.truncated ? startLine + truncation.outputLines : endLine;
+								// No source row fits. Keep the requested spelling so distinct aliases remain identifiable.
+								const oversized = truncation.firstLineExceedsLimit
+									? `[Line ${startLineDisplay} of ${JSON.stringify(path)} is ${Buffer.byteLength(allLines[startLine], "utf-8")} B, exceeds ${DEFAULT_MAX_BYTES} B. Lines ${startLineDisplay}-${totalFileLines} omitted.]`
+									: undefined;
+								const missing = truncation.truncated && truncation.outputLines > 0
+									? truncatedReadNotice(startLineDisplay, last, totalFileLines, truncation.truncatedBy!) : undefined;
+								if (preview) {
+									if (oversized || missing) { resolve(previewResult("[Preview] " + (oversized ?? missing))); return; }
+									const note = `Lines ${startLineDisplay}-${last} of ${totalFileLines} (${truncation.outputBytes} B).` +
+										(last < totalFileLines ? ` Lines ${last + 1}-${totalFileLines} remain. Continue with offset=${last + 1}.` : " End of file.");
+									resolve(previewResult(`[Preview: ${note}]`));
+									return;
+								}
 								let outputText: string;
-								if (truncation.firstLineExceedsLimit) {
-									// First line alone exceeds the byte limit. Point the model at a bash fallback.
-									const firstLineSize = formatSize(Buffer.byteLength(allLines[startLine], "utf-8"));
-									outputText = `[Line ${startLineDisplay} is ${firstLineSize}, exceeds ${formatSize(DEFAULT_MAX_BYTES)} limit. Use bash: sed -n '${startLineDisplay}p' ${path} | head -c ${DEFAULT_MAX_BYTES}]`;
-									details = { truncation };
-								} else if (truncation.truncated) {
-									// Truncation occurred. Build an actionable continuation notice.
-									const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
-									const nextOffset = endLineDisplay + 1;
-									outputText = truncation.content;
-									if (truncation.truncatedBy === "lines") {
-										outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}. Use offset=${nextOffset} to continue.]`;
-									} else {
-										outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
-									}
-									details = { truncation };
-								} else if (userLimitedLines !== undefined && startLine + userLimitedLines < allLines.length) {
+								if (oversized) {
+									outputText = oversized + " Use a bounded byte range for this line." +
+										(startLineDisplay < totalFileLines ? ` Use offset=${startLineDisplay + 1} to skip it.` : "");
+									details = { truncation, notice: oversized };
+								} else if (missing) {
+									// Byte overflow at offset 1 was already announced from the open descriptor.
+									if (_onUpdate && (!localTextBuffer || startLine || limit !== undefined || buffer.length <= DEFAULT_MAX_BYTES))
+										_onUpdate({ content: [{ type: "text", text: missing }], details: { notice: missing } });
+									outputText = missing + "\n" + truncation.content;
+									details = { truncation, notice: missing };
+								} else if (endLine < totalFileLines) {
 									// User-specified limit stopped early, but the file still has more content.
-									const remaining = allLines.length - (startLine + userLimitedLines);
-									const nextOffset = startLine + userLimitedLines + 1;
+									const remaining = totalFileLines - endLine;
+									const nextOffset = endLine + 1;
 									outputText = `${truncation.content}\n\n[${remaining} more lines in file. Use offset=${nextOffset} to continue.]`;
 								} else {
 									// No truncation and no remaining user-limited content.
@@ -379,11 +411,11 @@ export function createReadToolDefinition(
 							}
 
 							if (aborted) return;
-							signal?.removeEventListener("abort", onAbort);
 							resolve(attachMutationReadSource(attachReadIdentity({ content, details }, ledgerCapture ? evidenceIdentity : undefined), evidenceIdentity, spelling));
 						} catch (error: any) {
-							signal?.removeEventListener("abort", onAbort);
 							if (!aborted) reject(error);
+						} finally {
+							signal?.removeEventListener("abort", onAbort);
 						}
 					})();
 				},
