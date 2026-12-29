@@ -97,6 +97,46 @@ test("parallel follow-ups admit all or none, renew sleeping authors together and
 	assert.equal(team.summary().failed, 0);
 });
 
+test("batch rejection identifies unavailable shared members without disclosing private targets or delivering partial work", async t => {
+	const { team, accept, finish, events } = fixture(6);
+	t.after(() => team.drain());
+	accept(member("done1"), member("done2"), member("idle"), member("cold"), member("hidden", "sealed"), member("live"));
+	await tick();
+	finish("done1"); finish("done2"); finish("hidden", { status: "failed" });
+	finish("idle", { status: "waiting", text: "ready" });
+	finish("cold", { status: "waiting", text: "ready", cold: true });
+	await tick();
+	const assignments = ["DONE1", "idle", "done2", "cold", "live", "hidden", "missing\nprivate"].map(name => ({ name, text: "private task" }));
+	const before = team.revision;
+	assert.throws(() => team.postBatch(assignments), (error: Error) => {
+		assert.match(error.message, /done1.*completed.*done2.*completed.*live.*working/);
+		assert.match(error.message, /#6 unavailable.*#7 unavailable/);
+		assert.doesNotMatch(error.message, /hidden|sealed|failed|missing|private|idle|cold/);
+		return true;
+	});
+	assert.throws(() => team.postBatch([assignments[1], { name: "IDLE", text: "test" }]), /duplicate.*idle/i);
+	assert.throws(() => team.postBatch(Array(256).fill(assignments[0])), (error: Error) => {
+		assert.ok(error.message.length < 1300);
+		assert.match(error.message, /more/);
+		return true;
+	});
+	assert.equal(team.revision, before);
+	assert.equal(team.queued, 0);
+	assert.equal(team.status("cold").state, "hibernated");
+	assert.equal(events.includes("renew cold"), false);
+	finish("live");
+	await team.waitForIdle();
+	team.postBatch([{ name: "idle", text: "corrected" }, { name: "cold", text: "corrected" }]);
+	await tick();
+	for (const name of ["idle", "cold"]) {
+		const page = JSON.parse(team.board("id-" + name, { op: "read" }));
+		assert.equal(page.messages.length, 1);
+		assert.equal(page.messages[0].text, "corrected");
+		finish(name);
+	}
+	await team.waitForIdle();
+});
+
 test("coordination keeps the goal through compaction and isolates fresh tasks, previews and failed writes", async t => {
 	const { team } = fixture();
 	t.after(() => team.drain());

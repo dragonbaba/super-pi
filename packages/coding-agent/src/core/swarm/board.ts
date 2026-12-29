@@ -128,9 +128,12 @@ export class Board {
 		if (!inbox || inbox.member?.blindGroup || inbox.final) throw Error("Unavailable Swarm inbox");
 		return inbox;
 	}
-	resolve(name: string): string {
+	findAddress(name: string): string | undefined {
 		if (typeof name !== "string" || name.length > MAX_ADDRESS_CHARS) throw Error("Invalid Swarm address");
-		const id = this.#addresses.get(addressKey(name));
+		return this.#addresses.get(addressKey(name));
+	}
+	resolve(name: string): string {
+		const id = this.findAddress(name);
 		if (!id) throw Error("Unknown Swarm address");
 		return id;
 	}
@@ -177,7 +180,8 @@ export class Board {
 		let bytes = this.#bytes;
 		for (const item of work) {
 			const to = this.shared(this.resolve(item.name));
-			if (!to.member || targets.has(to)) throw Error("Use distinct shared members for parallel work");
+			if (!to.member) throw Error("Use shared members for parallel work");
+			if (targets.has(to)) throw Error("Duplicate assignment for " + to.member.name + ". No work sent. Use each member once.");
 			targets.add(to);
 			measure(item.text);
 			const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator, kind: "work", text: item.text };

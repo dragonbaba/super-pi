@@ -1514,13 +1514,28 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	postBatch(work: readonly WorkAssignment[]): string {
 		if (this.#closed || !work.length) throw Error("No available Swarm assignments");
 		const slots = [];
-		let authors = 0;
-		for (const item of work) {
-			const slot = this.lookup(item.name);
-			if (!this.reusable(slot)) throw Error("Batch work requires available shared waiting or hibernated members. Check status.");
+		let authors = 0, omitted = 0, unavailable = "";
+		for (let i = 0; i < work.length; i++) {
+			const id = this.#board.findAddress(work[i].name);
+			const slot = id ? this.#members.get(id) : undefined;
+			if (!slot || !this.reusable(slot)) {
+				if (unavailable.length >= SCOPE_LIST_BUDGET) { omitted++; continue; }
+				if (unavailable) unavailable += ", ";
+				unavailable += "#" + (i + 1) + " ";
+				// Only echo canonical shared names. Unknown and blind targets get the same index-only hint.
+				if (!slot || slot.member.visibility !== "shared") unavailable += "unavailable";
+				else {
+					const state = slot.state !== "waiting" ? slot.state :
+						slot.reason && slot.reason !== "normal" ? slot.reason : slot.check ? "verification" : "busy";
+					unavailable += slot.member.name + " (" + state + ")";
+				}
+				continue;
+			}
 			if (slot.member.capability === "implementer") authors++;
 			slots.push(slot);
 		}
+		if (unavailable) throw Error("No work sent. Check unavailable assignments " + unavailable +
+			(omitted ? " and " + omitted + " more" : "") + ". Check status. Use only available shared waiting or hibernated members.");
 		const id = this.#board.assign(work);
 		this.#revision++;
 		this.#wakeWhenQuiet = true;
