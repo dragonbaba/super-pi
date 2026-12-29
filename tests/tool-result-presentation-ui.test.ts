@@ -825,8 +825,8 @@ test("UI allocation source audit executes the selected production chain and lock
 	assert.equal(audit.discoveryOwnershipCopyOperations, 0);
 	assert.equal(audit.discoveryOwnershipSerializations, 0);
 	assert.equal(audit.discoveryRegistrationObjectLiterals, 1);
-	assert.equal(audit.discoveryOwnershipObjectLiterals, 6);
-	assert.equal(audit.discoveryOwnershipArrayMaterializationSites, 2);
+	assert.equal(audit.discoveryOwnershipObjectLiterals, 4);
+	assert.equal(audit.discoveryOwnershipArrayMaterializationSites, 1);
 	assert.equal(audit.discoveryOwnershipInlineClosureSites, 1);
 	assert.equal(audit.discoveryOwnershipMapConstructors, 8, "disabled cache estimates no longer allocate an empty rebuild Map");
 	assert.equal(audit.pendingRegistryMapConstructors, 1);
@@ -846,11 +846,11 @@ test("UI allocation source audit executes the selected production chain and lock
 		2,
 		"the rebuild caller retains pending/discovery Maps, with no empty disabled-estimate Map",
 	);
-	assert.equal(audit.discoveryRebuildCallerArrayMaterializationSites, 1);
+	assert.equal(audit.discoveryRebuildCallerArrayMaterializationSites, 0, "undispatched calls reuse the empty result");
 	assert.equal(audit.discoveryRebuildCallerInlineClosureSites, 1);
 	assert.equal(audit.discoveryRebuildCallerCopyOperations, 0);
 	assert.equal(audit.discoveryRebuildCallerSerializations, 0);
-	assert.equal(audit.discoveryRebuildCallerObjectLiterals, 3);
+	assert.equal(audit.discoveryRebuildCallerObjectLiterals, 1, "no synthetic tool failure or text block on provider interruption");
 	assert.equal(audit.discoveryRebuildCallerSetConstructors, 0);
 	assert.equal(audit.discoveryRebuildCallerPromises, 0);
 	assert.equal(audit.discoveryRebuildCallerAbortControllers, 0);

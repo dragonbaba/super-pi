@@ -12,9 +12,9 @@
 
 ## 验证
 
-Windows 隔离构建通过类型检查和 5 个 AOT 适配器检查。348 项定向测试通过。离线会话中两个有效工具各执行一次，半截调用执行零次，重连上传一对已完成的调用和结果。禁用、取消和耗尽重试均保留最后一次错误。未重放用户会话或发起付费请求。
+Windows 隔离构建通过类型检查和 5 个 AOT 适配器检查。348 项定向测试和 20 项工具结果显示测试通过。直接加载编译产物复跑的 17 项也通过。离线会话中两个有效工具各执行一次，半截调用执行零次，重连上传一对已完成的调用和结果。禁用、取消和耗尽重试均保留最后一次错误。未重放用户会话或发起付费请求。
 
-同机对照 `8a27a6322` 与本次修复。普通增量和帧未增加回调、Promise、控制器、包装对象或数组。只在获取连接时做时间比较，错误收尾复用未执行标记，省去按工具构造的错误结果。诊断和退避由原有错误路径管理。
+同机对照 `8a27a6322` 与本次修复。普通增量和帧未增加回调、Promise、控制器、包装对象或数组。只在获取连接时做时间比较，错误收尾复用未执行标记。历史重建路径的对象字面量从 3 处减到 1 处，数组构造从 1 处减到 0 处。诊断和退避由原有错误路径管理。
 
 - 请求基准前后各 3 轮，每轮 192 次请求。含计量的 WebSocket 全量与增量帧稳定为 524690、343 字节。主要采样点为 `sha256Json`、`processWebSocketStream` 和 `jsonValuesEqual`。每请求采样字节中位数 3298398 → 3298212，峰值堆 56015920 → 56032608 字节。整轮 CPU 首次 1094 → 1046 ms，中位数 1093 → 1046 ms，候选最慢 1125 ms。受控 GC 后堆中位数 10563472 → 10569808 字节。每轮 36/36 个引用释放，监听器归零。
 - 助手渲染基准每侧各跑 6 种负载，每种 20000 次更新。混合文本和工具的采样分配 7256 → 7238 字节/更新，主要采样点为 `render`、`layoutComponent` 与 `blockTokens`。整轮 CPU 3968 → 4062 ms，峰值 RSS 229848 → 225628 KiB，受控 GC 后堆 46541024 → 46463536 字节。10 万次结构检查无新增槽位记录或 Markdown、Spacer、Text 实例，间隔组件从峰值 1000 缩至 2，结束后归零。该基准衡量普通更新，错误收尾由功能测试覆盖。单次波动无法证明性能改善。
@@ -22,7 +22,7 @@ Windows 隔离构建通过类型检查和 5 个 AOT 适配器检查。348 项定
 最小复跑命令如下。
 
 ```powershell
-node --test tests/codex-request-body.test.ts tests/codex-disconnect.test.ts tests/codemode-tree.test.ts tests/stream-hot-paths.test.ts tests/tui-frame-hot-paths.test.ts
+node --expose-gc --test tests/codex-request-body.test.ts tests/codex-disconnect.test.ts tests/codemode-tree.test.ts tests/stream-hot-paths.test.ts tests/tui-frame-hot-paths.test.ts tests/tool-result-presentation-ui.test.ts
 node --expose-gc scripts/bench/codex-request-body.ts
 node --expose-gc scripts/bench/tui-real-leaf-allocations.ts
 ```
