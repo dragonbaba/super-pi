@@ -900,6 +900,50 @@ test("shared author collisions on a standalone target queue and cancellation rel
 	assert.equal(team.status("review").state, "working");
 });
 
+test("idle members with a coordinator shell still queue native writes and batches and release cancelled edits", { timeout: 5000 }, async t => {
+	const { team, accept, finish } = fixture();
+	const files = createOwnedTaskFixture("coordinator-shell-");
+	t.after(async () => { await team.drain(); files.cleanup(); });
+	accept(member("watch"));
+	await tick();
+	finish("watch");
+	await team.waitForIdle();
+	const path = join(files.root, "README.md");
+	writeFileSync(path, "before");
+	const shell = () => team.acquireTool("bash", { command: "node check.js", background: true }, false, "coordinator");
+	const controller = new AbortController();
+	const cancel = await shell();
+	let waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait === "command") waiting.resolve(); };
+	try {
+		const edit = team.acquireTool("edit", {}, false, "coordinator", controller.signal, undefined, path);
+		await waiting.promise;
+		controller.abort();
+		await assert.rejects(Promise.resolve(edit), /aborted/);
+		assert.equal(team.activity.toolWaitCount, 0);
+		assert.equal(team.epoch, 0);
+		assert.throws(() => team.enterParent("edit", {}), /command.*tasks/);
+		assert.throws(() => team.acquireTool("edit", { path }, false, "coordinator"), /command.*tasks/);
+	} finally { cancel(); }
+	for (const name of ["write", "file_batch"] as const) {
+		waiting = new Pending<void>();
+		const release = await shell();
+		const epoch: number = team.epoch;
+		const target = name === "write" ? path : { operation: name, paths: [path] };
+		const ticket = team.acquireTool(name, {}, false, "coordinator", undefined, undefined, target);
+		try {
+			await waiting.promise;
+			assert.equal(team.activity.toolWaitCount, 1);
+			assert.equal(team.epoch, epoch);
+		} finally { release(); }
+		const commit = await ticket;
+		assert.equal(team.epoch, epoch + 1);
+		commit();
+		assert.equal(team.epoch, epoch + 2);
+		assert.equal(team.activity.toolWaitCount, 0);
+	}
+});
+
 test("native previews preserve the epoch with an idle team or an ordinary observer", async t => {
 	const { team, accept } = fixture();
 	t.after(() => team.drain());

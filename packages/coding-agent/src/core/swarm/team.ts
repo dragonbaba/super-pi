@@ -666,10 +666,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				const canShare = !exclusive && !this.#stableReaders && !this.#coordinatorEdit &&
 					(this.#authors > 0 || !this.#pending.size);
 				if (canShare && target) {
+					// Count leases, not workers. A coordinator shell can still own the
+					// workspace after every member has handed off its work.
 					if (typeof target === "string") {
-						if (this.#running && (name === "edit" || name === "write") && isAbsolute(target))
+						if (this.#readers && (name === "edit" || name === "write") && isAbsolute(target))
 							return this.acquireCoordinatorEdit(target, name, signal);
-					} else if (target.operation === name && (this.#running || target.preview) &&
+					} else if (target.operation === name && (this.#readers || target.preview) &&
 						(!this.#authors || (name === "file_batch" && target.paths?.length))) {
 						return this.acquireCoordinatorEdit(target.paths, name, signal, target.preview);
 					}
@@ -905,6 +907,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const prefix = "Swarm workspace is busy. ";
 		const wait = "Handle ready events or use swarm wait for active work. Do not repeat the command.";
 		if (this.#writer) return Error(prefix + "An exclusive write or verification holds the workspace. " + wait);
+		if (!this.#running && this.#serialTool === "command")
+			return Error(prefix + "An exclusive coordinator command is running. For a background command, use tasks status or wait with its task ID. Do not repeat the command.");
 		if (this.#authors) return Error(prefix + "Authors are working. This call cannot share their workspace. Keep assigned files untouched until handoff. " + wait);
 		if (this.blocksParentReads) return Error(prefix + "A Swarm writer is queued. " + wait);
 		if (this.#stableReaders) return Error(prefix + "Review or blind read leases require a stable snapshot. Stay read-only until handoff. " + wait);
