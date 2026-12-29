@@ -195,6 +195,7 @@
 - [共享工作区调度](native-swarm-design.md#42-共享工作区读写屏障)说明并行作者、可选 `after`、文件冲突和审查时机。[四人派工回归](evidence/swarm-parallel-dispatch.md)记录编译工作者、排队提示和分配测量。[双读者并行搜索](evidence/native-swarm-reader-paths.md)记录 Bash 路径列表的租约判断和授权边界。
 - [共享作者工作时的协调器编辑](evidence/swarm-author-integration.md)记录追加消息提醒、批次执行前的冲突提示、拆批处理与审查交接。
 - [后台命令与编辑排队](evidence/swarm-background-edits.md)记录成员全部交接后的编辑准入、排队取消和文件版本复核。
+- [验证回填与审查交接](evidence/swarm-verifier-handoff.md)记录 `verify` 后的自动交还、稳定读租约提醒和交接后 CodeMode 读写回归。
 - [成员命令占用与单独中止](evidence/swarm-command-owner.md)记录 Windows 管道卡住时的诊断、等待提示、单文件读取与中止后的交接。
 - [成员模型响应与恢复](evidence/swarm-model-response.md)记录流式进度、慢响应警告、单次请求中止与恢复验证。
 - [读取范围与验证摘要](evidence/swarm-read-range.md)记录原生读取预检、截断范围、完整输入校验与重放测试。

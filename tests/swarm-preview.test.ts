@@ -832,6 +832,7 @@ test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices an
 	assert.match(guidance, /hypothes.*different methods.*counterexample/i);
 	assert.match(guidance, /reveal.*evidence.*caller.*assumption/i);
 	assert.match(guidance, /verify.*shared verifier.*verification_request.*verify\(requestId,commands\)/i);
+	assert.match(guidance, /verify.*resumes.*verifier.*read-only.*handoff/i);
 	assert.match(guidance, /cursor.*remaining=0.*pendingChecks.*read\(requestId\).*verify\(requestId,commands\)/);
 	assert.match(guidance, /resume\(name,blockerId,text\).*takeover\(name,blockerId\)/);
 	assert.match(guidance, /unless.*user.*asks.*member names.*route-.*workerId.*blindGroup/i);
@@ -1681,6 +1682,39 @@ test("continueTurn reminds the coordinator about claimed files before a disjoint
 	assert.deepEqual(receipt.scopes, [{ name: "logic", scope: "logic.ts" }, { name: "art", scope: "art.ts" }]);
 });
 
+test("a blind review reminds an interrupted coordinator until backend cleanup releases the lease", async t => {
+	const closing = new Pending<void>(), release = new Pending<void>();
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, async () => true, () => ({
+		async start() {}, async submit() { return { status: "done", text: "sealed result" } as const; },
+		cancel() {}, async close() { closing.resolve(); await release.promise; },
+	}));
+	team.wake.setBusy(true);
+	const seen: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		seen.push(JSON.stringify(context.messages.slice(-2)));
+		if (seen.length === 1) return call(1, { action: "spawn", continueTurn: true, members: [
+			{ ...assignment.members[0], visibility: "blind", blindGroup: "first", scope: "hidden.ts" },
+		] });
+		return response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => { release.resolve(); return f.release(); });
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	await f.session.prompt("investigate");
+	await closing.promise;
+	assert.match(seen[1], /entire workspace read-only/);
+	assert.equal(team.active(), 0);
+	assert.throws(() => team.enterParent("edit", {}), /stable snapshot/);
+	await f.session.prompt("additional request");
+	assert.match(seen[2], /Review in progress.*workspace read-only.*handoff.*additional request/);
+	assert.doesNotMatch(seen[2], /hidden\.ts|sealed result/);
+	release.resolve();
+	await team.waitForIdle();
+	await f.session.prompt("after cleanup");
+	assert.doesNotMatch(seen[3], /Review in progress/);
+});
+
 for (const scenario of ["wait", "status", "read", "progress", "ready"]) test("nonblocking handoff: " + scenario, async t => {
 	const team = heldTeam();
 	let turn = 0;
@@ -1959,6 +1993,59 @@ test("MXC verification receipts are single-use and bound to the original native 
 	assert.equal(sandbox.endVerification("last", last), false);
 });
 
+for (const reason of ["wake_ready", "wake_unavailable"]) test("verify keeps the coordinator turn on " + reason + " and a cached result never yields", async t => {
+	const commands = [{ tool: "bash" as const, command: "echo check", cwd: "." }];
+	const verify = { action: "verify", requestId: "check", commands };
+	const review = new Pending<{ status: "done"; text: string }>();
+	let runs = 0;
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, reason === "wake_ready" ? async () => true : undefined, (_grant, info) => ({
+		async start() {},
+		async submit() {
+			if (++runs > 1) return review.promise;
+			team.board(info.workerId, { op: "post", post: { kind: "verification_request", to: "coordinator", text: "check",
+				verification: { requestId: "check", commands, inputs: ["a.txt"], expectedCheck: "exit", purpose: "check" } } });
+			return { status: "blocked", text: "" } as const;
+		},
+		cancel() { review.resolve({ status: "done", text: "done" }); }, async close() {},
+	}));
+	team.wake.setBusy(true);
+	let turn = 0;
+	const replies: any[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		if (++turn === 1) return call(turn, { action: "spawn", continueTurn: true, members: [
+			{ ...assignment.members[0], capability: "verifier" },
+		] });
+		if (turn === 3 || turn === 5) return call(turn, verify);
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && last.content[0]?.type === "text") replies.push(JSON.parse(last.content[0].text));
+		return response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	await f.session.prompt("check candidate");
+	await team.waitForIdle();
+	team.wake.acknowledge(team.wake.snapshot());
+	team.invalidate(); // Stale input still returns a result to the reviewer without executing a command.
+	if (reason === "wake_ready") team.wake.raise("quiet", "slow/other");
+	const waits = t.mock.method(team, "requestWait");
+	await f.session.prompt("approve");
+	assert.equal(turn, 4);
+	assert.equal(replies[1].status, "stale");
+	assert.equal(replies[1].reason, reason);
+	assert.equal(replies[1].waiting, false);
+	assert.match(replies[1].guidance, /entire workspace read-only.*ready events.*handoff/);
+	assert.equal(team.wake.hasPending, reason === "wake_ready");
+	team.wake.acknowledge(team.wake.snapshot());
+	await f.session.prompt("look up prior result");
+	assert.equal(turn, 6);
+	assert.deepEqual(replies[2], team.checkStatus("check").result);
+	assert.equal(waits.mock.callCount(), 1);
+	assert.equal(runs, 2);
+	assert.equal(team.active(), 1);
+});
+
 for (const scenario of ["stable", "external", "denied input", "changed", "prefix", "subdirectory", "build without wait", "resume", "takeover", "live MXC"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, {
 	timeout: 30_000, skip: scenario === "live MXC" && (process.platform !== "win32" || process.env.SUPERPI_MXC_LIVE !== "1"),
 }, async t => {
@@ -1972,11 +2059,16 @@ for (const scenario of ["stable", "external", "denied input", "changed", "prefix
 		"echo checked >> executions.txt && echo proof-from-parent" }];
 	const spec = { requestId: "unit-check", commands, inputs: ["candidate.txt"], purpose: "measure", expectedCheck: "completion" };
 	const requests: any[] = [];
+	const reviewing = new Pending<void>(), handoff = new Pending<void>();
 	const server = createServer(async (req, res) => {
 		let body = "";
 		for await (const data of req) body += data;
 		requests.push(JSON.parse(body));
 		const n = requests.length - (build ? 2 : 0);
+		if (n === 4 && !decline) {
+			reviewing.resolve();
+			await handoff.promise;
+		}
 		const tool = n === -1 ? ["board_post", { kind: "note", to: "coordinator", text: "author-ready", wait: true }] :
 			n === 1 ? ["board_post", { kind: "verification_request", to: "coordinator", text: "pending", verification: spec }] :
 			n === 3 ? ["board_read", {}] : undefined;
@@ -1987,7 +2079,7 @@ for (const scenario of ["stable", "external", "denied input", "changed", "prefix
 			usage: { prompt_tokens: 7, completion_tokens: 4, total_tokens: 11 } }) + "\n\ndata: [DONE]\n\n");
 	});
 	server.listen(0, "127.0.0.1");
-	t.after(() => { server.close(); server.closeAllConnections(); });
+	t.after(() => { handoff.resolve(); server.close(); server.closeAllConnections(); });
 	await once(server, "listening");
 	const address = server.address();
 	assert.ok(address && typeof address === "object");
@@ -2012,9 +2104,13 @@ for (const scenario of ["stable", "external", "denied input", "changed", "prefix
 				return call(turn, scenario === "resume" ? { action: "resume", name, blockerId, text: "static review only", scope: "layout.ts" } :
 					{ action: "takeover", name, blockerId });
 			}
-			case 5: return call(turn, verify);
-			case 6: awakened.resolve(); return build ? response("") : call(turn, { action: "wait" });
-			case 7: return call(turn, { action: "read", name: member.name });
+			case 5: return call(turn, build ? { action: "read", name: member.name } : verify);
+			case 6:
+				awakened.resolve();
+				if (!build) return call(turn, { action: "wait" });
+				return call(turn, { code: 'await tools.read({path:"probe.py"}); ' +
+					'text(await tools.edit({path:"probe.py",edits:[{oldText:"before",newText:"after"}]}))' }, "codemode");
+			case 7: return call(turn, build ? verify : { action: "read", name: member.name });
 			case 8: return call(turn, { action: "status" });
 			default: return response("final report");
 		}
@@ -2036,6 +2132,7 @@ for (const scenario of ["stable", "external", "denied input", "changed", "prefix
 		writeFileSync(join(f.root, "package.json"), '{"private":true,"type":"commonjs"}');
 		writeFileSync(join(f.root, "check.cjs"), 'require("node:fs").appendFileSync("executions.txt","checked");console.log("proof-from-parent")');
 	}
+	if (build) writeFileSync(join(f.root, "probe.py"), "before");
 	// A verifier must cover bytes invisible to the normal read page, without sending them to the model.
 	writeFileSync(join(f.root, "candidate.txt"), scenario === "stable" ? "private-file-body\n".repeat(3600) :
 		changed ? "private-file-body".repeat(20000) : "candidate");
@@ -2046,6 +2143,18 @@ for (const scenario of ["stable", "external", "denied input", "changed", "prefix
 	await submit(build ? "/swarm build candidate" : "/swarm verify candidate");
 	const team = f.session.interactiveSwarm!;
 	assert.equal(turn, build ? 1 : 2, JSON.stringify(team.summary()));
+	if (!decline) {
+		try {
+			await reviewing.promise;
+			await f.session.waitForIdle();
+			assert.equal(team.status(member.name).state, "working");
+			assert.equal(turn, 4, "verify must yield before the next coordinator request");
+			if (build) {
+				assert.equal(readFileSync(join(f.root, "probe.py"), "utf8"), "before");
+				assert.equal(team.checkStatus(spec.requestId).result?.status, "unverified");
+			}
+		} finally { handoff.resolve(); }
+	}
 	await awakened.promise;
 	await f.session.waitForIdle();
 	await team.waitForIdle();
@@ -2054,12 +2163,25 @@ for (const scenario of ["stable", "external", "denied input", "changed", "prefix
 	if (build) {
 		assert.equal(team.status("writer").reason, "normal");
 		assert.equal(team.status(member.name).state, "completed");
+		assert.equal(readFileSync(join(f.root, "probe.py"), "utf8"), "after");
 	}
 	assert.equal(turn, 9);
 	const history = f.sessionManager.getBranch();
+	if (!decline) {
+		const first = history.find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolCallId === "control-4");
+		assert.ok(first?.type === "message" && first.message.role === "toolResult" && first.message.content[0].type === "text");
+		assert.equal(first.message.isError, denied || nested);
+		const receipt = first.message.content[0].text;
+		if (denied || nested) assert.match(receipt, /Verification was blocked.*Do not retry/s);
+		else assert.equal(JSON.parse(receipt).reason, "waiting");
+	}
 	const status = history.find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolCallId === "control-8");
 	assert.ok(status?.type === "message" && status.message.role === "toolResult" && status.message.content[0].type === "text");
 	if (build) {
+		const edit = history.find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolCallId === "control-6");
+		assert.ok(edit?.type === "message" && edit.message.role === "toolResult" && !edit.message.isError);
+		const { codemode } = edit.message.details as { codemode: { calls: { toolName: string; isError: boolean }[] } };
+		assert.deepEqual(codemode.calls.map(c => [c.toolName, c.isError]), [["read", false], ["edit", false]]);
 		const pending = history.find(e => e.type === "message" && e.message.role === "toolResult" && e.message.toolCallId === "control-3");
 		assert.ok(pending?.type === "message" && pending.message.role === "toolResult" && pending.message.content[0].type === "text");
 		assert.deepEqual(JSON.parse(pending.message.content[0].text).pendingChecks,
@@ -2105,7 +2227,7 @@ for (const scenario of ["stable", "external", "denied input", "changed", "prefix
 		await submit("/swarm stop");
 		return;
 	}
-	assert.equal(result?.status, changed ? "stale" : "unverified", JSON.stringify(result));
+	assert.equal(result?.status, changed || build ? "stale" : "unverified", JSON.stringify(result));
 	assert.equal(result?.inputDigest === result?.endDigest, !changed);
 	assert.doesNotMatch(JSON.stringify(requests), /private-file-body/);
 	assert.equal(result?.checks[0].exitCode, 0);
