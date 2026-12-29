@@ -366,25 +366,23 @@ export class AssistantMessageComponent extends Container {
 			this.contentContainer.addChild(
 				new Text(theme.fg("error", "Response was truncated before completion."), this.outputPad, 0),
 			);
-		} else if (message.stopReason === "aborted" || !hasToolCalls) {
-			if (message.stopReason === "aborted") {
-				if (this.allocationMetrics) {
-					this.allocationMetrics.textInstances++;
-				}
-				this.contentContainer.addChild(this.acquireStreamingSpacer());
-				const reason = message.errorMessage;
-				let notice = theme.fg("muted", "Operation aborted");
-				if (reason && !ORDINARY_ABORT_MESSAGE.test(reason)) notice += "\n" + theme.fg("error", reason);
-				this.contentContainer.addChild(new Text(notice, this.outputPad, 0));
-			} else if (message.stopReason === "error" && (!this.retried || hasVisibleContent)) {
-				const errorMsg = message.errorMessage || "Unknown error";
-				if (this.allocationMetrics) {
-					this.allocationMetrics.textInstances++;
-				}
-				this.contentContainer.addChild(this.acquireStreamingSpacer());
-				const notice = this.retried ? theme.fg("muted", "Interrupted response") : theme.fg("error", `Error: ${errorMsg}`);
-				this.contentContainer.addChild(new Text(notice, this.outputPad, 0));
+		} else if (message.stopReason === "aborted") {
+			if (this.allocationMetrics) {
+				this.allocationMetrics.textInstances++;
 			}
+			this.contentContainer.addChild(this.acquireStreamingSpacer());
+			const reason = message.errorMessage;
+			let notice = theme.fg("muted", "Operation aborted");
+			if (reason && !ORDINARY_ABORT_MESSAGE.test(reason)) notice += "\n" + theme.fg("error", reason);
+			this.contentContainer.addChild(new Text(notice, this.outputPad, 0));
+		} else if (message.stopReason === "error" && (!this.retried || hasVisibleContent)) {
+			const errorMsg = message.errorMessage || "Unknown error";
+			if (this.allocationMetrics) {
+				this.allocationMetrics.textInstances++;
+			}
+			this.contentContainer.addChild(this.acquireStreamingSpacer());
+			const notice = this.retried ? theme.fg("muted", "Interrupted response") : theme.fg("error", `Error: ${errorMsg}`);
+			this.contentContainer.addChild(new Text(notice, this.outputPad, 0));
 		}
 		this.streamingSpacers.length = this.nextStreamingSpacer;
 		if (this.allocationMetrics) this.allocationMetrics.currentSpacers = this.nextStreamingSpacer;

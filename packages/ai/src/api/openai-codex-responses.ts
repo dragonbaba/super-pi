@@ -548,26 +548,33 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                         return;
                     }
                     catch (error) {
-                        const aborted = options?.signal?.aborted;
-                        const connectionLimitBeforeStart = !websocketStarted && isWebSocketConnectionLimitReachedError(error);
-                        const previousResponseNotFound = !websocketStarted && isPreviousResponseNotFoundError(error);
-                        if (!aborted && previousResponseNotFound && !retriedMissingWebSocketContinuation) {
+                        if (options?.signal?.aborted) throw error;
+                        const code = error instanceof CodexApiError ? error.code : undefined;
+                        const missingResponse = code === PREVIOUS_RESPONSE_NOT_FOUND_CODE;
+                        const connectionLimit = code === WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE;
+                        if (!websocketStarted && missingResponse && !retriedMissingWebSocketContinuation) {
                             retriedMissingWebSocketContinuation = true;
                             retryReason = "previous-response-unavailable";
                             continue;
                         }
-                        if (!aborted && connectionLimitBeforeStart && !retriedWebSocketConnectionLimit) {
+                        if (!websocketStarted && connectionLimit && !retriedWebSocketConnectionLimit) {
                             retriedWebSocketConnectionLimit = true;
                             retryReason = "server-connection-limit";
                             continue;
                         }
-                        if (aborted || (isCodexNonTransportError(error) && !connectionLimitBeforeStart)) {
+                        // A partial response belongs to the session. Only its retry loop can
+                        // exclude unfinished calls and retain already dispatched tool results.
+                        const interrupted = websocketStarted && (connectionLimit || missingResponse);
+                        if (interrupted) {
+                            output.providerFailure = "transient";
+                            output.providerErrorCode = code;
+                        } else if (isCodexNonTransportError(error) && !connectionLimit) {
                             throw error;
                         }
                         // Never replay a started response here. The session owns backoff and
                         // retries. A second failure of the fresh connection uses SSE for this turn.
                         const oversized = error instanceof WebSocketCloseError && error.requestBytes !== undefined;
-                        const temporary = !oversized && (routing?.recovery === "reconnect" || isTemporarySocketClose(error));
+                        const temporary = !oversized && (interrupted || routing?.recovery === "reconnect" || isTemporarySocketClose(error));
                         if (temporary && routing) routing.recovery = routing.recovery === "reconnect" ? "sse" : "reconnect";
                         appendAssistantMessageDiagnostic(output, createAssistantMessageDiagnostic("provider_transport_failure", error, {
                             configuredTransport: transport,
@@ -980,12 +987,6 @@ class InvalidContinuationPayloadError extends CodexProtocolError {
 function isCodexNonTransportError(error: unknown): boolean {
     return error instanceof CodexApiError || error instanceof CodexProtocolError;
 }
-function isWebSocketConnectionLimitReachedError(error: unknown): boolean {
-    return error instanceof CodexApiError && error.code === WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE;
-}
-function isPreviousResponseNotFoundError(error: unknown): boolean {
-    return error instanceof CodexApiError && error.code === PREVIOUS_RESPONSE_NOT_FOUND_CODE;
-}
 function extractCodexEventError(event: CodexEvent): CodexErrorRecord {
     const nested = event.error && typeof event.error === "object" ? event.error : undefined;
     return {
@@ -1146,8 +1147,10 @@ function boundedEnvironmentInteger(name: string, fallback: number, minimum: numb
     return Number.isSafeInteger(value) && value >= minimum && value <= maximum ? value : fallback;
 }
 const SESSION_WEBSOCKET_CACHE_TTL_MS = boundedEnvironmentInteger("SP_CODEX_WEBSOCKET_IDLE_TTL_MS", DEFAULT_SESSION_WEBSOCKET_CACHE_TTL_MS, MIN_SESSION_WEBSOCKET_CACHE_TTL_MS, MAX_SESSION_WEBSOCKET_CACHE_TTL_MS);
-// Check the documented one-hour lifetime at acquisition, never interrupt an active response.
+// The server can end a stream at one hour. Leave room for a reply when acquiring
+// a socket for a new request. Compaction must keep its committed socket until expiry.
 const SESSION_WEBSOCKET_MAX_AGE_MS = 60 * 60 * 1000;
+const SESSION_WEBSOCKET_REPLY_RESERVE_MS = 60 * 1000;
 const MAX_CACHED_WEBSOCKET_ENTRIES = boundedEnvironmentInteger("SP_CODEX_WEBSOCKET_MAX_CACHED_ENTRIES", DEFAULT_MAX_CACHED_WEBSOCKET_ENTRIES, 1, MAX_CACHED_WEBSOCKET_ENTRIES_LIMIT);
 
 type WebSocketEventType = "open" | "message" | "error" | "close";
@@ -1505,8 +1508,8 @@ function isWebSocketReusable(socket: WebSocketLike): boolean {
     // If readyState is unavailable, assume the runtime keeps it open/reusable.
     return readyState === undefined || readyState === 1;
 }
-function isWebSocketSessionExpired(entry: CachedWebSocketConnection): boolean {
-    return Date.now() - entry.createdAt >= SESSION_WEBSOCKET_MAX_AGE_MS;
+function reachedWebSocketAgeLimit(entry: CachedWebSocketConnection, reserveMs = 0): boolean {
+    return Date.now() - entry.createdAt >= SESSION_WEBSOCKET_MAX_AGE_MS - reserveMs;
 }
 function closeWebSocketSilently(owner: CodexTransportOwner, socket: WebSocketLike, code = 1000, reason = "done"): void {
     owner.closeSocket(socket, code, reason);
@@ -1524,7 +1527,7 @@ function removeCachedWebSocketSession(owner: CodexTransportOwner, sessionId: str
 function pruneWebSocketSessionCache(owner: CodexTransportOwner): void {
     for (const [sessionId, accountEntries] of owner.websocketSessionCache) {
         for (const [accountId, entry] of accountEntries) {
-            if (!entry.busy && (isWebSocketSessionExpired(entry) || !isWebSocketReusable(entry.socket)))
+            if (!entry.busy && (reachedWebSocketAgeLimit(entry) || !isWebSocketReusable(entry.socket)))
                 removeCachedWebSocketSession(owner, sessionId, accountId, entry, "cache_prune");
         }
     }
@@ -1683,7 +1686,7 @@ async function acquireWebSocket(owner: CodexTransportOwner,
             fullReason = "connection-changed";
             removeCachedWebSocketSession(owner, sessionId, accountId, cached, "headers_changed");
         }
-        else if (isWebSocketSessionExpired(cached)) {
+        else if (reachedWebSocketAgeLimit(cached, SESSION_WEBSOCKET_REPLY_RESERVE_MS)) {
             fullReason = "connection-age-limit";
             previousConnectionAgeMs = Date.now() - cached.createdAt;
             removeCachedWebSocketSession(owner, sessionId, accountId, cached, "connection_age_limit");
@@ -2611,7 +2614,7 @@ function acquireExistingCompactionWebSocket(owner: CodexTransportOwner, sessionI
         discardCompactionWebSocket(owner, sessionId, accountId, entry, "compaction_headers_drifted");
         throw new Error("Codex compaction stopped: WebSocket connection headers drifted.");
     }
-    if (!isWebSocketReusable(entry.socket) || isWebSocketSessionExpired(entry)) {
+    if (!isWebSocketReusable(entry.socket) || reachedWebSocketAgeLimit(entry)) {
         discardCompactionWebSocket(owner, sessionId, accountId, entry, "compaction_connection_expired");
         throw new Error("Codex compaction stopped: the last successful WebSocket connection expired.");
     }

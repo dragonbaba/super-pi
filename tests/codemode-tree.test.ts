@@ -103,6 +103,36 @@ test("an interrupted assistant leaves an undispatched tool neutral during stream
 	check();
 });
 
+test("a provider error during tool arguments appears once and leaves every tool unexecuted on replay too", async t => {
+	const f = await alphaSession({ codemode: true, g2: false });
+	t.after(() => f.release());
+	const errorMessage = "Codex error: Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue.";
+	const ended = Object.freeze({ role: "assistant", api: "openai-codex-responses", provider: "openai-codex", model: ALPHA_MODEL.id,
+		timestamp: 1, stopReason: "error", errorMessage, content: [
+			{ type: "text", text: "Partial response" },
+			{ type: "toolCall", id: "first", name: "codemode", arguments: { code: "return 1" } },
+			{ type: "toolCall", id: "unfinished", name: "codemode", arguments: { code: "await tools." } },
+		] });
+	const partial = { ...ended, stopReason: "pending", errorMessage: undefined };
+	await f.internal.handleEvent({ type: "message_start", message: partial });
+	for (const contentIndex of [1, 2]) {
+		await f.internal.handleEvent({ type: "message_update", message: partial, assistantMessageEvent: { type: "toolcall_start", contentIndex } });
+	}
+	await f.internal.handleEvent({ type: "message_end", message: ended });
+	function check() {
+		const text = plain(f.internal.chatContainer);
+		assert.match(text, /Partial response/);
+		assert.equal(text.match(/websocket connection limit reached/g)?.length, 1);
+		assert.equal(text.match(/codemode — not executed/g)?.length, 2);
+		assert.doesNotMatch(text, /Script ×|child calls|Operation aborted|Execution failed/);
+	}
+	check();
+	assert.equal(f.internal.pendingTools.size, 0);
+	f.internal.chatContainer.clear();
+	f.internal.renderSessionItems([ended]);
+	check();
+});
+
 test("background reports and automatic task queries occupy no transcript rows in live and restored views", async t => {
 	const f = await alphaSession({ codemode: true, mediaReader: true, g2: false });
 	t.after(() => f.release());

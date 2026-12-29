@@ -857,7 +857,7 @@ test("active Codex WS keeps its original age through compaction and resumes delt
   current.messages = [];
   let previous = await turn(12 * minute + 1);
   assert.equal(previous.codexRequestTrace?.fullReason, "compaction-replacement");
-  for (const offset of [24 * minute, 36 * minute, 48 * minute, 55 * minute + 9317, 60 * minute - 1]) {
+  for (const offset of [24 * minute, 36 * minute, 48 * minute, 55 * minute + 9317, 59 * minute - 1]) {
     const reply = await turn(offset);
     assert.equal(reply.codexRequestTrace?.transport, "websocket-delta", String(offset));
     assert.equal(f.bodies.at(-1).previous_response_id, previous.responseId);
@@ -865,22 +865,85 @@ test("active Codex WS keeps its original age through compaction and resumes delt
     previous = reply;
   }
   assert.equal(f.instances.length, 1);
-  const rotated = await turn(60 * minute);
+  const rotated = await turn(59 * minute);
   assert.equal(f.instances[0].closeReason, "connection_age_limit");
   assert.equal(rotated.codexRequestTrace?.transport, "websocket-full");
   assert.equal(rotated.codexRequestTrace?.history, "compaction");
   assert.equal(rotated.codexRequestTrace?.fullReason, "connection-age-limit");
-  assert.equal(rotated.codexRequestTrace?.previousConnectionAgeMs, 60 * minute);
+  assert.equal(rotated.codexRequestTrace?.previousConnectionAgeMs, 59 * minute);
   assert.equal(f.bodies.at(-1).previous_response_id, undefined);
   assert.equal(f.bodies.at(-1).prompt_cache_key, options.sessionId);
   assert.deepEqual(f.bodies.at(-1).input[0], artifact);
-  const follow = await turn(60 * minute + 1);
+  const follow = await turn(59 * minute + 1);
   assert.equal(follow.codexRequestTrace?.transport, "websocket-delta");
   assert.equal(follow.codexRequestTrace?.fullReason, undefined);
   assert.equal(follow.codexRequestTrace?.previousConnectionAgeMs, undefined);
   assert.equal(f.bodies.at(-1).previous_response_id, rotated.responseId);
   assert.equal(f.bodies.at(-1).input.length, 1);
   assert.equal(f.instances.length, 2);
+});
+
+test("a reply starting 25 seconds before server expiry completes once on a fresh socket", async t => {
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const options = { apiKey: codexToken(), sessionId: "near-limit", transport: "auto" as const, maxRetries: 0,
+    fetch: async () => { throw Error("unexpected HTTP"); } };
+  const start = Date.now();
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const first = await owner.stream(model, context, options).result();
+  const next: Context = { messages: [...context.messages, first, { role: "user", content: "next", timestamp: 1 }] };
+  now = start + 3_575_000;
+  f.mode("hold");
+  const pending = owner.stream(model, next, options).result();
+  await new Promise(resolve => setImmediate(resolve));
+  const receiving = f.instances.at(-1)!;
+  const events = structuredClone(textEvents()) as any[];
+  events[0].item.id = events[2].item.id = "msg_fresh";
+  events.at(-1).response.id = "reply_fresh";
+  receiving.emit("message", { data: JSON.stringify(events[0]) });
+  f.mode("success");
+  now += 25_677;
+  if (receiving === f.instances[0]) {
+    receiving.emit("message", { data: JSON.stringify({ type: "error", code: "websocket_connection_limit_reached",
+      message: "Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue." }) });
+  } else {
+    for (const event of events.slice(1)) receiving.emit("message", { data: JSON.stringify(event) });
+  }
+  const second = await pending;
+  assert.equal(second.stopReason, "stop", second.errorMessage);
+  assert.equal(f.frames.length, 2);
+  assert.equal(f.instances.length, 2);
+  assert.equal(f.bodies[1].previous_response_id, undefined);
+  assert.equal(second.codexRequestTrace?.previousConnectionAgeMs, 3_575_000);
+  assert.equal(second.codexRequestTrace?.fullReason, "connection-age-limit");
+  assert.notEqual(second.responseId, first.responseId);
+  next.messages.push(second, { role: "user", content: "follow", timestamp: now });
+  const follow = await owner.stream(model, next, options).result();
+  assert.equal(follow.codexRequestTrace?.transport, "websocket-delta");
+  assert.equal(f.bodies[2].previous_response_id, second.responseId);
+  assert.equal(f.bodies[2].input.length, 1);
+});
+
+for (const expired of [false, true]) test("compaction retains its committed socket up to the hard limit, expired=" + expired, async t => {
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const options = { apiKey: codexToken(), sessionId: "compact-age", transport: "websocket-cached" as const,
+    codexRemoteCompaction: true, maxRetries: 0, fetch: async () => { throw Error("unexpected HTTP"); } };
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const first = await owner.stream(model, context, options).result();
+  const preview = buildOpenAICodexRequestBody(model, { messages: [...context.messages, first] }, options, options.sessionId);
+  now += expired ? 3_600_000 : 3_550_000;
+  if (expired) {
+    await assert.rejects(owner.compact(model, preview, options), /connection expired/);
+    assert.equal(f.bodies.length, 1);
+    assert.equal(f.instances[0].closeReason, "compaction_connection_expired");
+  } else {
+    assert.deepEqual((await owner.compact(model, preview, options)).compactionItem, artifact);
+    assert.equal(f.bodies[1].previous_response_id, first.responseId);
+  }
+  assert.equal(f.instances.length, 1);
 });
 
 test("crossing the age limit does not interrupt a busy socket or lend its continuation", async t => {
@@ -891,12 +954,12 @@ test("crossing the age limit does not interrupt a busy socket or lend its contin
   t.mock.method(Date, "now", () => now);
   const first = await owner.stream(model, context, options).result();
   const next = { messages: [...context.messages, first, { role: "user" as const, content: "next", timestamp: 1 }] };
-  now += 3_599_999;
+  now += 3_539_999;
   f.mode("hold");
   const active = owner.stream(model, next, options).result();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.bodies[1].previous_response_id, first.responseId);
-  now++;
+  now += 60_001;
   f.mode("success");
   const concurrent = await owner.stream(model, next, options).result();
   assert.equal(concurrent.codexRequestTrace?.fullReason, "connection-busy");
