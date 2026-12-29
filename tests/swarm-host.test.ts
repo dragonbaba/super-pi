@@ -896,6 +896,60 @@ test("Swarm coordinator accepts a CodeMode background shell and tracks the termi
 	await f.session.stopSwarm();
 });
 
+for (const changed of [false, true]) test("CodeMode edit waits for the coordinator background shell with no active workers, changed=" + changed, { timeout: 25000 }, async t => {
+	const shell = process.platform === "win32" ? "powershell" : "bash";
+	const update = changed ? "fs.writeFileSync('README.md','before with new changes');" : "";
+	const command = `node -e "const fs=require('node:fs');const t=setInterval(()=>{if(fs.existsSync('release.flag')){clearInterval(t);${update}}},25)"`;
+	const scripts = [
+		'text((await tools.read({path:"README.md"})).content)',
+		`text((await tools.${shell}(${JSON.stringify({ command, cwd: ".", background: true, timeout: 15 })})).content)`,
+		'text((await tools.edit({path:"README.md",edits:[{oldText:"before",newText:"after"}]})).content)',
+	];
+	let step = 0;
+	const replies: string[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		// A shell completion notification can follow the CodeMode result.
+		for (let i = context.messages.length - 1; i >= 0; i--) {
+			const message = context.messages[i];
+			if (message.role === "toolResult" && message.toolName === "codemode") {
+				replies.push(JSON.stringify(message.content));
+				break;
+			}
+		}
+		const code = scripts[step++];
+		if (!code) return finalStream(alphaMessage([{ type: "text", text: "done" }]));
+		const message = alphaMessage([{ type: "toolCall", id: "edit-step-" + step, name: "codemode", arguments: { code } }]);
+		message.stopReason = "toolUse";
+		return finalStream(message);
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	if (!f.session.getActiveToolNames().includes(shell)) f.session.setActiveToolsByName([...f.session.getActiveToolNames(), shell]);
+	const path = join(f.root, "README.md");
+	writeFileSync(path, "before");
+	const team = await f.session.enableInteractiveSwarm();
+	const waiting = new Pending<void>();
+	team.activity.changed = () => { if (team.activity.toolWait === "command") waiting.resolve(); };
+	const attempt = f.session.prompt("Read README, start a background check and edit README.");
+	try {
+		await Promise.race([attempt, waiting.promise]);
+		assert.match(replies[1], /Background command accepted:/);
+		assert.equal(team.active(), 0);
+		assert.equal(team.activity.toolWaitName, "edit", replies[2]);
+		assert.equal(readFileSync(path, "utf8"), "before");
+	} finally {
+		writeFileSync(join(f.root, "release.flag"), "go");
+		await attempt;
+	}
+	assert.doesNotMatch(replies[2], /workspace is busy/);
+	if (changed) assert.match(replies[2], /STALE|changed since|TARGET_CHANGED/);
+	else assert.match(replies[2], /CODEMODE_OK/);
+	assert.equal(readFileSync(path, "utf8"), changed ? "before with new changes" : "after");
+	assert.equal(team.activity.toolWaitCount, 0);
+	assert.equal(team.epoch, 2);
+});
+
 test("Swarm background shell owns its lease past admission, cancels waiters and drains before stop", { timeout: 20000 }, async t => {
 	const runtime = alphaModelRuntime(() => finalStream(alphaMessage([{ type: "text", text: "done" }])));
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
