@@ -2046,16 +2046,17 @@ for (const reason of ["wake_ready", "wake_unavailable"]) test("verify keeps the 
 	assert.equal(team.active(), 1);
 });
 
-for (const scenario of ["stable", "external", "denied input", "changed", "prefix", "subdirectory", "build without wait", "resume", "takeover", "live MXC"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, {
+for (const scenario of ["stable", "external", "denied input", "changed", "binary", "binary changed", "prefix", "subdirectory", "build without wait", "resume", "takeover", "live MXC"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, {
 	timeout: 30_000, skip: scenario === "live MXC" && (process.platform !== "win32" || process.env.SUPERPI_MXC_LIVE !== "1"),
 }, async t => {
 	const mxc = scenario === "live MXC";
 	const build = scenario === "build without wait";
 	const decline = scenario === "resume" || scenario === "takeover";
-	const changed = scenario === "changed";
+	const binary = scenario === "binary" || scenario === "binary changed";
+	const changed = scenario === "changed" || scenario === "binary changed";
 	const nested = scenario === "subdirectory";
 	const commands = [{ tool: mxc ? "powershell" : "bash", cwd: nested ? "agent" : ".", command: mxc ?
-		"node check.cjs; exit $LASTEXITCODE" : (changed ? "echo changed >> candidate.txt && " : "") +
+		"node check.cjs; exit $LASTEXITCODE" : (changed ? "echo changed >> " + (binary ? "second.glb" : "candidate.txt") + " && " : "") +
 		"echo checked >> executions.txt && echo proof-from-parent" }];
 	const spec = { requestId: "unit-check", commands, inputs: ["candidate.txt"], purpose: "measure", expectedCheck: "completion" };
 	const requests: any[] = [];
@@ -2136,6 +2137,17 @@ for (const scenario of ["stable", "external", "denied input", "changed", "prefix
 	// A verifier must cover bytes invisible to the normal read page, without sending them to the model.
 	writeFileSync(join(f.root, "candidate.txt"), scenario === "stable" ? "private-file-body\n".repeat(3600) :
 		changed ? "private-file-body".repeat(20000) : "candidate");
+	if (binary) {
+		const data = Buffer.alloc(1024 * 1024);
+		data.write("glTF");
+		data.writeUInt32LE(2, 4);
+		data.writeUInt32LE(data.length, 8);
+		data.write("private-file-body", 12);
+		for (const name of ["first.glb", "second.glb"]) {
+			spec.inputs.push(name);
+			writeFileSync(join(f.root, name), data);
+		}
+	}
 	saveSwarmPool(join(f.root, "agent"), [{ id: "reviewer", identity: modelIdentity(model), allowedUses: build ? ["implementer", "verifier"] : ["verifier"],
 		allowedThinking: ["off"], maxConcurrent: 1 }]);
 	await f.mode.init();

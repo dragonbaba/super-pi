@@ -176,7 +176,7 @@ function generation(info: BigIntStats): string {
 	return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.birthtimeNs}`;
 }
 
-/** Called inside the authorized native read, never from a model-selected mode. */
+/** Hash raw bytes inside the authorized native verification read. No content is rendered. */
 export async function fingerprintRead(path: string, signal?: AbortSignal) {
 	checkAbort(signal);
 	const canonical = await realpath(path);
@@ -193,13 +193,7 @@ export async function fingerprintRead(path: string, signal?: AbortSignal) {
 			const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
 			if (!bytesRead) break;
 			if (position + bytesRead > size) return "changed";
-			const bytes = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
-			if (!position) {
-				try { rejectBinaryTextRead(bytes, bytesRead, size); }
-				catch { return "unsupported"; }
-			}
-			if (bytes.includes(0)) return "unsupported";
-			hash.update(bytes);
+			hash.update(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
 			position += bytesRead;
 		}
 		checkAbort(signal);
