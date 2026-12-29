@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { removeOwnedFixture } from "./helpers/owned-fixture-cleanup.ts";
 import fsPromises, { mkdtemp, writeFile, rm, readFile, appendFile, truncate, rename, symlink, unlink, utimes } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -79,7 +80,7 @@ test("range previews advance past selected blank rows and stop at EOF", async ()
 	assert.match(await preview(1, 0), /no lines selected/i);
 }));
 
-test("only a host-designated read fingerprints complete text and never issues content or edit evidence", async () => fixture(async (path, directory) => {
+test("only a host-designated read fingerprints complete files and never issues content or edit evidence", async () => fixture(async (path, directory) => {
 	const reader = createReadToolDefinition(directory, { isVerification: id => id === "approved" });
 	const ctx = {} as ExtensionContext;
 	const digest = async () => {
@@ -96,9 +97,62 @@ test("only a host-designated read fingerprints complete text and never issues co
 	const page = await reader.execute("ordinary", { path }, undefined, undefined, ctx);
 	assert.equal(page.details!.verificationDigest, undefined);
 	assert.ok(page.details!.window?.cursor);
-	await writeFile(path, body + "\0");
-	assert.equal(await digest(), "unsupported");
+	for (const bytes of [Buffer.from(body + "\0"), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+		Buffer.from("SQLite format 3\0"), Buffer.alloc(0)]) {
+		await writeFile(path, bytes);
+		assert.equal(await digest(), createHash("sha256").update(bytes).digest("hex"));
+	}
 	await assert.rejects(reader.execute("approved", { path, offset: 2 }, undefined, undefined, ctx), /entire input/);
+}));
+
+test("verification hashes all binary bytes with bounded reads and releases changed or aborted files", async t => fixture(async (_, directory) => {
+	const path = join(directory, "scene.glb");
+	const bytes = Buffer.alloc(READ_CHUNK_BYTES * 2 + 7);
+	bytes.write("glTF");
+	bytes.writeUInt32LE(2, 4);
+	bytes.writeUInt32LE(bytes.length, 8);
+	const reader = createReadToolDefinition(directory, { isVerification: id => id === "approved" });
+	const controller = new AbortController();
+	const originalOpen = fsPromises.open;
+	let opens = 0, closes = 0, reads = 0;
+	let action = "stable";
+	const mocked = t.mock.method(fsPromises, "open", async (...args: Parameters<typeof originalOpen>) => {
+		const handle = await originalOpen(...args);
+		opens++;
+		const originalRead = handle.read, originalClose = handle.close;
+		t.mock.method(handle, "read", async (...readArgs: unknown[]) => {
+			assert.ok(Number(readArgs[2]) <= READ_CHUNK_BYTES);
+			const result = await Reflect.apply(originalRead, handle, readArgs);
+			if (++reads === 1) {
+				if (action === "change") await appendFile(path, "x");
+				if (action === "abort") controller.abort();
+			}
+			return result;
+		});
+		t.mock.method(handle, "close", async () => { closes++; return originalClose.call(handle); });
+		return handle;
+	});
+	syncBuiltinESMExports();
+	try {
+		async function verify() {
+			reads = 0;
+			const result = await reader.execute("approved", { path }, controller.signal, undefined, {} as ExtensionContext);
+			assert.deepEqual(result.content, []);
+			assert.deepEqual(Object.keys(result.details!), ["verificationDigest"]);
+			return result.details!.verificationDigest;
+		}
+		for (const last of [0xff, 0xfe]) {
+			bytes[bytes.length - 1] = last;
+			await writeFile(path, bytes);
+			assert.equal(await verify(), createHash("sha256").update(bytes).digest("hex"));
+		}
+		action = "change";
+		assert.equal(await verify(), "changed");
+		action = "abort";
+		await assert.rejects(verify(), /aborted/i);
+		assert.equal(opens, 4);
+		assert.equal(closes, opens);
+	} finally { mocked.mock.restore(); syncBuiltinESMExports(); }
 }));
 
 test("read identifies SQLite by its file header for whole files, large windows and custom reads", async () => fixture(async (path, directory) => {
@@ -329,6 +383,9 @@ test("scanner AST: no inline callbacks, Promise tails, full-file materialization
 	}
 	visit(ast);
 	assert.equal(scanLoops, 1);
+	const fingerprint = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "fingerprintRead");
+	assert.ok(fingerprint);
+	inspectLoop(fingerprint);
 	const code = ts.createPrinter({ removeComments: true }).printFile(ast);
 	assert.doesNotMatch(code, /\breadFile\b|\.split\(|new (?:Map|Set)|Promise\.all|console\.|telemetry\./);
 	assert.match(source, /finally\s*\{\s*await handle\.close\(\)/);

@@ -104,7 +104,8 @@ async function digest(channel: VerificationChannel, paths: readonly string[], ch
 			else issue = "read failed";
 		}
 		else if (details?.truncation?.truncated || details?.window?.cursor || details?.preview) issue = "incomplete read";
-		else if (details?.window?.binary || native === "unsupported") issue = "unsupported input";
+		else if (details?.window?.binary) issue = "requires a complete binary fingerprint";
+		else if (native === "unsupported") issue = "requires a supported regular file";
 		else if (native === "changed") issue = "input changed during read";
 		else if (native !== undefined && (typeof native !== "string" || !sha256.test(native))) issue = "invalid fingerprint";
 		if (issue) {

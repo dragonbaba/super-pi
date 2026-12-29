@@ -14,7 +14,7 @@ export const commandsSchema = Type.Array(Type.Object({
 export const verificationSchema = Type.Object({
 	requestId: requestIdSchema, commands: commandsSchema,
 	inputs: Type.Array(field, { minItems: 1, maxItems: 16,
-		description: "Candidate files for authorized reads. Host modes accept external paths. Sandbox inputs must be workspace-relative." }),
+		description: "Candidate files for authorized reads. Native verification hashes entire text or binary files. Custom readers must return complete text. Host modes accept external paths. Sandbox inputs must be workspace-relative." }),
 	expectedCheck: field, purpose: field,
 }, { additionalProperties: false });
 export type VerificationSpec = Static<typeof verificationSchema>;

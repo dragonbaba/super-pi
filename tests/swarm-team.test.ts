@@ -2160,7 +2160,7 @@ test("an unacknowledged coordinator page exposes its tail and cannot hide a pend
 	assert.deepEqual(team.pendingChecks(), []);
 });
 
-for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero", "readonly", "prefix", "partial",
+for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero", "readonly", "prefix", "partial", "binary window", "unsupported file",
 	"incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"]) {
 	test("host verification preserves real observations without replay: " + scenario, async () => {
 		const { team, accept, finish } = fixture();
@@ -2182,6 +2182,12 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 		assert.equal(JSON.parse(team.read()).messages[0].verification.targetEpoch, 0);
 		if (scenario === "late") team.invalidate();
 		let calls = 0, disposed = 0;
+		const inputIssue = scenario === "partial" ? "incomplete read" :
+			scenario === "binary window" ? "requires a complete binary fingerprint" :
+			scenario === "unsupported file" ? "requires a supported regular file" : undefined;
+		const readDetails = scenario === "partial" ? { window: { cursor: "next" } } :
+			scenario === "binary window" ? { window: { binary: true } } :
+			scenario === "unsupported file" ? { verificationDigest: "unsupported" } : {};
 		const channel: VerificationChannel = {
 			async execute(name) {
 				assert.throws(() => team.enterParent("write", {})(), /busy/);
@@ -2195,7 +2201,7 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 					isError: !read && ["incomplete", "toolError", "observerError"].includes(scenario),
 					content: [{ type: "text", text: read ? scenario === "changed" && calls ? "b" : "a" :
 						scenario === "incomplete" ? "[SHELL_OUTPUT_INCOMPLETE]" : "x".repeat(10000) }],
-					details: read ? scenario === "partial" ? { window: { cursor: "next" } } : {} :
+					details: read ? readDetails :
 						{ sandbox: true, shellExecution: { version: 1, producer: ["agent", "custom-shell", "unknown"].includes(scenario) ? scenario : "local-shell", started: true,
 						executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
 						cwd: "fixture", exitCode: scenario === "nonzero" ? 3 : 0, signal: null, termination: "exit",
@@ -2211,18 +2217,18 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 		const result = await run();
 		assert.deepEqual(team.pendingChecks(), []);
 		assert.equal(result.status, ["stable", "readonly", "prefix"].includes(scenario) ? "unverified" :
-			["denied", "partial", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario) ? "blocked" :
+			inputIssue || ["denied", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario) ? "blocked" :
 			scenario === "nonzero" ? "failed" : "stale");
 		assert.equal(result.startEpoch, scenario === "late" ? 1 : 0);
-		if (scenario === "partial") {
-			assert.match(result.diagnostic!, /incomplete read before checks/);
+		if (inputIssue) {
+			assert.ok(result.diagnostic!.includes(inputIssue + " before checks"));
 			assert.ok(result.diagnostic!.includes(verification.inputs[0]));
 			assert.equal(result.checks.length, 0);
 		}
 		if (scenario === "late") assert.match(result.diagnostic!, /new requestId/);
-		assert.equal(result.endEpoch, ["readonly", "partial"].includes(scenario) ? 0 : scenario === "drift" ? 2 : 1);
+		assert.equal(result.endEpoch, scenario === "readonly" || inputIssue ? 0 : scenario === "drift" ? 2 : 1);
 		assert.equal(await run(), result);
-		assert.equal(calls, scenario === "late" || scenario === "partial" ? 0 : 1);
+		assert.equal(calls, scenario === "late" || inputIssue ? 0 : 1);
 		assert.equal(disposed, scenario === "late" ? 0 : 1);
 		if (["incomplete", "toolError", "observerError"].includes(scenario)) {
 			assert.equal(result.checks[0].exitCode, 0);

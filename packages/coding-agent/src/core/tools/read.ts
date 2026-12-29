@@ -285,12 +285,12 @@ export function createReadToolDefinition(
 				if (cursor === undefined) {
 					await ops.access(absolutePath);
 					checkPathSignal(signal);
-					localMime = await detectSupportedImageMimeTypeFromFile(absolutePath);
-					checkPathSignal(signal);
 					if (verifying) {
-						const verificationDigest = localMime ? "unsupported" : await fingerprintRead(absolutePath, signal);
+						const verificationDigest = await fingerprintRead(absolutePath, signal);
 						return { content: [], details: { verificationDigest } };
 					}
+					localMime = await detectSupportedImageMimeTypeFromFile(absolutePath);
+					checkPathSignal(signal);
 					if (!localMime) localTextBuffer = await readSmallFileIfStable(absolutePath, signal, evidenceIdentity, evidenceIdentity ? cwd : undefined,
 						!preview && (offset ?? 1) === 1 && limit === undefined ? _onUpdate : undefined);
 				}
