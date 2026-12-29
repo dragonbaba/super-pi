@@ -6,6 +6,9 @@ import { MAX_ADDRESS_CHARS, MAX_FIELD_CHARS, MAX_TASK_CHARS } from "../tasks/ass
 
 export type Capability = "observer" | "observer-shell" | "verifier" | "implementer";
 export interface SwarmMember {
+	/** Set by admission only. The model cannot supply a second address. */
+	readonly requestedName?: string;
+	readonly addressChanges?: string;
 	readonly name: string;
 	readonly after?: string;
 	readonly replaces?: string;
@@ -31,6 +34,49 @@ const fields = new Set(["name", "charter", "scope", "brief", "deliverable", "sto
 
 export function addressKey(name: string): string {
 	return name.normalize("NFKC").toLowerCase();
+}
+
+/** Keep old reports addressable. Reserve every submitted name before choosing any suffix. */
+export function assignMemberNames(members: readonly SwarmMember[], occupied: ReadonlySet<string>,
+	completed?: (name: string) => boolean): readonly SwarmMember[] {
+	const submitted = new Set<string>();
+	for (const member of members) {
+		const key = addressKey(member.name);
+		if (submitted.has(key)) throw Error(`Swarm duplicate member name "${member.name}" within this batch. Give each member a distinct name. Nothing started.`);
+		submitted.add(key);
+	}
+	let renamed: Map<string, string> | undefined;
+	for (const member of members) {
+		const key = addressKey(member.name);
+		if (!occupied.has(key)) continue;
+		if (member.visibility !== "shared" || !completed?.(member.name))
+			throw Error(`Swarm duplicate member name "${member.name}". Check status before assigning more work. Use a fresh name for a new task. Nothing started.`);
+		for (let n = 2; ; n++) {
+			const suffix = "-" + n;
+			let stem = "";
+			for (const letter of key) {
+				if (stem.length + letter.length + suffix.length > MAX_ADDRESS_CHARS) break;
+				stem += letter;
+			}
+			const name = stem + suffix;
+			if (occupied.has(name) || submitted.has(name)) continue;
+			submitted.add(name);
+			(renamed ??= new Map()).set(key, name);
+			break;
+		}
+	}
+	if (!renamed) return members;
+	// Do not rewrite names embedded in task prose. Give shared peers the authoritative mapping.
+	let addressChanges = "Use these new addresses for this batch only:";
+	for (const [previous, current] of renamed) addressChanges += " " + previous + " -> " + current + ".";
+	const result: SwarmMember[] = [];
+	for (const member of members) {
+		if (member.visibility === "blind") { result.push(member); continue; }
+		const name = renamed.get(addressKey(member.name));
+		const after = member.after && (renamed.get(member.after) ?? member.after);
+		result.push(Object.freeze({ ...member, addressChanges, after, ...(name ? { name, requestedName: member.name } : {}) }));
+	}
+	return result;
 }
 
 function record(input: unknown): Record<string, unknown> {

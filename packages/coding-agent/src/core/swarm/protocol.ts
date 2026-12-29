@@ -14,6 +14,8 @@ export const STALLED_WORK = "Peer dispatch paused. No work was sent. End this tu
 export const AUTHOR_READY = 'board_post({to:"coordinator",kind:"note",text:"<brief readiness summary>",wait:true})';
 export const REPAIR_BUSY = "[REPAIR_BUSY] Only one repair can run at a time. The first request still stands. Defer other findings until recheck.";
 const boardErrors = Object.freeze({
+	verification_cwd: "[VERIFICATION_CWD] Command cwd must be workspace-relative. Use . for the project root. No command ran.",
+	verification_input: "[VERIFICATION_INPUT] Supply a valid input file path. Sandbox inputs must be workspace-relative. No command ran.",
 	repair_busy: REPAIR_BUSY,
 	no_block: "[NO_BLOCK] Only your active ordinary blocker can be resolved. A note is informational. End the turn for a pending approval or verification.",
 	work_to_coordinator: "[WORK_TO_COORDINATOR] Work assigns a new task. For author readiness use " + AUTHOR_READY + ".",
@@ -65,7 +67,7 @@ export interface WorkerDiagnostic {
 }
 export type BoardOperation = { op: "post"; post: Post } | { op: "read"; cursor?: string };
 export type Result = { status: "done" | "waiting" | "blocked"; text: string; originalBytes?: number; cold?: true; contextLimit?: true; interrupted?: true }
-	| { status: "quota" | "failed"; failure?: ProviderFailure; diagnostic?: WorkerDiagnostic };
+	| { status: "quota" | "failed"; failure?: ProviderFailure; diagnostic?: WorkerDiagnostic; resumable?: true };
 /** Only the resolved request fields cross IPC. Never forward the provider environment. */
 export interface WorkerAuth extends ModelAuth {
 	azureDeploymentName?: string;

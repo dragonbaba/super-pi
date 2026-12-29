@@ -41,7 +41,7 @@ const memberSchema = Type.Object({
 		description: "Failed shared member's name when taking over its work in the same role." })),
 	name: address, after: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS,
 		description: "One implementer name. Authors can depend only on earlier authors. Omit for verifiers, which wait for all authors. Observers cannot be prerequisites." })),
-	charter: Type.Optional(field), scope: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "File names or short boundary only." }),
+	charter: Type.Optional(field), scope: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "Task and edit scope. State any explicit read restrictions." }),
 	brief: Type.String({ minLength: 1, maxLength: MAX_TASK_CHARS, description: "Task and acceptance in one concise instruction." }),
 	deliverable: Type.Optional(field), stopCondition: Type.Optional(field), capability: Type.Union(CAPABILITIES.map(value => Type.Literal(value))),
 	route: address, thinkingLevel: Type.Optional(Type.Union(WORKER_LEVELS.map(value => Type.Literal(value)))),
@@ -145,6 +145,7 @@ function control(input: Record<string, unknown>): Action {
 export type SwarmBatch = Awaited<ReturnType<SwarmAdmission["consume"]>>;
 export interface WorkerGrant {
 	readonly workerId: string;
+	readonly mode: SessionPermissionMode;
 	readonly model: Model<Api>;
 	readonly signal: AbortSignal;
 	readonly maxConcurrent: number;
@@ -166,6 +167,7 @@ export interface SwarmScheduler {
 	acquireTool?: SwarmTeam["acquireTool"];
 	/** Commit all reservations synchronously, before any worker starts. Throw on capacity/lease conflict. */
 	accept(batch: SwarmBatch, grants: readonly WorkerGrant[]): void;
+	readonly completedShared?: (name: string) => boolean;
 	names(): readonly string[];
 	active(route?: string): number;
 	revoke(): void;
@@ -174,6 +176,7 @@ export interface SwarmScheduler {
 export interface SwarmOptions {
 	boundary: SessionExecutionBoundary;
 	mode: SessionPermissionMode;
+	directories: readonly string[];
 	runtime: ModelRuntime;
 	settings: SettingsManager;
 	extensions(): ExtensionRunner;
@@ -205,7 +208,7 @@ const DISPATCH_REMINDER = "Swarm is active for this request. For independent sco
 const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with independent scopes, your first call is swarm({"action":"spawn","members":[...]}) ' +
 	'to delegate them in parallel before inspecting files in CodeMode. Use the routes below directly. Only call models for additional model details. ' +
 	'On follow-ups reuse prior results and reassess new scope. Handle simple, indivisible, solo or serial requests directly without spawning. ' +
-	'For shared members send name, route, capability, short scope and one brief including acceptance. Include replaces for failed work. The host orders roles. Authors may depend on an earlier author. Omit after for verifiers. ' +
+	'For shared members send name, route, capability, short scope and one brief including acceptance. Use accepted[].name for follow-ups. Completed shared names may receive a suffix. Include replaces for failed work. The host orders roles. Authors may depend on an earlier author. Omit after for verifiers. ' +
 	'Blind members require visibility "blind" and blindGroup. ';
 const FILE_OWNERSHIP = "Name known file paths in each scope. Before any edit, write or file_batch (including CodeMode), check every source and destination against active scopes, briefs and later work posts. " +
 	"Edit only independent files. Keep claimed or uncertain paths out of file_batch. For overlap or uncertainty use swarm wait once, handle the handoff and re-read before editing. Never bypass via shell. ";
@@ -295,7 +298,7 @@ export class SwarmHost {
 			for (const { model } of this.#routes) this.#checkBinding(model);
 			const names = options.scheduler.names();
 			return { definition: this.definition, policy: this, teamId: this.#team, cwd: options.cwd, mode: options.mode, queues: options.scheduler.queues,
-				build: options.scheduler.controls?.ordered,
+				build: options.scheduler.controls?.ordered, completedShared: options.scheduler.completedShared,
 				signal: this.#controller.signal, runtime: options.runtime, names, remaining: options.scheduler.controls?.remaining ??
 					(options.limits.maxTasks === undefined ? HARD_MAX_TASKS : options.limits.maxTasks - names.length), tools: options.tools(),
 				routes: this.#routes.map(route => ({ ...route, active: options.scheduler.active(route.id) })) };
@@ -364,7 +367,7 @@ export class SwarmHost {
 			for (let i = 0; i < batch.members.length; i++)
 				grants.push(this.#worker(batch.members[i], batch.bindings[i], batch.root, batch.generation, grant.open, grant.check, grant.id));
 			scheduler.accept(batch, Object.freeze(grants));
-			const accepted = batch.members.map(m => ({ name: m.name, workerId: m.workerId }));
+			const accepted = batch.members.map(m => ({ name: m.name, workerId: m.workerId, requestedName: m.requestedName }));
 			if (retry) this.#spawns.set(retry.requestId, { digest: retry.digest, accepted });
 			// Ask for a wake even on continuation. A queued writer already fences the next read.
 			const handoff = team?.requestWait();
@@ -523,7 +526,7 @@ export class SwarmHost {
 					guard();
 					if (root.canonical !== team.root?.canonical || root.device !== team.root.device || root.inode !== team.root.inode)
 						throw Error("Swarm workspace changed");
-					return grant.open({ verification: true, profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: [],
+					return grant.open({ verification: true, profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: this.#options.directories,
 						writable: mode !== "read-only", generation: boundary.generation }, tools, delegated: this.#verification,
 						signal: lease, assertCurrent: guard, toolCallId: grant.id });
 				}, signal, this.#options.hasShellPrefix);
@@ -564,7 +567,7 @@ export class SwarmHost {
 			const active = this.#options.tools();
 			for (const name of tools) if (!active.includes(name)) throw Error("Swarm tool no longer available");
 		};
-		return Object.freeze({ workerId, model, signal, assertCurrent, maxConcurrent: binding.maxConcurrent,
+		return Object.freeze({ workerId, mode, model, signal, assertCurrent, maxConcurrent: binding.maxConcurrent,
 			// The scheduler renews only after drain and after reacquiring the workspace lease.
 			renew: () => {
 				assertCurrent();
@@ -582,7 +585,7 @@ export class SwarmHost {
 				assertCurrent();
 				if (root.canonical !== actual.canonical || root.device !== actual.device || root.inode !== actual.inode)
 					throw Error("Swarm workspace changed");
-				return open({ profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: [],
+				return open({ profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: options.directories,
 					writable: binding.canImplement && mode !== "read-only", generation },
 					investigation, signal, assertCurrent, toolCallId: id, tools, delegated });
 			},

@@ -11,7 +11,7 @@ import { Board, PAGE_CONTENT_BYTES } from "../packages/coding-agent/src/core/swa
 import { conclusion, excerpt, reportPage, revealPage } from "../packages/coding-agent/src/core/swarm/reports.ts";
 import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
-import type { VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
+import { requestFor, type VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
 import { BOARD_BYTES, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
 	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
@@ -1495,6 +1495,19 @@ const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck
 	commands: [{ tool: "bash" as const, cwd: ".", command: "npm test" }] };
 const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
 
+test("external verification files use only the trusted host mode and never expand shell cwd", () => {
+	for (const path of ["../ref/input", "/ref/file", "D:/Reference Data/input"]) {
+		const spec = { ...verification, inputs: [path] };
+		for (const mode of ["host-write", "host-auto", "host-restricted"] as const)
+			assert.deepEqual(requestFor(spec, "id", "team", 1, mode).inputs, [path]);
+		for (const mode of ["read-only", "sandbox-write", undefined] as const)
+			assert.throws(() => requestFor(spec, "id", "team", 1, mode), /VERIFICATION_INPUT/);
+		assert.throws(() => requestFor({ ...spec, commands: [{ ...spec.commands[0], cwd: path }] }, "id", "team", 1, "host-write"), /VERIFICATION_CWD/);
+	}
+	for (const path of [" ", "a\0b"])
+		assert.throws(() => requestFor({ ...verification, inputs: [path] }, "id", "team", 1, "host-write"), /VERIFICATION_INPUT/);
+});
+
 const blockedPost = { op: "post", post: { kind: "blocked", to: "coordinator", text: "config outside scope" } } as const;
 const resolvedPost = { op: "post", post: { kind: "resolved", to: "coordinator", text: "used local fixture" } } as const;
 
@@ -2977,6 +2990,56 @@ test("response recovery withdraws only the matching alert, preserving other memb
 	assert.equal(team.activity.slow, 0);
 	assert.ok(!team.wake.snapshot().some(item => item.id.startsWith("slow/")));
 	await team.drain();
+});
+
+test("a live or waiting successor protects the original completed name until it finishes", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(member("audit"));
+	await tick();
+	finish("audit");
+	await team.waitForIdle();
+	assert.equal(team.completedShared("AUDIT"), true);
+	accept({ ...member("audit-2"), requestedName: "audit" });
+	await tick();
+	assert.equal(team.completedShared("AUDIT"), false);
+	finish("audit-2", { status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	assert.equal(team.completedShared("audit"), false);
+	team.post({ kind: "work", to: "audit-2", text: "finish" });
+	await tick();
+	finish("audit-2");
+	await team.waitForIdle();
+	assert.equal(team.completedShared("audit"), true);
+});
+
+test("two disconnected members yield leases and keep independent decisions until resume or takeover", async t => {
+	const { team, accept, finish, events } = fixture();
+	t.after(() => team.drain());
+	accept(member("a"), member("b"));
+	await tick();
+	const reset = { status: "failed", failure: "transient", resumable: true,
+		diagnostic: { transport: "sse", maxRetries: 0, code: "ECONNRESET" } } as const;
+	finish("a", reset); finish("b", reset);
+	await team.waitForIdle();
+	const a = team.status("a"), b = team.status("b");
+	assert.ok(a.blockerId && b.blockerId);
+	assert.equal(a.diagnostic?.code, "ECONNRESET");
+	assert.equal(team.active(), 0);
+	team.enterParent("write", {})();
+	team.wake.raise("quiet", "77");
+	assert.deepEqual(team.wake.snapshot().map(w => w.id), ["interrupted/id-a", "interrupted/id-b", "77"]);
+	team.decide("takeover", "a", a.blockerId);
+	assert.equal(team.status("a").diagnostic, undefined);
+	assert.deepEqual(team.wake.snapshot().map(w => w.id), ["interrupted/id-b", "77"]);
+	team.decide("resume", "b", b.blockerId, "check remaining evidence");
+	assert.deepEqual(team.wake.snapshot().map(w => w.id), ["77"]);
+	await tick();
+	assert.equal(events.filter(e => e === "start b").length, 1);
+	finish("b", { ...reset, resumable: undefined });
+	await team.waitForIdle();
+	assert.equal(team.status("b").state, "failed");
+	assert.equal(team.status("b").blockerId, undefined);
 });
 
 test("a slow response reports once without replay, including through pause and shutdown", async () => {

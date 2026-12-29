@@ -84,6 +84,44 @@ test("native admission reuses a released slot while keeping the previous address
 	await f.session.stopSwarm();
 });
 
+test("a completed verifier keeps its report while a later spawn receives a fresh name and stable retry receipt", async t => {
+	const verifier = { ...member, name: "perfverify", visibility: "shared", capability: "verifier", blindGroup: undefined };
+	const first = { action: "spawn", members: [verifier], continueTurn: true };
+	const next = { ...first, requestId: "second", members: [{ ...verifier, brief: "check the second revision" }] };
+	let turn = 0;
+	const receipts: any[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		if (turn++ % 2) {
+			const last = context.messages.at(-1);
+			assert.ok(last?.role === "toolResult" && last.content[0]?.type === "text");
+			receipts.push(JSON.parse(last.content[0].text));
+			return finalStream(alphaMessage([{ type: "text", text: "finished" }]));
+		}
+		const message = alphaMessage([{ type: "toolCall", id: "spawn-" + turn, name: "swarm", arguments: turn === 1 ? first : next }]);
+		message.stopReason = "toolUse";
+		return finalStream(message);
+	});
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 2 }, undefined, (_grant, info) => ({
+		async start() {}, async submit() { return { status: "done", text: info.brief }; }, cancel() {}, async close() {},
+	}));
+	await f.session.startSwarm(team);
+	for (const task of ["first", "second", "retry"]) {
+		await f.session.prompt(task);
+		await team.waitForIdle();
+	}
+	assert.equal(team.outcome("perfverify")?.text, verifier.brief);
+	assert.equal(team.outcome("perfverify-2")?.text, next.members[0].brief);
+	assert.equal(receipts[1].accepted[0].requestedName, "perfverify");
+	assert.equal(receipts[1].accepted[0].name, "perfverify-2");
+	assert.equal(receipts[2].reason, "already_accepted");
+	assert.deepEqual(receipts[2].accepted, receipts[1].accepted);
+	assert.equal(team.summary().done, 2);
+	await f.session.stopSwarm();
+});
+
 test("native stop_request targets one current shared model call and cannot control a blind member", async t => {
 	const worker = { ...member, name: "reader", visibility: "shared", blindGroup: undefined };
 	const inputs = [
@@ -212,6 +250,36 @@ test("idle team wake keeps the effective user prompt across coordinator tool tur
 	assert.equal(prompts.length, 5);
 	assert.doesNotMatch(prompts[4], /TASK_MARKER/);
 	await f.session.stopSwarm();
+});
+
+test("Swarm grants inherit the native roots and external reads still use the parent policy", async t => {
+	const added = mkdtempSync(join(tmpdir(), "swarm-added-"));
+	const outside = mkdtempSync(join(tmpdir(), "swarm-other-"));
+	t.after(() => { rmSync(added, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); });
+	const path = join(outside, "SKILL.md");
+	writeFileSync(path, "external reference");
+	for (const deny of [false, true]) {
+		const f = await alphaSession({ settings: { executionPermissions: { approval: "never",
+			rules: deny ? [{ tool: "read", decision: "deny" }] : [] } }, permissionMode: "host-write", directories: [added],
+			mediaReader: true, runtime: provider({ action: "spawn", members: [member] }) });
+		t.after(() => f.release());
+		await f.mode.init();
+		const scheduler = new Scheduler();
+		await f.session.startSwarm(scheduler);
+		await f.session.prompt("inspect");
+		const grant = scheduler.grants![0];
+		const worker = new SwarmWorkspace(await grant.open(), grant);
+		try {
+			assert.deepEqual(worker.profile.directories, [added]);
+			assert.equal(worker.profile.mode, "host-write");
+			const direct = await worker.execute("read", { path });
+			const script = await worker.execute("codemode", { code: `text((await tools.read({path:${JSON.stringify(path)}})).content)` });
+			for (const result of [direct, script]) {
+				assert.equal(result.isError, deny);
+				assert.match(JSON.stringify(result.content), deny ? /POLICY_BLOCKED/ : /external reference/);
+			}
+		} finally { await worker.dispose(); await f.session.stopSwarm(); }
+	}
 });
 
 test("native control delivers exact model grants and hides only host successes in live, expanded and persisted history", async t => {
@@ -1248,6 +1316,7 @@ test("compiled observer uses the parent search scope, foreground shell and isola
 	for (const name of ["read", "grep", "find", "ast_search", "ls", "bash", "codemode"]) assert.ok(names.has(name), name);
 	assert.ok(!names.has("write") && !names.has("subagent"));
 	assert.match(JSON.stringify(requests[0].messages), /Investigate read-only/);
+	assert.match(JSON.stringify(requests[0].messages), /Session mode: host-write.*outside the project.*skipped read/);
 	assert.match(requests[1].messages.at(-1).content, /first-anchor.*final-anchor/);
 	assert.match(requests[2].messages.at(-1).content, /7182/);
 	assert.match(requests[3].messages.at(-1).content, /true,\s*true[\s\S]*via-script:7182/);
