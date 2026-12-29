@@ -321,6 +321,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			!this.activity.verifying && !this.#repair && !this.#board.hasUnrevealedGroup;
 	}
 	get queued(): number { return this.#pending.size; }
+	/** Includes backend cleanup. A queued verifier behind authors has no lease yet. */
+	get stableReviewActive(): boolean { return this.#stableReaders > 0; }
 	get revision(): number { return this.#revision; }
 	get wakeWatermark(): number { return this.wake.watermark; }
 	/** A handoff, never a blocking wait. A queue stalled behind resident waiters has no future event. */
@@ -1558,6 +1560,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		return checks;
 	}
+	isCheckPending(requestId: string): boolean { return this.#checks.get(requestId)?.state === "pending"; }
 	checkStatus(requestId: string) {
 		const item = this.#checks.get(requestId);
 		if (!item) throw Error("Unknown verification request");

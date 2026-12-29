@@ -2496,7 +2496,7 @@ export class AgentSession {
 
 	swarmUserObservation(): CustomMessage | undefined {
 		const current = this._swarm;
-		const content = current && !current.stopping && current.host.authorReminder();
+		const content = current && !current.stopping && current.host.workspaceReminder();
 		if (content) return { role: "custom", customType: "swarm-coordinator", display: false,
 			details: undefined, timestamp: Date.now(), content };
 	}
