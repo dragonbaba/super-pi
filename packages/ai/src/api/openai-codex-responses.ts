@@ -516,6 +516,7 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                 let websocketStarted = false;
                 let retriedWebSocketConnectionLimit = false;
                 let retriedMissingWebSocketContinuation = false;
+                let retryReason: CodexRequestTrace["fullReason"];
                 while (true) {
                     websocketStarted = false;
                     try {
@@ -530,6 +531,9 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                             throw new Error("Request was aborted");
                         }
                         assertSuccessfulOutput(output);
+                        if (retryReason && output.codexRequestTrace?.transport === "websocket-full") {
+                            output.codexRequestTrace.fullReason = retryReason;
+                        }
                         if (routing?.recovery === "reconnect") {
                             if (output.codexRequestTrace) output.codexRequestTrace.recovery = "reconnected";
                             routing.recovery = undefined;
@@ -546,13 +550,15 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
                     catch (error) {
                         const aborted = options?.signal?.aborted;
                         const connectionLimitBeforeStart = !websocketStarted && isWebSocketConnectionLimitReachedError(error);
-                        const previousResponseNotFound = isPreviousResponseNotFoundError(error);
+                        const previousResponseNotFound = !websocketStarted && isPreviousResponseNotFoundError(error);
                         if (!aborted && previousResponseNotFound && !retriedMissingWebSocketContinuation) {
                             retriedMissingWebSocketContinuation = true;
+                            retryReason = "previous-response-unavailable";
                             continue;
                         }
                         if (!aborted && connectionLimitBeforeStart && !retriedWebSocketConnectionLimit) {
                             retriedWebSocketConnectionLimit = true;
+                            retryReason = "server-connection-limit";
                             continue;
                         }
                         if (aborted || (isCodexNonTransportError(error) && !connectionLimitBeforeStart)) {
@@ -705,7 +711,6 @@ function streamOwned(owner: CodexTransportOwner, model: Model<"openai-codex-resp
             if (routing?.recovery && transport !== "sse") output.codexRequestTrace.recovery = "temporary-sse";
             if (checkpoint) {
                 output.codexRequestTrace.history = "compaction";
-                output.codexRequestTrace.fullReason = "compaction-replacement";
                 if (cacheSessionId && owner.replacements.get(cacheSessionId) === checkpoint) owner.replacements.delete(cacheSessionId);
             }
             stream.push({ type: "done", reason: output.stopReason, message: output });
@@ -1141,7 +1146,8 @@ function boundedEnvironmentInteger(name: string, fallback: number, minimum: numb
     return Number.isSafeInteger(value) && value >= minimum && value <= maximum ? value : fallback;
 }
 const SESSION_WEBSOCKET_CACHE_TTL_MS = boundedEnvironmentInteger("SP_CODEX_WEBSOCKET_IDLE_TTL_MS", DEFAULT_SESSION_WEBSOCKET_CACHE_TTL_MS, MIN_SESSION_WEBSOCKET_CACHE_TTL_MS, MAX_SESSION_WEBSOCKET_CACHE_TTL_MS);
-const SESSION_WEBSOCKET_MAX_AGE_MS = 55 * 60 * 1000;
+// Check the documented one-hour lifetime at acquisition, never interrupt an active response.
+const SESSION_WEBSOCKET_MAX_AGE_MS = 60 * 60 * 1000;
 const MAX_CACHED_WEBSOCKET_ENTRIES = boundedEnvironmentInteger("SP_CODEX_WEBSOCKET_MAX_CACHED_ENTRIES", DEFAULT_MAX_CACHED_WEBSOCKET_ENTRIES, 1, MAX_CACHED_WEBSOCKET_ENTRIES_LIMIT);
 
 type WebSocketEventType = "open" | "message" | "error" | "close";
@@ -1177,6 +1183,7 @@ interface CachedWebSocketConnection {
     lastUsedAt: number;
     idleTimer?: ReturnType<typeof setTimeout>;
     continuation?: CachedWebSocketContinuationState;
+    compacted?: boolean;
 }
 
 interface SuccessfulDispatchCommitment {
@@ -1211,6 +1218,8 @@ interface WebSocketLease {
     socket: WebSocketLike;
     entry?: CachedWebSocketConnection;
     reused: boolean;
+    fullReason?: CodexRequestTrace["fullReason"];
+    previousConnectionAgeMs?: number;
     release(options?: { keep?: boolean }): void;
 }
 
@@ -1654,24 +1663,36 @@ async function acquireWebSocket(owner: CodexTransportOwner,
     const connectionHeadersKey = JSON.stringify(headersToRecord(headers));
     let accountEntries = owner.websocketSessionCache.get(sessionId);
     const cached = accountEntries?.get(accountId);
+    let fullReason: CodexRequestTrace["fullReason"];
+    let previousConnectionAgeMs: number | undefined;
     if (cached) {
+        if (cached.busy) {
+            const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env, turnToken);
+            return {
+                socket,
+                reused: false,
+                fullReason: "connection-busy",
+                release: () => closeWebSocketSilently(owner, socket),
+            };
+        }
         if (cached.idleTimer) {
             clearTimeout(cached.idleTimer);
             cached.idleTimer = undefined;
         }
-        if (!cached.busy && (cached.url !== url || cached.connectionHeadersKey !== connectionHeadersKey || (cached.handshakeTurn && (!routing || cached.handshakeTurn.deref() !== routing)))) {
-            closeWebSocketSilently(owner, cached.socket, 1000, "headers_changed");
-            accountEntries?.delete(accountId);
-            if (accountEntries?.size === 0)
-                owner.websocketSessionCache.delete(sessionId);
+        if (cached.url !== url || cached.connectionHeadersKey !== connectionHeadersKey || (cached.handshakeTurn && (!routing || cached.handshakeTurn.deref() !== routing))) {
+            fullReason = "connection-changed";
+            removeCachedWebSocketSession(owner, sessionId, accountId, cached, "headers_changed");
         }
-        else if (!cached.busy && isWebSocketSessionExpired(cached)) {
-            closeWebSocketSilently(owner, cached.socket, 1000, "connection_age_limit");
-            accountEntries?.delete(accountId);
-            if (accountEntries?.size === 0)
-                owner.websocketSessionCache.delete(sessionId);
+        else if (isWebSocketSessionExpired(cached)) {
+            fullReason = "connection-age-limit";
+            previousConnectionAgeMs = Date.now() - cached.createdAt;
+            removeCachedWebSocketSession(owner, sessionId, accountId, cached, "connection_age_limit");
         }
-        else if (!cached.busy && isWebSocketReusable(cached.socket)) {
+        else if (!isWebSocketReusable(cached.socket)) {
+            fullReason = "connection-closed";
+            removeCachedWebSocketSession(owner, sessionId, accountId, cached, "done");
+        }
+        else {
             cached.busy = true;
             return {
                 socket: cached.socket,
@@ -1679,34 +1700,13 @@ async function acquireWebSocket(owner: CodexTransportOwner,
                 reused: true,
                 release: ({ keep } = {}) => {
                     if (!keep || !isWebSocketReusable(cached.socket)) {
-                        closeWebSocketSilently(owner, cached.socket);
-                        const currentEntries = owner.websocketSessionCache.get(sessionId);
-                        if (currentEntries?.get(accountId) === cached)
-                            currentEntries.delete(accountId);
-                        if (currentEntries?.size === 0)
-                            owner.websocketSessionCache.delete(sessionId);
+                        removeCachedWebSocketSession(owner, sessionId, accountId, cached, "done");
                         return;
                     }
                     cached.busy = false;
                     scheduleSessionWebSocketExpiry(owner, sessionId, accountId, cached);
                 },
             };
-        }
-        if (cached.busy) {
-            const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env, turnToken);
-            return {
-                socket,
-                reused: false,
-                release: () => {
-                    closeWebSocketSilently(owner, socket);
-                },
-            };
-        }
-        if (!isWebSocketReusable(cached.socket)) {
-            closeWebSocketSilently(owner, cached.socket);
-            accountEntries?.delete(accountId);
-            if (accountEntries?.size === 0)
-                owner.websocketSessionCache.delete(sessionId);
         }
     }
     const socket = await connectWebSocket(owner, url, headers, signal, connectTimeoutMs, env, turnToken);
@@ -1718,6 +1718,8 @@ async function acquireWebSocket(owner: CodexTransportOwner,
         return {
             socket,
             reused: false,
+            fullReason,
+            previousConnectionAgeMs,
             release: () => closeWebSocketSilently(owner, socket),
         };
     }
@@ -1741,6 +1743,8 @@ async function acquireWebSocket(owner: CodexTransportOwner,
         socket,
         entry,
         reused: false,
+        fullReason,
+        previousConnectionAgeMs,
         release: ({ keep } = {}) => {
             if (!keep || !isWebSocketReusable(entry.socket)) {
                 removeCachedWebSocketSession(owner, sessionId, accountId, entry, "done");
@@ -2327,7 +2331,7 @@ async function processWebSocketStream(owner: CodexTransportOwner,
     checkpoint?: string,
     messageOffset = 0,
 ): Promise<void> {
-    const { socket, entry, reused, release } = await acquireWebSocket(owner, url, headers, cacheSessionId, accountId, options?.signal, websocketConnectTimeoutMs, options?.env, routing);
+    const { socket, entry, reused, release, fullReason, previousConnectionAgeMs } = await acquireWebSocket(owner, url, headers, cacheSessionId, accountId, options?.signal, websocketConnectTimeoutMs, options?.env, routing);
     let keepConnection = true;
 	const capabilities = getModelCapabilities(model);
 	const useCachedContext =
@@ -2343,12 +2347,17 @@ async function processWebSocketStream(owner: CodexTransportOwner,
         options?.signal?.throwIfAborted();
         owner.assertCurrent();
         const trace = requestTrace(fullBody, "websocket-full");
-        if (entry?.continuation && entry.continuation.checkpoint !== checkpoint) entry.continuation = undefined;
-        if (checkpoint && !entry?.continuation) {
-            trace.history = "compaction";
-            trace.fullReason = "compaction-replacement";
-        } else if (!useCachedContext) trace.fullReason = "continuation-disabled";
-        else if (!entry?.continuation) trace.fullReason = reused ? "no-previous-response" : "new-connection";
+        const changedCheckpoint = entry?.continuation && entry.continuation.checkpoint !== checkpoint;
+        if (entry && changedCheckpoint) entry.continuation = undefined;
+        // A persisted checkpoint can outlive many sockets. Only a boundary on this
+        // connection explains a replacement, even if the full body includes that history.
+        if (checkpoint && !entry?.continuation) trace.history = "compaction";
+        if (!useCachedContext) trace.fullReason = "continuation-disabled";
+        else if (!reused) {
+            trace.fullReason = fullReason ?? "new-connection";
+            if (previousConnectionAgeMs !== undefined) trace.previousConnectionAgeMs = previousConnectionAgeMs;
+        } else if (checkpoint && (changedCheckpoint || entry?.compacted)) trace.fullReason = "compaction-replacement";
+        else if (!entry?.continuation) trace.fullReason = "no-previous-response";
         const requestBody = useCachedContext && entry ? buildCachedWebSocketRequestBody(entry, fullBody, trace) : fullBody;
         const stats = cacheSessionId ? getOrCreateWebSocketDebugStats(owner, cacheSessionId) : undefined;
         if (stats) {
@@ -2404,7 +2413,10 @@ async function processWebSocketStream(owner: CodexTransportOwner,
             }
             options?.signal?.throwIfAborted();
             output.codexRequestTrace = trace;
-            if (entry) entry.continuation = undefined;
+            if (entry) {
+                entry.compacted = false;
+                entry.continuation = undefined;
+            }
             if (useCachedContext && entry && output.responseId) {
                 entry.continuation = {
                     checkpoint,
@@ -2774,6 +2786,7 @@ async function performCodexWebSocketCompaction(owner: CodexTransportOwner, param
         // A compaction response still names the old server-side input. Retire it
         // immediately, even when the subsequent journal commit fails or is cancelled.
         acquired.entry.continuation = undefined;
+        acquired.entry.compacted = true;
         keepConnection = true;
         return result;
     }

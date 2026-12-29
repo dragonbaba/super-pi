@@ -78,7 +78,7 @@ import {
 	collectCacheOverlapEstimates,
 	computeCacheOverlapTotals,
 } from "../../core/cache-stats.ts";
-import { getCacheTurnProfile, latestCodexRequestSummary } from "../../core/cache-turn-profile.ts";
+import { codexFullRequestNotice, getCacheTurnProfile, latestCodexRequestSummary } from "../../core/cache-turn-profile.ts";
 import { formatAstraModeUsage } from "../../core/astra-mode-usage.ts";
 import type {
 	AutocompleteProviderFactory,
@@ -5909,7 +5909,7 @@ export class InteractiveMode {
 		const requestChange = observation?.comparisonState === "available" && observation.diagnostic
 			? ` Observed client request change: ${observation.diagnostic.reasonCode}; this is not a server diagnosis.` : "";
 		const text = theme.fg("dim",
-			`Recorded prompt usage: ${formatLocaleInteger(promptTokens)} tokens; cache read: ${formatLocaleInteger(usage.cacheRead)} (${(usage.cacheRead / promptTokens * 100).toFixed(1)}%). Length-only overlap bound: up to ${formatTokens(estimate.uncachedOverlapUpperBound)} tokens. Token counts do not establish shared content or a cache-miss cause.${requestChange}`);
+			`Recorded prompt usage: ${formatLocaleInteger(promptTokens)} tokens; cache read: ${formatLocaleInteger(usage.cacheRead)} (${(usage.cacheRead / promptTokens * 100).toFixed(1)}%). Length-only overlap bound: up to ${formatTokens(estimate.uncachedOverlapUpperBound)} tokens. Token counts do not establish shared content or a cache-miss cause.${requestChange}${codexFullRequestNotice(message)}`);
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(new Text(text, 1, 0));
 	}

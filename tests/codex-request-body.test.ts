@@ -19,10 +19,11 @@ const replacement = { checkpointId: "saved", scope: "fixture", items: [artifact]
 const compactEvents=[{type:"response.output_item.done",output_index:0,item:artifact},{type:"response.completed",response:{id:"compacted",status:"completed",output:[artifact]}}];
 function sockets(t:TestContext, reply?: (sequence: number) => unknown[], compactionReply: unknown[] = compactEvents){
   const original=globalThis.WebSocket,frames:string[]=[],bodies:any[]=[],instances:Socket[]=[];
-  let mode:"success"|"size"|"network"|"missing-id"|"after-output-size"="success";
+  let mode:"success"|"hold"|"size"|"network"|"missing-id"|"limit"|"late-limit"|"late-missing-id"|"after-output-size"="success";
   let responseHeaders: Record<string,string> | undefined;
   class Socket {
     readonly handshake: Headers;
+    closeReason?: string;
     readyState=0;readonly listeners=new Map<string,Set<(event:any)=>void>>();
     constructor(_url: string, init: { headers: Record<string,string> }){this.handshake=new Headers(init.headers);instances.push(this);queueMicrotask(()=>{this.readyState=1;this.emit("open",{});});}
     addEventListener(type:string,listener:(event:any)=>void){let set=this.listeners.get(type);if(!set)this.listeners.set(type,set=new Set());set.add(listener);}
@@ -31,18 +32,23 @@ function sockets(t:TestContext, reply?: (sequence: number) => unknown[], compact
     send(frame:string){
       frames.push(frame);const body=JSON.parse(frame);bodies.push(body);
       queueMicrotask(()=>{
+        if(mode==="hold")return;
         if(mode==="size"||mode==="after-output-size"){
           if(mode==="after-output-size")this.emit("message",{data:JSON.stringify(textEvents()[0])});
           this.readyState=3;this.emit("close",{code:1009,reason:"message too big",wasClean:true});return;
         }
         if(mode==="network"){this.emit("error",new Error("synthetic network error"));return;}
-        if(mode==="missing-id"){mode="success";this.emit("message",{data:JSON.stringify({type:"error",code:"previous_response_not_found",message:"previous response not found"})});return;}
+        if(mode!=="success"){
+          if(mode.startsWith("late-"))this.emit("message",{data:JSON.stringify(textEvents()[0])});
+          const code=mode.endsWith("limit")?"websocket_connection_limit_reached":"previous_response_not_found";
+          mode="success";this.emit("message",{data:JSON.stringify({type:"error",code,message:code})});return;
+        }
         const events=body.input?.some((item:any)=>item.type==="compaction_trigger")?compactionReply:reply?.(frames.length) ?? textEvents();
         if(responseHeaders)this.emit("message",{data:JSON.stringify({type:"response.metadata",headers:responseHeaders})});
         for(const event of events)this.emit("message",{data:JSON.stringify(event)});
       });
     }
-    close(){this.readyState=3;}
+    close(_code?:number,reason?:string){this.closeReason=reason;this.readyState=3;}
   }
   globalThis.WebSocket=Socket as unknown as typeof WebSocket;
   t.after(()=>{globalThis.WebSocket=original;});
@@ -705,6 +711,7 @@ test("Codex missing response ID retains existing full-request recovery and measu
   const first=await owner.stream(model,context,options).result();assert.equal(first.stopReason,"stop");f.mode("missing-id");
   const second=await owner.stream(model,{messages:[...context.messages,first,{role:"user",content:"next",timestamp:1}]},options).result();
   assert.equal(second.stopReason,"stop",second.errorMessage);assert.equal(f.frames.length,3);
+  assert.equal(second.codexRequestTrace?.fullReason, "previous-response-unavailable");
   assert.deepEqual(observed,f.frames.map(frame=>Buffer.byteLength(frame)));
   assert.ok(f.bodies[1].previous_response_id);assert.equal(f.bodies[2].previous_response_id,undefined);
 });
@@ -817,6 +824,133 @@ test(`Codex replay proof counts transformed messages for ${gap} over ${transport
     assert.deepEqual((await owner.compact(model, body, options)).compactionItem, artifact);
   }
 });
+
+test("active Codex WS keeps its original age through compaction and resumes deltas after rotation", async t => {
+  const f = sockets(t, n => {
+    const events = structuredClone(textEvents()) as any[];
+    events[0].item.id = events[2].item.id = "msg_" + n;
+    events.at(-1).response.id = "reply_" + n;
+    return events;
+  });
+  const owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const options = { apiKey: codexToken(), sessionId: "age", transport: "websocket-cached" as const,
+    codexRemoteCompaction: true, maxRetries: 0, fetch: async () => { throw Error("unexpected HTTP"); } };
+  const start = Date.now(), minute = 60_000;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const current: Context = { messages: [] };
+  async function turn(offset: number) {
+    now = start + offset;
+    current.messages.push({ role: "user", content: "turn " + offset, timestamp: now });
+    const reply = await owner.stream(model, current, options).result();
+    assert.equal(reply.stopReason, "stop", reply.errorMessage);
+    current.messages.push(reply);
+    return reply;
+  }
+  const first = await turn(0);
+  now = start + 12 * minute;
+  const preview = buildOpenAICodexRequestBody(model, current, options, options.sessionId);
+  assert.deepEqual((await owner.compact(model, preview, options)).compactionItem, artifact);
+  assert.equal(f.bodies.at(-1).previous_response_id, first.responseId);
+  current.responsesHistory = replacement;
+  current.messages = [];
+  let previous = await turn(12 * minute + 1);
+  assert.equal(previous.codexRequestTrace?.fullReason, "compaction-replacement");
+  for (const offset of [24 * minute, 36 * minute, 48 * minute, 55 * minute + 9317, 60 * minute - 1]) {
+    const reply = await turn(offset);
+    assert.equal(reply.codexRequestTrace?.transport, "websocket-delta", String(offset));
+    assert.equal(f.bodies.at(-1).previous_response_id, previous.responseId);
+    assert.equal(f.bodies.at(-1).input.length, 1);
+    previous = reply;
+  }
+  assert.equal(f.instances.length, 1);
+  const rotated = await turn(60 * minute);
+  assert.equal(f.instances[0].closeReason, "connection_age_limit");
+  assert.equal(rotated.codexRequestTrace?.transport, "websocket-full");
+  assert.equal(rotated.codexRequestTrace?.history, "compaction");
+  assert.equal(rotated.codexRequestTrace?.fullReason, "connection-age-limit");
+  assert.equal(rotated.codexRequestTrace?.previousConnectionAgeMs, 60 * minute);
+  assert.equal(f.bodies.at(-1).previous_response_id, undefined);
+  assert.equal(f.bodies.at(-1).prompt_cache_key, options.sessionId);
+  assert.deepEqual(f.bodies.at(-1).input[0], artifact);
+  const follow = await turn(60 * minute + 1);
+  assert.equal(follow.codexRequestTrace?.transport, "websocket-delta");
+  assert.equal(follow.codexRequestTrace?.fullReason, undefined);
+  assert.equal(follow.codexRequestTrace?.previousConnectionAgeMs, undefined);
+  assert.equal(f.bodies.at(-1).previous_response_id, rotated.responseId);
+  assert.equal(f.bodies.at(-1).input.length, 1);
+  assert.equal(f.instances.length, 2);
+});
+
+test("crossing the age limit does not interrupt a busy socket or lend its continuation", async t => {
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const options = { apiKey: codexToken(), sessionId: "busy-age", transport: "auto" as const, maxRetries: 0 };
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const first = await owner.stream(model, context, options).result();
+  const next = { messages: [...context.messages, first, { role: "user" as const, content: "next", timestamp: 1 }] };
+  now += 3_599_999;
+  f.mode("hold");
+  const active = owner.stream(model, next, options).result();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.bodies[1].previous_response_id, first.responseId);
+  now++;
+  f.mode("success");
+  const concurrent = await owner.stream(model, next, options).result();
+  assert.equal(concurrent.codexRequestTrace?.fullReason, "connection-busy");
+  assert.equal(f.bodies[2].previous_response_id, undefined);
+  assert.equal(f.instances[0].readyState, 1);
+  assert.equal(f.instances[1].readyState, 3);
+  for (const event of textEvents()) f.instances[0].emit("message", { data: JSON.stringify(event) });
+  assert.equal((await active).stopReason, "stop");
+  const after = await owner.stream(model, next, options).result();
+  assert.equal(after.codexRequestTrace?.fullReason, "connection-age-limit");
+  assert.equal(f.bodies[3].previous_response_id, undefined);
+  assert.equal(f.instances[0].closeReason, "connection_age_limit");
+});
+
+test("a saved checkpoint alone cannot identify why a Codex request was full", async t => {
+  const f = sockets(t), owner = createOpenAICodexTransportOwner();
+  t.after(() => owner.dispose());
+  const options = { apiKey: codexToken(), sessionId: "saved", transport: "auto" as const, maxRetries: 0 };
+  const current = { ...context, responsesHistory: replacement };
+  const fresh = await owner.stream(model, current, options).result();
+  assert.equal(fresh.codexRequestTrace?.fullReason, "new-connection");
+  f.instances[0].readyState = 3;
+  const closed = await owner.stream(model, current, options).result();
+  assert.equal(closed.codexRequestTrace?.fullReason, "connection-closed");
+  const changed = await owner.stream(model, current, { ...options, headers: { "x-fixture": "changed" } }).result();
+  assert.equal(changed.codexRequestTrace?.fullReason, "connection-changed");
+  const sse = await owner.stream(model, current, { ...options, transport: "sse", fetch: async () => success() }).result();
+  assert.equal(sse.codexRequestTrace?.history, "compaction");
+  assert.equal(sse.codexRequestTrace?.fullReason, undefined);
+});
+
+for (const mode of ["limit", "late-limit", "late-missing-id"] as const) {
+  test("Codex WS recovery only before response output for " + mode, async t => {
+    const f = sockets(t), owner = createOpenAICodexTransportOwner();
+    t.after(() => owner.dispose());
+    const options = { apiKey: codexToken(), sessionId: "limit", transport: "auto" as const, maxRetries: 0,
+      fetch: async () => { throw Error("unexpected HTTP"); } };
+    const first = await owner.stream(model, context, options).result();
+    const messages = [...context.messages, first, { role: "user" as const, content: "next", timestamp: 1 }];
+    f.mode(mode);
+    const second = await owner.stream(model, { messages }, options).result();
+    assert.equal(f.bodies[1].previous_response_id, first.responseId);
+    if (mode !== "limit") {
+      assert.equal(second.stopReason, "error");
+      assert.equal(f.frames.length, 2);
+      return;
+    }
+    assert.equal(second.stopReason, "stop", second.errorMessage);
+    assert.equal(second.codexRequestTrace?.fullReason, "server-connection-limit");
+    assert.equal(f.frames.length, 3);
+    assert.equal(f.bodies[2].previous_response_id, undefined);
+    assert.equal(f.instances.length, 2);
+  });
+}
 
 test("Codex preserves stream-only continuation and identifies semantic changes", async t => {
   const f = sockets(t), owner = createOpenAICodexTransportOwner();

@@ -662,7 +662,10 @@ export interface CodexRequestTrace {
 	history: "unavailable" | "settings-changed" | "compaction" | "prefix-retained" | "changed";
 	firstChangedItem?: number;
 	changedSetting?: string;
-	fullReason?: "compaction-replacement" | "continuation-disabled" | "no-previous-response" | "new-connection";
+	fullReason?: "compaction-replacement" | "continuation-disabled" | "no-previous-response" | "new-connection"
+		| "connection-age-limit" | "connection-changed" | "connection-closed" | "connection-busy"
+		| "server-connection-limit" | "previous-response-unavailable";
+	previousConnectionAgeMs?: number;
 }
 
 /** Ordered Chat Completions reasoning metadata echoed by the originating model. */
