@@ -21,6 +21,7 @@ import {
 
 export const SETTINGS_FILE_NAME = "pi-statusline.json";
 const LEGACY_SETTINGS_FILE_NAME = "pi-statusline-settings.json";
+const RETIRED_TOOL_SEGMENT = "tools";
 const SEGMENT_TEXT_FIELDS = new Set(["prefix", "suffix"]);
 const MODEL_SEGMENT_TEXT_FIELDS = new Set([
 	"prefix",
@@ -64,7 +65,7 @@ const LEGACY_STATUS_ICON_KEYS = {
 } as const;
 
 const DEFAULT_SEGMENTS: SegmentName[] = [
-	"model", "thinking", "cwd", "branch", "tools", "context", "time",
+	"model", "thinking", "cwd", "branch", "context", "time",
 ];
 
 export const DEFAULT_STATUSLINE_CONFIG: StatuslineConfig = {
@@ -86,7 +87,6 @@ export const DEFAULT_STATUSLINE_CONFIG: StatuslineConfig = {
 		thinking: { prefix: "🧠 ", suffix: "" },
 		cwd: { prefix: "📁 ", suffix: "" },
 		branch: { prefix: "🌿 ", suffix: "" },
-		tools: { prefix: "", suffix: "" },
 		context: { prefix: "🪟 ctx ", suffix: "" },
 		tokens: { prefix: "🔢 ", suffix: "" },
 		cache: { prefix: "📦 ", suffix: "" },
@@ -152,7 +152,16 @@ export function normalizeStatuslineConfig(value: unknown): {
 			diagnostics.push(invalidDiagnostic("segments", "Expected an array of segment names"));
 		} else {
 			const segments: ConfigSegmentName[] = [];
-			for (const [index, item] of value.segments.entries()) {
+			for (let index = 0; index < value.segments.length; index++) {
+				const item = value.segments[index];
+				if (item === RETIRED_TOOL_SEGMENT) {
+					// A row containing only the retired segment used to collapse when idle.
+					const nextBreak = value.segments[index + 1] === LINE_BREAK_SEGMENT_NAME;
+					if (index === 0 && nextBreak) index++;
+					else if (segments.at(-1) === LINE_BREAK_SEGMENT_NAME &&
+						(nextBreak || index === value.segments.length - 1)) segments.pop();
+					continue;
+				}
 				const path = `segments[${index}]`;
 				if (typeof item !== "string" || !isConfigSegmentName(item)) {
 					diagnostics.push(invalidDiagnostic(path, "Unknown or non-string segment name"));
@@ -183,6 +192,7 @@ export function normalizeStatuslineConfig(value: unknown): {
 			diagnostics.push(invalidDiagnostic("segmentText", "Expected an object"));
 		} else {
 			for (const [name, presentation] of Object.entries(value.segmentText)) {
+				if (name === RETIRED_TOOL_SEGMENT) continue;
 				const path = `segmentText.${name}`;
 				if (!isSegmentName(name)) {
 					diagnostics.push(unknownDiagnostic(path));
@@ -375,6 +385,7 @@ function normalizePalette(
 	const palette: SegmentPalette = {};
 	config.palette = palette;
 	for (const [name, colors] of Object.entries(value)) {
+		if (name === RETIRED_TOOL_SEGMENT) continue;
 		const path = `palette.${name}`;
 		if (!isSegmentName(name)) {
 			diagnostics.push(unknownDiagnostic(path));

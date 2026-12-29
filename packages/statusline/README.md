@@ -15,7 +15,7 @@ A representative uncolored layout:
 
 - **Zero-config default:** model, thinking, workspace, Git/PR state, context use, and local time.
 - **Responsive:** removes lower-priority segments before important information gets clipped.
-- **Quiet when idle:** activity appears only while Pi is streaming or running tools.
+- **Stable layout** keeps the reasoning level visible during nested tool calls.
 - **Native-aligned usage:** optional token, prompt-cache, subscription, cost, and latest generation-speed details.
 - **Still flexible:** JSON configuration supports custom layouts, multiline rows, colors, labels, separators, and status icons.
 
@@ -46,7 +46,7 @@ disabled rather than guessed.
 
 Install the extension and start Super Pi. The footer is enabled automatically. Optional customization is read from `~/.sp/agent/config/pi-statusline.json` (or the `config` directory under the active `SP_CODING_AGENT_DIR`). This local compatibility build intentionally registers no `/statusline` command.
 
-The default segments are `model thinking cwd branch tools context time`. Edit the `segments` array directly for a smaller or more detailed layout. `tools` takes no space while idle, and `cache` takes no space when Pi has reported no cache reads or writes.
+The default segments are `model thinking cwd branch context time`. Edit the `segments` array directly for a smaller or more detailed layout. The `cache` segment takes no space when Pi has reported no cache reads or writes.
 
 ## 💬 Commands
 
@@ -61,7 +61,7 @@ lowest-priority segment, recomputes the powerline transitions, and repeats until
 Retention priority is highest to lowest:
 
 ```text
-context model branch tools cwd thinking cost speed provider cache tokens time turn brand
+context model branch cwd thinking cost speed provider cache tokens time turn brand
 ```
 
 Explicit `line_break` entries remain row boundaries. A single segment that is still too wide is
@@ -72,10 +72,10 @@ does not request a redraw. The same timer refreshes a visible clock when the min
 If fitting hides the clock, the next wider render picks up the current time. A footer configured
 without both periodic segments needs no interval.
 
-### Activity, Git, and PR state
+### Reasoning level, Git, and PR state
 
-- During active work, `tools` shows `💭 thinking` or `⚙ <tool>` with parallel counts.
-- Activity disappears after the agent settles and resets across session replacement or shutdown.
+- The `thinking` segment shows the selected reasoning level. Follow tool progress in the conversation.
+- The footer ignores the retired `tools` entries in older layouts, palettes, and segment text settings.
 - Clean repositories show no Git counters.
 - Dirty counters are `⇡` ahead, `⇣` behind, `+` staged, `~` modified/deleted, `?` untracked, and `!`
   conflicts.
@@ -223,7 +223,7 @@ existing responsive priorities may still omit the model rather than overflow the
 Configure layout by editing the `segments` array. Available data segments:
 
 ```text
-brand provider model thinking cwd branch tools context tokens cache cost speed time turn
+brand provider model thinking cwd branch context tokens cache cost speed time turn
 ```
 
 Data segments must be unique. `line_break` may repeat when data segments separate occurrences, but consecutive breaks are invalid. It has no `segmentText` entry. Leading or trailing breaks represent empty rows.

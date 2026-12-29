@@ -72,7 +72,6 @@ const SEGMENT_RETENTION_PRIORITY: Readonly<Record<RenderSegment["name"], number>
 	context: 120,
 	model: 110,
 	branch: 100,
-	tools: 90,
 	cwd: 80,
 	thinking: 70,
 	cost: 60,

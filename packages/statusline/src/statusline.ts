@@ -44,8 +44,6 @@ export function registerStatusline(pi: ExtensionAPI) {
 		turnCount: 0,
 		contextUsage: undefined,
 		compactionPending: false,
-		activeTools: new Map(),
-		isStreaming: false,
 		thinkingLevel: "off",
 		duplicateExtensions: [],
 		extensionStatusIconAliases: EMPTY_EXTENSION_STATUS_ICON_ALIASES,
@@ -120,8 +118,8 @@ export function registerStatusline(pi: ExtensionAPI) {
 		}, GIT_STATUS_EVENT_DEBOUNCE_MS);
 	};
 
-	const scheduleGitStatusRefreshForContext = (ctx: ExtensionContext) => {
-		if (!loaded?.config.segments.includes("branch")) return;
+	const scheduleGitStatusRefreshForContext = (_event: unknown, ctx: ExtensionContext) => {
+		if (!ownsRuntime(ctx) || !loaded?.config.segments.includes("branch")) return;
 		if (!activeGitStatusTarget || activeGitStatusTarget.cwd !== ctx.cwd) return;
 		scheduleGitStatusRefresh(activeGitStatusTarget.cwd, activeGitStatusTarget.generation);
 	};
@@ -225,8 +223,6 @@ export function registerStatusline(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		runtime.turnCount = 0;
 		runtime.compactionPending = false;
-		runtime.activeTools.clear();
-		runtime.isStreaming = false;
 		runtime.generationStartedAtMs = undefined;
 		runtime.tokenSpeed = undefined;
 		loaded = loadStatuslineSettingsForAgent(agentDir);
@@ -257,8 +253,6 @@ export function registerStatusline(pi: ExtensionAPI) {
 		clearGitStatusDebounce();
 		pendingGitStatusRefresh = undefined;
 		runtime.gitStatus = undefined;
-		runtime.activeTools.clear();
-		runtime.isStreaming = false;
 		runtime.compactionPending = false;
 		runtime.generationStartedAtMs = undefined;
 		runtime.tokenSpeed = undefined;
@@ -288,24 +282,9 @@ export function registerStatusline(pi: ExtensionAPI) {
 		refresh();
 	});
 
-	pi.on("agent_start", (_event, ctx) => {
-		if (!ownsRuntime(ctx)) return;
-		runtime.isStreaming = true;
-		refresh();
-	});
-
-	pi.on("agent_end", (_event, ctx) => {
-		if (!ownsRuntime(ctx)) return;
-		runtime.activeTools.clear();
-		scheduleGitStatusRefreshForContext(ctx);
-		refresh();
-	});
-
 	pi.on("agent_settled", (_event, ctx) => {
-		if (!ownsRuntime(ctx)) return;
-		runtime.isStreaming = false;
+		if (!ownsRuntime(ctx) || !runtime.compactionPending) return;
 		runtime.compactionPending = false;
-		runtime.activeTools.clear();
 		refresh();
 	});
 
@@ -329,7 +308,7 @@ export function registerStatusline(pi: ExtensionAPI) {
 			);
 			runtime.generationStartedAtMs = undefined;
 			refresh();
-		} else if (event.message.role === "toolResult") {
+		} else if (event.message.role === "toolResult" && event.message.usage) {
 			addFooterUsage(runtime.usageSummary, event.message.usage);
 			refresh();
 		}
@@ -346,32 +325,13 @@ export function registerStatusline(pi: ExtensionAPI) {
 	pi.on("turn_start", (_event, ctx) => {
 		if (!ownsRuntime(ctx)) return;
 		runtime.turnCount += 1;
-		runtime.isStreaming = true;
-		refresh();
+		if (loaded?.config.segments.includes("turn")) refresh();
 	});
 
-	pi.on("turn_end", (_event, ctx) => {
-		if (!ownsRuntime(ctx)) return;
-		scheduleGitStatusRefreshForContext(ctx);
-		refresh();
-	});
-
-	pi.on("tool_execution_start", (event, ctx) => {
-		if (!ownsRuntime(ctx)) return;
-		const currentCount = runtime.activeTools.get(event.toolName) ?? 0;
-		runtime.activeTools.set(event.toolName, currentCount + 1);
-		refresh();
-	});
-
-	pi.on("tool_execution_end", (event, ctx) => {
-		if (!ownsRuntime(ctx)) return;
-		const currentCount = runtime.activeTools.get(event.toolName) ?? 0;
-		if (currentCount <= 1) runtime.activeTools.delete(event.toolName);
-		else runtime.activeTools.set(event.toolName, currentCount - 1);
-
-		scheduleGitStatusRefreshForContext(ctx);
-		refresh();
-	});
+	// Only a changed Git summary can request a redraw from these events.
+	pi.on("tool_execution_end", scheduleGitStatusRefreshForContext);
+	pi.on("turn_end", scheduleGitStatusRefreshForContext);
+	pi.on("agent_end", scheduleGitStatusRefreshForContext);
 }
 
 function formatSettingsDiagnostics(loaded: LoadedStatuslineSettings): string {

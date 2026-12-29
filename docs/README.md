@@ -45,6 +45,7 @@
 - [分支摘要配置](branch-summaries.md)：输出额度、历史输入预留、推理预算和空结果处理。
 - [Responses 压缩修复计划](responses-compaction-repair-plan.md)与[订阅对照和跨模型复现](evidence/codex-compaction-chain-2026-12-19.md)记录压缩后续接、用量和摘要策略验证。参见[冻结候选的 Astra 实机复验](evidence/codex-compaction-chain-2026-12-19.md#冻结候选的-astra-实机复验)。[按供应商选择摘要](../packages/provider-aware-compaction/README.md)说明同路由缓存和跨供应商授权。
 - [自动压缩百分比](auto-compaction.md)默认 85%，按供应商和模型保存。文档说明缓存计量、状态栏阈值和[压缩后仍达阈值时的处理](auto-compaction.md#压缩后仍然达到阈值)。
+- [底部状态栏](../packages/statusline/README.md)说明推理档位、上下文和用量显示。[工具事件回归](evidence/statusline-tool-activity.md)记录移除工具计数后的布局与刷新检查。
 - [压缩后上下文钩子验证](evidence/responses-context-hooks-2026-12-20.md)覆盖工具执行后的自动续接、重启恢复、请求预览和跨账户回退。
 - [Swarm 唤醒后的 Codex 压缩](evidence/codex-wake-compaction.md)记录工具续接时的指令一致性、压缩前校验和中断后的会话恢复。[唤醒后的工具发现](evidence/swarm-wake-prefix.md)验证下一轮请求仍保留协调说明。
 

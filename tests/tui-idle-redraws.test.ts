@@ -47,7 +47,7 @@ test("statusline polls git without unchanged redraws and ticks only a fitted, ch
 		else process.env.SP_CODING_AGENT_DIR = previous;
 		fixture.cleanup();
 	});
-	t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1000 });
+	t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"], now: 1000 });
 	const intervals = t.mock.method(globalThis, "setInterval");
 	const statuses = new Map();
 	const ctx = { mode: "tui", cwd: root, sessionManager: {}, isProjectTrusted: () => false,
@@ -70,8 +70,16 @@ test("statusline polls git without unchanged redraws and ticks only a fitted, ch
 	async function tick() { t.mock.timers.tick(30_000); await settle(); }
 	await install(["branch", "line_break", "time"]);
 	const first = footer!.render(120);
-	await tick();
-	assert.equal(polls, 2);
+	hooks.get("tool_execution_end")({ toolName: "edit" }, ctx);
+	hooks.get("tool_execution_end")({ toolName: "codemode" }, ctx);
+	assert.equal(requests, 0, "tool completion alone cannot repaint the branch");
+	t.mock.timers.tick(250);
+	await settle();
+	assert.equal(polls, 2, "the two completions share one Git check");
+	assert.equal(requests, 0, "a post-tool Git poll with unchanged state stays quiet");
+	t.mock.timers.tick(30_000 - 250);
+	await settle();
+	assert.equal(polls, 3);
 	assert.equal(requests, 0, "same minute and clean branch");
 	await tick();
 	assert.equal(requests, 1);
