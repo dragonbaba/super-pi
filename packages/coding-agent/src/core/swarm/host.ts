@@ -63,7 +63,7 @@ const parameters = Type.Object({
 	assignments: Type.Optional(Type.Array(Type.Object({
 		name: address, text: Type.String({ minLength: 1, maxLength: POST_BYTES }),
 	}, { additionalProperties: false }), { minItems: 1, maxItems: HARD_MAX_TASKS,
-		description: "post(kind:work) only. One requestId for the batch. Give each available shared waiting or hibernated member a distinct fix and acceptance check. Omit top-level name and text." })),
+		description: "post(kind:work) only. One requestId for the batch. Give each available shared waiting or hibernated member a distinct fix and acceptance check. Omit top-level name and text. Rejected batches send nothing. Check the numbered targets against status before resubmitting." })),
 	continueTurn: Type.Optional(Type.Boolean({ description: "Spawn only. Continue independent work alongside readers. Active verifiers and blind members require a read-only workspace until handoff." })),
 	offset: Type.Optional(Type.Integer({ minimum: 0, maximum: REPORT_BYTES })),
 	name: Type.Optional(address), blindGroup: Type.Optional(address),
