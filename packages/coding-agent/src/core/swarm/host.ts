@@ -235,7 +235,7 @@ const COORDINATOR_GUIDANCE = DIRECT_CALL +
 	"Read inbox with read alone, pass each cursor even at remaining=0. Check status.pendingChecks, inspect read(requestId), verify(requestId,commands) only as approved. " +
 	"Call verify alone. It resumes the verifier. Stay read-only until handoff. " +
 	"Use resume(name,blockerId,text) or takeover(name,blockerId) from status. Only resume can revise scope. Notes only inform. " +
-	"For a blind failure, reveal its group first. Check partial work. Spawn a shared member in the same role with replaces or use recover(name,text) after verifying completion. " +
+	"Reveal blind failures first. Check partial work. Use replaces or recover(name,text) after verification. " +
 	"Use read(name) for conclusions, nextOffset as offset. Fresh work requestId except identical retries. Unless the user asks, omit launches, member names, route- IDs, workerId and blindGroup.";
 
 const BOOST_GUIDANCE = "Boost: open with one fresh blind group in a single spawn. Give only facts, scope and criteria. Prefer different families and independent methods. " +
