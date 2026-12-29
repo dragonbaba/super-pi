@@ -25,7 +25,7 @@ export class SwarmCoordination {
 	#afterHandoff = false;
 	#seen = 0;
 	#pending = 0;
-	// Both sets are bounded by the team's reserved shared identities. Keep no files or message bodies.
+	// Bounded by reserved member identities. Blind failures participate only after reveal.
 	readonly revisited = new Set<string>();
 	readonly #owners = new Map<string, string>();
 	readonly participants = new Set<string>();
@@ -48,6 +48,14 @@ export class SwarmCoordination {
 	assigned(id: string): void {
 		this.participants.add(id);
 		this.#afterHandoff = false;
+	}
+
+	revealedFailure(id: string): void {
+		if (this.participants.has(id)) return;
+		this.participants.add(id);
+		this.#afterHandoff = true;
+		this.#seen &= ~Signal.Failure;
+		this.#pending |= Signal.Failure;
 	}
 
 	handoff(): void {
@@ -130,7 +138,7 @@ export class SwarmCoordination {
 			guidance: total ? "Unfinished work. Use resume(name,blockerId,text) or takeover(name,blockerId) now. Include scope to revise the file boundary. Use status for omitted decisions." : undefined,
 			skippedReviews: skippedReviews.length ? skippedReviews : undefined, moreSkippedReviews: omittedReviews || undefined,
 			failures, moreFailures: omittedFailures || undefined,
-			failureGuidance: failures || omittedFailures ? "Inspect partial work. If unassigned spawn a same-role member with replaces set to the failed name. Do not duplicate assigned work. After verifying local completion or handoff use recover(name,text) with evidence. Check status for omissions." : undefined,
+			failureGuidance: failures || omittedFailures ? "Inspect partial work. If unassigned spawn a shared member in the same role with replaces set to the failed name. Do not duplicate assigned work. After verifying local completion or handoff use recover(name,text) with evidence. Check status for omissions." : undefined,
 			reviewGuidance: skippedReviews.length || omittedReviews ? "These reviews did not run. Check later evidence and reassign only missing checks after integration. Use status for omitted reviews." : undefined,
 			available: available.length ? available : undefined });
 	}
