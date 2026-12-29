@@ -8,7 +8,7 @@ import { AgentSession } from "../packages/coding-agent/src/core/agent-session.ts
 import { collectCacheOverlapEstimates, computeCacheOverlapTotals, detectCacheOverlapEstimate } from "../packages/coding-agent/src/core/cache-stats.ts";
 import { SessionManager, type SessionEntry } from "../packages/coding-agent/src/core/session-manager.ts";
 import { formatAstraModeUsage } from "../packages/coding-agent/src/core/astra-mode-usage.ts";
-import { getCacheTurnProfile, latestCodexRequestSummary } from "../packages/coding-agent/src/core/cache-turn-profile.ts";
+import { codexFullRequestNotice, getCacheTurnProfile, latestCodexRequestSummary } from "../packages/coding-agent/src/core/cache-turn-profile.ts";
 import { InteractiveMode } from "../packages/coding-agent/src/modes/interactive/interactive-mode.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../packages/coding-agent/src/core/slash-commands.ts";
 import { alphaSession } from "./helpers/alpha-session.ts";
@@ -276,6 +276,30 @@ test("large zero-cache observations display recorded counts without diagnosing a
 		assert.match(text, /Length-only overlap bound: up to 251k/);
 		assert.match(text, /Token counts do not establish shared content or a cache-miss cause/);
 		assert.doesNotMatch(text, /cache cause unknown|expired|re-billed/);
+	} finally { chat.clear(); footer.dispose(); }
+});
+
+test("a full Codex request reports the observed rotation separately from cache attribution", () => {
+	const prior = message(500, 144000), current = message(138241, 7424);
+	prior.api = current.api = "openai-codex-responses";
+	const trace = current.codexRequestTrace = { adapterBuild: "source", transport: "websocket-full", instructions: "top-level",
+		history: "compaction", fullReason: "connection-age-limit", previousConnectionAgeMs: 3600123 };
+	const { mode, chat, footer } = uiFixture([prior]);
+	mode.runtimeHost.session.getPrefixObservation = () => ({ comparisonState: "available", diagnostic: { reasonCode: "PREVIOUS_RESPONSE_MODE_CHANGED" } });
+	try {
+		mode.maybeShowCacheMissNotice(current);
+		const notice = plain(chat).replace(/\s+/g, " ");
+		assert.match(notice, /145,665 tokens; cache read: 7,424 \(5\.1%\)/);
+		assert.match(notice, /PREVIOUS_RESPONSE_MODE_CHANGED; this is not a server diagnosis/);
+		assert.match(notice, /full input after the WebSocket reached its local age limit \(3600s\)/);
+		assert.match(latestCodexRequestSummary(entries(current))!, /history compaction \(connection-age-limit\) \(3600s\)/);
+		assert.equal(codexFullRequestNotice({ ...current, api: "openai-responses" }), "");
+		assert.equal(codexFullRequestNotice({ ...current, codexRequestTrace: { ...trace, transport: "websocket-delta" } }), "");
+		Object.assign(trace, { previousConnectionAgeMs: "secret" });
+		assert.doesNotMatch(codexFullRequestNotice(current), /secret|NaN/);
+		assert.doesNotMatch(latestCodexRequestSummary(entries(current))!, /secret|NaN/);
+		Object.assign(trace, { fullReason: "secret" });
+		assert.equal(codexFullRequestNotice(current), "");
 	} finally { chat.clear(); footer.dispose(); }
 });
 

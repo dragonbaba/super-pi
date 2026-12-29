@@ -5,6 +5,26 @@ import type { SessionEntry } from "./session-manager.ts";
 const TRACE_REASON = /^[a-z_-]{1,48}$/;
 const ADAPTER_BUILD = /^(?:source|[0-9a-f]{64})$/;
 
+function previousConnectionAge(ms?: number): string {
+	return ms !== undefined && Number.isSafeInteger(ms) && ms > 0 ? ` (${Math.floor(ms / 1000)}s)` : "";
+}
+
+/** Only show locally observed transport facts from this response, including on session replay. */
+export function codexFullRequestNotice(message: AssistantMessage): string {
+	const trace = message.codexRequestTrace;
+	if (message.api !== "openai-codex-responses" || trace?.transport !== "websocket-full") return "";
+	switch (trace.fullReason) {
+		case "connection-age-limit":
+			return ` The client sent full input after the WebSocket reached its local age limit${previousConnectionAge(trace.previousConnectionAgeMs)}.`;
+		case "server-connection-limit": return " The client sent full input after a WebSocket connection limit error.";
+		case "previous-response-unavailable": return " The client sent full input after the previous response ID was rejected.";
+		case "connection-closed": return " The client sent full input because the previous WebSocket was closed.";
+		case "connection-changed": return " The client sent full input because the WebSocket connection settings changed.";
+		case "connection-busy": return " The client sent full input because the previous WebSocket was busy.";
+		default: return "";
+	}
+}
+
 /** Describe the most recent response on this branch. Imported and legacy records may lack these facts. */
 export function latestCodexRequestSummary(branch: readonly SessionEntry[]): string | undefined {
 	for (let i = branch.length - 1; i >= 0; i--) {
@@ -22,7 +42,8 @@ export function latestCodexRequestSummary(branch: readonly SessionEntry[]): stri
 		const reason = trace.changedSetting ?? trace.fullReason;
 		const recovery = trace.recovery === "reconnected" || trace.recovery === "temporary-sse" ? ` (${trace.recovery})` : "";
 		const detail = typeof reason === "string" && TRACE_REASON.test(reason) ? ` (${reason})` : "";
-		return `${trace.transport}${recovery}, instructions ${trace.instructions}, history ${trace.history}${position}${detail}, adapter ${trace.adapterBuild.slice(0, 16)}`;
+		const age = trace.transport === "websocket-full" && reason === "connection-age-limit" ? previousConnectionAge(trace.previousConnectionAgeMs) : "";
+		return `${trace.transport}${recovery}, instructions ${trace.instructions}, history ${trace.history}${position}${detail}${age}, adapter ${trace.adapterBuild.slice(0, 16)}`;
 	}
 	return undefined;
 }
