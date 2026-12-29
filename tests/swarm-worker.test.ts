@@ -247,17 +247,19 @@ test("compiled workers classify structured HTTP and stream failures without retr
 		assert.equal(result.failure, failure, api + " " + status);
 		assert.equal(result.diagnostic?.transport, "sse");
 		assert.equal(result.diagnostic.maxRetries, 0);
+		assert.equal(result.diagnostic.phase, "initial");
+		assert.equal(result.resumable, undefined);
 		if (status >= 400) assert.equal(result.diagnostic.httpStatus, status, api);
 		if (status === 200) assert.equal(result.diagnostic.code, "type" in error ? error.type : error.code);
 		assert.doesNotMatch(JSON.stringify(result), /private/);
 	}
 });
 
-test("Codex SSE reset after a successful tool offers coordinator recovery without a third request", async t => {
+for (const wait of [false, true]) test("Codex SSE reset after a note offers recovery without a third request, wait=" + wait, async t => {
 	const owned = createOwnedTaskFixture("swarm-codex-reset-");
 	t.after(() => owned.cleanup());
 	const call = { id: "fc_test", type: "function_call", call_id: "completed-1", name: "board_post",
-		arguments: JSON.stringify({ to: "coordinator", kind: "note", text: "sent once" }) };
+		arguments: JSON.stringify({ to: "coordinator", kind: "note", text: "sent once", wait }) };
 	const events = [
 		{ type: "response.output_item.added", output_index: 0, item: { ...call, arguments: "" } },
 		{ type: "response.function_call_arguments.delta", output_index: 0, delta: call.arguments },
@@ -275,6 +277,32 @@ test("Codex SSE reset after a successful tool offers coordinator recovery withou
 	const result = await runWorker(t.signal, owned.root, hook, "openai-codex-responses", 1);
 	assert.ok(result.status === "failed" && result.resumable);
 	assert.equal(result.diagnostic?.code, "ECONNRESET");
+	assert.equal(result.diagnostic.phase, wait ? "after-ready-note" : "after-tools");
+});
+
+test("a transient error cannot bypass pending decisions, a different last tool, or history capacity", async t => {
+	const owned = createOwnedTaskFixture("swarm-guard-");
+	t.after(() => owned.cleanup());
+	for (const scenario of ["blocked", "other", "capacity"]) {
+		const post = (index: number, kind: string, wait: boolean) => ({ index, id: "call" + index, type: "function",
+			function: { name: "board_post", arguments: JSON.stringify({ to: "coordinator", kind, text: "done", wait }) } });
+		const calls = [post(0, scenario === "blocked" ? "blocked" : "note", true)];
+		if (scenario === "other") calls.push(post(1, "note", false));
+		const hook = `
+			let requests = 0;
+			globalThis.fetch = async () => {
+				if (++requests === 2) return new Response("unavailable", {status:503});
+				if (requests !== 1) process.exit(91);
+				const delta = {content:"x".repeat(${scenario === "capacity" ? 1100000 : 1}),tool_calls:${JSON.stringify(calls)}};
+				return new Response("data: " + JSON.stringify({id:"fixture",choices:[{index:0,delta,finish_reason:"tool_calls"}]}) + "\\n\\ndata: [DONE]\\n\\n",
+					{ headers:{"content-type":"text/event-stream"} });
+			};`;
+		const result = await runWorker(t.signal, owned.root, hook, "openai-completions", calls.length);
+		assert.ok(result.status === "failed" && !result.resumable, scenario);
+		assert.equal(result.diagnostic?.httpStatus, 503);
+		assert.equal(result.diagnostic.historyLimit, scenario === "capacity" ? true : undefined);
+		assert.equal(result.diagnostic.phase, scenario === "capacity" ? "after-ready-note" : "after-tools");
+	}
 });
 
 test("a provider outage after a board post neither repeats the tool nor replays its follow-up", async t => {
@@ -283,17 +311,25 @@ test("a provider outage after a board post neither repeats the tool nor replays 
 	const call = { index: 0, id: "first", type: "function", function: { name: "board_post",
 		arguments: JSON.stringify({ to: "coordinator", kind: "note", text: "once" }) } };
 	const data = { id: "offline", choices: [{ index: 0, delta: { tool_calls: [call] }, finish_reason: "tool_calls" }] };
-	const hook = (reset: boolean) => `
+	const hook = (status: number) => `
 		let requests = 0;
 		globalThis.fetch = async () => {
 			if (++requests === 1) return new Response(${JSON.stringify("data: " + JSON.stringify(data) + "\n\ndata: [DONE]\n\n")},
 				{headers:{"content-type":"text/event-stream"}});
 			if (requests !== 2) process.exit(91);
-			if (${reset}) throw Object.assign(new Error("local fixture"), {code:"ECONNRESET"});
-			return new Response("unavailable", {status:502});
+			if (!${status}) throw Object.assign(new Error("local fixture"), {code:"ECONNRESET"});
+			return new Response("unavailable", {status:${status}});
 		};`;
-	assert.deepEqual(await runWorker(t.signal, owned.root, hook(false), "openai-completions", 1),
-		{ status: "failed", failure: "transient", diagnostic: { transport: "sse", maxRetries: 0, httpStatus: 502 } });
-	assert.deepEqual(await runWorker(t.signal, owned.root, hook(true), "openai-completions", 1),
-		{ status: "failed", failure: "transient", diagnostic: { transport: "sse", maxRetries: 0, code: "ECONNRESET" }, resumable: true });
+	for (const httpStatus of [502, 503, 504]) {
+		assert.deepEqual(await runWorker(t.signal, owned.root, hook(httpStatus), "openai-completions", 1),
+			{ status: "failed", failure: "transient", resumable: true,
+				diagnostic: { transport: "sse", maxRetries: 0, httpStatus, phase: "after-tools" } });
+	}
+	assert.deepEqual(await runWorker(t.signal, owned.root, hook(0), "openai-completions", 1),
+		{ status: "failed", failure: "transient", diagnostic: { transport: "sse", maxRetries: 0, code: "ECONNRESET", phase: "after-tools" }, resumable: true });
+	for (const status of [400, 429, 500]) {
+		const result = await runWorker(t.signal, owned.root, hook(status), "openai-completions", 1);
+		assert.ok(result.status === "failed" || result.status === "quota");
+		assert.equal(result.resumable, undefined);
+	}
 });

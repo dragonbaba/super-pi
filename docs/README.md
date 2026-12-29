@@ -181,6 +181,7 @@
 - [Swarm 阻塞与验证申请](evidence/swarm-decisions.md)记录同轮解除、退回修订、协调器接管和底栏告警的回归验证。
 - [Swarm 失败恢复](evidence/swarm-recovery.md)记录成员请求诊断、恢复时调整文件范围、接手与再次失败的验证。
 - [Swarm 盲组揭示后的失败恢复](evidence/swarm-revealed-failure.md)记录同角色接手、验收、组间隔离和底栏告警的回归验证。
+- [Swarm 交接后的请求中断](evidence/swarm-ready-interruption.md)记录交接备注送达后的断线、网关错误、显式恢复和补审提示。
 - [团队模式使用方法](native-swarm-design.md#在交互式会话中使用)介绍 `/swarm 任务`、团队管理和停止。[成员模型选择](evidence/swarm-model-selection.md)记录 `/swarm models` 菜单入口和保存验证。[输入框上方的工作进度与中断提示](evidence/native-swarm-worker-dock.md)记录顺序派工、子代理共用面板、刷新频率和分配测量。[只读调查交接与面板收起](evidence/swarm-quiet-handoff.md)说明未交卷和真实阻塞的处理。[调查工具与长行搜索](evidence/swarm-investigation-tools.md)记录并发查询、权限和命中片段验证。[持续编排验证](evidence/swarm-coordinator-rounds.md)记录新问题分工、批量返工、压缩后恢复目标与收尾条件。[工具排队与并发](evidence/swarm-workspace-waits.md)记录队首归因、单文件并发和面板开销。[成员脚本并发读取](evidence/swarm-batch-reads.md)记录同一批次的耗时、取消和两轮派工验证。[成员顺序和统计](evidence/swarm-role-order.md)解释自动排序和底栏计数范围。[协调器文件冲突回归](evidence/swarm-coordinator-edits.md)说明如何核对成员分工、按整批目标排队和保护盲审。
 - [Native Swarm 设计与实施契约 v1](native-swarm-design.md)规定动态团队、异构验证、读写屏障和主界面展示。[评测规程](native-swarm-evaluation.md)列出五个历史案例、后端对照和协作质量门禁。[初始复核](evidence/native-swarm-review.md)记录现有行为。[P0-A 离线后端实测](evidence/native-swarm-p0a-backend-benchmark.md)说明 Windows 首选常驻子进程的依据及代价。[P0-B 宿主验证](evidence/native-swarm-p0b-host.md)覆盖原生授权、回放、用量和热路径。[P0-C 运行时实测](evidence/native-swarm-p0c-runtime.md)覆盖编译入口、进程上限、凭据撤销、读写屏障与板面。[P0-D 离线预览](evidence/native-swarm-p0d-preview.md)覆盖交互式 `/swarm`、盲测、父端代跑、模型选择、单行状态与停止。
 - [P0-D 双模型小样本](evidence/native-swarm-p0d-live-smoke.md)记录合成题上的真实模型分工、验证回填、主答复中的内部信息与资源采样边界。

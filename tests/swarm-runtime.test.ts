@@ -86,7 +86,8 @@ test("the selected executable uses IPC and exits cleanly on stop", { timeout: 15
 	}
 });
 
-for (const scenario of ["slow requests", "socket reset"]) test(scenario + " after a tool keeps the same worker and prior results for explicit resume", { timeout: 20000 }, async t => {
+for (const scenario of ["slow requests", "socket reset", "ready reset", "ready 503"]) test(scenario + " after a tool keeps the same worker and prior results for explicit resume", { timeout: 20000 }, async t => {
+	const ready = scenario.startsWith("ready");
 	const owned = createOwnedTaskFixture("swarm-response-");
 	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 2 });
 	const replies = [new Pending<ServerResponse>(), new Pending<ServerResponse>(), new Pending<ServerResponse>()];
@@ -94,7 +95,7 @@ for (const scenario of ["slow requests", "socket reset"]) test(scenario + " afte
 	const server = createServer(async (req, res) => {
 		let body = "";
 		for await (const data of req) body += data;
-		res.writeHead(200, { "content-type": "text/event-stream" });
+		if (requests.length !== 1 || scenario !== "ready 503") res.writeHead(200, { "content-type": "text/event-stream" });
 		replies[requests.push(body) - 1].resolve(res);
 	});
 	t.after(async () => { server.close(); server.closeAllConnections(); await team.drain(); owned.cleanup(); });
@@ -130,35 +131,45 @@ for (const scenario of ["slow requests", "socket reset"]) test(scenario + " afte
 	assert.ok(old.requestId);
 	assert.equal(team.activity.slow, 1);
 	first.end(frame({ tool_calls: [{ index: 0, id: "completed-1", type: "function",
-		function: { name: "board_post", arguments: JSON.stringify({ to: "coordinator", kind: "note", text: "sent once" }) } }] }, "tool_calls") + done);
+		function: { name: "board_post", arguments: JSON.stringify({ to: "coordinator", kind: "note", text: "sent once", wait: ready }) } }] }, "tool_calls") + done);
 	const second = await replies[1].promise;
 	assert.equal(usage, 1);
 	assert.equal(team.activity.slow, 0);
 	assert.equal(team.wake.hasPending, false);
 	assert.throws(() => team.stopRequest("reader", old.requestId!), /No matching/);
-	warn();
-	const resumed = team.status("reader").response!.requestId!;
-	assert.notEqual(resumed, old.requestId);
-	second.write(frame({ content: "incomplete-text" }, null));
-	while (team.status("reader").response?.phase !== "streaming") await delay(5, undefined, { signal: t.signal });
-	assert.equal(team.activity.slow, 0);
-	assert.equal(team.wake.hasPending, false);
-	warn();
-	const stalled = team.status("reader").response!;
-	assert.equal(stalled.phase, "stalled");
-	assert.equal(team.activity.rows.get(member.workerId)?.stalled, true);
-	assert.throws(() => team.stopRequest("reader", resumed), /No matching/);
-	if (scenario === "socket reset") second.socket!.resetAndDestroy();
-	else {
-		team.stopRequest("reader", stalled.requestId!);
-		team.stopRequest("reader", stalled.requestId!);
-		assert.equal(team.status("reader").response?.phase, "stopping");
+	let staleId = old.requestId;
+	if (ready) {
+		if (scenario === "ready 503") second.writeHead(503).end("unavailable");
+		else second.socket!.resetAndDestroy();
+	} else {
+		warn();
+		const resumed = team.status("reader").response!.requestId!;
+		assert.notEqual(resumed, old.requestId);
+		second.write(frame({ content: "incomplete-text" }, null));
+		while (team.status("reader").response?.phase !== "streaming") await delay(5, undefined, { signal: t.signal });
+		assert.equal(team.activity.slow, 0);
+		assert.equal(team.wake.hasPending, false);
+		warn();
+		const stalled = team.status("reader").response!;
+		assert.equal(stalled.phase, "stalled");
+		staleId = stalled.requestId!;
+		assert.equal(team.activity.rows.get(member.workerId)?.stalled, true);
+		assert.throws(() => team.stopRequest("reader", resumed), /No matching/);
+		if (scenario === "socket reset") second.socket!.resetAndDestroy();
+		else {
+			team.stopRequest("reader", staleId);
+			team.stopRequest("reader", staleId);
+			assert.equal(team.status("reader").response?.phase, "stopping");
+		}
 	}
 	await team.waitForIdle();
 	const handoff = team.status("reader");
 	assert.equal(handoff.state, "waiting", JSON.stringify(handoff));
-	if (scenario === "socket reset") {
-		assert.match(handoff.issue!, /ECONNRESET|UND_ERR_SOCKET|EPIPE/);
+	if (scenario !== "slow requests") {
+		assert.match(handoff.issue!, scenario === "ready 503" ? /HTTP 503/ : /ECONNRESET|UND_ERR_SOCKET|EPIPE/);
+		assert.equal(handoff.diagnostic?.phase, ready ? "after-ready-note" : "after-tools");
+		assert.deepEqual(team.inspect("reader").diagnostic, handoff.diagnostic);
+		if (ready) assert.match(handoff.issue!, /note delivered/i);
 		assert.equal(handoff.failure, "transient");
 		assert.equal(team.summary().failed, 0);
 	}
@@ -170,7 +181,7 @@ for (const scenario of ["slow requests", "socket reset"]) test(scenario + " afte
 	const third = await replies[2].promise;
 	assert.equal(team.status("reader").diagnostic, undefined);
 	assert.equal(team.status("reader").issue, undefined);
-	assert.throws(() => team.stopRequest("reader", stalled.requestId!), /No matching/);
+	assert.throws(() => team.stopRequest("reader", staleId), /No matching/);
 	assert.match(requests[2], /completed-1/);
 	assert.doesNotMatch(requests[2], /incomplete-text/);
 	third.end(frame({ content: "done" }, "stop") + done);
@@ -226,8 +237,8 @@ test("all adapters boot, a failed follow-up never replays a post, and cancellati
 			await worker.start();
 			assert.ok(worker.pid);
 			if (index === 0) {
-				assert.deepEqual(await worker.submit("post"), { status: "failed", failure: "transient",
-					diagnostic: { transport: "sse", maxRetries: 0, httpStatus: 502 } });
+				assert.deepEqual(await worker.submit("post"), { status: "failed", failure: "transient", resumable: true,
+					diagnostic: { transport: "sse", maxRetries: 0, httpStatus: 502, phase: "after-tools" } });
 				assert.equal(requests, 2);
 			} else if (index === workerApis.length) {
 				const incoming = once(server, "request", { signal });

@@ -3077,6 +3077,43 @@ test("interrupting a slow author keeps the recovered work separate from the skip
 	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "author" }]);
 });
 
+for (const resumable of [true, false]) test("interrupted author handoff retains the missed review, resumable=" + resumable, async t => {
+	const { team, accept, finish, starts } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build integrated work");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	finish("author", { status: "failed", failure: "transient", resumable: resumable || undefined,
+		diagnostic: { transport: "sse", maxRetries: 0, phase: "after-ready-note", httpStatus: 503,
+			historyLimit: resumable ? undefined : true } });
+	await team.waitForIdle();
+	const author = team.status("author");
+	assert.equal(author.skippedReview, "review");
+	assert.equal(team.status("review").skippedFor, "author");
+	assert.equal(starts.length, 1);
+	assert.equal(author.diagnostic?.phase, "after-ready-note");
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const panel = new SwarmPanel(team, { terminal: { rows: 32 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
+	const frame = panel.render(160);
+	assert.equal(panel.render(160), frame);
+	assert.match(frame.join(""), /未执行审查 review.*HTTP 503.*交接消息已送达/);
+	assert.match(frame.join(""), resumable ? /Resume with blockerId/ : /历史超出保留上限/);
+	panel.close();
+	const receipt = resumable ? team.decide("takeover", "author", author.blockerId!) :
+		team.recover("author", "verified existing work");
+	assert.equal(receipt.skippedReview, "review");
+	assert.match(receipt.guidance!, /Reassign/);
+	assert.equal(team.summary().unhandledFailures ?? 0, 0);
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "author" }]);
+	accept({ ...member("recheck"), capability: "verifier" });
+	await tick();
+	finish("recheck");
+	await team.waitForIdle();
+	assert.equal(team.status("review").state, "killed");
+	assert.equal(team.status("recheck").state, "completed");
+});
+
 test("response recovery withdraws only the matching alert, preserving other members and quiet handoffs", async () => {
 	const { team, accept, finish } = fixture();
 	accept(member("a"), member("b"));

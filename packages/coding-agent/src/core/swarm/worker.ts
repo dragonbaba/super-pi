@@ -73,6 +73,7 @@ function report(event: AgentEvent): void {
 
 let shared = false;
 let readyNote: string | undefined;
+let readyNoteCall: string | undefined;
 const stream: StreamFn = async (model: Model<Api>, context, options) => {
 	if (closing || auth || !working || !adapter) throw Error("No active Swarm turn");
 	options?.signal?.throwIfAborted();
@@ -109,7 +110,8 @@ const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLeng
 const postTool: AgentTool<typeof postParameters> = {
 	name: "board_post", label: "Board", description: "Authors ready for review send a note to coordinator with wait:true, then end the turn. Notes inform without waking. Use work only for a new peer task. Send blockers to coordinator. If you clear your own blocked issue this turn, send resolved to coordinator explaining how in text before handoff. Notes cannot clear it. Verifiers: for a proven defect send one repair with text and evidence directly to the waiting author now. Use verification_request with verification to coordinator for missing evidence or final tests. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
 	parameters: postParameters,
-	async execute(_id, args) {
+	async execute(id, args) {
+		readyNoteCall = undefined;
 		// A provider can emit several calls at once. Pair every result, without changing an accepted handoff.
 		if (repairing) return { content: [{ type: "text", text: REPAIR_BUSY }], details: undefined, terminate: true };
 		const post: Post = { to: args.to, kind: args.kind, text: args.text, verification: args.verification, evidence: args.evidence };
@@ -129,7 +131,10 @@ const postTool: AgentTool<typeof postParameters> = {
 		}
 		if (args.wait) {
 			waiting = true;
-			if (post.kind === "note" && post.to === "coordinator") readyNote = post.text;
+			if (post.kind === "note" && post.to === "coordinator") {
+				readyNote = post.text;
+				readyNoteCall = id;
+			}
 		}
 		return response;
 	},
@@ -190,20 +195,25 @@ function finish(current: Agent): Result {
 	if (last?.role !== "assistant") return { status: "failed" };
 	if (last.stopReason !== "stop") {
 		if (last.stopReason !== "error") return { status: "failed" };
-		const failure = last.providerFailure;
-		const result: Extract<Result, { status: "quota" | "failed" }> = { status: failure === "quota" || failure === "rate_limit" ? "quota" : "failed", failure,
-			diagnostic: { transport: workerTransport, maxRetries: workerMaxRetries,
-				httpStatus: last.providerHttpStatus, code: last.providerErrorCode } };
+		const failure = last.providerFailure, code = last.providerErrorCode, httpStatus = last.providerHttpStatus;
+		const prior = current.state.messages.at(-2);
+		const afterTools = prior?.role === "toolResult";
+		const delivered = afterTools && readyNoteCall !== undefined && prior.toolName === "board_post" &&
+			!prior.isError && prior.toolCallId === readyNoteCall;
+		const interruption = httpStatus === undefined
+			? code === "ECONNRESET" || code === "UND_ERR_SOCKET" || code === "EPIPE"
+			: httpStatus === 502 || httpStatus === 503 || httpStatus === 504;
+		let resumable: true | undefined, historyLimit: true | undefined;
 		// A new prompt inserts a user message. Only a follow-up to a tool in this turn
 		// can offer a warm resume. Never replay a request or keep its partial output.
-		const code = last.providerErrorCode;
-		if (shared && !waiting && !blocked && !repairing && failure === "transient" && last.providerHttpStatus === undefined &&
-			(code === "ECONNRESET" || code === "UND_ERR_SOCKET" || code === "EPIPE") &&
-			current.state.messages.at(-2)?.role === "toolResult") {
+		if (shared && (!waiting || delivered) && !blocked && !repairing && afterTools && failure === "transient" && interruption) {
 			current.state.messages.pop();
-			if (canRetainHistory(current)) result.resumable = true;
+			if (canRetainHistory(current)) resumable = true;
+			else historyLimit = true;
 		}
-		return result;
+		return { status: failure === "quota" || failure === "rate_limit" ? "quota" : "failed", failure, resumable,
+			diagnostic: { transport: workerTransport, maxRetries: workerMaxRetries, httpStatus, code, historyLimit,
+				phase: delivered ? "after-ready-note" : afterTools ? "after-tools" : "initial" } };
 	}
 	const report = conclusion(last.content);
 	if (!report.text.trim()) return { status: "failed" };
@@ -216,7 +226,7 @@ async function submit(id: number, prompt: string) {
 		throw Error("Invalid worker turn");
 	working = true;
 	interrupted = false;
-	readyNote = undefined;
+	readyNoteCall = readyNote = undefined;
 	waiting = blocked = repairing = false;
 	await current.prompt(prompt);
 	await current.waitForIdle();
@@ -228,12 +238,14 @@ async function submit(id: number, prompt: string) {
 		const last = messages.at(-1);
 		if (last?.role === "assistant" && (last.stopReason === "aborted" || last.stopReason === "error")) {
 			messages.pop();
+			readyNoteCall = readyNote = undefined;
 			send({ op: "result", id, result: handoff(current, { status: "blocked", interrupted: true,
 				text: "Model request interrupted. Check partial work before resuming." }) });
 			return;
 		}
 	}
 	if (!closing) send({ op: "result", id, result: finish(current) });
+	readyNoteCall = readyNote = undefined;
 }
 
 async function close() {
@@ -249,6 +261,7 @@ async function close() {
 		await adapter?.dispose?.();
 	} finally {
 		unsubscribe?.();
+		readyNoteCall = readyNote = undefined;
 		agent = adapter = client = unsubscribe = undefined;
 		if (process.connected) process.disconnect();
 	}
