@@ -10,9 +10,13 @@ import { codexModel, codexToken, sseFrames, textEvents } from "./helpers/respons
 const state = "x-codex-turn-state";
 const model = { ...codexModel, id: "gpt-6.3-astra", baseUrl: "https://chatgpt.com/backend-api" };
 
-async function simulate(scenario: "before" | "started" | "twice" | "exhausted" | "disabled" | "cancelled") {
+const limitCode = "websocket_connection_limit_reached";
+const limitMessage = "Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue.";
+
+async function simulate(scenario: "before" | "started" | "twice" | "exhausted" | "disabled" | "cancelled", socketError?: string) {
 	const owner = createOpenAICodexTransportOwner();
 	const calls: { transport: string; body: any; routed: boolean }[] = [];
+	const sockets: FakeCodexWebSocket[] = [];
 	const effects: number[] = [];
 	const retries: string[] = [];
 	let nextUser = false;
@@ -35,6 +39,7 @@ async function simulate(scenario: "before" | "started" | "twice" | "exhausted" |
 			this.routed = new Headers(opts?.headers).has(state);
 		}
 		override send(frame: string) {
+			sockets.push(this);
 			const body = JSON.parse(frame);
 			const index = calls.push({ transport: "ws", body, routed: this.routed || !!body.client_metadata?.[state] });
 			const drop = !nextUser && (index === 2 || (index === 3 && (scenario === "twice" || scenario === "exhausted")));
@@ -42,6 +47,14 @@ async function simulate(scenario: "before" | "started" | "twice" | "exhausted" |
 			queueMicrotask(() => {
 				deliver({ type: "response.metadata", headers: { [state]: "synthetic-turn-route" } });
 				if (drop) {
+					if (socketError) {
+						const item = { type: "function_call", name: "probe", id: "fc_partial", call_id: "call_partial", arguments: "" };
+						deliver({ type: "response.output_item.added", output_index: 0, item });
+						deliver({ type: "response.function_call_arguments.delta", output_index: 0, delta: '{"n":99' });
+						deliver({ type: "error", status: 400, error: { type: "invalid_request_error", code: socketError,
+							message: socketError === "previous_response_not_found" ? "previous response not found" : limitMessage } });
+						return;
+					}
 					if (scenario === "started") {
 						deliver({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: "partial", role: "assistant", content: [] } });
 						deliver({ type: "response.output_text.delta", output_index: 0, delta: "partial before restart" });
@@ -100,7 +113,7 @@ async function simulate(scenario: "before" | "started" | "twice" | "exhausted" |
 		await session.prompt("independent next turn");
 		assert.equal(calls.at(-1)?.transport, "ws");
 		assert.equal(calls.at(-1)?.routed, false);
-		return { calls: calls.slice(0, -1), effects, retries, live, rebuilt, messages };
+		return { calls: calls.slice(0, -1), sockets, effects, retries, live, rebuilt, messages };
 	} finally {
 		globalThis.WebSocket = original;
 		globalThis.fetch = originalFetch;
@@ -125,6 +138,50 @@ test("Codex 1012 after stream start retries the pending response with full paire
 	assert.equal(messages[3].codexRequestTrace?.recovery, undefined);
 	for (const output of [live, rebuilt]) assert.match(output, /partial before restart/);
 	assert.doesNotMatch(live + rebuilt, /WebSocket closed 1012/);
+});
+
+for (const code of [limitCode, "previous_response_not_found"]) {
+	test("Codex session recovers " + code + " during tool arguments without replaying work", async () => {
+		const { calls, sockets, effects, retries, live, rebuilt, messages } = await simulate("started", code);
+		assert.deepEqual(retries, ["auto_retry_start", "auto_retry_end"]);
+		assert.deepEqual(effects, [1, 2]);
+		assert.deepEqual(calls.map(c => c.transport), ["ws", "ws", "ws", "ws"]);
+		assert.equal(sockets[1].readyState, 3);
+		assert.notEqual(sockets[1], sockets[2]);
+		assert.equal(sockets[2], sockets[3]);
+		assert.deepEqual(calls.map(c => c.body.previous_response_id), [undefined, "tool_1", undefined, "tool_2"]);
+		assert.equal(calls[2].routed, true);
+		assert.deepEqual(calls[2].body.input.filter((i: any) => i.call_id).map((i: any) => [i.type, i.call_id]),
+			[["function_call", "call_1"], ["function_call_output", "call_1"]]);
+		assert.equal(messages[1].providerFailure, "transient");
+		assert.equal(messages[1].providerErrorCode, code);
+		assert.ok(messages[1].content.some(c => c.type === "toolCall" && c.id.startsWith("call_partial")));
+		assert.equal(messages[1].diagnostics?.[0].details?.recovery, "reconnect");
+		assert.equal(messages[2].codexRequestTrace?.recovery, "reconnected");
+		assert.equal(messages[3].codexRequestTrace?.recovery, undefined);
+		for (const output of [live, rebuilt]) {
+			assert.match(output, /probe — not executed/);
+			assert.doesNotMatch(output, /websocket connection limit reached|previous response not found/);
+		}
+	});
+}
+
+for (const scenario of ["disabled", "cancelled", "exhausted", "started"] as const) {
+	test("Codex late limit respects retry policy and requires a structured error code: " + scenario, async () => {
+		const { calls, effects, retries, live, rebuilt } = await simulate(scenario, scenario === "started" ? "other_error" : limitCode);
+		assert.equal(calls.length, scenario === "exhausted" ? 3 : 2);
+		assert.deepEqual(effects, [1]);
+		assert.deepEqual(retries, scenario === "disabled" || scenario === "started" ? [] : ["auto_retry_start", "auto_retry_end"]);
+		for (const output of [live, rebuilt]) assert.equal(output.match(/websocket connection limit reached/g)?.length, 1);
+	});
+}
+
+test("Codex repeated late limits fall back only for this turn", async () => {
+	const { calls, effects, messages } = await simulate("twice", limitCode);
+	assert.deepEqual(calls.map(c => c.transport), ["ws", "ws", "ws", "sse", "sse"]);
+	assert.deepEqual(effects, [1, 2]);
+	assert.equal(messages[2].diagnostics?.[0].details?.recovery, "sse");
+	assert.equal(messages[3].codexRequestTrace?.recovery, "temporary-sse");
 });
 
 test("cancelling Codex backoff issues no retry and leaves the journal intact", async () => {

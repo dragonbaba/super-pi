@@ -4551,10 +4551,7 @@ export class InteractiveMode {
 						this.materializeStreamingReadTools(this.streamingMessage);
 						this.flushDeferredControls();
 						for (const [toolCallId, component] of this.pendingTools.entries()) {
-							this.updateTrackedToolResult(component, toolCallId, this.streamingMessage.stopReason === "aborted" ? UNDISPATCHED_TOOL_CALL : {
-								content: [{ type: "text", text: this.streamingMessage.errorMessage || "Error" }],
-								isError: true,
-							});
+							this.updateTrackedToolResult(component, toolCallId, UNDISPATCHED_TOOL_CALL);
 						}
 						this.finalizeReadToolGroup();
 						this.pendingTools.clear();
@@ -5766,9 +5763,7 @@ export class InteractiveMode {
 						}
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
-							this.updateTrackedToolResult(component, content.id, message.stopReason === "aborted" ? UNDISPATCHED_TOOL_CALL : {
-								content: [{ type: "text", text: message.errorMessage || "Error" }], isError: true,
-							});
+							this.updateTrackedToolResult(component, content.id, UNDISPATCHED_TOOL_CALL);
 						} else {
 							renderedPendingTools.set(content.id, component);
 						}
