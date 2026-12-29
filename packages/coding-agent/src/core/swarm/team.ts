@@ -527,8 +527,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	invalidate(): void { this.#epoch++; this.#revision++; this.#view?.changed(); }
 	private failedMember(name: string): Slot {
 		const slot = this.lookup(name);
-		if (this.#closed || slot.state !== "failed" || slot.member.visibility !== "shared" || slot.recovery?.state === "recovered")
-			throw Error("Use an unresolved failed shared member from status.");
+		if (this.#closed || slot.state !== "failed" || slot.recovery?.state === "recovered")
+			throw Error("Use an unresolved failed member from status.");
+		if (slot.member.visibility === "blind" && !this.#board.outcome(slot.member.workerId))
+			throw Error("Use reveal(blindGroup) when this member's group is ready. Then use replaces or recover.");
 		return slot;
 	}
 	private publishRecovery(chain: Recovery): void {
@@ -1545,7 +1547,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	reveal(group: string) {
 		const submissions = this.#board.reveal(group);
 		if (this.#boost && this.#boost.group === addressKey(group)) this.#boost.revealed = true;
-		if (this.#view) for (const item of submissions) this.#view?.changed(item.name);
+		for (const item of submissions) {
+			// A new task retires terminal activity rows, but old reports remain pageable.
+			if (this.#ordered && item.exit === "failed" && this.activity.rows.get(item.workerId)?.phase === "failed")
+				this.coordination.revealedFailure(item.workerId);
+			this.#view?.changed(item.name);
+		}
 		return submissions;
 	}
 	outcome(name: string) { return this.#board.outcome(this.#board.resolve(name)); }

@@ -148,7 +148,7 @@ function member(input: unknown) {
 	checkBudget(charter, scope, brief, deliverable, stopCondition);
 	const after = item.after === undefined ? undefined : text(item, "after", MAX_ADDRESS_CHARS);
 	const replaces = item.replaces === undefined ? undefined : text(item, "replaces", MAX_ADDRESS_CHARS);
-	if (replaces && visibility !== "shared") throw Error("Blind members cannot replace shared work");
+	if (replaces && visibility !== "shared") throw Error("Only shared members can replace failed work");
 	return { name, after, replaces, charter, scope, brief, deliverable, stopCondition,
 		capability, route: text(item, "route", MAX_ADDRESS_CHARS), thinkingLevel, visibility, blindGroup } satisfies SwarmMember;
 }

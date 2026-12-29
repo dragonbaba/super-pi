@@ -39,7 +39,7 @@ export function swarmLimits(agentDir: string) {
 const field = Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS });
 const memberSchema = Type.Object({
 	replaces: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS,
-		description: "Failed shared member's name when taking over its work in the same role." })),
+		description: "Name of a failed shared or revealed member. The replacement must be shared and have the same role." })),
 	name: address, after: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS,
 		description: "One implementer name. Authors can depend only on earlier authors. Omit for verifiers, which wait for all authors. Observers cannot be prerequisites." })),
 	charter: Type.Optional(field), scope: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "Task and edit scope. State any explicit read restrictions." }),
@@ -54,7 +54,7 @@ const parameters = Type.Object({
 		Type.Literal("post"), Type.Literal("reveal"), Type.Literal("kill"), Type.Literal("verify"), Type.Literal("resume"), Type.Literal("takeover"),
 		Type.Literal("stop_command", { description: "Stop only the active member shell. Copy name and requestId from status.exclusiveCommand. Confirm a problem first. Waiting alone is normal." }),
 		Type.Literal("stop_request", { description: "Interrupt a confirmed stuck shared model request only. Use name and response.requestId from status.roster. Elapsed time alone is insufficient. Preserve the member for resume." }),
-		Type.Literal("recover", { description: "Failed shared member's name and verified completion evidence in text." })]),
+		Type.Literal("recover", { description: "Name of a failed shared or revealed member and verified completion evidence in text." })]),
 	blockerId: Type.Optional(Type.String({ minLength: 1, maxLength: 36,
 		description: "Use status.roster for resume or takeover. Both decline pending checks without execution." })),
 	scope: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS,
@@ -235,7 +235,7 @@ const COORDINATOR_GUIDANCE = DIRECT_CALL +
 	"Read inbox with read alone, pass each cursor even at remaining=0. Check status.pendingChecks, inspect read(requestId), verify(requestId,commands) only as approved. " +
 	"Call verify alone. It resumes the verifier. Stay read-only until handoff. " +
 	"Use resume(name,blockerId,text) or takeover(name,blockerId) from status. Only resume can revise scope. Notes only inform. " +
-	"Check partial work. Spawn with replaces for shared failures or recover(name,text) after verifying completion. " +
+	"For a blind failure, reveal its group first. Check partial work. Spawn a shared member in the same role with replaces or use recover(name,text) after verifying completion. " +
 	"Use read(name) for conclusions, nextOffset as offset. Fresh work requestId except identical retries. Unless the user asks, omit launches, member names, route- IDs, workerId and blindGroup.";
 
 const BOOST_GUIDANCE = "Boost: open with one fresh blind group in a single spawn. Give only facts, scope and criteria. Prefer different families and independent methods. " +

@@ -179,12 +179,16 @@ test("native stop_request targets one current shared model call and cannot contr
 	await f.session.stopSwarm();
 });
 
-test("native controls link a replacement exactly once and settle a returned assignment with evidence", async t => {
-	const original = { ...member, name: "old", visibility: "shared", blindGroup: undefined };
+for (const blind of [false, true]) test("native controls link a replacement exactly once and clear the failure alert for " +
+	(blind ? "a revealed member" : "a shared member"), async t => {
+	const shared = { ...member, visibility: "shared", blindGroup: undefined };
+	const original = { ...(blind ? member : shared), name: "old" };
 	const retry = { action: "spawn", requestId: "retry-1", continueTurn: true,
-		members: [{ ...original, name: "new", replaces: "old" }] };
+		members: [{ ...shared, name: "new", replaces: "old" }] };
 	const inputs = [
-		{ action: "spawn", members: [original], continueTurn: true }, retry, retry,
+		{ action: "spawn", members: [original], continueTurn: true },
+		...(blind ? [{ action: "reveal", blindGroup: member.blindGroup }] : []),
+		retry, retry,
 		{ action: "recover", name: "old", text: "audit passed" },
 	];
 	let turn = 0, runs = 0;
@@ -206,10 +210,14 @@ test("native controls link a replacement exactly once and settle a returned assi
 		cancel() {}, async close() {},
 	}));
 	await f.session.startSwarm(team);
-	for (const expected of ["failed", "reassigned", "reassigned", "recovered"] as const) {
+	const dock = f.internal.workerDock;
+	dock.bind(team.activity, true);
+	for (const expected of ["failed", ...(blind ? ["failed" as const] : []), "reassigned", "reassigned", "recovered"] as const) {
 		await f.session.prompt("control " + turn);
 		await team.waitForIdle();
 		assert.equal(team.activity.counts[expected], 1);
+		if (expected === "recovered") assert.deepEqual(dock.render(120), []);
+		else assert.match(dock.render(120)[0], expected === "failed" ? /! 团队 · 失败 1/ : /团队 · 已接管 1/);
 	}
 	assert.equal(team.status("old").recoveryEvidence, "audit passed");
 	assert.equal(runs, 2);

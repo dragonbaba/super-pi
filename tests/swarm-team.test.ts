@@ -2416,8 +2416,8 @@ test("blind failures expose structured diagnostics only after reveal", async () 
 	assert.equal(team.status("b").diagnostic, undefined);
 	assert.equal(team.inspect("b").diagnostic, undefined);
 	assert.equal(team.activity.rows.get("id-b")?.issue, undefined);
-	assert.throws(() => team.recover("b", "unknown"), /shared/);
-	assert.throws(() => accept({ ...member("reader"), replaces: "b" }), /shared/);
+	assert.throws(() => team.recover("b", "unknown"), /reveal/);
+	assert.throws(() => accept({ ...member("reader"), replaces: "b" }), /reveal/);
 	assert.equal(team.outcome("a"), undefined);
 	assert.deepEqual(team.reveal("blind").map(item => item.failure), ["rate_limit", "transient"]);
 	assert.equal(team.status("a").failure, "rate_limit");
@@ -2428,6 +2428,69 @@ test("blind failures expose structured diagnostics only after reveal", async () 
 	assert.ok(Object.isFrozen(team.outcome("b")?.diagnostic));
 	assert.equal(team.outcome("b")?.text, "");
 	await team.drain();
+});
+
+test("revealed failures accept shared replacements or verified local completion without rewriting the blind results", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("collect observations");
+	const checkpoint = () => team.coordination.checkpoint([{ toolName: "swarm" } as import("@super-pi/ai").ToolResultMessage], false);
+	accept(member("audit", "first"), member("check", "first"), member("sealed", "second"));
+	await tick();
+	for (const name of ["audit", "check", "sealed"]) finish(name, { status: "failed" });
+	await team.waitForIdle();
+	assert.equal(JSON.parse(team.coordinationContext()).failures, undefined);
+	const original = team.reveal("first");
+	assert.deepEqual(JSON.parse(team.coordinationContext()).failures.map((f: { name: string }) => f.name), ["audit", "check"]);
+	assert.ok(checkpoint());
+	team.reveal("first");
+	assert.equal(checkpoint(), undefined);
+	assert.equal(team.summary().unhandledFailures, 3);
+	assert.throws(() => accept({ ...member("wrong", undefined, true), replaces: "audit" }), /same role/);
+	assert.throws(() => accept({ ...member("blind", "third"), replaces: "audit" }), /shared/);
+	assert.throws(() => team.recover("sealed", "another group was revealed"), /reveal/i);
+	accept({ ...member("retry"), replaces: "audit" });
+	assert.equal(team.status("audit").replacedBy, "retry");
+	assert.equal(JSON.parse(team.coordinationContext()).failures[0].replacedBy, "retry");
+	assert.equal(team.summary().reassigned, 1);
+	assert.throws(() => team.recover("audit", "too early"), /hand off/);
+	await tick();
+	finish("retry");
+	await team.waitForIdle();
+	assert.equal(team.summary().unhandledFailures, 2);
+	assert.equal(team.status("audit").recovery, "recovered");
+	assert.equal(team.status("check").recovery, undefined);
+	assert.throws(() => team.recover("check", " "), /evidence/);
+	team.recover("check", "verified the outstanding checks locally");
+	assert.equal(team.summary().unhandledFailures, 1);
+	assert.equal(team.outcome("sealed"), undefined);
+	assert.equal(JSON.parse(team.coordinationContext()).failures, undefined);
+	team.reveal("second");
+	assert.ok(checkpoint());
+	assert.equal(JSON.parse(team.coordinationContext()).failures[0].name, "sealed");
+	team.recover("sealed", "confirmed the remaining result");
+	assert.equal(team.summary().unhandledFailures, 0);
+	assert.equal(team.summary().failed, 3);
+	assert.equal(team.summary().recovered, 3);
+	assert.equal(team.reveal("first"), original);
+	assert.equal(team.readMember("audit"), original[0]);
+	assert.equal(original[0].exit, "failed");
+	assert.throws(() => accept({ ...member("again"), replaces: "audit" }), /unresolved/);
+});
+
+test("replaying a blind reveal cannot move an unresolved failure to a later task", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("first");
+	accept(member("lost", "group"));
+	await tick();
+	finish("lost", { status: "failed" });
+	await team.waitForIdle();
+	const report = team.reveal("group");
+	team.selectTask("next");
+	assert.equal(team.reveal("group"), report);
+	assert.equal(JSON.parse(team.coordinationContext()).failures, undefined);
+	assert.equal(team.summary().unhandledFailures, 0);
 });
 
 test("directed work wakes one waiting member, merges repeated posts and never revives a quota failure", async () => {
