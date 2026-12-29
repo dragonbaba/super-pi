@@ -16,9 +16,9 @@ Based on `@narumitw/pi-statusline@0.41.0`, locally adapted for Super Pi's Pi 0.8
 
 The upstream footer wakes every 30 seconds and always calls `tui.requestRender()`, even when neither `branch` nor `time` is visible. On Windows terminals this can interrupt IME pre-edit rendering and make Pinyin input flicker.
 
-This build keeps the timer for compatibility but skips idle redraws unless the active layout includes `branch` or `time`. When `branch` is hidden it also skips startup, branch-event, and post-tool Git status queries. Event-driven updates (model, thinking level, tools, context, session state) are unchanged.
+The timer runs only when the active layout includes `branch` or `time`. When `branch` is hidden the footer skips startup, branch-event, and post-tool Git status queries.
 
-Tool activity text is also rendered without the upstream `⚙` and `💭` Emoji so the compact monochrome footer remains visually quiet.
+The footer no longer tracks tool names, parallel counts, or streaming activity. It ignores the retired `tools` segment and its styling in existing configurations. Tool completions can still schedule a debounced Git check. Changes to Git state and reported usage continue to refresh the footer.
 
 The footer hot path renders powerline rows directly as `string[]`. The public string renderer remains as a compatibility wrapper, but normal TUI repaint no longer builds a newline-joined string, splits it back into rows, or creates an intermediate two-dimensional line array.
 

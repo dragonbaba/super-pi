@@ -8,6 +8,79 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const { loadExtensions } = await import(new URL("../packages/coding-agent/dist/core/extensions/loader.js", import.meta.url).href) as
 	typeof import("../packages/coding-agent/src/core/extensions/loader.ts");
 
+test("retired tool activity leaves a stable footer through nested CodeMode calls", async t => {
+	const { registerStatusline } = await import(new URL("../packages/statusline/dist/statusline.js", import.meta.url).href);
+	const { normalizeStatuslineConfig, settingsFilePath, createDefaultConfig } =
+		await import(new URL("../packages/statusline/dist/settings.js", import.meta.url).href);
+	const legacy = { segments: ["thinking", "tools", "tokens"], palette: { tools: { fg: "#ff0000" } },
+		segmentText: { tools: { prefix: "legacy" } } };
+	const { config, diagnostics } = normalizeStatuslineConfig(legacy);
+	assert.deepEqual(diagnostics, []);
+	assert.deepEqual(config.segments, ["thinking", "tokens"]);
+	assert.ok(!createDefaultConfig().segments.includes("tools"));
+	assert.ok(!("tools" in config.palette) && !("tools" in config.segmentText));
+	assert.equal(normalizeStatuslineConfig({ segments: ["unknown"] }).diagnostics.length, 1);
+	for (const segments of [
+		["tools", "line_break", "model", "line_break", "cwd"],
+		["model", "line_break", "tools", "line_break", "cwd"],
+		["model", "line_break", "cwd", "line_break", "tools"],
+	]) {
+		const result = normalizeStatuslineConfig({ segments });
+		assert.deepEqual(result.diagnostics, []);
+		assert.deepEqual(result.config.segments, ["model", "line_break", "cwd"]);
+	}
+	const root = mkdtempSync(join(tmpdir(), "statusline-tools-"));
+	const previous = process.env.SP_CODING_AGENT_DIR;
+	process.env.SP_CODING_AGENT_DIR = root;
+	const hooks = new Map();
+	let requests = 0;
+	let footer: { render(width: number): string[]; dispose(): void } | undefined;
+	t.after(() => {
+		footer?.dispose();
+		if (previous === undefined) delete process.env.SP_CODING_AGENT_DIR;
+		else process.env.SP_CODING_AGENT_DIR = previous;
+		rmSync(root, { recursive: true, force: true });
+	});
+	mkdirSync(join(root, "config"), { recursive: true });
+	writeFileSync(settingsFilePath(root), JSON.stringify(legacy));
+	const ctx = { mode: "tui", cwd: root, sessionManager: { getEntries: () => [] }, isProjectTrusted: () => false,
+		ui: { setStatus() {}, notify(text: string) { assert.fail(text); }, setFooter(factory?: Function) {
+			footer?.dispose();
+			footer = factory?.({ requestRender() { requests++; } }, {},
+				{ onBranchChange: () => () => {}, getExtensionStatuses: () => new Map() });
+		} } };
+	registerStatusline({ on: (name: string, cb: Function) => hooks.set(name, cb), getThinkingLevel: () => "xhigh" });
+	const emit = (name: string, event = {}) => hooks.get(name)?.(event, ctx);
+	emit("session_start");
+	const before = footer!.render(120);
+	assert.match(before.join(""), /xhigh/);
+	assert.equal(hooks.has("tool_execution_start"), false);
+	const parent = { toolName: "codemode", toolCallId: "outer" };
+	const child = { toolName: "read", parentToolCallId: "outer" };
+	requests = 0;
+	emit("agent_start");
+	emit("turn_start");
+	for (let i = 0; i < 50; i++) {
+		emit("tool_execution_start", parent);
+		const count = i < 40 ? 1 : i < 48 ? 3 : 2;
+		for (let j = 0; j < count; j++) {
+			emit("tool_execution_start", child);
+			assert.deepEqual(footer!.render(120), before);
+			emit("tool_execution_end", child);
+		}
+		emit("tool_execution_end", parent);
+		emit("message_end", { message: { role: "toolResult" } });
+	}
+	emit("turn_end");
+	emit("agent_end");
+	emit("agent_settled");
+	assert.equal(requests, 0);
+	emit("message_end", { message: { role: "toolResult", usage: { input: 7, output: 2 } } });
+	assert.equal(requests, 1);
+	assert.match(footer!.render(120).join(""), /↑7 ↓2/);
+	emit("session_shutdown");
+});
+
 test("external usage notifications visit only newly appended entries and tolerate duplicate wakeups", async t => {
 	const { registerStatusline } = await import(new URL("../packages/statusline/dist/statusline.js", import.meta.url).href);
 	const { SessionManager } = await import("../packages/coding-agent/src/core/session-manager.ts");

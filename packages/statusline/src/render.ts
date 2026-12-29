@@ -48,8 +48,6 @@ export interface RuntimeState extends ExtensionStatusRuntime, FittedClock {
 	turnCount: number;
 	contextUsage: ReturnType<ExtensionContext["getContextUsage"]>;
 	compactionPending: boolean;
-	activeTools: Map<string, number>;
-	isStreaming: boolean;
 	thinkingLevel: ThinkingLevel;
 	generationStartedAtMs?: number;
 	tokenSpeed?: number;
@@ -205,10 +203,6 @@ function buildSegment(
 		}
 		case "cwd":
 			return segment(name, basename(ctx.cwd) || ctx.cwd, config, "accent", "directory");
-		case "tools": {
-			const activity = formatToolActivity(runtime);
-			return activity ? segment(name, activity, config, "accent", "runtime") : undefined;
-		}
 		case "context": {
 			const usage = runtime.contextUsage;
 			const percentage =
@@ -326,18 +320,6 @@ export function contextColor(percent: number | null | undefined): ThemeColor {
 	if (percent >= 90) return "error";
 	if (percent >= 70) return "warning";
 	return "success";
-}
-
-export function formatToolActivity(runtime: RuntimeState): string | undefined {
-	const first = runtime.activeTools.entries().next();
-	if (!first.done) {
-		const [name, count] = first.value;
-		const activeCount = runtime.activeTools.size;
-		const suffix = count > 1 ? `×${count}` : activeCount > 1 ? `+${activeCount - 1}` : "";
-		return `${sanitizeTerminalText(name, 80)}${suffix}`;
-	}
-
-	return runtime.isStreaming ? "thinking" : undefined;
 }
 
 export function prLinkFromStatuses(statuses: ReadonlyMap<string, string>): string | undefined {

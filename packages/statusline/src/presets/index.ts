@@ -34,7 +34,6 @@ const SEGMENT_BLOCKS: Record<SegmentName, PowerlineBlockName> = {
 	thinking: "header",
 	cwd: "directory",
 	branch: "git",
-	tools: "runtime",
 	context: "runtime",
 	tokens: "runtime",
 	cache: "runtime",

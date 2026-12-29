@@ -7,7 +7,6 @@ export const SEGMENT_NAMES = [
 	"thinking",
 	"cwd",
 	"branch",
-	"tools",
 	"context",
 	"tokens",
 	"cache",
