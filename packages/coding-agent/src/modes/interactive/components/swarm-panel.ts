@@ -21,14 +21,18 @@ function summary(row: Row, recent?: string): string {
 	if (row.visibility === "blind" && !row.submission) return "盲测尚未揭示";
 	if (row.skippedFor) return "前置成员 " + plain(row.skippedFor) + " 未完成，审查未执行";
 	const fault = row.diagnostic;
+	const missed = row.skippedReview ? "未执行审查 " + plain(row.skippedReview) + "\n" : "";
 	if (fault || row.replacedBy || row.recoveryEvidence) {
+		const phase = fault?.phase === "after-ready-note" ? "交接消息已送达 · " : fault?.phase === "after-tools" ? "工具返回后 · " :
+			fault?.phase === "initial" ? "本轮首个请求 · " : "";
 		const history = fault ? (fault.httpStatus ? "HTTP " + fault.httpStatus + " · " : "") +
-			(fault.code ? plain(fault.code) + " · " : "") + "请求配置 " + fault.transport + " · 最多重试 " + fault.maxRetries : "";
-		return (row.replacedBy ? "接管成员 " + plain(row.replacedBy) + "\n" : "") +
+			(fault.code ? plain(fault.code) + " · " : "") + phase + (fault.historyLimit ? "历史超出保留上限 · " : "") +
+			"请求配置 " + fault.transport + " · 最多重试 " + fault.maxRetries : "";
+		return missed + (row.issue ? plain(row.issue) + "\n" : "") + (row.replacedBy ? "接管成员 " + plain(row.replacedBy) + "\n" : "") +
 			(row.recoveryEvidence ? plain(row.recoveryEvidence) + "\n" : "") + history;
 	}
 	const detail = row.issue ? plain(row.issue) : row.submission?.text ? plain(row.submission.text) : recent ?? "暂无公开结论";
-	return row.skippedReview ? "未执行审查 " + plain(row.skippedReview) + "\n" + detail : detail;
+	return missed ? missed + detail : detail;
 }
 
 function label(row: Row): string {

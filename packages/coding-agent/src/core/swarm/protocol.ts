@@ -62,6 +62,8 @@ export const workerMaxRetries = 0;
 export interface WorkerDiagnostic {
 	readonly transport: typeof workerTransport;
 	readonly maxRetries: typeof workerMaxRetries;
+	readonly phase?: "initial" | "after-tools" | "after-ready-note";
+	readonly historyLimit?: true;
 	readonly httpStatus?: number;
 	readonly code?: string;
 }

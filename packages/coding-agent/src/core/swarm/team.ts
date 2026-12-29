@@ -117,6 +117,7 @@ const buildTask = /^build\s+\S/u;
 const boostTask = /^boost\s+\S/u;
 const SCOPE_LIST_BUDGET = 1024;
 const SCOPE_EXCERPT_BYTES = 160;
+const skippedReviewGuidance = "The original review never ran. Reassign required checks after integration.";
 const decisionGuidance = "Use resume(name,blockerId,text) for revised work or takeover(name,blockerId) to handle it yourself. To replace the file boundary include scope in resume. Text alone cannot change scope. Both decline pending checks without execution. Respect active leases until handoff.";
 
 /** One team per host generation. All reservations are synchronous. Only the pump can acquire a slot. */
@@ -237,8 +238,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			state: this.stateOf(slot), reason: slot.reason, queueReason: slot.queueReason, blocker: slot.blocker,
 			issue: slot.blockSummary, skippedReview: slot.skippedReview, skippedFor: slot.skippedFor, epoch: slot.epoch, slow: slot.slow,
 			response: visibility === "shared" ? slot.backend?.response?.phase : undefined,
-			failure: slot.quotaFailure ?? submission?.failure,
-			diagnostic: slot.quotaDiagnostic ?? submission?.diagnostic,
+			failure: slot.quotaFailure ?? submission?.failure ?? (slot.disconnect ? "transient" as const : undefined),
+			diagnostic: slot.quotaDiagnostic ?? submission?.diagnostic ?? slot.disconnect,
 			recovery: slot.recovery?.state, replacedBy: slot.recovery?.replacement, recoveryEvidence: slot.recovery?.evidence,
 			createdAt: slot.createdAt, workMs: slot.clock.elapsed(performance.now()), submission, tokens: slot.tokens, cacheRead: slot.cacheRead, cost: slot.cost };
 	}
@@ -558,7 +559,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		chain.state = "recovered";
 		chain.evidence = excerpt(text, 192);
 		this.publishRecovery(chain);
-		return { name, recovery: chain.state };
+		return { name, recovery: chain.state, ...(slot.skippedReview ? { skippedReview: slot.skippedReview,
+			guidance: skippedReviewGuidance } : {}) };
 	}
 	private finishReplacement(slot: Slot, exit: Exit | "quota"): void {
 		if (!slot.replaces) return;
@@ -949,7 +951,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 					const author = this.#members.get(build.interruptedBy)!;
 					if (!author.member.blindGroup) {
 						slot.skippedFor = author.member.name;
-						if (author.state === "waiting") {
+						if (author.state === "waiting" || author.state === "failed") {
 							author.skippedReview ??= slot.member.name;
 							this.#view?.changed(author.member.name);
 						}
@@ -1092,9 +1094,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const canInterrupt = !this.#closed && !slot.lost && !slot.killed && !member.blindGroup &&
 			!slot.blocker && !slot.check && slot !== this.#repair?.author && slot !== this.#repair?.reviewer;
 		if (canInterrupt && !slot.handled && result.status === "failed" && result.resumable && result.diagnostic) {
-			slot.disconnect = result.diagnostic;
+			const fault = slot.disconnect = result.diagnostic;
+			const reason = fault.httpStatus ? "HTTP " + fault.httpStatus : fault.code ?? "Request interrupted";
+			const stage = fault.phase === "after-ready-note" ? ". Ready note delivered. " : " after tools. ";
 			result = { status: "blocked", interrupted: true,
-				text: result.diagnostic.code + " after tools. Check partial work. Resume with blockerId or take over. Do not repeat completed tools." };
+				text: reason + stage + "Check partial work. Resume with blockerId or take over. Do not repeat completed tools." };
 		}
 		if (canInterrupt && result.status === "blocked" && result.interrupted) {
 			slot.blocker = "worker";
@@ -1438,7 +1442,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.completeCheck(slot, item, result, action, text, revised);
 		}
 		return { action, name, ...(revised ? { scope } : {}), ...this.status(name), ...(skippedReview ? { skippedReview,
-			guidance: "The original review never ran. Reassign required checks after integration." } : {}) };
+			guidance: skippedReviewGuidance } : {}) };
 	}
 	private reusable(slot: Slot): boolean {
 		return slot.state === "waiting" && slot.reason === "normal" && !slot.killed && !slot.lost &&
