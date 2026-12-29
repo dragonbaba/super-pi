@@ -155,15 +155,19 @@ async function start(packet: Extract<ParentPacket, { op: "start" }>) {
 	send({ op: "ready" });
 }
 
-// A successful handoff can outlive this process. Invalid protocol data must still fail closed.
-function handoff(current: Agent, result: Extract<Result, { text: string }>): Result {
-	if (!shared) return result;
+function canRetainHistory(current: Agent): boolean {
 	try {
 		assertCheckpointJson(current.state.messages, undefined, true);
+		return true;
 	} catch (error) {
 		if (!(error instanceof CheckpointCapacityError)) throw error;
-		result.cold = true;
+		return false;
 	}
+}
+
+// A successful handoff can outlive this process. Invalid protocol data must still fail closed.
+function handoff(current: Agent, result: Extract<Result, { text: string }>): Result {
+	if (shared && !canRetainHistory(current)) result.cold = true;
 	return result;
 }
 
@@ -187,9 +191,19 @@ function finish(current: Agent): Result {
 	if (last.stopReason !== "stop") {
 		if (last.stopReason !== "error") return { status: "failed" };
 		const failure = last.providerFailure;
-		return { status: failure === "quota" || failure === "rate_limit" ? "quota" : "failed", failure,
+		const result: Extract<Result, { status: "quota" | "failed" }> = { status: failure === "quota" || failure === "rate_limit" ? "quota" : "failed", failure,
 			diagnostic: { transport: workerTransport, maxRetries: workerMaxRetries,
 				httpStatus: last.providerHttpStatus, code: last.providerErrorCode } };
+		// A new prompt inserts a user message. Only a follow-up to a tool in this turn
+		// can offer a warm resume. Never replay a request or keep its partial output.
+		const code = last.providerErrorCode;
+		if (shared && !waiting && !blocked && !repairing && failure === "transient" && last.providerHttpStatus === undefined &&
+			(code === "ECONNRESET" || code === "UND_ERR_SOCKET" || code === "EPIPE") &&
+			current.state.messages.at(-2)?.role === "toolResult") {
+			current.state.messages.pop();
+			if (canRetainHistory(current)) result.resumable = true;
+		}
+		return result;
 	}
 	const report = conclusion(last.content);
 	if (!report.text.trim()) return { status: "failed" };

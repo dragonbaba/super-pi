@@ -86,7 +86,7 @@ test("the selected executable uses IPC and exits cleanly on stop", { timeout: 15
 	}
 });
 
-test("slow requests recover on progress and a precise interruption keeps the same worker and prior tool results", { timeout: 20000 }, async t => {
+for (const scenario of ["slow requests", "socket reset"]) test(scenario + " after a tool keeps the same worker and prior results for explicit resume", { timeout: 20000 }, async t => {
 	const owned = createOwnedTaskFixture("swarm-response-");
 	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 2 });
 	const replies = [new Pending<ServerResponse>(), new Pending<ServerResponse>(), new Pending<ServerResponse>()];
@@ -148,18 +148,28 @@ test("slow requests recover on progress and a precise interruption keeps the sam
 	assert.equal(stalled.phase, "stalled");
 	assert.equal(team.activity.rows.get(member.workerId)?.stalled, true);
 	assert.throws(() => team.stopRequest("reader", resumed), /No matching/);
-	team.stopRequest("reader", stalled.requestId!);
-	team.stopRequest("reader", stalled.requestId!);
-	assert.equal(team.status("reader").response?.phase, "stopping");
+	if (scenario === "socket reset") second.socket!.resetAndDestroy();
+	else {
+		team.stopRequest("reader", stalled.requestId!);
+		team.stopRequest("reader", stalled.requestId!);
+		assert.equal(team.status("reader").response?.phase, "stopping");
+	}
 	await team.waitForIdle();
 	const handoff = team.status("reader");
-	assert.equal(handoff.state, "waiting");
+	assert.equal(handoff.state, "waiting", JSON.stringify(handoff));
+	if (scenario === "socket reset") {
+		assert.match(handoff.issue!, /ECONNRESET|UND_ERR_SOCKET|EPIPE/);
+		assert.equal(handoff.failure, "transient");
+		assert.equal(team.summary().failed, 0);
+	}
 	assert.equal(handoff.reason, "blocked");
 	assert.equal(handoff.response, undefined);
 	assert.equal(team.activity.slow, 0);
 	assert.equal(requests.length, 2);
 	team.decide("resume", "reader", handoff.blockerId!, "Continue from completed work");
 	const third = await replies[2].promise;
+	assert.equal(team.status("reader").diagnostic, undefined);
+	assert.equal(team.status("reader").issue, undefined);
 	assert.throws(() => team.stopRequest("reader", stalled.requestId!), /No matching/);
 	assert.match(requests[2], /completed-1/);
 	assert.doesNotMatch(requests[2], /incomplete-text/);

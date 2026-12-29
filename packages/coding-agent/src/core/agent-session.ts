@@ -2548,7 +2548,7 @@ export class AgentSession {
 			throw Error("Swarm requires an idle, unoccupied registration and no active Plan, Goal or managed work");
 		const manager = this.sessionManager, session = manager.getSessionId();
 		const host = new SwarmHost({
-			scheduler: owner, primary, boundary, mode: policy.mode, runtime: this._modelRuntime, cwd: this._cwd,
+			scheduler: owner, primary, boundary, mode: policy.mode, directories: policy.directories, runtime: this._modelRuntime, cwd: this._cwd,
 			agentDir: this._agentDir, limits, settings: this.settingsManager, extensions: () => this._extensionRunner,
 			hasShellPrefix: () => !!this.settingsManager.getShellCommandPrefix(),
 			definition: () => this.getToolDefinition("swarm"),

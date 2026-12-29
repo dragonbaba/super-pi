@@ -4,7 +4,8 @@ import { Value } from "typebox/value";
 import type { SubagentExecution } from "../files/subagent-execution.ts";
 import type { ReadToolDetails } from "../tools/read.ts";
 import { hasSuccessfulShellExit, readShellExecution, shellExecutionSucceeded } from "../tools/shell-execution.ts";
-import { POST_BYTES } from "./protocol.ts";
+import { isHostPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
+import { BoardRejection, POST_BYTES } from "./protocol.ts";
 import { commandsSchema, verificationSchema, type CheckCommand, type VerificationSpec } from "./verification-schema.ts";
 
 export interface VerificationRequest extends VerificationSpec {
@@ -41,22 +42,25 @@ export type OpenVerification = (request: VerificationRequest, assertCurrent: () 
 
 const traversal = /(^|[\\/])\.\.([\\/]|$)/;
 const drive = /^[A-Za-z]:/;
-function relative(value: string) {
-	if (!value.trim() || value.includes("\0") || isAbsolute(value) || win32.isAbsolute(value) || drive.test(value) || traversal.test(value))
-		throw Error("Verification needs workspace-relative paths");
+function relative(value: string): boolean {
+	return !isAbsolute(value) && !win32.isAbsolute(value) && !drive.test(value) && !traversal.test(value);
 }
 
-export function requestFor(spec: unknown, workerId: string, scopeId: string, targetEpoch: number): VerificationRequest {
+export function requestFor(spec: unknown, workerId: string, scopeId: string, targetEpoch: number, mode?: SessionPermissionMode): VerificationRequest {
 	if (!Value.Check(verificationSchema, spec) || !spec.requestId.trim() || spec.requestId.includes("\0") ||
 		Buffer.byteLength(JSON.stringify(spec)) > POST_BYTES) throw Error("Invalid or oversized verification request");
 	const commands: CheckCommand[] = [];
 	for (const { tool, cwd, command } of spec.commands) {
-		relative(cwd);
+		if (!cwd.trim() || cwd.includes("\0") || !relative(cwd)) throw new BoardRejection("verification_cwd");
 		if (!command.trim() || command.includes("\0")) throw Error("Missing verification command");
 		commands.push(Object.freeze({ tool, cwd, command }));
 	}
 	const inputs = [...spec.inputs];
-	for (const path of inputs) relative(path);
+	// Keep the spelling for approval and both digest passes. Only the parent read can grant access.
+	const host = mode !== undefined && isHostPermissionMode(mode);
+	for (const path of inputs) {
+		if (!path.trim() || path.includes("\0") || !host && !relative(path)) throw new BoardRejection("verification_input");
+	}
 	Object.freeze(inputs); Object.freeze(commands);
 	return Object.freeze({ requestId: spec.requestId, workerId, scopeId, targetEpoch, commands, inputs,
 		expectedCheck: spec.expectedCheck, purpose: spec.purpose });
@@ -92,7 +96,13 @@ async function digest(channel: VerificationChannel, paths: readonly string[], ch
 		const details = result.details as ReadToolDetails | undefined;
 		const native = details?.verificationDigest;
 		let issue: string | undefined;
-		if (result.isError) issue = "read failed or denied";
+		if (result.isError) {
+			const first = result.content[0];
+			const message = first?.type === "text" ? first.text : "";
+			if (message.startsWith("[APPROVAL_REQUIRED]")) issue = "read needs approval";
+			else if (message.startsWith("[POLICY_BLOCKED]") || message.startsWith("[AUTO_REVIEW_DENIED]")) issue = "read denied by parent policy";
+			else issue = "read failed";
+		}
 		else if (details?.truncation?.truncated || details?.window?.cursor || details?.preview) issue = "incomplete read";
 		else if (details?.window?.binary || native === "unsupported") issue = "unsupported input";
 		else if (native === "changed") issue = "input changed during read";

@@ -270,7 +270,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
     private legacyHistory = false;
     private epoch = 0;
     private closed = false;
-    private readonly directories: readonly string[];
+    readonly directories: readonly string[];
     private readonly gitBashShell: string | false | undefined;
     /** Project-shared rules (R4), read before every authorization when the file changed. */
     private readonly project?: ProjectPermissionStore;
@@ -281,7 +281,7 @@ export class SessionExecutionPolicy implements SessionEntryVisitor {
     private readonly autoRetries = new Set<string>();
     constructor(runtime: ExtensionRuntime, environment: ExecutionEnvironment, config: ExecutionPermissions = {}, mode?: SessionPermissionMode,
         directories: readonly string[] = [], project?: ProjectPermissionStore, gitBashShell?: string | false) {
-        this.directories = directories;
+        this.directories = Object.freeze([...directories]);
         this.gitBashShell = gitBashShell;
         this.project = project;
         this.mode = mode;

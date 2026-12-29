@@ -6,7 +6,7 @@ import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import { primaryDelegationRoot } from "../files/native-delegation.ts";
 import { allowsDelegatedTool } from "../files/subagent-execution.ts";
 import { assertPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
-import { addressKey, parseSpawn, type SwarmMember } from "./members.ts";
+import { addressKey, assignMemberNames, parseSpawn, type SwarmMember } from "./members.ts";
 import { checkRoutes, type SwarmRoutes, visibleModels } from "./routes.ts";
 
 /** Supplied by the host, never deserialized from a tool call. Replace policy on any change
@@ -20,19 +20,23 @@ export interface SwarmHostView extends SwarmRoutes {
 	readonly cwd: string;
 	readonly mode: SessionPermissionMode;
 	readonly names: readonly string[];
+	readonly completedShared?: (name: string) => boolean;
 	readonly remaining: number;
 	readonly tools: readonly string[];
 }
 
-function planMembers(view: SwarmHostView, members: readonly SwarmMember[]) {
+function planMembers(view: SwarmHostView, members: readonly SwarmMember[], preparing = false) {
 	if (!Number.isSafeInteger(view.remaining) || members.length > view.remaining) throw Error("Swarm team capacity exceeded");
 	const names = new Set<string>();
 	for (const name of view.names) names.add(addressKey(name));
+	if (preparing) members = assignMemberNames(members, names, view.completedShared);
 	const bindings = checkRoutes(view, members);
 	const result = [];
 	for (let i = 0; i < members.length; i++) {
 		const member = members[i], key = addressKey(member.name);
-		if (names.has(key)) throw Error("Swarm duplicate member name");
+		if (!preparing && member.requestedName && !view.completedShared?.(member.requestedName))
+			throw Error(`Swarm duplicate member name "${member.requestedName}" during admission. Check status. Nothing started.`);
+		if (names.has(key)) throw Error(`Swarm duplicate member name "${member.name}" during admission. Check status. Nothing started.`);
 		names.add(key);
 		const investigation = member.capability !== "implementer";
 		const writable = bindings[i].canImplement && view.mode !== "read-only";
@@ -140,7 +144,7 @@ export class SwarmAdmission {
 		if (view.policy !== policy || view.teamId !== teamId || view.mode !== mode || view.cwd !== cwd ||
 			view.build !== build || build && !view.queues)
 			throw Error("Swarm policy changed");
-		const plan = planMembers(view, dispatch);
+		const plan = planMembers(view, dispatch, true);
 		this.#registration!.tickets.set(ticket, { callId, signal, teamId, policy, mode, root, plan, build });
 		return ticket;
 	}

@@ -107,6 +107,7 @@ interface Slot {
 	handled?: "resume" | "takeover";
 	quotaFailure?: ProviderFailure;
 	quotaDiagnostic?: WorkerDiagnostic;
+	disconnect?: WorkerDiagnostic;
 	check?: Check;
 }
 
@@ -339,6 +340,17 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		for (const slot of this.#members.values()) names.push(slot.member.name);
 		return names;
 	}
+	readonly completedShared = (name: string): boolean => {
+		const slot = this.lookup(name);
+		if (slot.state !== "completed" || slot.member.visibility !== "shared") return false;
+		// A repeated spawn without a requestId must not create another copy of a live assignment.
+		const key = addressKey(name);
+		for (const current of this.#members.values()) {
+			const prior = current.assignment?.requestedName;
+			if (prior && addressKey(prior) === key) return false;
+		}
+		return true;
+	};
 	private lookup(name: string): Slot {
 		const slot = this.#members.get(this.#board.resolve(name));
 		if (!slot) throw Error("Unknown Swarm member");
@@ -358,8 +370,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const response = slot.state === "working" && slot.member.visibility === "shared" && !slot.killed && !slot.lost
 			? slot.backend?.response : undefined;
 		const outcome = slot.state === "failed" ? this.#board.outcome(slot.member.workerId) : undefined;
-		const failure = outcome?.failure ?? slot.quotaFailure;
-		const diagnostic = outcome?.diagnostic ?? slot.quotaDiagnostic;
+		const failure = outcome?.failure ?? slot.quotaFailure ?? (slot.disconnect ? "transient" : undefined);
+		const diagnostic = outcome?.diagnostic ?? slot.quotaDiagnostic ?? slot.disconnect;
 		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch,
 			...(response ? { response: { model: slot.model, ...response } } : {}),
 			...(slot.queueReason ? { queueReason: slot.queueReason } : {}),
@@ -402,11 +414,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private clearBlocker(slot: Slot): void {
 		if (slot.blockId) {
 			this.wake.withdrawEscalation(slot.blockId);
+			this.wake.withdrawInterruption(slot.member.workerId);
 			this.#issues.delete(slot);
 		}
 		slot.blockId = slot.blockSummary = slot.skippedReview = undefined;
 		slot.blockReceived = undefined;
 		slot.blockedThrough = undefined;
+		slot.disconnect = undefined;
 		slot.handled = undefined;
 		if (slot.blocker === "context_limit") {
 			this.#returns.delete(slot);
@@ -1067,8 +1081,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (count) this.#routes.set(member.route, count);
 		else this.#routes.delete(member.route);
 		// An interrupted request is never a successful author handoff or permission to replay work.
-		if (result.status === "blocked" && result.interrupted && !this.#closed && !slot.lost && !slot.killed &&
-			!slot.blocker && !slot.check && slot !== this.#repair?.author && slot !== this.#repair?.reviewer) {
+		const canInterrupt = !this.#closed && !slot.lost && !slot.killed && !member.blindGroup &&
+			!slot.blocker && !slot.check && slot !== this.#repair?.author && slot !== this.#repair?.reviewer;
+		if (canInterrupt && !slot.handled && result.status === "failed" && result.resumable && result.diagnostic) {
+			slot.disconnect = result.diagnostic;
+			result = { status: "blocked", interrupted: true,
+				text: result.diagnostic.code + " after tools. Check partial work. Resume with blockerId or take over. Do not repeat completed tools." };
+		}
+		if (canInterrupt && result.status === "blocked" && result.interrupted) {
 			slot.blocker = "worker";
 			slot.blockId = randomUUID();
 			slot.blockSummary = result.text;
@@ -1314,7 +1334,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const requester = source;
 			if (!requester || target !== coordinator || requester.member.blindGroup || requester.member.capability !== "verifier")
 				throw Error("Only shared verifiers can request checks");
-			const request = requestFor(post.verification, sender, this.#team!, requester.epoch);
+			const request = requestFor(post.verification, sender, this.#team!, requester.epoch, requester.grant?.mode);
 			const previous = this.#checks.get(request.requestId);
 			if (previous) {
 				if (JSON.stringify(previous.request) !== JSON.stringify({ ...request, targetEpoch: previous.request.targetEpoch }))

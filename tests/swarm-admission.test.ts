@@ -181,6 +181,28 @@ test("multiline assignments preserve whitespace without relaxing addresses or ot
 		await assert.rejects(f.prepare({ ...member(), visibility: "blind", blindGroup: "group", [key]: "x\ny" }), /Invalid member/);
 });
 
+test("completed shared names reserve a fresh address without stealing batch names or changing dependency order", async t => {
+	const f = fixture(t);
+	f.change({ build: true, queues: true, names: ["Build", "old"], completedShared: name => name === "build" });
+	const prepared = await f.prepare(member("build", "implementer"), { ...member("build-2"), after: "BUILD" },
+		member("audit", "verifier"));
+	const batch = await f.gate.consume(f.definition, "call", prepared);
+	assert.deepEqual(batch.members.map(m => m.name), ["build-3", "build-2", "audit"]);
+	assert.equal(batch.members[0].requestedName, "build");
+	assert.equal(batch.members[1].after, "build-3");
+	assert.match(batch.members[2].addressChanges!, /build -> build-3/);
+	assert.equal(batch.members[2].brief, member("audit").brief);
+	await assert.rejects(f.prepare(member("build"), member("BUILD")), /within this batch/);
+	await assert.rejects(f.prepare(member("old")), /"old".*Check status/);
+	await assert.rejects(f.prepare({ ...member("build"), visibility: "blind", blindGroup: "check" }), /duplicate/);
+	const race = await f.prepare(member("build"));
+	f.change({ names: ["build", "build-2"] });
+	await assert.rejects(f.gate.consume(f.definition, "call", race), /during admission/);
+	const aliasRace = await f.prepare(member("build"));
+	f.change({ names: ["build", "build-2", "build-4"], completedShared: () => false });
+	await assert.rejects(f.gate.consume(f.definition, "call", aliasRace), /"build" during admission/);
+});
+
 test("dynamic responsibilities never confer tools or a model route and invalid batches are atomic", async t => {
 	const f = fixture(t);
 	for (const invalid of [member("coordinator"), member("name\u202E"), member("a", "owner"),

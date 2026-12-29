@@ -1959,7 +1959,7 @@ test("MXC verification receipts are single-use and bound to the original native 
 	assert.equal(sandbox.endVerification("last", last), false);
 });
 
-for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build without wait", "resume", "takeover", "live MXC"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, {
+for (const scenario of ["stable", "external", "denied input", "changed", "prefix", "subdirectory", "build without wait", "resume", "takeover", "live MXC"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, {
 	timeout: 30_000, skip: scenario === "live MXC" && (process.platform !== "win32" || process.env.SUPERPI_MXC_LIVE !== "1"),
 }, async t => {
 	const mxc = scenario === "live MXC";
@@ -2020,9 +2020,18 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 		}
 	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
-	const config = scenario === "prefix" || nested ? { ...settings, shellCommandPrefix: "echo prefix-applied" } : settings;
+	const denied = scenario === "denied input";
+	const config = denied ? { ...settings, executionPermissions: { rules: [{ tool: "read", decision: "deny" }] } } :
+		scenario === "prefix" || nested ? { ...settings, shellCommandPrefix: "echo prefix-applied" } : settings;
 	const f = await alphaSession({ settings: config, runtime, permissionMode: mxc ? "sandbox-write" : "host-write", mediaReader: true });
 	t.after(() => f.release());
+	if (denied || scenario === "external") {
+		const other = mkdtempSync(join(tmpdir(), "reference project-"));
+		t.after(() => rmSync(other, { recursive: true, force: true }));
+		const path = join(other, "external.txt");
+		writeFileSync(path, "private-file-body\n".repeat(3600));
+		spec.inputs = [path];
+	}
 	if (mxc) {
 		writeFileSync(join(f.root, "package.json"), '{"private":true,"type":"commonjs"}');
 		writeFileSync(join(f.root, "check.cjs"), 'require("node:fs").appendFileSync("executions.txt","checked");console.log("proof-from-parent")');
@@ -2078,6 +2087,14 @@ for (const scenario of ["stable", "changed", "prefix", "subdirectory", "build wi
 	assert.equal(totals[0].totalTokens, build ? 66 : 44);
 	assert.equal(history.filter(e => e.type === "usage").length, build ? 6 : 4);
 	const { result } = team.checkStatus(spec.requestId);
+	if (denied) {
+		assert.equal(result?.status, "blocked");
+		assert.match(result.diagnostic!, /read denied by parent policy before checks.*external\.txt/);
+		assert.equal(result.checks.length, 0);
+		assert.equal(existsSync(join(f.root, "executions.txt")), false);
+		await submit("/swarm stop");
+		return;
+	}
 	if (nested) {
 		assert.equal(result?.status, "blocked");
 		assert.equal(result.checks[0].exitCode, null);

@@ -7,7 +7,7 @@ export type Deliver = (items: readonly Wake[], signal: AbortSignal) => Promise<b
 function wakeKey(kind: WakeKind, id: string): string {
 	if (kind !== "quiet") return kind + "/" + id;
 	// A recovered request must not withdraw another slow member or a real quiet handoff.
-	return id.startsWith("slow/") ? id : kind;
+	return id.startsWith("slow/") || id.startsWith("interrupted/") ? id : kind;
 }
 
 /** A single owner delivers at most one private summary at a time. No timer or model call. */
@@ -31,6 +31,7 @@ export class WakeGate {
 	}
 	withdrawHandoff(name: string): void { this.pending.delete("context_limit/" + name); }
 	withdrawSlow(id: string): void { this.pending.delete("slow/" + id); }
+	withdrawInterruption(id: string): void { this.pending.delete("interrupted/" + id); }
 	withdrawEscalation(id: string): void {
 		if (this.pending.delete("escalation/" + id)) this.escalations--;
 	}

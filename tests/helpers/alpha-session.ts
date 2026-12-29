@@ -66,6 +66,7 @@ export async function alphaSession(options: {
   codemode?: boolean;
   mediaReader?: boolean;
   permissionMode?: import("../../packages/coding-agent/src/core/permission-mode.ts").SessionPermissionMode;
+  directories?: readonly string[];
   /** Caller-owned isolated root for repeated-path GC controls; never a real user HOME. */
   fixtureRoot?: string;
   /** Persisted synthetic journals for resume/branch tests; never a real user session. */
@@ -75,6 +76,7 @@ export async function alphaSession(options: {
   const agentDir = join(root, 'agent'); mkdirSync(agentDir, { recursive: true });
   const settings = SettingsManager.inMemory({ quietStartup: true, theme: 'dark', ...options.settings });
   if (options.permissionMode) settings.setPermissionModeForSession(options.permissionMode);
+  if (options.directories) settings.setSessionDirectories(options.directories);
   const resourceLoader = new DefaultResourceLoader({ cwd: root, agentDir, settingsManager: settings, noContextFiles: true,
     noExtensions: !options.extensions?.length, extensionFactories: options.extensions, noSkills: true, noPromptTemplates: true, noThemes: true });
   await resourceLoader.reload();
