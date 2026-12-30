@@ -207,7 +207,7 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 
 在原生 MXC 工作区，只有本次验证通道可确认沙箱的 PowerShell 执行结果。宿主按嵌套调用 ID、命令、目录、原始执行事实和输出核对一次性回执，调用结束即释放。普通 `agent` 字段或复制结果不能证明来源。进程已关闭、成功退出、输出完整、无错误且输入摘要一致时返回 `unverified`。输入变化仍为 `stale`，无法确认来源或输出未排空仍为 `blocked`。
 
-1. 共享 Verifier 定向提交 `kind=verification_request`，携带 `requestId、inputs[]、commands[]、expectedCheck、purpose`。盲组首轮不可发送请求。宿主绑定成员、团队范围及读租约的 `targetEpoch`，按请求 ID 和内容去重。同键不同内容拒绝，重复送达只返回已有状态。宿主机模式的 `inputs` 可指定绝对路径或上级目录，前后两次摘要均经父会话读取授权。沙箱输入仍须使用工作区相对路径。每项命令保留原始命令文本、目标工具及相对工作目录。`VERIFICATION_INPUT` 和 `VERIFICATION_CWD` 表示请求格式或范围不符，尚未发起执行。
+1. 共享 Verifier 定向提交 `kind=verification_request`，携带 `requestId、inputs[]、commands[]、expectedCheck、purpose`。盲组首轮不可发送请求。宿主绑定成员、团队范围及读租约的 `targetEpoch`，按请求 ID 和内容去重。有效回执同键不同内容拒绝，重复送达只返回已有状态。宿主机模式的 `inputs` 可指定绝对路径或上级目录，前后两次摘要均经父会话读取授权。沙箱输入仍须使用工作区相对路径。每项命令保留原始命令文本、目标工具及相对工作目录。`VERIFICATION_INPUT` 和 `VERIFICATION_CWD` 表示请求格式或范围不符，尚未发起执行。
 2. Coordinator 核对目的、范围和预期，分别经父会话现有工具及权限流程执行。运行前和取得必要审批、租约后重验代次与输入。请求方等待时释放可能阻塞代跑的读租约。影响未知的命令独占，写产物按实际路径加锁。严格调度模式无法执行时明确阻塞。盲组只传递必要检查，不暴露初判或其他成员材料。
 3. 按原请求定向回填 `kind=verification_result`，包含真实执行者、起止 epoch 和输入标识、每项命令的执行状态、实际退出码或信号、有界输出、截断标志及可访问的证据引用。未启动、被拒、取消或结果未知的退出码记空，不能记 0。内容按板面预算和现有输出策略裁剪，禁止注入整份日志。
 4. Verifier 按 `expectedCheck` 复核输出。模型查询可与其他读取并行。无法确认能并行的前台命令按顺序等待在途工具交还工作区，成员等待模型响应的时间不计入工具占用。独立用户命令仍使用原有同步租约。代跑批次从首次读取到清理结束均独占。可能写入的命令在释放时推进一次 epoch。记录实际的 `startEpoch、endEpoch`，在释放前检查其他版本变化，发布后按 `endEpoch` 复查。过期请求、外部失效和已观察到的输入差异标为 `stale`。本次租约自身推进版本不会单独导致结果过期。
@@ -248,6 +248,9 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 
 - 协调器的 `read` 和成员的 `board_read` 返回 `remaining`，表示当前页之后还有几条消息。非空页包含确认提示。处理完每页后，即使 `remaining` 为 0，也要在下一次读取时传回该页 `cursor`。未确认时重读仍返回相同的消息与游标，后到消息只改变尾部计数。空页没有游标，停止读取。
 - 升级唤醒或读到重复页时，可以查一次 `status.pendingChecks`。摘要只列已交还回合、等待父端处理的 `requestId`、成员名 `name` 和 `targetEpoch`。按 `read(requestId)` 核对用途、输入和命令，批准后用原始命令调用 `verify(requestId,commands)`。按 ID 查询不会确认收件页，也不授予执行权限。执行中、已完成或已取消的请求不在摘要内。
+- 每个团队保留至多 64 份验证回执。首次占满后，共享验证者用 `board_read` 确认最后一页，在空收件箱响应中取得 `nextVerificationId`，仅用于一份新申请的 `verification.requestId`。同一成员反复读取空页所得编号相同，首次成功接纳后才换号。主控仍按收到的原始编号查询和执行，调用格式不变。
+- 只有两端都释放相应页面、结果已结束且执行通道清理完成，旧回执才可被新申请替换。成员退出会释放其未读结果或预留回复，主控仍须确认申请页。全部回执仍被占用时，`VERIFICATION_BUSY` 提醒先处理未读页和在途工作。板面预留失败不消耗新编号，也不删除旧回执。
+- 旧编号不可更换后重发。收到 `VERIFICATION_ID` 时，本次没有接纳新申请，先核对原有执行记录与实际效果。已回收的编号不能重新执行命令。详见[验证回执轮换](evidence/swarm-verification-receipts.md)。
 - 单独调用 `verify`。首次回填结果会恢复验证者，并按现有 `wait` 规则尝试交还协调器回合。首次正常回执包含 `waiting`、`reason` 和 `guidance`。已回填的 `blocked` 仍显示错误并尝试交还，授权或参数检查在回填前失败时不触发交还。重复查询已完成的请求只返回原有验证记录及其时效状态，不重新执行或交还。详见[验证回填与审查交接](evidence/swarm-verifier-handoff.md)。
 - 原生代跑在原有读取授权内，按原始字节分块计算本地普通文件的完整摘要，支持文本和[二进制输入](evidence/swarm-binary-inputs.md)。普通 `read` 的正文页上限不限制验证长度，摘要读取不返回文件正文或可编辑快照。自定义读取器仍须提供完整文本。前后摘要相等只说明两次观察到的输入一致，验证者仍需判断命令结果。
 - `blocked` 的诊断说明阻断阶段和相关文件或命令。提示已明确没有执行命令时，可先修正输入或权限。有执行记录时先核对已有结果，不能重放已完成的工作。`stale` 表示工作区版本或输入发生变化，应复核当前范围，仍需验证时提交新 `requestId`。同一个已完成的请求只返回已有结果。详见[读取范围与验证摘要](evidence/swarm-read-range.md)。
@@ -518,6 +521,6 @@ P0-A 选择 B 的依据是突发流吞吐、父线程可响应性和大结果回
 
 以下为历史实现记录。当前命令、进度和恢复行为见第 2 节与第 7.2 节。
 
-[宿主控制面](../packages/coding-agent/src/core/swarm/host.ts)只注册一份静态 Schema。`models / spawn / wait / status / read / post / resume / takeover / reveal / kill / verify` 的成员名、路由、盲组、事项 ID 和请求 ID 均作为数据传递。只有主模型经 `verify(requestId, commands)` 原样复述已审核命令并通过现有策略才能执行。每团队预留至多 64 份代跑回执，执行前为定向回填保留一页。请求者终止时取消在途命令并等待清理。
+[宿主控制面](../packages/coding-agent/src/core/swarm/host.ts)只注册一份静态 Schema。`models / spawn / wait / status / read / post / resume / takeover / reveal / kill / verify` 的成员名、路由、盲组、事项 ID 和请求 ID 均作为数据传递。只有主模型经 `verify(requestId, commands)` 原样复述已审核命令并通过现有策略才能执行。每团队复用 64 份代跑回执的存储空间，执行前为定向回填保留一页。请求者终止时取消在途命令并等待清理。
 
 [团队](../packages/coding-agent/src/core/swarm/team.ts)在状态跳变时维护互斥计数，早期预览在调度结束时刷新底栏，现已迁至输入框上方。`status` 按需汇总成员、待办与各路由已上报的用量，正式账本仍按 workerId 单次记账。[父会话](../packages/coding-agent/src/core/agent-session.ts)在完整工具结果之后或空闲接纳时消费隐藏摘要。成员流事件不触发父端重绘。

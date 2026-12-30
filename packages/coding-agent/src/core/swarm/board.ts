@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ProviderFailure } from "@super-pi/ai";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
-import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, PAGE_BYTES, POST_BYTES, REPORT_BYTES, type Post, type WorkerDiagnostic } from "./protocol.ts";
+import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, PAGE_BYTES, POST_BYTES, REPORT_BYTES, VERIFICATION_RECEIPTS, type Post, type WorkerDiagnostic } from "./protocol.ts";
 import { excerpt } from "./reports.ts";
 import type { Member } from "./backend.ts";
 import type { VerificationRequest, VerificationResult } from "./verification.ts";
@@ -41,6 +41,15 @@ export interface BoardView {
 export interface WorkAssignment { name: string; text: string }
 export type MemberIdentity = Pick<Member, "workerId" | "name" | "route" | "capability" | "visibility" |
 	"charter" | "thinkingLevel" | "blindGroup" | "after">;
+export interface Check {
+	request: VerificationRequest;
+	id: string;
+	// One reference for the coordinator's request and one for the reserved or delivered reply.
+	unread: number;
+	state: "pending" | "running" | "completed" | "cancelled";
+	result?: VerificationResult;
+	controller?: AbortController;
+}
 interface Inbox {
 	member?: MemberIdentity;
 	letters: { letter: Letter; bytes: number; at: number }[];
@@ -50,7 +59,8 @@ interface Inbox {
 	page?: { cursor: string; count: number };
 	ack?: string;
 	final?: Submission;
-	reserved?: boolean;
+	reserved?: Check;
+	nextVerificationId?: string;
 }
 interface Group {
 	ids: string[];
@@ -82,6 +92,9 @@ export class Board {
 	readonly #addresses = new Map<string, string>([[coordinator, coordinator]]);
 	readonly #groups = new Map<string, Group>();
 	readonly #handoffs = new Set<string>();
+	// A single bounded table for active checks and recent receipts. Only fully released records enter the FIFO.
+	readonly #checks = new Map<string, Check>();
+	readonly #retired = new Set<Check>();
 	#view?: BoardView;
 	#stall?: "repeated_work";
 	get stall() { return this.#stall; }
@@ -268,30 +281,55 @@ export class Board {
 		if (inbox.workIssued <= through) return;
 		return inbox.lastCoordinatorWork > through ? coordinator : "work";
 	}
-	request(request: VerificationRequest): string {
+	check(requestId: string): Check | undefined { return this.#checks.get(requestId); }
+	retire(check: Check): void {
+		if (!check.unread && !check.controller && (check.state === "completed" || check.state === "cancelled"))
+			this.#retired.add(check);
+	}
+	private releaseVerification(requestId: string): void {
+		const check = this.#checks.get(requestId)!;
+		if (--check.unread === 0) this.retire(check);
+	}
+	request(request: VerificationRequest): Check {
 		const from = this.shared(request.workerId);
 		if (from.member?.capability !== "verifier" || from.reserved) throw Error("Unavailable verification inbox");
+		if (this.#checks.has(request.requestId)) throw Error("Verification request ID already in use");
+		let oldest: Check | undefined;
+		if (this.#checks.size >= VERIFICATION_RECEIPTS) {
+			// Never interpret an evicted free-form ID as new work. The host issues one ID per shared verifier.
+			if (request.requestId !== from.nextVerificationId) throw new BoardRejection("verification_id");
+			oldest = this.#retired.values().next().value;
+			if (!oldest) throw new BoardRejection("verification_busy");
+		}
+		const to = this.shared(coordinator);
 		const id = randomUUID();
-		// Reserve the reply before exposing a request. A full board must never force an execution retry.
+		const letter: Letter = { id, source: "worker", user_input: false, from: from.member.name,
+			kind: "verification_request", text: "Review requested checks", verification: request };
+		// Validate both reservations before retiring any receipt or consuming the issued ID.
+		const bytes = this.measureLetter(letter, this.#bytes + PAGE_BYTES, this.#records + 1);
+		if (oldest) {
+			this.#retired.delete(oldest);
+			this.#checks.delete(oldest.request.requestId);
+		}
+		const check: Check = { id, request, state: "pending", unread: 2 };
+		this.#checks.set(request.requestId, check);
+		from.nextVerificationId = undefined;
+		from.reserved = check;
 		this.#records++;
 		this.#bytes += PAGE_BYTES;
-		try {
-			this.enqueue(this.shared(coordinator), { id, source: "worker", user_input: false, from: from.member.name,
-				kind: "verification_request", text: "Review requested checks", verification: request });
-			from.reserved = true;
-		} catch (error) { this.#records--; this.#bytes -= PAGE_BYTES; throw error; }
-		return id;
+		this.commit(to, letter, bytes);
+		return check;
 	}
 	reply(result: VerificationResult, text?: string, scope?: string): void {
 		const to = this.shared(result.workerId);
-		if (!to.reserved) throw Error("No pending verification");
+		if (to.reserved?.request.requestId !== result.requestId) throw Error("No pending verification");
 		if (text !== undefined) measure(text);
 		const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator,
 			kind: "verification_result", text: text ?? (result.status === "rejected" ? "Coordinator took over. No checks ran. Do not retry."
 				: result.status === "blocked" ? "Check the diagnostic and existing results. Resolve the cause before a new request. Never repeat this requestId."
 				: "Review observed results against expectedCheck"), verification: result, scope };
 		const bytes = this.measureLetter(letter, this.#bytes - PAGE_BYTES, this.#records - 1);
-		to.reserved = false;
+		to.reserved = undefined;
 		this.#records--;
 		this.#bytes -= PAGE_BYTES;
 		this.commit(to, letter, bytes);
@@ -308,6 +346,7 @@ export class Board {
 				const item = inbox.letters[i];
 				this.#bytes -= item.bytes;
 				if (item.letter.kind === "work") inbox.workAcknowledged++;
+				if (item.letter.verification) this.releaseVerification(item.letter.verification.requestId);
 				if (item.letter.kind === "blocked" && id === coordinator) onBlockReceipt?.(item.letter.from, item.letter.id);
 			}
 			this.#records -= count;
@@ -315,7 +354,13 @@ export class Board {
 			inbox.ack = cursor;
 			inbox.page = undefined;
 		}
-		if (!inbox.letters.length) return EMPTY_INBOX;
+		if (!inbox.letters.length) {
+			// Do not change an issued prefix or its page size. Only an empty inbox carries the next ID.
+			if (this.#checks.size < VERIFICATION_RECEIPTS || inbox.member?.capability !== "verifier" || inbox.reserved)
+				return EMPTY_INBOX;
+			const nextVerificationId = inbox.nextVerificationId ??= randomUUID();
+			return JSON.stringify({ messages: [], remaining: 0, nextVerificationId });
+		}
 		const messages: Letter[] = [];
 		let bytes = 0;
 		for (const item of inbox.letters) {
@@ -335,9 +380,18 @@ export class Board {
 		const inbox = this.#inboxes.get(id), member = inbox?.member;
 		if (!inbox || !member || inbox.final) throw Error("Missing or sealed Swarm submission");
 		let bytes = exit === "completed" ? measure(text, REPORT_BYTES) : 0;
-		if (inbox.reserved) { this.#records--; this.#bytes -= PAGE_BYTES; inbox.reserved = false; }
+		inbox.nextVerificationId = undefined;
+		if (inbox.reserved) {
+			this.#records--;
+			this.#bytes -= PAGE_BYTES;
+			this.releaseVerification(inbox.reserved.request.requestId);
+			inbox.reserved = undefined;
+		}
 		// A sealed inbox cannot acknowledge another page. Only its final reservation survives.
-		for (const item of inbox.letters) this.#bytes -= item.bytes;
+		for (const item of inbox.letters) {
+			this.#bytes -= item.bytes;
+			if (item.letter.verification) this.releaseVerification(item.letter.verification.requestId);
+		}
 		this.#records -= inbox.letters.length;
 		inbox.letters = [];
 		inbox.page = inbox.ack = undefined;
@@ -388,6 +442,7 @@ export class Board {
 	dispose(): void {
 		this.#view = undefined;
 		this.resetHandoffs();
+		this.#retired.clear(); this.#checks.clear();
 		this.#groups.clear(); this.#addresses.clear(); this.#inboxes.clear();
 		this.#records = this.#bytes = 0;
 	}
