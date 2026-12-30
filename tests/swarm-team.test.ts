@@ -12,7 +12,7 @@ import { conclusion, excerpt, reportPage, revealPage } from "../packages/coding-
 import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import { requestFor, type VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
-import { BOARD_BYTES, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
+import { BOARD_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
 	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 function member(name: string, blindGroup?: string, write = false): Member {
@@ -2078,6 +2078,42 @@ test("Swarm panel failures cannot reject an accepted letter or prevent drain", a
 	assert.equal(team.resident, 0);
 });
 
+test("Swarm panel keeps invisible notes off the render path and shows them on navigation", async t => {
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const { team, accept } = fixture();
+	t.after(() => team.drain());
+	accept(member("one"), member("two"));
+	await tick();
+	let renders = 0;
+	const tui = { terminal: { rows: 24 }, requestRender() { renders++; } } as unknown as import("@super-pi/tui").TUI;
+	const panel = new SwarmPanel(team, tui, () => {});
+	const frame = panel.render(100);
+	for (let i = 0; i < 80; i++) {
+		team.post({ to: "one", kind: "note", text: "inbox-" + i });
+		assert.equal(panel.render(100), frame);
+	}
+	team.board("id-two", { op: "post", post: { kind: "note", to: "coordinator", text: "peer-report" } });
+	assert.equal(renders, 0);
+	assert.equal(panel.render(100), frame);
+	team.board("id-one", { op: "post", post: { kind: "note", to: "coordinator", text: "selected-report" } });
+	assert.equal(renders, 1);
+	assert.match(panel.render(100).join(""), /selected-report/);
+	panel.handleInput("\x1b[B");
+	assert.match(panel.render(100).join(""), /peer-report/);
+	panel.handleInput("\t");
+	assert.match(panel.render(100).join(""), /inbox-79/);
+	const before = renders;
+	team.post({ to: "one", kind: "note", text: "timeline-visible" });
+	team.post({ to: "one", kind: "note", text: "timeline-latest" });
+	assert.equal(renders, before + 1);
+	const history = panel.render(100).join("\n");
+	assert.match(history, /timeline-visible/);
+	assert.ok(history.indexOf("timeline-latest") < history.indexOf("timeline-visible"));
+	assert.match(history, /最近 64 条/);
+	panel.dispose();
+});
+
 test("Swarm panel steers one member, coalesces state and requires visible kill confirmation", async t => {
 	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
 	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
@@ -2728,7 +2764,8 @@ test("a shared repair hands off a fresh exclusive lease, then returns to the sam
 		assert.throws(() => team.board("id-review", { ...repair, post: { ...repair.post, evidence } }));
 	assert.equal(team.repairStatus().rounds, 0);
 	for (let round = 1; round <= 5; round++) {
-		const evidence = "file.ts:" + round;
+		// The last two attempts describe the same line with different wording and no file edits.
+		const evidence = round === 5 ? "file.ts:4 missing empty row" : "file.ts:" + round;
 		const id = team.board("id-review", { ...repair, post: { ...repair.post, evidence } });
 		assert.equal(team.repairStatus().active?.epoch, round);
 		assert.throws(() => team.board("id-review", repair));
@@ -2983,6 +3020,26 @@ test("a request received before startup or while handing off a blocker gets one 
 	await team.drain();
 });
 
+test("a replacement for the same key during delivery survives acknowledgement of the old snapshot", async () => {
+	const batches: (readonly Wake[])[] = [], first = new Pending<boolean>();
+	const gate = new WakeGate(async items => {
+		batches.push(items);
+		return batches.length === 1 ? first.promise : true;
+	});
+	gate.raise("quiet", "1");
+	gate.raise("barrier", "review");
+	await tick();
+	gate.raise("quiet", "2");
+	gate.raise("route", "worker");
+	first.resolve(true);
+	await tick();
+	assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [["1", "review"], ["2", "worker"]]);
+	assert.equal(gate.watermark, 4);
+	assert.equal(gate.hasPending, false);
+	gate.revoke();
+	await gate.drain();
+});
+
 test("busy, in-flight, failed and interrupted Coordinator deliveries preserve watermarks without polling", async () => {
 	const sent: (readonly Wake[])[] = [];
 	const accepted = new Pending<boolean>();
@@ -3120,7 +3177,18 @@ test("interrupting a slow author keeps the recovered work separate from the skip
 	await team.waitForIdle();
 	assert.equal(starts.length, 1);
 	assert.equal(team.status("author").state, "completed");
-	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "author" }]);
+	const skipped = [{ name: "review", author: "author" }];
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.unfinished, false);
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, skipped);
+	accept({ ...member("second"), capability: "verifier" });
+	await tick();
+	finish("second");
+	await team.waitForIdle();
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, skipped);
+	const epoch = team.status("second").epoch;
+	team.invalidate();
+	assert.equal(team.evidence(epoch), "stale");
 });
 
 for (const resumable of [true, false]) test("interrupted author handoff retains the missed review, resumable=" + resumable, async t => {
@@ -3252,6 +3320,87 @@ test("a slow response reports once without replay, including through pause and s
 	team.slow("id-reader");
 	assert.equal(team.wake.hasPending, false);
 	assert.equal(events.filter(e => e === "turn reader").length, 1);
+});
+
+// Characterize bounded history separately from actual pending work. Move these boundaries with SV-02.
+for (const scenario of ["run", "decline", "read-only follow-up", "batch"]) test("verification history with no pending requests: " + scenario, async t => {
+	const decline = scenario === "decline";
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(reviewer);
+	await tick();
+	let runs = 0, releases = 0;
+	const channel: VerificationChannel = {
+		async execute(name) {
+			if (name !== "read") runs++;
+			return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1, isError: false,
+				content: [{ type: "text", text: "same" }], details: name === "read" ? {} :
+					{ sandbox: true, shellExecution: { version: 1, producer: "local-shell", started: true,
+						executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
+						cwd: "fixture", exitCode: 0, signal: null, termination: "exit",
+						output: { complete: true, log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } };
+		},
+		async dispose() { releases++; },
+	};
+	const signal = new AbortController().signal;
+	const open = async () => channel;
+	const limit = BOARD_BYTES / PAGE_BYTES;
+	const count = scenario === "batch" ? 1 : scenario === "read-only follow-up" ? 2 : limit;
+	const firstCommands = scenario === "batch" ? [verification.commands[0], verification.commands[0]] : verification.commands;
+	for (let i = 0; i < count; i++) {
+		const requestId = "check-" + i;
+		const commands = i && scenario === "read-only follow-up" ?
+			[{ ...verification.commands[0], command: "git diff --stat" }] : firstCommands;
+		const id = team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId, commands } } });
+		finish("review", { status: "blocked", text: "verify" });
+		await team.waitForIdle();
+		const page = JSON.parse(team.read());
+		assert.equal(page.messages[0].verification.requestId, requestId);
+		team.read(page.cursor);
+		if (decline) team.decide("resume", "review", id, "Declined, proceed with review");
+		else {
+			const observed = await team.verify(requestId, commands, open, signal);
+			assert.equal(observed.checks.length, commands.length);
+			for (const result of observed.checks) assert.equal(result.exitCode, 0);
+		}
+		await tick();
+		const reply = JSON.parse(team.board("id-review", { op: "read" }));
+		assert.equal(reply.messages.length, 1);
+		team.board("id-review", { op: "read", cursor: reply.cursor });
+		assert.equal(team.checkStatus(requestId).result?.status, decline ? "rejected" : "unverified");
+	}
+	assert.equal(team.pendingChecks().length, 0);
+	if (count === limit) assert.throws(() => team.board("id-review", request), /Verification capacity exhausted/);
+	// Same inputs. Separate writes invalidate prior evidence, read-only follow-ups and batches do not.
+	const first = await team.verify("check-0", firstCommands, open, signal);
+	assert.equal(first.status, decline ? "rejected" : scenario === "run" ? "stale" : "unverified");
+	assert.equal(team.epoch, decline ? 0 : scenario === "run" ? limit : 1);
+	assert.equal(runs, decline ? 0 : count * firstCommands.length);
+	assert.equal(releases, decline ? 0 : count);
+});
+
+for (const bytes of [1, POST_BYTES]) test("completed members fill history with no active leases, bytes=" + bytes, async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	const count = Math.min(BOARD_RECORDS, BOARD_BYTES / bytes);
+	const text = "r".repeat(bytes);
+	for (let i = 0; i < count; i++) {
+		const name = "reader" + i;
+		accept(member(name));
+		await tick();
+		finish(name, { status: "done", text });
+		await team.waitForIdle();
+		assert.equal(team.outcome(name)?.text, text);
+		team.wake.acknowledge(team.wake.snapshot());
+	}
+	assert.equal(team.resident, 0);
+	assert.equal(team.active(), 0);
+	assert.equal(team.unfinished, false);
+	assert.equal(team.remaining, 0);
+	team.selectTask("independent follow-up");
+	assert.equal(team.remaining, 0);
+	assert.throws(() => accept(member("next")), /Team unavailable or full/);
+	assert.equal(team.outcome("reader0")?.text, text);
 });
 
 test("completed batches release every slot while their reports remain available", async t => {

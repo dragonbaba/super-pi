@@ -114,6 +114,7 @@ export class SwarmPanel implements TeamView {
 		if (!this.team) return;
 		// Initial retained letters can arrive out of order. Never keep the source message or output.
 		const events = this.events;
+		let visible = this.nav.current === "timeline";
 		let i = 0;
 		while (i < events.length && events[i].at > at) i++;
 		if (i === MAX_EVENTS) return;
@@ -124,12 +125,16 @@ export class SwarmPanel implements TeamView {
 			const subject = kind === "verification_result" ? to : from;
 			if (this.indices.has(subject)) {
 				this.recent.set(subject, detail);
-				if (this.displayed?.name === subject) this.displayed = undefined;
+				if (this.displayed?.name === subject) {
+					this.displayed = undefined;
+					if (this.nav.current === "members") visible = true;
+				}
 			}
 		}
-		if (events.length === MAX_EVENTS) events.pop();
-		events.splice(i, 0, { at, line });
-		this.refresh();
+		// Keep newest first, without allocating a splice result or retaining the evicted row.
+		for (let j = Math.min(events.length, MAX_EVENTS - 1); j > i; j--) events[j] = events[j - 1];
+		events[i] = { at, line };
+		if (visible) this.refresh();
 	}
 
 	private refresh(): void {

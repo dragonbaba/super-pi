@@ -18,7 +18,8 @@ import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts
 import { prepareWorkerAuth } from "../packages/coding-agent/src/core/swarm/request-auth.ts";
 import type { ExtensionAPI } from "../packages/coding-agent/src/core/extensions/types.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
-import { Pending } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { Pending, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { HARD_MAX_TASKS } from "../packages/coding-agent/src/core/tasks/assignment-limits.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { modelSelection } from "../packages/coding-agent/src/core/swarm/models.ts";
 import { createBashTool, type BashOperations } from "../packages/coding-agent/src/core/tools/bash.ts";
@@ -54,6 +55,108 @@ function provider(input: Record<string, unknown>) {
 		return finalStream(message);
 	});
 }
+
+test("coordinator post receipts rotate only after successful delivery and preserve active inboxes", async t => {
+	let calls: Record<string, unknown>[] = [], replying = false, worker = "", turns = 0;
+	const results: { error: boolean; body: string }[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		if (replying) {
+			replying = false;
+			for (const item of context.messages.slice(-calls.length)) {
+				assert.ok(item.role === "toolResult" && item.content[0]?.type === "text");
+				results.push({ error: item.isError, body: item.content[0].text });
+			}
+			return finalStream(alphaMessage([{ type: "text", text: "finished" }]));
+		}
+		replying = true;
+		// Tool IDs are unique within one assistant turn, but can recur on the next.
+		const message = alphaMessage(calls.map((args, i) => ({ type: "toolCall", id: "call-" + i, name: "swarm", arguments: args })));
+		message.stopReason = "toolUse";
+		return finalStream(message);
+	});
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
+	t.after(() => f.release());
+	await f.mode.init();
+	let pending = new Pending<Result>();
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, undefined, (_grant, info) => {
+		worker = info.workerId;
+		return { async start() {}, async close() {}, cancel() { pending.resolve({ status: "done", text: "stop" }); },
+			submit() { turns++; return pending.promise; } };
+	});
+	await f.session.startSwarm(team);
+	async function send(...inputs: Record<string, unknown>[]) {
+		calls = inputs;
+		results.length = 0;
+		await f.session.prompt("dispatch");
+		await nextTask();
+		assert.equal(results.length, inputs.length);
+		return results[0];
+	}
+	function consume() {
+		let page = JSON.parse(team.board(worker, { op: "read" }));
+		let count = 0;
+		while (page.cursor) {
+			count += page.messages.length;
+			page = JSON.parse(team.board(worker, { op: "read", cursor: page.cursor }));
+		}
+		return count;
+	}
+	const note = { action: "post", kind: "note", name: "reader", text: "note" };
+	const first = { ...note, requestId: "id-0" };
+	assert.equal((await send({ action: "spawn", continueTurn: true, members: [
+		{ name: "reader", capability: "observer", visibility: "shared", route: "primary", scope: "fixture", brief: "Review" },
+	] })).error, false);
+	let original = "";
+	for (let start = 0; start < HARD_MAX_TASKS; start += 16) {
+		const n = Math.min(16, HARD_MAX_TASKS - start);
+		await send(...Array.from({ length: n }, (_, i) => ({ ...note, requestId: "id-" + (start + i) })));
+		for (const result of results) assert.equal(result.error, false, result.body);
+		if (!start) original = results[0].body;
+		assert.equal(consume(), n);
+	}
+	team.selectTask("another task");
+	assert.equal((await send(first)).body, original);
+	assert.match((await send({ ...first, text: "changed" })).body, /Conflicting/);
+	assert.equal(consume(), 0);
+	assert.equal((await send(note)).error, false);
+	assert.equal((await send(note)).error, false);
+	const unread = JSON.parse(team.board(worker, { op: "read" }));
+	assert.equal(unread.messages.length, 2);
+	const postScope = JSON.parse((await send({ action: "status" })).body).postScope;
+	assert.equal(typeof postScope, "string");
+	const next = { ...note, requestId: "next", postScope };
+	assert.equal((await send({ ...next, name: "missing" })).error, true);
+	assert.equal((await send(first)).body, original);
+	assert.equal((await send({ ...note, postScope })).error, true);
+	assert.equal((await send({ ...next, postScope: "0".repeat(36) })).error, true);
+	assert.equal((await send({ ...note, requestId: "next" })).error, true);
+	const receipt = await send(next);
+	assert.equal(receipt.error, false, receipt.body);
+	assert.deepEqual(await send(next), receipt);
+	assert.match((await send({ ...next, text: "changed" })).body, /Conflicting/);
+	assert.match((await send(first)).body, /expired/);
+	const redelivery = JSON.parse(team.board(worker, { op: "read" }));
+	assert.equal(redelivery.cursor, unread.cursor);
+	assert.deepEqual(redelivery.messages, unread.messages);
+	assert.equal(consume(), 3);
+	assert.equal(turns, 1);
+	assert.equal((await send({ action: "status", postScope })).error, true);
+	pending.resolve({ status: "waiting", text: "ready" });
+	await team.waitForIdle();
+	pending = new Pending<Result>();
+	const batch = { action: "post", requestId: "batch", postScope, kind: "work", assignments: [{ name: "reader", text: "review" }] };
+	const work = await send(batch);
+	assert.equal(work.error, false, work.body);
+	assert.deepEqual(await send(batch), work);
+	assert.equal(consume(), 1);
+	assert.equal(turns, 2);
+	pending.resolve({ status: "done", text: "finished" });
+	await team.waitForIdle();
+	assert.deepEqual(await send(batch), work);
+	assert.equal((await send({ ...next, requestId: "closed" })).error, true);
+	assert.equal(turns, 2);
+	await f.session.stopSwarm();
+});
 
 test("native admission reuses a released slot while keeping the previous address and result", async t => {
 	let turn = 0;
