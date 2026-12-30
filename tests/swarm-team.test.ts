@@ -170,7 +170,11 @@ test("coordination keeps the goal through compaction and isolates fresh tasks, p
 	assert.equal(plan.checkpoint(results, false), undefined);
 	plan.mutation(undefined, file("b"));
 	assert.match(plan.checkpoint(results, false)!, /visual/);
+	plan.user("撤回要求 #1");
+	assert.equal(JSON.parse(team.coordinationContext()).goalExcerpt, undefined);
+	const oldSource = team.summary().latestSourceId!;
 	team.selectTask("different request");
+	assert.throws(() => plan.revisions.read(oldSource), /expired/);
 	assert.doesNotMatch(team.coordinationContext(), /package|daylight/);
 	assert.equal(plan.checkpoint(results, true), undefined);
 	team.revoke();
@@ -3367,16 +3371,19 @@ test("a slow response reports once without replay, including through pause and s
 	assert.equal(events.filter(e => e === "turn reader").length, 1);
 });
 
-for (const scenario of ["failure", "task before", "task during", "task after"]) test("verification batch isolation: " + scenario, async t => {
+for (const scenario of ["failure", "task before", "task during", "task after", "revision during"]) test("verification batch isolation: " + scenario, async t => {
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
 	team.selectTask("check release");
+	const revision = scenario === "revision during";
+	if (revision) team.coordination.user("Check fixtures too");
 	const original = team.summary().taskId;
 	accept(reviewer);
 	await tick();
 	if (scenario === "task before") team.selectTask("check release");
 	const commands = ["npm run check", "npm test", "npm run build"].map(command => ({ ...verification.commands[0], command }));
-	const operation = { ...request, post: { ...request.post, verification: { ...verification, commands } } };
+	const operation = { ...request, post: { ...request.post, verification: { ...verification, commands,
+		...(revision && { sourceId: 2 }) } } };
 	const id = team.board("id-review", operation);
 	finish("review", { status: "blocked", text: "verify" });
 	await team.waitForIdle();
@@ -3387,6 +3394,7 @@ for (const scenario of ["failure", "task before", "task during", "task after"]) 
 			if (name !== "read") {
 				runs++;
 				if (scenario === "task during") team.selectTask("check release");
+				if (revision) team.coordination.user("修订要求 #1 只做静态复查");
 			}
 			return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1, isError: false,
 				content: [{ type: "text", text: "ok" }], details: name === "read" ? {} :
@@ -3407,10 +3415,10 @@ for (const scenario of ["failure", "task before", "task during", "task after"]) 
 	const state = team.checkStatus(verification.requestId);
 	assert.equal(state.result?.status, "stale");
 	assert.equal(state.result.checks, result.checks);
-	assert.equal(state.evidence?.applicability, scenario === "failure" ? "workspace_changed" : "task_changed");
+	assert.equal(state.evidence?.applicability, scenario === "failure" ? "workspace_changed" : revision ? "assignment_changed" : "task_changed");
 	assert.equal(state.evidence.recordedStatus, scenario === "failure" ? "failed" : scenario === "task after" ? "unverified" : "stale");
 	assert.deepEqual(state.evidence.commands, scenario === "failure" ? ["exit_zero", "exit_nonzero", "not_run"] :
-		scenario === "task during" ? ["exit_zero", "not_run", "not_run"] :
+		scenario === "task during" || revision ? ["exit_zero", "not_run", "not_run"] :
 		Array(3).fill(scenario === "task before" ? "not_run" : "exit_zero"));
 	if (runs) assert.equal(state.result.checks[0].sideEffects, "unknown");
 	assert.equal((await verify()).status, "stale");
@@ -3423,20 +3431,17 @@ for (const scenario of ["failure", "task before", "task during", "task after"]) 
 	const next = { ...verification, commands, requestId: "new-check" };
 	team.board("id-review", { ...request, post: { ...request.post, verification: next } });
 	assert.equal(team.checkStatus(next.requestId).request.taskId, team.summary().taskId);
+	assert.equal(team.checkStatus(next.requestId).request.taskRevision, team.summary().taskRevision);
+	assert.equal(team.checkStatus(next.requestId).issue, undefined);
 	assert.equal(opens, scenario === "task before" ? 0 : 1);
 	assert.equal(released, opens);
-	assert.equal(runs, scenario === "task before" ? 0 : scenario === "task during" ? 1 : scenario === "failure" ? 2 : 3);
+	assert.equal(runs, scenario === "task before" ? 0 : scenario === "task during" || revision ? 1 : scenario === "failure" ? 2 : 3);
 });
 
-for (const scenario of ["run", "read-only follow-up", "batch"]) test("verification evidence across epochs and receipt turnover: " + scenario, async t => {
-	const { team, accept, finish } = fixture();
-	t.after(() => team.drain());
-	accept(reviewer);
-	await tick();
-	let runs = 0, releases = 0;
-	const channel: VerificationChannel = {
+function verificationChannel(counters: { runs: number; releases: number }): VerificationChannel {
+	return {
 		async execute(name) {
-			if (name !== "read") runs++;
+			if (name !== "read") counters.runs++;
 			return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1, isError: false,
 				content: [{ type: "text", text: "same" }], details: name === "read" ? {} :
 					{ sandbox: true, shellExecution: { version: 1, producer: "local-shell", started: true,
@@ -3444,8 +3449,94 @@ for (const scenario of ["run", "read-only follow-up", "batch"]) test("verificati
 						cwd: "fixture", exitCode: 0, signal: null, termination: "exit",
 						output: { complete: true, log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } };
 		},
-		async dispose() { releases++; },
+		async dispose() { counters.releases++; },
 	};
+}
+
+test("rolling user sources keep the active restriction and never reuse an expired number", async t => {
+	const { team } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("Do not publish");
+	const plan = team.coordination;
+	for (let i = 0; i <= BOARD_RECORDS; i++) plan.user("check " + i);
+	assert.equal(team.summary().incompleteSources, true);
+	assert.equal(JSON.parse(plan.revisions.read(1)).text, "Do not publish");
+	assert.throws(() => plan.revisions.read(2), /expired/);
+	plan.user("withdraw requirement #2");
+	assert.equal(team.summary().sourceConflicts, 1);
+	plan.user("revise requirement #1 Read only");
+	assert.equal(team.summary().rootSourceId, team.summary().latestSourceId);
+	assert.match(team.coordinationContext(), /Read only/);
+	team.selectTask("another task");
+	assert.equal(team.summary().taskRevision, 1);
+	assert.throws(() => plan.revisions.read(1), /expired/);
+	assert.equal(team.summary().sourceConflicts, undefined);
+});
+
+test("verification dependencies invalidate only linked observations until the shared workspace changes", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("Check compatibility without publishing");
+	team.coordination.user("Check documentation too");
+	accept(reviewer);
+	await tick();
+	const counts = { runs: 0, releases: 0 };
+	const channel = verificationChannel(counts);
+	const commands = [{ ...verification.commands[0], command: "git diff --stat" }];
+	const submit = (requestId: string, sourceId: number, dependsOn?: string[]) => team.board("id-review", {
+		...request, post: { ...request.post, verification: { ...verification, requestId, commands, sourceId,
+			...(dependsOn && { dependsOn }) } },
+	});
+	const signal = new AbortController().signal;
+	async function run(id: string, source: number, inputs?: string[]) {
+		submit(id, source, inputs);
+		finish("review", { status: "blocked", text: "verify" });
+		await team.waitForIdle();
+		const result = await team.verify(id, commands, async () => channel, signal);
+		await tick();
+		return result;
+	}
+	assert.throws(() => submit("cycle", 1, ["cycle"]), /cycle.*cycle/);
+	assert.throws(() => submit("early", 1, ["missing"]), /Missing.*missing/);
+	assert.equal(team.activity.checks, 0);
+	await run("base", 1);
+	await run("build", 2, ["base"]);
+	await run("test", 2, ["build"]);
+	await run("combined", 2, ["base", "test"]);
+	await run("docs", 2);
+	assert.throws(() => submit("build", 2), /already in use/);
+	assert.throws(() => submit("base", 2), /already in use/);
+	team.coordination.user("澄清要求 #1 指现有协议");
+	team.coordination.user("再补一份汇总");
+	assert.equal(team.checkStatus("combined").result?.status, "unverified");
+	team.coordination.user("修订要求 #1 同时检查两端");
+	assert.equal(team.checkStatus("base").issue, "source_changed");
+	for (const id of ["build", "test", "combined"]) {
+		const state = team.checkStatus(id);
+		assert.equal(state.result?.status, "stale");
+		assert.equal(state.evidence?.applicability, "dependency_changed");
+		assert.equal(state.evidence.recordedStatus, "unverified");
+		assert.equal(state.request.taskRevision, 2);
+	}
+	assert.equal((await run("late", 1)).status, "stale");
+	assert.equal((await run("future", 5)).status, "stale");
+	assert.equal(team.checkStatus("future").issue, "source_unavailable");
+	assert.equal(counts.runs, 5);
+	assert.equal(counts.releases, 5);
+	assert.equal(team.checkStatus("docs").result?.status, "unverified");
+	team.invalidate();
+	assert.equal(team.checkStatus("docs").evidence?.applicability, "workspace_changed");
+	team.coordination.user("撤回要求 #2");
+	assert.equal(team.checkStatus("docs").issue, "source_changed");
+});
+
+for (const scenario of ["run", "read-only follow-up", "batch"]) test("verification evidence across epochs and receipt turnover: " + scenario, async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(reviewer);
+	await tick();
+	const counts = { runs: 0, releases: 0 };
+	const channel = verificationChannel(counts);
 	const signal = new AbortController().signal;
 	const open = async () => channel;
 	const limit = VERIFICATION_RECEIPTS;
@@ -3512,8 +3603,8 @@ for (const scenario of ["run", "read-only follow-up", "batch"]) test("verificati
 	const first = await team.verify(accepted[Math.max(0, count - limit)], firstCommands, open, signal);
 	assert.equal(first.status, scenario === "run" ? "stale" : "unverified");
 	assert.equal(team.epoch, scenario === "run" ? count : 1);
-	assert.equal(runs, count * firstCommands.length);
-	assert.equal(releases, count);
+	assert.equal(counts.runs, count * firstCommands.length);
+	assert.equal(counts.releases, count);
 });
 
 test("verification recycling waits for the coordinator's issued prefix and does not consume an ID on failure", async t => {

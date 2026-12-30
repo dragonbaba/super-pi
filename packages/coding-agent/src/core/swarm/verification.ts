@@ -13,6 +13,7 @@ export interface VerificationRequest extends VerificationSpec {
 	readonly scopeId: string;
 	readonly taskId: string;
 	readonly targetEpoch: number;
+	readonly taskRevision: number;
 }
 export interface CheckObservation {
 	index: number;
@@ -57,7 +58,7 @@ function relative(value: string): boolean {
 }
 
 export function requestFor(spec: unknown, workerId: string, scopeId: string, targetEpoch: number, mode?: SessionPermissionMode,
-	taskId = scopeId): VerificationRequest {
+	taskId = scopeId, taskRevision = 0): VerificationRequest {
 	if (!(requestSchema ??= Compile(verificationSchema)).Check(spec) || !spec.requestId.trim() || spec.requestId.includes("\0") ||
 		Buffer.byteLength(JSON.stringify(spec)) > POST_BYTES) throw Error("Invalid or oversized verification request");
 	const commands: CheckCommand[] = [];
@@ -73,8 +74,13 @@ export function requestFor(spec: unknown, workerId: string, scopeId: string, tar
 		if (!path.trim() || path.includes("\0") || !host && !relative(path)) throw new BoardRejection("verification_input");
 	}
 	Object.freeze(inputs); Object.freeze(commands);
-	return Object.freeze({ requestId: spec.requestId, workerId, scopeId, taskId, targetEpoch, commands, inputs,
-		expectedCheck: spec.expectedCheck, purpose: spec.purpose });
+	const dependsOn = spec.dependsOn && [...spec.dependsOn];
+	if (dependsOn) Object.freeze(dependsOn);
+	const request: VerificationRequest = { requestId: spec.requestId, workerId, scopeId, taskId, taskRevision, targetEpoch,
+		commands, inputs, expectedCheck: spec.expectedCheck, purpose: spec.purpose };
+	if (spec.sourceId !== undefined) request.sourceId = spec.sourceId;
+	if (dependsOn) request.dependsOn = dependsOn;
+	return Object.freeze(request);
 }
 
 function sameCommands(left: CheckCommand[], right: CheckCommand[]): boolean {
@@ -88,9 +94,11 @@ function sameCommands(left: CheckCommand[], right: CheckCommand[]): boolean {
 // A retry always refers to the original task and epoch. Never rebind it to a new assignment.
 export function sameVerification(a: VerificationRequest, b: VerificationRequest): boolean {
 	if (a.requestId !== b.requestId || a.workerId !== b.workerId || a.scopeId !== b.scopeId ||
-		a.expectedCheck !== b.expectedCheck || a.purpose !== b.purpose ||
+		a.expectedCheck !== b.expectedCheck || a.purpose !== b.purpose || a.sourceId !== b.sourceId ||
+		a.dependsOn?.length !== b.dependsOn?.length ||
 		a.inputs.length !== b.inputs.length || a.commands.length !== b.commands.length) return false;
 	for (let i = 0; i < a.inputs.length; i++) if (a.inputs[i] !== b.inputs[i]) return false;
+	if (a.dependsOn) for (let i = 0; i < a.dependsOn.length; i++) if (a.dependsOn[i] !== b.dependsOn![i]) return false;
 	return sameCommands(a.commands, b.commands);
 }
 

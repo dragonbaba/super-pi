@@ -549,6 +549,7 @@ export interface PromptOptions {
 }
 
 interface PreparedUserPrompt {
+	trackSwarmInput: boolean;
 	audioDraft?: AudioDraft;
 	text: string;
 	images?: ImageContent[];
@@ -1839,14 +1840,12 @@ export class AgentSession {
 				// Check steering queue first
 				const steeringIndex = this._steeringMessages.indexOf(messageText);
 				if (steeringIndex !== -1) {
-					this._swarm?.interactive?.coordination.user(queued?.text ?? messageText);
 					this._steeringMessages.splice(steeringIndex, 1);
 					this._emitQueueUpdate();
 				} else {
 					// Check follow-up queue
 					const followUpIndex = this._followUpMessages.indexOf(messageText);
 					if (followUpIndex !== -1) {
-						this._swarm?.interactive?.coordination.user(queued?.text ?? messageText);
 						this._followUpMessages.splice(followUpIndex, 1);
 						this._emitQueueUpdate();
 					}
@@ -1996,6 +1995,11 @@ export class AgentSession {
 							this.isSwarmControl(this._swarm.host.definition.name) ? this._swarm.host.definition.name : undefined,
 						this._swarmAssistant, this._retryAttempt > 0);
 					if (this._swarm && event.message.role === "assistant") this._swarm.host.observeAssistant(entryId, event.message);
+					else if (this._swarm?.interactive && event.message.role === "user") {
+						const body = event.message.content;
+						const input = typeof body === "string" ? body : body[0]?.type === "text" ? body[0].text : undefined;
+						if (input) this._swarm.interactive.coordination.accepted(event.message, input, entryId, this.sessionManager);
+					}
 				}
 				if (this._evidenceLedger && event.message.role === "toolResult") this._admitCompletedReadEvidence(event.message);
 			}
@@ -3638,10 +3642,10 @@ export class AgentSession {
 		} finally { boundary.endPreparation(); }
 	}
 
-	private async _queuePreparedUserPrompt(text: string, images: ImageContent[] | undefined, submission: ImageSubmission | undefined, behavior: PromptOptions["streamingBehavior"]): Promise<void> {
+	private async _queuePreparedUserPrompt(text: string, images: ImageContent[] | undefined, submission: ImageSubmission | undefined, behavior: PromptOptions["streamingBehavior"], trackSwarmInput: boolean): Promise<void> {
 		if (!behavior) throw new Error("Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.");
-		if (behavior === "followUp") await this._queueFollowUp(text, images, submission);
-		else await this._queueSteer(text, images, submission);
+		if (behavior === "followUp") await this._queueFollowUp(text, images, submission, trackSwarmInput);
+		else await this._queueSteer(text, images, submission, trackSwarmInput);
 	}
 
 	private _acceptUserPrompt(messages: AgentMessage[], state: PreparedUserPrompt): void {
@@ -3663,10 +3667,8 @@ export class AgentSession {
 			: retargetPrompt(state.hook.systemPrompt, state.hook.promptTail, promptTail(this._baseSystemPromptComposition));
 		// Keep coordination in the effective prompt across tools and wakes, outside replayable user history.
 		if (this._swarm?.interactive) {
-			if (!state.text.startsWith("/swarm ")) {
-				this._swarm.interactive.acceptPlainPrompt();
-				this._swarm.interactive.coordination.user(state.text);
-			}
+			if (!state.text.startsWith("/swarm ")) this._swarm.interactive.acceptPlainPrompt();
+			if (state.trackSwarmInput) this._swarm.interactive.coordination.trackInput(messages[0], state.text);
 			this._systemPromptOverride = (this._systemPromptOverride ?? this._baseSystemPrompt) + "\n\n" + this._swarm.host.taskPrompt();
 		}
 		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
@@ -3695,7 +3697,7 @@ export class AgentSession {
 					throw new Error("Insufficient audio budget. Compact the session or attach a shorter file.");
 			}
 			if (promptState && this.isStreaming) {
-				await this._queuePreparedUserPrompt(promptState.text, promptState.images, promptState.submission, promptState.behavior);
+				await this._queuePreparedUserPrompt(promptState.text, promptState.images, promptState.submission, promptState.behavior, promptState.trackSwarmInput);
 				admitted = true;
 				onAccepted?.(true);
 				return;
@@ -3924,13 +3926,14 @@ export class AgentSession {
 				submission.inputProjection = { text: expandedText, images: transformed };
 			}
 			const canonicalText = submission ? text : expandedText;
+			const trackSwarmInput = options?.source !== "extension" && canonicalText === text;
 			const canonicalImages = submission ? submittedImages!.images : currentImages;
 
 			admissionSignal?.throwIfAborted();
 			boundary.assertCurrent(generation);
 			// If streaming, queue via steer() or followUp() based on option
 			if (this.isStreaming || options?.queueOnly) {
-				await this._queuePreparedUserPrompt(canonicalText, canonicalImages, submission, options?.streamingBehavior);
+				await this._queuePreparedUserPrompt(canonicalText, canonicalImages, submission, options?.streamingBehavior, trackSwarmInput);
 				preflightResult?.(true);
 				return;
 			}
@@ -3969,7 +3972,7 @@ export class AgentSession {
 
 			boundary.assertCurrent(generation);
 			if (this.isStreaming) {
-				await this._queuePreparedUserPrompt(canonicalText, canonicalImages, submission, options?.streamingBehavior);
+				await this._queuePreparedUserPrompt(canonicalText, canonicalImages, submission, options?.streamingBehavior, trackSwarmInput);
 				preflightResult?.(true);
 				return;
 			}
@@ -4001,7 +4004,7 @@ export class AgentSession {
 				this._baseSystemPromptComposition,
 				this._currentPromptComposition,
 			);
-		promptState = { text: canonicalText, images: canonicalImages, submission, audioDraft, behavior: options?.streamingBehavior, nextTurnThrough, hook: result };
+		promptState = { trackSwarmInput, text: canonicalText, images: canonicalImages, submission, audioDraft, behavior: options?.streamingBehavior, nextTurnThrough, hook: result };
 		} catch (error) {
 			preflightResult?.(false);
 			throw error;
@@ -4097,7 +4100,7 @@ export class AgentSession {
 		let expandedText = this._expandSkillCommand(text);
 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
-		await this._queueSteer(expandedText, images, submission);
+		await this._queueSteer(expandedText, images, submission, expandedText === text && submission?.source !== "extension");
 	}
 
 	/**
@@ -4118,43 +4121,47 @@ export class AgentSession {
 		let expandedText = this._expandSkillCommand(text);
 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
-		await this._queueFollowUp(expandedText, images, submission);
+		await this._queueFollowUp(expandedText, images, submission, expandedText === text && submission?.source !== "extension");
 	}
 
 	/**
 	 * Internal: Queue a steering message (already expanded, no extension command check).
 	 */
-	private async _queueSteer(text: string, images?: ImageContent[], submission?: ImageSubmission): Promise<void> {
+	private async _queueSteer(text: string, images?: ImageContent[], submission?: ImageSubmission, trackSwarmInput = false): Promise<void> {
 		this._steeringMessages.push(this._queueImageLabel(text, images, submission, "steer"));
 		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
 		}
-		this.agent.steer({
+		const message: AgentMessage = {
 			role: "user",
 			content,
 			...(submission ? { imageSubmission: submission } : {}),
 			timestamp: Date.now(),
-		});
+		};
+		if (trackSwarmInput) this._swarm?.interactive?.coordination.trackInput(message, text);
+		this.agent.steer(message);
 	}
 
 	/**
 	 * Internal: Queue a follow-up message (already expanded, no extension command check).
 	 */
-	private async _queueFollowUp(text: string, images?: ImageContent[], submission?: ImageSubmission): Promise<void> {
+	private async _queueFollowUp(text: string, images?: ImageContent[], submission?: ImageSubmission, trackSwarmInput = false): Promise<void> {
 		this._followUpMessages.push(this._queueImageLabel(text, images, submission, "followUp"));
 		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
 		}
-		this.agent.followUp({
+		const message: AgentMessage = {
 			role: "user",
 			content,
 			...(submission ? { imageSubmission: submission } : {}),
 			timestamp: Date.now(),
-		});
+		};
+		if (trackSwarmInput) this._swarm?.interactive?.coordination.trackInput(message, text);
+		this.agent.followUp(message);
 	}
 
 	/**

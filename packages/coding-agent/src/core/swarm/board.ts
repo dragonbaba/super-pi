@@ -49,6 +49,9 @@ export interface Check {
 	// One reference for the coordinator's request and one for the reserved or delivered reply.
 	unread: number;
 	gapReported?: boolean;
+	assignmentChanged?: boolean;
+	// Transitive closure of earlier receipt IDs only. No results or backlinks survive eviction.
+	upstream?: ReadonlySet<string>;
 	state: "pending" | "running" | "completed" | "cancelled";
 	result?: VerificationResult;
 	controller?: AbortController;
@@ -403,6 +406,23 @@ export class Board {
 		const check = this.#checks.get(requestId)!;
 		if (--check.unread === 0) this.retire(check);
 	}
+	private dependencies(request: VerificationRequest): ReadonlySet<string> | undefined {
+		if (!request.dependsOn) return;
+		const ids = new Set<string>();
+		// A new ID can only point backwards to completed requests, so there is no forward edge.
+		for (const id of request.dependsOn) {
+			if (id === request.requestId) throw Error("Verification dependency cycle at " + JSON.stringify(id));
+			const parent = this.#checks.get(id);
+			if (parent?.request.taskId !== request.taskId || parent.result?.status !== "unverified")
+				throw Error("Missing or unusable verification dependency " + JSON.stringify(id));
+			ids.add(id);
+			if (parent.upstream) for (const earlier of parent.upstream) {
+				if (!this.#checks.has(earlier)) throw Error("Expired verification dependency " + JSON.stringify(earlier));
+				ids.add(earlier);
+			}
+		}
+		return ids;
+	}
 	request(request: VerificationRequest): Check {
 		const from = this.shared(request.workerId);
 		if (from.member?.capability !== "verifier" || from.reserved) throw Error("Unavailable verification inbox");
@@ -414,6 +434,7 @@ export class Board {
 			oldest = this.#retired.values().next().value;
 			if (!oldest) throw new BoardRejection("verification_busy");
 		}
+		const upstream = this.dependencies(request);
 		const to = this.shared(coordinator);
 		const id = randomUUID();
 		const letter: Letter = { id, source: "worker", user_input: false, from: from.member.name,
@@ -426,7 +447,7 @@ export class Board {
 			const input = oldest.result?.inputDigest;
 			if (input && this.#latestByInput.get(input) === oldest) this.#latestByInput.delete(input);
 		}
-		const check: Check = { id, request, state: "pending", unread: 2 };
+		const check: Check = { id, request, state: "pending", unread: 2, upstream };
 		this.#checks.set(request.requestId, check);
 		from.nextVerificationId = undefined;
 		from.reserved = check;
@@ -437,7 +458,8 @@ export class Board {
 	}
 	private linkVerification(check: Check, result: VerificationResult, input: string): void {
 		const prior = this.#latestByInput.get(input);
-		if (!prior?.result || prior.result.taskId !== result.taskId || prior.result.endEpoch !== result.startEpoch) return;
+		if (!prior?.result || prior.result.taskId !== result.taskId || prior.result.endEpoch !== result.startEpoch ||
+			prior.request.taskRevision !== check.request.taskRevision) return;
 		// Read-only follow-ups keep prior observations current. Flag only the first invalidation in a chain.
 		if (prior.gapReported) check.gapReported = true;
 		else if (result.endEpoch !== result.startEpoch) {

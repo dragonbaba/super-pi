@@ -763,7 +763,34 @@ test("ten idle prompts leave no Swarm instructions in history, replay or the sto
 	t.after(() => f.release());
 	await f.mode.init();
 	await startTeam(f.internal);
-	for (let i = 0; i < 10; i++) await f.session.prompt("What is " + i + " plus one?");
+	const long = "x".repeat(2047) + "🌏保留修改，不提交";
+	const team = f.session.interactiveSwarm!;
+	const read = (id: number, offset = 0) => JSON.parse(team.coordination.revisions.read(id, offset));
+	await f.session.prompt(long);
+	const first = read(1);
+	assert.ok(first.entryId);
+	assert.equal(first.text + read(1, first.nextOffset).text, long);
+	assert.equal(first.incomplete, false);
+	await f.session.prompt("再检查取消后的下一次搜索");
+	await f.session.prompt("进度如何？");
+	await f.session.sendUserMessage("撤回要求 #1");
+	assert.equal(team.summary().taskRevision, 2);
+	assert.equal(read(1).replacedBy, undefined);
+	await f.session.prompt("澄清要求 #2 指同一会话里的搜索");
+	assert.equal(read(2).replacedBy, undefined);
+	await f.session.prompt("修订要求 #2 再验证清理");
+	assert.equal(read(2).replacedBy, 4);
+	await f.session.prompt("撤回要求 #2");
+	assert.equal(team.summary().sourceConflicts, 1);
+	assert.equal(read(5).kind, "conflict");
+	await f.session.prompt("撤回要求 #5");
+	assert.equal(team.summary().sourceConflicts, undefined);
+	await f.session.prompt("撤回要求 #4");
+	assert.equal(read(4).replacedBy, 7);
+	assert.equal(read(7).kind, "withdraw");
+	await f.session.prompt("继续");
+	assert.equal(team.summary().taskRevision, 7);
+	assert.equal(read(1).replacedBy, undefined);
 	assert.equal(prompts.length, 10);
 	assert.match(prompts[0], /Swarm coordinator/);
 	for (const prompt of prompts) assert.equal(prompt, prompts[0]);
@@ -772,6 +799,30 @@ test("ten idle prompts leave no Swarm instructions in history, replay or the sto
 	assert.doesNotMatch(prompts[10], /Swarm coordinator/);
 	assert.ok(!f.session.sessionManager.getEntries().some(e => e.type === "custom_message" && e.customType === "swarm-strategy"));
 	assert.ok(!f.session.sessionManager.buildSessionContext().messages.some(m => m.role === "custom" && m.customType === "swarm-strategy"));
+});
+
+test("queued Swarm inputs acquire one user source at delivery, never by matching extension text", async t => {
+	const runtime = alphaModelRuntime(() => response("ok"));
+	const f = await alphaSession({ settings, runtime, permissionMode: "read-only", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	await startTeam(f.internal);
+	const team = f.session.interactiveSwarm!;
+	await f.session.prompt("check only");
+	await f.session.steer("keep outputs");
+	await f.session.followUp("include fixtures");
+	assert.equal(team.summary().taskRevision, 1);
+	await f.session.prompt("continue");
+	assert.equal(team.summary().taskRevision, 3);
+	assert.equal(JSON.parse(team.coordination.revisions.read(2)).text, "keep outputs");
+	assert.equal(JSON.parse(team.coordination.revisions.read(3)).text, "include fixtures");
+	await f.session.steer("撤回要求 #1");
+	f.session.clearQueue();
+	await f.session.sendUserMessage("撤回要求 #1");
+	assert.equal(team.summary().taskRevision, 3);
+	assert.equal(JSON.parse(team.coordination.revisions.read(1)).replacedBy, undefined);
+	await f.session.stopSwarm();
+	assert.throws(() => team.coordination.revisions.read(1), /expired/);
 });
 
 test("Swarm TUI commands maintain a fixed tool schema, saved endpoint choices and one status slot", async t => {
@@ -902,7 +953,8 @@ test("only active Swarm advertises the direct call and a refused CodeMode call c
 test("Swarm controls explain action-specific fields and cursor recovery at the model boundary", async t => {
 	const inputs = [{ action: "read", name: "a", cursor: "0" }, { action: "read", cursor: "0" },
 		{ action: "reveal", name: "a" }, { action: "status", name: "a" }, { action: "status" },
-		{ action: "wait", continueTurn: true }, { action: "wait" }];
+		{ action: "wait", continueTurn: true }, { action: "wait" },
+		{ action: "read", sourceId: 1 }, { action: "read", sourceId: 1, requestId: "bad" }];
 	const results: string[] = [];
 	let turn = 0;
 	const runtime = alphaModelRuntime((_model, context) => {
@@ -921,6 +973,9 @@ test("Swarm controls explain action-specific fields and cursor recovery at the m
 	assert.deepEqual(JSON.parse(results[4]).blindGroups, []);
 	assert.match(results[5], /wait.*alone/);
 	assert.deepEqual(JSON.parse(results[6]), { waiting: false, reason: "no_active_work" });
+	assert.equal(JSON.parse(results[4]).latestSourceId, 1);
+	assert.equal(JSON.parse(results[7]).text, "/swarm explore fields");
+	assert.match(results[8], /sourceId/);
 });
 
 const assignment = { action: "spawn", members: [{ name: "logic", capability: "observer", visibility: "shared",
