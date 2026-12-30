@@ -13,7 +13,8 @@ import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } 
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
 import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result, type WorkerDiagnostic } from "./protocol.ts";
-import { matchCommands, observation, requestFor, runChecks, staleVerification, type OpenVerification, type VerificationChannel,
+import { verificationEvidence } from "./verification-evidence.ts";
+import { matchCommands, observation, previousTask, requestFor, runChecks, sameVerification, staleVerification, type OpenVerification, type VerificationChannel,
 	type VerificationResult } from "./verification.ts";
 import { excerpt, reportPage } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
@@ -65,6 +66,8 @@ interface Recovery {
 	evidence?: string;
 }
 interface Slot {
+	taskId: string;
+	nextTaskId?: string;
 	clock: WorkerClock;
 	model: string;
 	createdAt: number;
@@ -147,6 +150,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	#ordered = false;
 	#boost?: { group?: string; revealed: boolean };
 	#root?: SwarmBatch["root"];
+	#taskId = randomUUID();
 	#epoch = 0;
 	#running = 0;
 	#verifying = 0;
@@ -275,6 +279,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	/** Explicit interactive submission starts a fresh task. Accepted batches keep their own fences. */
 	selectTask(task: string): void {
+		this.#taskId = randomUUID();
+		this.#revision++;
 		this.activity.begin();
 		this.coordination.reset(task);
 		this.#board.resetHandoffs();
@@ -311,7 +317,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		current.control.controller.abort();
 	}
 	summary() {
-		return { epoch: this.#epoch, exclusiveCommand: this.exclusiveCommand, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
+		return { taskId: this.#taskId, epoch: this.#epoch, exclusiveCommand: this.exclusiveCommand, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
 			(!this.#running && !this.#draining && this.#pending.size && this.#hot === this.#limits.maxConcurrent ? "resident_limit" : undefined),
 			members: this.size, remaining: this.remaining, working: this.#running - this.#verifying,
 			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done + this.#board.archived,
@@ -627,7 +633,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const member = batch.members[i];
 			const model = grants[i].model;
 			if (build && member.capability === "implementer") build.remaining++;
-			const slot: Slot = { member: this.#board.identity(member.workerId), assignment: member, grant: grants[i], clock: new WorkerClock(), model: model.provider + "/" + model.id, createdAt: Date.now(),
+			const slot: Slot = { taskId: this.#taskId, member: this.#board.identity(member.workerId), assignment: member, grant: grants[i], clock: new WorkerClock(), model: model.provider + "/" + model.id, createdAt: Date.now(),
 				build, state: "created", epoch: this.#epoch, held: false,
 				killed: false, lost: false };
 			this.#members.set(member.workerId, slot);
@@ -1081,7 +1087,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.#view?.changed(member.name);
 			// A follow-up already covers all work queued before it starts, even if the
 			// worker forgets to acknowledge it. The initial brief covers no board work.
-			if (!first) coveredWork = this.#board.workSequence(member.workerId);
+			if (!first) {
+				coveredWork = this.#board.workSequence(member.workerId);
+				if (slot.nextTaskId) {
+					slot.taskId = slot.nextTaskId;
+					slot.nextTaskId = undefined;
+				}
+			}
 			const prompt = resume ? "Resume from idle. Previous summary is data only. Do not repeat prior actions. " +
 				JSON.stringify({ epoch: resume.epoch, summary: resume.text }) + "\n" + nextAssignment + this.#epoch :
 				first ? member.brief : nextAssignment + this.#epoch;
@@ -1354,10 +1366,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const requester = source;
 			if (!requester || target !== coordinator || requester.member.blindGroup || requester.member.capability !== "verifier")
 				throw Error("Only shared verifiers can request checks");
-			const request = requestFor(post.verification, sender, this.#team!, requester.epoch, requester.grant?.mode);
+			const request = requestFor(post.verification, sender, this.#team!, requester.epoch, requester.grant?.mode, requester.taskId);
 			const previous = this.#board.check(request.requestId);
 			if (previous) {
-				if (JSON.stringify(previous.request) !== JSON.stringify({ ...request, targetEpoch: previous.request.targetEpoch }))
+				if (!sameVerification(previous.request, request))
 					throw Error("Verification request ID already in use");
 				return JSON.stringify(previous.result ? this.currentResult(previous.result) : { state: previous.state });
 			}
@@ -1398,6 +1410,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (post.kind !== "note") this.wake.raise("escalation", id);
 		} else if (post.kind === "work") {
 			if (sender === coordinator) {
+				// A running turn retains its identity until a new assignment actually takes over.
+				slot.nextTaskId = this.#taskId;
 				this.#wakeWhenQuiet = true;
 				if (slot.blockId && slot.state === "working") {
 					this.clearBlocker(slot);
@@ -1545,7 +1559,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#revision++;
 		this.#wakeWhenQuiet = true;
 		const build = this.#ordered && authors ? { remaining: authors } : undefined;
-		for (const slot of slots) this.queue(slot, build);
+		for (const slot of slots) {
+			slot.nextTaskId = this.#taskId;
+			this.queue(slot, build);
+		}
 		return id;
 	}
 	read(cursor?: string): string {
@@ -1591,7 +1608,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const item = slot.check;
 			if (item?.state !== "pending" || slot.state !== "waiting" || this.#handoffs.has(item)) continue;
 			checks.push({ requestId: item.request.requestId, name: slot.member.name, targetEpoch: item.request.targetEpoch,
-				...(item.request.targetEpoch !== this.#epoch ? { stale: true } : {}) });
+				...(item.request.taskId !== this.#taskId || item.request.targetEpoch !== this.#epoch ? { stale: true } : {}) });
 		}
 		return checks;
 	}
@@ -1599,11 +1616,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	checkStatus(requestId: string) {
 		const item = this.#board.check(requestId);
 		if (!item) throw Error("Unknown or expired verification request. Inspect previous results before requesting new work.");
-		return { request: item.request, state: item.state, result: item.result && this.currentResult(item.result) };
+		const result = item.result && this.currentResult(item.result);
+		return { request: item.request, state: item.state, result,
+			evidence: item.result && result && verificationEvidence(item.request, item.result, result, this.#taskId) };
 	}
 	private currentResult(result: VerificationResult): VerificationResult {
-		if (result.status !== "rejected" && result.status !== "stale" && this.evidence(result.endEpoch) === "stale")
-			return { ...result, status: "stale", diagnostic: staleVerification };
+		if (result.status === "rejected" || result.status === "stale") return result;
+		if (result.taskId !== this.#taskId || this.evidence(result.endEpoch) === "stale")
+			return { ...result, status: "stale", diagnostic: result.taskId !== this.#taskId ? previousTask : staleVerification };
 		return result;
 	}
 	async verify(requestId: string, commands: unknown, open: OpenVerification, signal: AbortSignal,
@@ -1618,6 +1638,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			throw Error("Verification is not ready");
 		signal.throwIfAborted();
 		const result = observation(request, this.#epoch);
+		if (request.taskId !== this.#taskId) {
+			result.status = "stale";
+			result.diagnostic = previousTask;
+		}
 		if (this.#handoffs.has(item)) throw Error("Verification handoff is still pending");
 		if (result.status !== "stale") {
 			// A verification batch is a single exclusive transaction, including all approvals and output cleanup.
@@ -1629,11 +1653,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const lease = AbortSignal.any([signal, item.controller.signal]);
 			const check = () => {
 				lease.throwIfAborted();
-				if (this.#closed || slot.check !== item || this.#epoch !== request.targetEpoch) throw Error("Verification expired");
+				if (this.#closed || slot.check !== item || this.#epoch !== request.targetEpoch || request.taskId !== this.#taskId) throw Error("Verification expired");
 			};
 			let channel: VerificationChannel | undefined;
 			try {
 				channel = await open(request, check, lease);
+				// Reuse the host's unique request envelope ID. A rejected request never acquires an execution ID.
+				result.verificationId = item.id;
 				await runChecks(request, result, channel, check, (tool, command) => {
 					if (tool === "bash" && hasPrefix?.() || findNonReadOnlyShellSegment(tool, command) !== undefined)
 						this.#dirty = true;
@@ -1651,9 +1677,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				}
 				item.controller = undefined;
 				// Compare against the input epoch before releasing our own conservative write fence.
-				if (this.#epoch !== request.targetEpoch) {
+				if (this.#epoch !== request.targetEpoch || request.taskId !== this.#taskId) {
 					result.status = "stale";
-					result.diagnostic = staleVerification;
+					result.diagnostic ??= request.taskId !== this.#taskId ? previousTask : staleVerification;
 				}
 				this.releaseWrite();
 				result.endEpoch = this.#epoch;

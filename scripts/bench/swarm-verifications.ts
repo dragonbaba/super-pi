@@ -11,6 +11,9 @@ import { currentCommit } from "./benchmark.ts";
 
 if (!globalThis.gc) throw Error("Use --expose-gc");
 const prefix = process.argv.includes("--prefix");
+const explain = process.argv.includes("--evidence");
+const distinct = process.argv.includes("--distinct");
+let gaps = 0, explanations = 0;
 const capacity = VERIFICATION_RECEIPTS;
 const signal = new AbortController().signal;
 const workerId = "id-review" as Member["workerId"];
@@ -54,7 +57,7 @@ async function run(count: number) {
 	try {
 		for (let i = 0; i < count; i++) {
 			const requestId = nextId ?? "check-" + i;
-			const verification = { requestId, commands, inputs: ["candidate.ts"], purpose: "verify", expectedCheck: "suite" };
+			const verification = { requestId, commands, inputs: [distinct ? i + ".ts" : "candidate.ts"], purpose: "verify", expectedCheck: "suite" };
 			team.board(workerId, { op: "post", post: { kind: "verification_request", to: "coordinator", text: "check", verification } });
 			job!.resolve({ status: "blocked", text: "verify" });
 			await team.waitForIdle();
@@ -64,6 +67,14 @@ async function run(count: number) {
 			const result = await team.verify(requestId, commands, open, signal);
 			assert.equal(result.status, "unverified");
 			assert.equal(result.checks[0].exitCode, 0);
+			if (result.previousRequestId) gaps++;
+			if (explain) {
+				const state = team.checkStatus(requestId);
+				assert.equal(state.evidence?.applicability, "stability_unproven");
+				assert.equal(state.evidence.commands[0], "exit_zero");
+				assert.equal(state.result, result);
+				explanations++;
+			}
 			assert.equal(await team.verify(requestId, commands, open, signal), result);
 			if (i === 0) refs.push(new WeakRef(result), new WeakRef(team.checkStatus(requestId).request));
 			await tick();
@@ -90,7 +101,7 @@ async function run(count: number) {
 const inspector = new Session();
 async function measure() {
 	const rounds = prefix ? 32 : 1, count = prefix ? capacity : 10_000;
-	executions = releases = receipts = pages = turns = peakHeap = 0;
+	gaps = explanations = executions = releases = receipts = pages = turns = peakHeap = 0;
 	await inspector.post("HeapProfiler.startSampling", { samplingInterval: 4096,
 		includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
 	const start = performance.now(), before = process.cpuUsage();
@@ -101,6 +112,8 @@ async function measure() {
 	assert.equal(executions, receipts);
 	assert.equal(pages, receipts * 2);
 	assert.equal(releases, receipts);
+	assert.equal(gaps, distinct ? 0 : rounds);
+	assert.equal(explanations, explain ? receipts : 0);
 	assert.equal(turns, receipts + rounds);
 	const sites = new Map<string, number>();
 	let bytes = 0;
@@ -111,7 +124,7 @@ async function measure() {
 		if (node.children) for (const child of node.children) visit(child);
 	}
 	visit(profile.head);
-	return { rounds, count, executions, receipts, pages, releases, turns, cpuMs: (cpu.user + cpu.system) / 1000,
+	return { rounds, count, executions, receipts, pages, releases, turns, gaps, explanations, cpuMs: (cpu.user + cpu.system) / 1000,
 		wallMs, sampledPerCheck: bytes / receipts, top: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5) };
 }
 inspector.connect();

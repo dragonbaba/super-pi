@@ -2046,6 +2046,55 @@ for (const reason of ["wake_ready", "wake_unavailable"]) test("verify keeps the 
 	assert.equal(team.active(), 1);
 });
 
+test("verification reports one stability gap without replaying either command on verify or read", async t => {
+	const commands = [{ tool: "bash" as const, command: "echo checked >> executions.txt", cwd: "." }];
+	let runs = 0, turn = 0;
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, undefined, (_grant, info) => ({
+		async start() {}, async close() {}, cancel() {},
+		async submit() {
+			if (++runs === 4) return { status: "done", text: "done" } as const;
+			team.board(info.workerId, { op: "post", post: { kind: "verification_request", to: "coordinator", text: "check",
+				verification: { requestId: "run-" + runs, commands, inputs: ["a.txt"], expectedCheck: "exit", purpose: "check" } } });
+			return { status: "blocked", text: "" } as const;
+		},
+	}));
+	const replies: any[] = [];
+	const runtime = alphaModelRuntime((_model, context) => {
+		if (++turn === 1) return call(turn, { action: "spawn", continueTurn: true, members: [
+			{ ...assignment.members[0], capability: "verifier" },
+		] });
+		if (turn % 2) {
+			if (turn === 11) return call(turn, { action: "read", requestId: "run-1" });
+			return call(turn, { action: "verify", requestId: "run-" + (turn === 9 ? 2 : (turn - 1) / 2), commands });
+		}
+		const last = context.messages.at(-1);
+		if (last?.role === "toolResult" && last.content[0]?.type === "text") replies.push(JSON.parse(last.content[0].text));
+		return response("done");
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	writeFileSync(join(f.root, "a.txt"), "candidate");
+	await f.mode.init();
+	await f.session.startSwarm(team);
+	for (const prompt of ["start", "check A", "check B", "check C", "inspect B", "inspect A"]) {
+		await f.session.prompt(prompt);
+		await team.waitForIdle();
+		team.wake.acknowledge(team.wake.snapshot());
+	}
+	assert.doesNotMatch(replies[1].guidance, /insufficient stability/);
+	assert.match(replies[2].guidance, /insufficient stability/);
+	assert.equal(replies[2].previousRequestId, "run-1");
+	assert.doesNotMatch(replies[3].guidance, /insufficient stability/);
+	assert.equal(replies[4].guidance, undefined);
+	assert.equal(replies[4].verificationId, replies[2].verificationId);
+	assert.equal(replies[5].result.status, "stale");
+	assert.equal(replies[5].evidence.recordedStatus, "unverified");
+	assert.deepEqual(replies[5].evidence.commands, ["exit_zero"]);
+	assert.equal(runs, 4);
+	assert.equal(team.epoch, 3);
+	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim().split(/\r?\n/).length, 3);
+});
+
 test("compiled verifier reads host-issued IDs across verification receipt turnover", { timeout: 30_000 }, async t => {
 	const count = VERIFICATION_RECEIPTS + 3;
 	const worker = { name: "review", capability: "verifier", visibility: "shared", route: "reviewer", scope: "a.ts", brief: "inspect" };
@@ -2294,7 +2343,11 @@ for (const scenario of ["stable", "external", "denied input", "changed", "binary
 	}
 	assert.equal(totals[0].totalTokens, build ? 66 : 44);
 	assert.equal(history.filter(e => e.type === "usage").length, build ? 6 : 4);
-	const { result } = team.checkStatus(spec.requestId);
+	const { result, evidence } = team.checkStatus(spec.requestId);
+	assert.ok(result?.verificationId);
+	assert.equal(evidence?.stable, false);
+	assert.equal(evidence.candidateId === null, denied);
+	if (!denied && !nested) assert.deepEqual(evidence.commands, ["exit_zero"]);
 	if (denied) {
 		assert.equal(result?.status, "blocked");
 		assert.match(result.diagnostic!, /read denied by parent policy before checks.*external\.txt/);

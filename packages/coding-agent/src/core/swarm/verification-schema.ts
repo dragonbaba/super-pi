@@ -10,12 +10,15 @@ export const commandsSchema = Type.Array(Type.Object({
 	tool: Type.Union([Type.Literal("bash"), Type.Literal("powershell")]),
 	command: Type.String({ minLength: 1, maxLength: POST_BYTES }),
 	cwd: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "Workspace-relative. Use . for the project root." }),
-}, { additionalProperties: false }), { minItems: 1, maxItems: MAX_CHECKS });
+}, { additionalProperties: false }), { minItems: 1, maxItems: MAX_CHECKS,
+	description: "Group compatible checks on the same inputs in execution order. Later commands stay pending if a check fails." });
 export const verificationSchema = Type.Object({
 	requestId: requestIdSchema, commands: commandsSchema,
 	inputs: Type.Array(field, { minItems: 1, maxItems: 16,
 		description: "Candidate files for authorized reads. Native verification hashes entire text or binary files. Custom readers must return complete text. Host modes accept external paths. Sandbox inputs must be workspace-relative." }),
-	expectedCheck: field, purpose: field,
+	expectedCheck: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS,
+		description: "Proposed check for coordinator review. Cannot define or relax user requirements." }),
+	purpose: field,
 }, { additionalProperties: false });
 export type VerificationSpec = Static<typeof verificationSchema>;
 export type CheckCommand = VerificationSpec["commands"][number];

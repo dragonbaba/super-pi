@@ -48,13 +48,27 @@ export interface Check {
 	id: string;
 	// One reference for the coordinator's request and one for the reserved or delivered reply.
 	unread: number;
+	gapReported?: boolean;
 	state: "pending" | "running" | "completed" | "cancelled";
 	result?: VerificationResult;
 	controller?: AbortController;
 }
+// Keep the measured wire representation until acknowledgement. The view and release path
+// need only routing metadata and a summary, never the original request or command output.
+interface Delivery {
+	json: string;
+	bytes: number;
+	id: string;
+	from: string;
+	kind: Letter["kind"];
+	summary: string;
+	requestId?: string;
+	at: number;
+	sender?: Inbox;
+}
 interface Inbox {
 	member?: MemberIdentity;
-	letters: { letter: Letter; bytes: number; at: number; sender?: Inbox }[];
+	letters: Delivery[];
 	holds: number;
 	alias?: string;
 	nextSuffix?: number;
@@ -115,6 +129,8 @@ export class Board {
 	readonly #handoffs = new Set<string>();
 	// A single bounded table for active checks and recent receipts. Only fully released records enter the FIFO.
 	readonly #checks = new Map<string, Check>();
+	// Secondary index into the same bounded receipt window. Never retain an evicted check.
+	readonly #latestByInput = new Map<string, Check>();
 	readonly #retired = new Set<Check>();
 	#view?: BoardView;
 	#stall?: "repeated_work";
@@ -292,12 +308,12 @@ export class Board {
 			targets.add(to);
 			measure(item.text);
 			const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator, kind: "work", text: item.text };
-			const size = this.measureLetter(letter, bytes, this.#records + batch.length);
-			bytes += size;
-			batch.push({ to, letter, size });
+			const delivery = this.prepareDelivery(letter, bytes, this.#records + batch.length);
+			bytes += delivery.bytes;
+			batch.push({ to, delivery });
 		}
 		const receipt = randomUUID();
-		for (const item of batch) this.commit(item.to, item.letter, item.size);
+		for (const item of batch) this.commit(item.to, item.delivery);
 		this.resetHandoffs();
 		return receipt;
 	}
@@ -316,7 +332,7 @@ export class Board {
 		const inbox = this.shared(author);
 		for (let i = inbox.letters.length - 1; i >= (inbox.page?.count ?? 0); i--) {
 			const item = inbox.letters[i];
-			if (item.letter.id !== id || item.letter.kind !== "repair") continue;
+			if (item.id !== id || item.kind !== "repair") continue;
 			this.#bytes -= item.bytes;
 			this.#records--;
 			if (item.sender) this.releaseHold(item.sender);
@@ -333,31 +349,31 @@ export class Board {
 			kind: "recheck", replyTo, text, epoch }, from);
 	}
 	private enqueue(to: Inbox, letter: Letter, sender?: Inbox): void {
-		this.commit(to, letter, this.measureLetter(letter, this.#bytes, this.#records), sender);
+		this.commit(to, this.prepareDelivery(letter, this.#bytes, this.#records, sender));
 	}
-	private measureLetter(letter: Letter, used: number, records: number): number {
-		const bytes = Buffer.byteLength(JSON.stringify(letter));
+	private prepareDelivery(letter: Letter, used: number, records: number, sender?: Inbox): Delivery {
+		const json = JSON.stringify(letter);
+		const bytes = Buffer.byteLength(json);
 		if (records >= BOARD_RECORDS + this.#removable.size || used + bytes > BOARD_BYTES + this.#reclaimable || bytes > PAGE_CONTENT_BYTES)
 			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
-		return bytes;
-	}
-	private commit(to: Inbox, letter: Letter, bytes: number, sender?: Inbox): void {
-		this.makeRoom(bytes, 1);
-		if (sender) sender.holds++;
-		this.#bytes += bytes; this.#records++;
-		const at = Date.now();
-		to.letters.push({ letter, bytes, at, sender });
-		if (letter.kind === "work") {
-			to.workIssued++;
-			if (letter.source === "coordinator") to.lastCoordinatorWork = to.workIssued;
-		}
-		if (this.#view) this.project(this.#view, to, letter, at);
-	}
-	private project(view: BoardView, to: Inbox, letter: Letter, at: number): void {
 		const check = letter.verification;
-		const summary = check ? ("status" in check ? check.status : check.expectedCheck)
-			: letter.evidence ?? letter.text;
-		view.notice(at, letter.from, to.member?.name ?? coordinator, letter.kind, summary);
+		return { json, bytes, id: letter.id, from: letter.from, kind: letter.kind, requestId: check?.requestId,
+			summary: check ? ("status" in check ? check.status : check.expectedCheck) : letter.evidence ?? letter.text,
+			at: Date.now(), sender };
+	}
+	private commit(to: Inbox, item: Delivery): void {
+		this.makeRoom(item.bytes, 1);
+		if (item.sender) item.sender.holds++;
+		this.#bytes += item.bytes; this.#records++;
+		to.letters.push(item);
+		if (item.kind === "work") {
+			to.workIssued++;
+			if (!item.sender) to.lastCoordinatorWork = to.workIssued;
+		}
+		if (this.#view) this.project(this.#view, to, item);
+	}
+	private project(view: BoardView, to: Inbox, item: Delivery): void {
+		view.notice(item.at, item.from, to.member?.name ?? coordinator, item.kind, item.summary);
 	}
 	/** Seed from pending shared letters once, without issuing or acknowledging a page. */
 	watch(view?: BoardView): void {
@@ -365,7 +381,7 @@ export class Board {
 		if (!view) return;
 		for (const inbox of this.#inboxes.values()) {
 			if (inbox.member?.blindGroup) continue;
-			for (const item of inbox.letters) this.project(view, inbox, item.letter, item.at);
+			for (const item of inbox.letters) this.project(view, inbox, item);
 		}
 	}
 	// Work has its own inbox-local sequence. Acknowledgements always remove a FIFO prefix.
@@ -403,10 +419,12 @@ export class Board {
 		const letter: Letter = { id, source: "worker", user_input: false, from: from.member.name,
 			kind: "verification_request", text: "Review requested checks", verification: request };
 		// Validate both reservations before retiring any receipt or consuming the issued ID.
-		const bytes = this.measureLetter(letter, this.#bytes + PAGE_BYTES, this.#records + 1);
+		const delivery = this.prepareDelivery(letter, this.#bytes + PAGE_BYTES, this.#records + 1, from);
 		if (oldest) {
 			this.#retired.delete(oldest);
 			this.#checks.delete(oldest.request.requestId);
+			const input = oldest.result?.inputDigest;
+			if (input && this.#latestByInput.get(input) === oldest) this.#latestByInput.delete(input);
 		}
 		const check: Check = { id, request, state: "pending", unread: 2 };
 		this.#checks.set(request.requestId, check);
@@ -414,22 +432,36 @@ export class Board {
 		from.reserved = check;
 		this.#records++;
 		this.#bytes += PAGE_BYTES;
-		this.commit(to, letter, bytes, from);
+		this.commit(to, delivery);
 		return check;
+	}
+	private linkVerification(check: Check, result: VerificationResult, input: string): void {
+		const prior = this.#latestByInput.get(input);
+		if (!prior?.result || prior.result.taskId !== result.taskId || prior.result.endEpoch !== result.startEpoch) return;
+		// Read-only follow-ups keep prior observations current. Flag only the first invalidation in a chain.
+		if (prior.gapReported) check.gapReported = true;
+		else if (result.endEpoch !== result.startEpoch) {
+			result.previousRequestId = prior.request.requestId;
+			check.gapReported = true;
+		}
 	}
 	reply(result: VerificationResult, text?: string, scope?: string): void {
 		const to = this.shared(result.workerId);
 		if (to.reserved?.request.requestId !== result.requestId) throw Error("No pending verification");
 		if (text !== undefined) measure(text);
+		const check = to.reserved;
+		const input = result.status === "unverified" && result.inputDigest === result.endDigest ? result.inputDigest : null;
+		if (input) this.linkVerification(check, result, input);
 		const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator,
 			kind: "verification_result", text: text ?? (result.status === "rejected" ? "Coordinator took over. No checks ran. Do not retry."
 				: result.status === "blocked" ? "Check the diagnostic and existing results. Resolve the cause before a new request. Never repeat this requestId."
 				: "Review observed results against expectedCheck"), verification: result, scope };
-		const bytes = this.measureLetter(letter, this.#bytes - PAGE_BYTES, this.#records - 1);
+		const delivery = this.prepareDelivery(letter, this.#bytes - PAGE_BYTES, this.#records - 1);
 		to.reserved = undefined;
 		this.#records--;
 		this.#bytes -= PAGE_BYTES;
-		this.commit(to, letter, bytes);
+		this.commit(to, delivery);
+		if (input) this.#latestByInput.set(input, check);
 	}
 
 	/** No cursor replays the current page. Only this inbox's issued token acknowledges its records. */
@@ -443,12 +475,13 @@ export class Board {
 				const item = inbox.letters[i];
 				this.#bytes -= item.bytes;
 				if (item.sender) this.releaseHold(item.sender);
-				if (item.letter.kind === "work") inbox.workAcknowledged++;
-				if (item.letter.verification) this.releaseVerification(item.letter.verification.requestId);
-				if (item.letter.kind === "blocked" && id === coordinator) onBlockReceipt?.(item.letter.from, item.letter.id);
+				if (item.kind === "work") inbox.workAcknowledged++;
+				if (item.requestId !== undefined) this.releaseVerification(item.requestId);
+				if (item.kind === "blocked" && id === coordinator) onBlockReceipt?.(item.from, item.id);
 			}
 			this.#records -= count;
-			inbox.letters.splice(0, count);
+			if (count === inbox.letters.length) inbox.letters.length = 0;
+			else inbox.letters.splice(0, count);
 			inbox.ack = cursor;
 			inbox.page = undefined;
 		}
@@ -457,20 +490,22 @@ export class Board {
 			if (this.#checks.size < VERIFICATION_RECEIPTS || inbox.member?.capability !== "verifier" || inbox.reserved)
 				return EMPTY_INBOX;
 			const nextVerificationId = inbox.nextVerificationId ??= randomUUID();
-			return JSON.stringify({ messages: [], remaining: 0, nextVerificationId });
+			return `{"messages":[],"remaining":0,"nextVerificationId":"${nextVerificationId}"}`;
 		}
-		const messages: Letter[] = [];
-		let bytes = 0;
-		for (const item of inbox.letters) {
-			bytes += item.bytes + (messages.length ? 1 : 0);
+		// Each fragment is a complete JSON.stringify result. Only the host UUID and tail count
+		// vary outside the messages. Never include new letters in an already issued page.
+		let messages = "", bytes = 0, count = 0;
+		const limit = inbox.page?.count ?? inbox.letters.length;
+		while (count < limit) {
+			const item = inbox.letters[count];
+			bytes += item.bytes + (count ? 1 : 0);
 			if (bytes > PAGE_CONTENT_BYTES) break;
-			messages.push(item.letter);
-			if (messages.length === inbox.page?.count) break;
+			if (count) messages += ",";
+			messages += item.json;
+			count++;
 		}
-		const page = inbox.page ??= { cursor: randomUUID(), count: messages.length };
-		// Only the tail count changes on redelivery. Never include new letters in an issued page.
-		return JSON.stringify({ messages, cursor: page.cursor, remaining: inbox.letters.length - page.count,
-			ack: "Pass cursor even if remaining=0" });
+		const page = inbox.page ??= { cursor: randomUUID(), count };
+		return `{"messages":[${messages}],"cursor":"${page.cursor}","remaining":${inbox.letters.length - count},"ack":"Pass cursor even if remaining=0"}`;
 	}
 	/** A terminal condition or a frozen initial submission, exactly once. */
 	finish(id: string, epoch: number, exit: Exit, text: string, originalBytes?: number, failure?: ProviderFailure,
@@ -494,7 +529,7 @@ export class Board {
 		for (const item of inbox.letters) {
 			if (item.sender) this.releaseHold(item.sender);
 			this.#bytes -= item.bytes;
-			if (item.letter.verification) this.releaseVerification(item.letter.verification.requestId);
+			if (item.requestId !== undefined) this.releaseVerification(item.requestId);
 		}
 		this.#records -= inbox.letters.length;
 		inbox.letters = [];
@@ -550,7 +585,7 @@ export class Board {
 		this.resetHandoffs();
 		this.#removable.clear(); this.#aliases.clear(); this.#removed = 0;
 		this.#served.clear(); this.#reclaimable = 0;
-		this.#retired.clear(); this.#checks.clear();
+		this.#retired.clear(); this.#checks.clear(); this.#latestByInput.clear();
 		this.#groups.clear(); this.#addresses.clear(); this.#inboxes.clear();
 		this.#records = this.#bytes = 0;
 	}

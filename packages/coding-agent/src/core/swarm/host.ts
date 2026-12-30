@@ -222,6 +222,7 @@ const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with ind
 	'For shared members send name, route, capability, short scope and one brief including acceptance. Use accepted[].name for follow-ups. Completed shared names may receive a suffix. Include replaces for failed work. The host orders roles. Authors may depend on an earlier author. Omit after for verifiers. ' +
 	'Blind members require visibility "blind" and blindGroup. ';
 const REVIEW_GUIDANCE = "While a verifier or blind member is active, keep the entire workspace read-only. Handle ready events first. Use swarm wait once for active work if wakes are available. After handoff, read findings and re-read targets before editing. ";
+const STABILITY_GAP = "The epoch advanced again with matching declared inputs. Retain both execution records. Report insufficient stability once. Do not rerun checks solely to refresh epochs.";
 const ACTIVE_REVIEW = "Review in progress. " + REVIEW_GUIDANCE;
 const FILE_OWNERSHIP = "Name known file paths in each scope. Before any edit, write or file_batch (including CodeMode), check every source and destination against active scopes, briefs and later work posts. " +
 	"Edit only independent files. Keep claimed or uncertain paths out of file_batch. For overlap or uncertainty use swarm wait once, handle the handoff and re-read before editing. Never bypass via shell. ";
@@ -473,7 +474,8 @@ export class SwarmHost {
 						"Do not retry the same requestId." + (fresh ? " " + REVIEW_GUIDANCE : "");
 					return { content: [{ type: "text", text }], details: undefined, isError: true, terminate };
 				}
-				text = JSON.stringify(fresh ? { ...reply, waiting: terminate, reason, guidance: REVIEW_GUIDANCE } : reply);
+				text = JSON.stringify(fresh ? { ...reply, waiting: terminate, reason,
+					guidance: reply.previousRequestId ? STABILITY_GAP + " " + REVIEW_GUIDANCE : REVIEW_GUIDANCE } : reply);
 			}
 			if (grant.control.action === "resume" && team?.blocksParentReads) terminate = team.requestWait() === "waiting";
 			if (team && version === team.revision && watermark === team.wakeWatermark &&

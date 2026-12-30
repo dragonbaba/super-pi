@@ -18,6 +18,9 @@ const HOT_METHODS: readonly MethodTarget[] = [
 	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "project" },
 	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "releaseVerification" },
 	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "retire" },
+	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "linkVerification" },
+	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "commit" },
+	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "read" },
 	{ path: "packages/coding-agent/src/modes/interactive/components/swarm-panel.ts", className: "SwarmPanel", methodName: "notice" },
 	{ path: "packages/coding-agent/src/modes/interactive/components/swarm-panel.ts", className: "SwarmPanel", methodName: "refresh" },
 	{ path: "packages/coding-agent/src/modes/interactive/components/swarm-panel.ts", className: "SwarmPanel", methodName: "render" },
@@ -273,6 +276,16 @@ function collectForbiddenHotNodes(method: ts.MethodDeclaration | ts.FunctionDecl
 	if (method.body) visit(method.body);
 	return violations;
 }
+
+test("board delivery serializes each letter once before metering and never serializes the page again", () => {
+	const source = parse("packages/coding-agent/src/core/swarm/board.ts");
+	const method = methodNamed(source, "Board", "prepareDelivery");
+	const at = method.getStart(source) + method.getText(source).indexOf("JSON.stringify(letter)");
+	assert.deepEqual(collectForbiddenHotNodes(method, source), [
+		`JSON.stringify at ${source.getLineAndCharacterOfPosition(at).line + 1}`,
+	]);
+	assert.match(method.getText(source), /const json = JSON\.stringify\(letter\);\s+const bytes = Buffer\.byteLength\(json\);/);
+});
 
 test("terminal frame hot methods contain no per-frame closures, Promise executors, or AbortControllers", () => {
 	for (const target of HOT_METHODS) {

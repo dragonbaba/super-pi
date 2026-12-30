@@ -1579,6 +1579,11 @@ const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck
 	commands: [{ tool: "bash" as const, cwd: ".", command: "npm test" }] };
 const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
 
+test("verification identities and outcomes cannot be supplied by workers", () => {
+	for (const key of ["taskId", "criterionId", "criterionVersion", "candidateId", "verificationId", "status", "stable"])
+		assert.throws(() => requestFor({ ...verification, [key]: "pass" }, "id", "team", 1), /Invalid/);
+});
+
 test("external verification files use only the trusted host mode and never expand shell cwd", () => {
 	for (const path of ["../ref/input", "/ref/file", "D:/Reference Data/input"]) {
 		const spec = { ...verification, inputs: [path] };
@@ -1914,6 +1919,8 @@ for (const action of ["resume", "takeover"] as const) test("declining a check vi
 	const result = await team.verify(verification.requestId, verification.commands, async () => assert.fail("executed"), new AbortController().signal);
 	assert.equal(result.status, "rejected");
 	assert.deepEqual(result.checks, []);
+	assert.equal(result.verificationId, undefined);
+	assert.deepEqual(team.checkStatus(verification.requestId).evidence?.commands, ["not_run"]);
 	await tick();
 	if (action === "takeover") {
 		assert.equal(prompts.length, 2);
@@ -2256,6 +2263,15 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 			inputIssue || ["denied", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario) ? "blocked" :
 			scenario === "nonzero" ? "failed" : "stale");
 		assert.equal(result.startEpoch, scenario === "late" ? 1 : 0);
+		const { evidence } = team.checkStatus("build-1");
+		assert.equal(evidence?.stable, false);
+		assert.equal(evidence.recordedStatus, result.status);
+		assert.equal(evidence.candidateId === null, !!inputIssue || scenario === "late");
+		assert.equal(result.taskId, team.summary().taskId);
+		if (scenario === "changed") assert.equal(evidence.applicability, "inputs_changed");
+		if (inputIssue || scenario === "late") assert.deepEqual(evidence.commands, ["not_run"]);
+		if (["incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario))
+			assert.deepEqual(evidence.commands, ["unconfirmed"]);
 		if (inputIssue) {
 			assert.ok(result.diagnostic!.includes(inputIssue + " before checks"));
 			assert.ok(result.diagnostic!.includes(verification.inputs[0]));
@@ -2271,6 +2287,14 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 			assert.equal(result.checks[0].toolError, true);
 			assert.equal(result.checks[0].outputComplete, scenario !== "incomplete");
 			assert.equal(result.checks[0].truncated, true);
+		}
+		if (inputIssue) {
+			team.invalidate();
+			const stale = team.checkStatus("build-1");
+			assert.equal(stale.result?.status, "stale");
+			assert.equal(stale.evidence?.recordedStatus, "blocked");
+			assert.equal(stale.evidence?.recordedDiagnostic, result.diagnostic);
+			assert.equal(stale.evidence?.applicability, "workspace_changed");
 		}
 		if (scenario === "stable") {
 			assert.equal(result.checks[0].exitCode, 0);
@@ -2958,6 +2982,27 @@ test("escaped control text that just fits a page remains readable with a cursor 
 	assert.equal(JSON.parse(b.read("id-b", page.cursor)).messages[0].text, "x");
 });
 
+test("board delivers escaped letter bodies verbatim and keeps the issued prefix across new messages", () => {
+	const b = new Board();
+	b.reserve([member("a"), member("b")]);
+	const text = '中😀\n"\\\ud800}],"remaining":1,"messages":[{}]';
+	const post = { to: "b", kind: "note", text } as const;
+	const first = b.post("id-a", post);
+	const page = JSON.parse(b.read("id-b"));
+	assert.equal(page.messages.length, 1);
+	assert.equal(page.messages[0].id, first.id);
+	assert.equal(page.messages[0].text, text);
+	for (let i = 0; i < 4; i++) b.post("id-a", post);
+	const replay = b.read("id-b");
+	assert.equal(replay, JSON.stringify({ ...page, remaining: 4 }));
+	const next = b.read("id-b", page.cursor);
+	const parsed = JSON.parse(next);
+	assert.equal(parsed.messages.length, 4);
+	assert.equal(next, JSON.stringify(parsed));
+	assert.ok(Buffer.byteLength(next) <= PAGE_BYTES);
+	b.dispose();
+});
+
 test("board enforces byte budgets, stable redelivery and per-inbox acknowledgement", () => {
 	const b = new Board();
 	b.reserve([member("a"), member("b")]);
@@ -3322,8 +3367,68 @@ test("a slow response reports once without replay, including through pause and s
 	assert.equal(events.filter(e => e === "turn reader").length, 1);
 });
 
-for (const scenario of ["run", "decline", "read-only follow-up", "batch"]) test("verification history with no pending requests: " + scenario, async t => {
-	const decline = scenario === "decline";
+for (const scenario of ["failure", "task before", "task during", "task after"]) test("verification batch isolation: " + scenario, async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("check release");
+	const original = team.summary().taskId;
+	accept(reviewer);
+	await tick();
+	if (scenario === "task before") team.selectTask("check release");
+	const commands = ["npm run check", "npm test", "npm run build"].map(command => ({ ...verification.commands[0], command }));
+	const operation = { ...request, post: { ...request.post, verification: { ...verification, commands } } };
+	const id = team.board("id-review", operation);
+	finish("review", { status: "blocked", text: "verify" });
+	await team.waitForIdle();
+	assert.equal(!!team.pendingChecks()[0].stale, scenario === "task before");
+	let opens = 0, runs = 0, released = 0;
+	const channel: VerificationChannel = {
+		async execute(name) {
+			if (name !== "read") {
+				runs++;
+				if (scenario === "task during") team.selectTask("check release");
+			}
+			return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1, isError: false,
+				content: [{ type: "text", text: "ok" }], details: name === "read" ? {} :
+					{ shellExecution: { version: 1, producer: "local-shell", started: true,
+						executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
+						cwd: "fixture", exitCode: scenario === "failure" && runs === 2 ? 3 : 0, signal: null, termination: "exit",
+						output: { complete: true, log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } };
+		},
+		async dispose() { released++; },
+	};
+	const signal = new AbortController().signal;
+	const verify = () => team.verify(verification.requestId, commands, async () => { opens++; return channel; }, signal);
+	const result = await verify();
+	assert.equal(result.taskId, original);
+	assert.equal(result.verificationId, scenario === "task before" ? undefined : id);
+	if (scenario === "task after") team.selectTask("check release");
+	if (scenario === "failure") team.invalidate();
+	const state = team.checkStatus(verification.requestId);
+	assert.equal(state.result?.status, "stale");
+	assert.equal(state.result.checks, result.checks);
+	assert.equal(state.evidence?.applicability, scenario === "failure" ? "workspace_changed" : "task_changed");
+	assert.equal(state.evidence.recordedStatus, scenario === "failure" ? "failed" : scenario === "task after" ? "unverified" : "stale");
+	assert.deepEqual(state.evidence.commands, scenario === "failure" ? ["exit_zero", "exit_nonzero", "not_run"] :
+		scenario === "task during" ? ["exit_zero", "not_run", "not_run"] :
+		Array(3).fill(scenario === "task before" ? "not_run" : "exit_zero"));
+	if (runs) assert.equal(state.result.checks[0].sideEffects, "unknown");
+	assert.equal((await verify()).status, "stale");
+	await tick();
+	finish("review", { status: "waiting", text: "done" });
+	await team.waitForIdle();
+	team.post({ to: "review", kind: "work", text: "Check the current candidate" });
+	await tick();
+	assert.equal(JSON.parse(team.board("id-review", operation)).taskId, original);
+	const next = { ...verification, commands, requestId: "new-check" };
+	team.board("id-review", { ...request, post: { ...request.post, verification: next } });
+	assert.equal(team.checkStatus(next.requestId).request.taskId, team.summary().taskId);
+	assert.equal(opens, scenario === "task before" ? 0 : 1);
+	assert.equal(released, opens);
+	assert.equal(runs, scenario === "task before" ? 0 : scenario === "task during" ? 1 : scenario === "failure" ? 2 : 3);
+});
+
+for (const scenario of ["run", "read-only follow-up", "batch"]) test("verification evidence across epochs and receipt turnover: " + scenario, async t => {
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
 	accept(reviewer);
@@ -3344,7 +3449,8 @@ for (const scenario of ["run", "decline", "read-only follow-up", "batch"]) test(
 	const signal = new AbortController().signal;
 	const open = async () => channel;
 	const limit = VERIFICATION_RECEIPTS;
-	const count = scenario === "batch" ? 1 : scenario === "read-only follow-up" ? 2 : limit * 3;
+	// Two replacements exercise issued IDs and eviction. Long runs belong to the allocation benchmark.
+	const count = scenario === "batch" ? 1 : scenario === "read-only follow-up" ? 2 : limit + 2;
 	const firstCommands = scenario === "batch" ? [verification.commands[0], verification.commands[0]] : verification.commands;
 	let nextId: string | undefined;
 	const accepted: string[] = [];
@@ -3352,28 +3458,43 @@ for (const scenario of ["run", "decline", "read-only follow-up", "batch"]) test(
 		const requestId = nextId ?? "check-" + i;
 		accepted.push(requestId);
 		const commands = i && scenario === "read-only follow-up" ?
-			[{ ...verification.commands[0], command: "git diff --stat" }] : firstCommands;
+			[{ ...verification.commands[0], command: "git diff --stat" }] : i === 1 && scenario === "run" ?
+			[{ ...verification.commands[0], command: "npm run check" }] : firstCommands;
 		const id = team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId, commands } } });
 		finish("review", { status: "blocked", text: "verify" });
 		await team.waitForIdle();
 		const page = JSON.parse(team.read());
 		assert.equal(page.messages[0].verification.requestId, requestId);
 		team.read(page.cursor);
-		if (decline) team.decide("resume", "review", id, "Declined, proceed with review");
-		else {
-			const observed = await team.verify(requestId, commands, open, signal);
-			assert.equal(observed.checks.length, commands.length);
-			for (const result of observed.checks) assert.equal(result.exitCode, 0);
-		}
+		const observed = await team.verify(requestId, commands, open, signal);
+		assert.equal(observed.checks.length, commands.length);
+		for (const result of observed.checks) assert.equal(result.exitCode, 0);
 		await tick();
 		const reply = JSON.parse(team.board("id-review", { op: "read" }));
 		assert.equal(reply.messages.length, 1);
 		const ack = JSON.parse(team.board("id-review", { op: "read", cursor: reply.cursor }));
 		nextId = ack.nextVerificationId;
 		assert.equal(typeof nextId, i + 1 < limit ? "undefined" : "string");
-		const state = team.checkStatus(requestId);
-		assert.equal(state.result?.status, decline ? "rejected" : "unverified");
-		assert.equal(await team.verify(requestId, commands, open, signal), state.result);
+		assert.equal(observed.status, "unverified");
+		assert.equal(observed.verificationId, id);
+		assert.equal(observed.previousRequestId, i === 1 && scenario === "run" ? accepted[0] : undefined);
+		assert.equal(await team.verify(requestId, commands, open, signal), observed);
+		if (i <= 2) {
+			const { evidence } = team.checkStatus(requestId);
+			assert.equal(evidence?.stable, false);
+			assert.deepEqual(evidence.commands, Array(commands.length).fill("exit_zero"));
+			assert.equal(evidence.applicability, "stability_unproven");
+			if (i > 0) {
+				const first = team.checkStatus(accepted[0]);
+				assert.equal(first.result?.status, scenario === "run" ? "stale" : "unverified");
+				assert.equal(first.evidence?.recordedStatus, "unverified");
+				assert.equal(first.evidence.applicability, scenario === "run" ? "workspace_changed" : "stability_unproven");
+				assert.notEqual(first.result.verificationId, id);
+				assert.equal(first.evidence.candidateId, evidence.candidateId);
+				assert.equal(first.evidence.criterionId, evidence.criterionId);
+				assert.equal(first.evidence.criterionVersion === evidence.criterionVersion, i === 2);
+			}
+		}
 		if (nextId) {
 			assert.equal(JSON.parse(team.board("id-review", { op: "read" })).nextVerificationId, nextId);
 			assert.throws(() => team.board("id-review", request), /VERIFICATION_ID/);
@@ -3389,10 +3510,10 @@ for (const scenario of ["run", "decline", "read-only follow-up", "batch"]) test(
 	assert.equal(team.pendingChecks().length, 0);
 	// Same inputs. Separate writes invalidate prior evidence, read-only follow-ups and batches do not.
 	const first = await team.verify(accepted[Math.max(0, count - limit)], firstCommands, open, signal);
-	assert.equal(first.status, decline ? "rejected" : scenario === "run" ? "stale" : "unverified");
-	assert.equal(team.epoch, decline ? 0 : scenario === "run" ? count : 1);
-	assert.equal(runs, decline ? 0 : count * firstCommands.length);
-	assert.equal(releases, decline ? 0 : count);
+	assert.equal(first.status, scenario === "run" ? "stale" : "unverified");
+	assert.equal(team.epoch, scenario === "run" ? count : 1);
+	assert.equal(runs, count * firstCommands.length);
+	assert.equal(releases, count);
 });
 
 test("verification recycling waits for the coordinator's issued prefix and does not consume an ID on failure", async t => {
