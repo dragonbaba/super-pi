@@ -15,7 +15,7 @@ import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STA
 	supportsWorkerApi, type BoardOperation, type Post, type Result, type WorkerDiagnostic } from "./protocol.ts";
 import { matchCommands, observation, requestFor, runChecks, staleVerification, type OpenVerification, type VerificationChannel,
 	type VerificationResult } from "./verification.ts";
-import { excerpt } from "./reports.ts";
+import { excerpt, reportPage } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
 import { WorkerActivity, WorkerClock, type QueueReason, type ToolWait, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
@@ -205,6 +205,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		};
 		this.#view = {
 			owner: view, close,
+			expired(item) { try { view.expired?.(item); } catch { close(); } },
 			changed(name) { try { view.changed(name); } catch { close(); } },
 			notice(at, from, to, kind, text) { try { view.notice(at, from, to, kind, text); } catch { close(); } },
 		};
@@ -364,10 +365,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const slot = this.lookup(name);
 		const response = slot.state === "working" && slot.member.visibility === "shared" && !slot.killed && !slot.lost
 			? slot.backend?.response : undefined;
-		const outcome = slot.state === "failed" ? this.#board.outcome(slot.member.workerId) : undefined;
+		const outcome = slot.state === "failed" || slot.state === "completed" ? this.#board.outcome(slot.member.workerId) : undefined;
 		const failure = outcome?.failure ?? slot.quotaFailure ?? (slot.disconnect ? "transient" : undefined);
 		const diagnostic = outcome?.diagnostic ?? slot.quotaDiagnostic ?? slot.disconnect;
 		return { state: this.stateOf(slot), reason: slot.reason, epoch: slot.epoch,
+			...(outcome?.expired ? { reportExpired: true } : {}),
 			...(response ? { response: { model: slot.model, ...response } } : {}),
 			...(slot.queueReason ? { queueReason: slot.queueReason } : {}),
 			...(slot.blocker && slot.reason !== "handed_off" ? { blocker: slot.blocker } : {}),
@@ -1538,6 +1540,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return page;
 	}
 	blindGroups() { return this.#board.blindGroups(); }
+	readReport(name: string, offset?: number): string {
+		const item = this.readMember(name);
+		return "exit" in item ? reportPage(item, offset, this.#board) : JSON.stringify(item);
+	}
 	readMember(name: string) {
 		const slot = this.lookup(name);
 		const { workerId, blindGroup } = slot.member;

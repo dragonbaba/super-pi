@@ -3491,7 +3491,127 @@ test("verification recycling preserves unread results, worker identity and pendi
 	assert.equal(board.check(next), undefined);
 });
 
-for (const bytes of [1, POST_BYTES]) test("completed members fill history with no active leases, bytes=" + bytes, async t => {
+test("fully served shared reports release bytes on demand and invalidate only the selected detail", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	const count = BOARD_BYTES / POST_BYTES;
+	const text = "original-evidence".padEnd(POST_BYTES, ".");
+	for (let i = 0; i < count; i++) {
+		const name = "reader" + i;
+		accept(member(name));
+		await tick();
+		finish(name, { status: "done", text });
+		await team.waitForIdle();
+		team.wake.acknowledge(team.wake.snapshot());
+	}
+	assert.equal(team.remaining, 0);
+	assert.equal(team.readMember("reader0"), team.outcome("reader0"));
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	let paints = 0;
+	const panel = new SwarmPanel(team, { terminal: { rows: 32 }, requestRender() { paints++; } } as unknown as import("@super-pi/tui").TUI, () => {});
+	t.after(() => panel.dispose());
+	assert.match(panel.render(120).join("\n"), /original-evidence/);
+	assert.equal(team.remaining, 0);
+	const first = JSON.parse(team.readReport("reader0"));
+	assert.equal(first.text, text);
+	assert.deepEqual(JSON.parse(team.readReport("reader0")), first);
+	assert.equal(team.remaining, 1);
+	assert.equal(paints, 0);
+	team.selectTask("next");
+	assert.equal(team.remaining, 1);
+	accept(member("reader0-2"));
+	assert.equal(paints, 1);
+	assert.match(panel.render(120).join("\n"), /报告正文已过期/);
+	assert.doesNotMatch(panel.render(120).join("\n"), /original-evidence/);
+	assert.equal(team.status("reader0").reportExpired, true);
+	assert.deepEqual(JSON.parse(team.readReport("reader0", 2)), { ...first, expired: true, text: "" });
+	assert.equal(team.outcome("reader1")!.text, text);
+	assert.equal(JSON.parse(team.readReport("reader1")).text, text);
+	await tick();
+	const stable = panel.render(120);
+	const prior = paints;
+	team.post({ kind: "note", to: "reader0-2", text: "new brief" });
+	assert.equal(team.outcome("reader1")!.expired, true);
+	assert.equal(panel.render(120), stable);
+	assert.equal(paints, prior);
+	finish("reader0-2", { status: "done", text: "new" });
+	await team.waitForIdle();
+	assert.equal(JSON.parse(team.readReport("reader0-2")).text, "new");
+	assert.equal(JSON.parse(team.readReport("reader0")).expired, true);
+	assert.throws(() => team.post({ to: "reader0", kind: "work", text: "old" }));
+});
+
+test("only consecutive shared report pages qualify, a partial reread pins the body and invalid reservations release nothing", () => {
+	const board = new Board();
+	const escaped = "\u0002".repeat(POST_BYTES);
+	board.reserve([member("first"), member("blind", "secret"), member("other")]);
+	board.finish("id-first", 3, "completed", escaped);
+	board.finish("id-blind", 3, "completed", escaped);
+	board.finish("id-other", 3, "completed", "z".repeat(POST_BYTES));
+	const first = board.outcome("id-first")!;
+	const count = BOARD_BYTES / POST_BYTES;
+	for (let i = 3; i < count; i++) board.reserve([member("pending" + i)]);
+	assert.equal(board.availableSubmissions, 0);
+	assert.equal(board.outcome("id-blind"), undefined);
+	const blind = board.reveal("secret")[0];
+	function page(item: typeof first, offset = 0) { return JSON.parse(reportPage(item, offset, board)); }
+	assert.equal(page(blind, page(blind).nextOffset).nextOffset, undefined);
+	assert.equal(board.availableSubmissions, 0);
+	assert.equal(page(first, escaped.length - 1).text.length, 1);
+	const next = page(first).nextOffset;
+	assert.ok(next);
+	assert.throws(() => page(first, escaped.length));
+	assert.equal(board.availableSubmissions, 0);
+	assert.equal(page(first, next).text, escaped.slice(next));
+	assert.equal(board.availableSubmissions, 1);
+	assert.throws(() => board.reserve([member("other")]), /Duplicate/);
+	assert.equal(board.outcome("id-first"), first);
+	assert.equal(page(first).nextOffset, next);
+	assert.equal(board.availableSubmissions, 0);
+	page(board.outcome("id-other")!);
+	board.reserve([member("new")]);
+	assert.equal(board.bytes, BOARD_BYTES);
+	assert.equal(board.outcome("id-other")?.expired, true);
+	assert.equal(board.outcome("id-first"), first);
+	assert.equal(board.outcome("id-blind"), blind);
+	assert.equal(page(first, next).text, escaped.slice(next));
+	board.reserve([member("again")]);
+	assert.equal(board.outcome("id-first")!.expired, true);
+	assert.equal(board.availableSubmissions, 0);
+	page(first);
+	assert.equal(board.availableSubmissions, 0);
+	board.dispose();
+	assert.equal(board.availableSubmissions, count);
+});
+
+test("board pressure charges messages and reserved verification replies only on commit", () => {
+	const board = new Board();
+	const verifier = { ...member("check"), capability: "verifier" as const };
+	board.reserve([verifier, member("other")]);
+	for (let i = 2; i < BOARD_BYTES / POST_BYTES; i++) {
+		const m = member("done" + i);
+		board.reserve([m]);
+		board.finish(m.workerId, 0, "completed", "r".repeat(POST_BYTES));
+		if (i < 8) reportPage(board.outcome(m.workerId)!, 0, board);
+	}
+	assert.equal(board.bytes, BOARD_BYTES);
+	assert.throws(() => board.assign([{ name: "other", text: "job" }, { name: "other", text: "duplicate" }]), /Duplicate/);
+	assert.equal(board.availableSubmissions, 6);
+	assert.equal(board.outcome("id-done2")!.expired, undefined);
+	board.post("coordinator", { kind: "note", to: "other", text: "notice" });
+	assert.equal(board.outcome("id-done2")!.expired, true);
+	const request = requestFor({ requestId: "wanted", purpose: "inspect", expectedCheck: "ok", inputs: ["a"],
+		commands: [{ tool: "bash", cwd: ".", command: "npm test" }] }, verifier.workerId, "team", 1);
+	board.request(request);
+	assert.ok(board.bytes <= BOARD_BYTES);
+	assert.equal(board.outcome("id-done6")!.expired, true);
+	assert.equal(board.outcome("id-done7")!.expired, undefined);
+	assert.equal(JSON.parse(board.read("id-other")).messages[0].text, "notice");
+	board.dispose();
+});
+
+for (const bytes of [1, POST_BYTES]) test("unread completed members fill history with no active leases, bytes=" + bytes, async t => {
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
 	const count = Math.min(BOARD_RECORDS, BOARD_BYTES / bytes);

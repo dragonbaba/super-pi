@@ -3,6 +3,7 @@ import {
 	RELEASE_COMPONENT_RENDER_CACHE, truncatePanelText, visibleWidth, type TUI,
 } from "@super-pi/tui";
 import { createMenuNavigator, focusRow, handleSearchInput, safeMenuText } from "@super-pi/tui-kit/panel";
+import type { Submission } from "../../../core/swarm/board.ts";
 import type { SwarmTeam, TeamView } from "../../../core/swarm/team.ts";
 import { POST_BYTES } from "../../../core/swarm/protocol.ts";
 import { theme } from "../theme/theme.ts";
@@ -31,7 +32,8 @@ function summary(row: Row, recent?: string): string {
 		return missed + (row.issue ? plain(row.issue) + "\n" : "") + (row.replacedBy ? "接管成员 " + plain(row.replacedBy) + "\n" : "") +
 			(row.recoveryEvidence ? plain(row.recoveryEvidence) + "\n" : "") + history;
 	}
-	const detail = row.issue ? plain(row.issue) : row.submission?.text ? plain(row.submission.text) : recent ?? "暂无公开结论";
+	const detail = row.submission?.expired ? "报告正文已过期" :
+		row.issue ? plain(row.issue) : row.submission?.text ? plain(row.submission.text) : recent ?? "暂无公开结论";
 	return missed ? missed + detail : detail;
 }
 
@@ -108,6 +110,17 @@ export class SwarmPanel implements TeamView {
 			}
 		}
 		this.refresh();
+	}
+
+	expired(item: Submission): void {
+		const index = this.indices.get(item.name);
+		if (index === undefined) return;
+		const row = this.rows[index];
+		row.submission = item;
+		if (this.displayed !== row) return;
+		this.displayed = undefined;
+		this.pages.reset();
+		if (this.nav.current === "members") this.refresh();
 	}
 
 	notice(at: number, from: string, to: string, kind: string, text: string): void {

@@ -18,6 +18,7 @@ export interface Submission {
 	readonly diagnostic?: WorkerDiagnostic;
 	readonly text: string;
 	readonly originalBytes?: number;
+	readonly expired?: true;
 	readonly seq: number;
 	readonly at: number;
 }
@@ -36,6 +37,7 @@ interface Letter {
 }
 /** A UI projection. Never expose cursors, command bodies or verification output here. */
 export interface BoardView {
+	expired?(item: Submission): void;
 	notice(at: number, from: string, to: string, kind: string, text: string): void;
 }
 export interface WorkAssignment { name: string; text: string }
@@ -59,6 +61,8 @@ interface Inbox {
 	page?: { cursor: string; count: number };
 	ack?: string;
 	final?: Submission;
+	reportBytes?: number;
+	nextOffset?: number;
 	reserved?: Check;
 	nextVerificationId?: string;
 }
@@ -102,6 +106,9 @@ export class Board {
 		this.#handoffs.clear();
 		this.#stall = undefined;
 	}
+	// Entries still belong to their sealed inbox. Only fully served shared reports can yield bytes.
+	readonly #served = new Set<Inbox>();
+	#reclaimable = 0;
 	#sequence = 0;
 	#bytes = 0;
 	#records = 0;
@@ -109,7 +116,34 @@ export class Board {
 	get records(): number { return this.#records; }
 
 	get availableSubmissions(): number {
-		return Math.min(BOARD_RECORDS - this.#records, Math.floor((BOARD_BYTES - this.#bytes) / POST_BYTES));
+		return Math.min(BOARD_RECORDS - this.#records, Math.floor((BOARD_BYTES - this.#bytes + this.#reclaimable) / POST_BYTES));
+	}
+	/** Called only after serializing a valid member page. A new partial read pins its original body. */
+	reported(item: Submission, offset: number, end: number): void {
+		const inbox = this.#inboxes.get(item.workerId);
+		if (!inbox?.reportBytes || inbox.final !== item) return;
+		if (end < item.text.length && this.#served.delete(inbox)) this.#reclaimable -= inbox.reportBytes;
+		if (offset !== 0 && offset !== inbox.nextOffset) return;
+		inbox.nextOffset = end;
+		if (end === item.text.length && !this.#served.has(inbox)) {
+			this.#served.add(inbox);
+			this.#reclaimable += inbox.reportBytes;
+		}
+	}
+	/** No eviction during preflight. This runs only for a committed reservation or write. */
+	private makeRoom(bytes: number): void {
+		if (this.#bytes + bytes <= BOARD_BYTES) return;
+		for (const inbox of this.#served) {
+			this.#served.delete(inbox);
+			this.#bytes -= inbox.reportBytes!;
+			this.#reclaimable -= inbox.reportBytes!;
+			inbox.reportBytes = inbox.nextOffset = undefined;
+			const item = inbox.final!;
+			inbox.final = Object.freeze({ workerId: item.workerId, name: item.name, epoch: item.epoch, route: item.route,
+				exit: item.exit, seq: item.seq, at: item.at, text: "", expired: true });
+			this.#view?.expired?.(inbox.final);
+			if (this.#bytes + bytes <= BOARD_BYTES) break;
+		}
 	}
 	reserve(members: readonly Member[]): void {
 		if (members.length > this.availableSubmissions)
@@ -122,6 +156,7 @@ export class Board {
 			if (member.blindGroup && this.#groups.has(member.blindGroup)) throw Error("Blind group already frozen");
 			names.add(key); ids.add(member.workerId);
 		}
+		this.makeRoom(members.length * POST_BYTES);
 		for (const member of members) {
 			this.#records++;
 			this.#bytes += POST_BYTES;
@@ -242,11 +277,12 @@ export class Board {
 	}
 	private measureLetter(letter: Letter, used: number, records: number): number {
 		const bytes = Buffer.byteLength(JSON.stringify(letter));
-		if (records >= BOARD_RECORDS || used + bytes > BOARD_BYTES || bytes > PAGE_CONTENT_BYTES)
+		if (records >= BOARD_RECORDS || used + bytes > BOARD_BYTES + this.#reclaimable || bytes > PAGE_CONTENT_BYTES)
 			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
 		return bytes;
 	}
 	private commit(to: Inbox, letter: Letter, bytes: number): void {
+		this.makeRoom(bytes);
 		this.#bytes += bytes; this.#records++;
 		const at = Date.now();
 		to.letters.push({ letter, bytes, at });
@@ -397,13 +433,15 @@ export class Board {
 		inbox.page = inbox.ack = undefined;
 		// Keep the guaranteed short slot even on a saturated board. Extra report space is
 		// opportunistic and must leave space for a verification request and its reply.
-		const limit = Math.max(POST_BYTES, BOARD_BYTES - this.#bytes + POST_BYTES - 2 * PAGE_BYTES);
+		const limit = Math.max(POST_BYTES, BOARD_BYTES - this.#bytes + this.#reclaimable + POST_BYTES - 2 * PAGE_BYTES);
 		if (bytes > limit) {
 			originalBytes ??= bytes;
 			text = excerpt(text, limit);
 			bytes = Buffer.byteLength(text);
 		}
+		if (bytes > POST_BYTES) this.makeRoom(bytes - POST_BYTES);
 		this.#bytes -= POST_BYTES - bytes;
+		if (bytes && !member.blindGroup) inbox.reportBytes = bytes;
 		inbox.final = Object.freeze({ workerId: id, name: member.name, epoch, route: member.route, exit,
 			...(exit === "failed" && failure ? { failure } : {}),
 			...(exit === "failed" && diagnostic ? { diagnostic: Object.freeze(diagnostic) } : {}),
@@ -442,6 +480,7 @@ export class Board {
 	dispose(): void {
 		this.#view = undefined;
 		this.resetHandoffs();
+		this.#served.clear(); this.#reclaimable = 0;
 		this.#retired.clear(); this.#checks.clear();
 		this.#groups.clear(); this.#addresses.clear(); this.#inboxes.clear();
 		this.#records = this.#bytes = 0;
