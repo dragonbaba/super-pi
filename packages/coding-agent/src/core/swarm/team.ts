@@ -8,13 +8,13 @@ import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import type { NativeMutationScope } from "../files/session-files.ts";
 import { canShareShellReadLease, findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
-import { Board, coordinator, PeerWorkStalled, type BoardView, type Exit, type MemberIdentity, type WorkAssignment } from "./board.ts";
+import { Board, coordinator, PeerWorkStalled, type BoardView, type Check, type Exit, type MemberIdentity, type WorkAssignment } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
-import { BOARD_BYTES, PAGE_BYTES, POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
+import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result, type WorkerDiagnostic } from "./protocol.ts";
 import { matchCommands, observation, requestFor, runChecks, staleVerification, type OpenVerification, type VerificationChannel,
-	type VerificationRequest, type VerificationResult } from "./verification.ts";
+	type VerificationResult } from "./verification.ts";
 import { excerpt } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
@@ -47,13 +47,6 @@ interface Handoff {
 	at: number;
 	epoch: number;
 	text: string;
-}
-interface Check {
-	request: VerificationRequest;
-	id: string;
-	state: "pending" | "running" | "completed" | "cancelled";
-	result?: VerificationResult;
-	controller?: AbortController;
 }
 export interface TeamView extends BoardView {
 	changed(name?: string): void;
@@ -130,7 +123,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #pending = new Set<Slot>();
 	readonly #routes = new Map<string, number>();
 	readonly #board = new Board();
-	readonly #checks = new Map<string, Check>();
 	readonly #handoffs = new Set<Check>();
 	// At most one return per shared observer. Batch with the existing quiet wake after close.
 	readonly #returns = new Set<Slot>();
@@ -1347,22 +1339,19 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (!requester || target !== coordinator || requester.member.blindGroup || requester.member.capability !== "verifier")
 				throw Error("Only shared verifiers can request checks");
 			const request = requestFor(post.verification, sender, this.#team!, requester.epoch, requester.grant?.mode);
-			const previous = this.#checks.get(request.requestId);
+			const previous = this.#board.check(request.requestId);
 			if (previous) {
 				if (JSON.stringify(previous.request) !== JSON.stringify({ ...request, targetEpoch: previous.request.targetEpoch }))
 					throw Error("Verification request ID already in use");
 				return JSON.stringify(previous.result ? this.currentResult(previous.result) : { state: previous.state });
 			}
 			if (requester.blocker) throw new BoardRejection("no_block");
-			if (requester.check || this.#checks.size >= BOARD_BYTES / PAGE_BYTES) throw Error("Verification capacity exhausted");
+			if (requester.check) throw new BoardRejection("verification_busy");
 			this.wake.reserveEscalation();
-			let id: string;
-			try { id = this.#board.request(request); }
+			try { requester.check = this.#board.request(request); }
 			catch (error) { this.wake.releaseEscalation(); throw error; }
-			requester.check = { id, request, state: "pending" };
-			this.#checks.set(request.requestId, requester.check);
 			this.activity.check(1, this.activity.verifying);
-			return id;
+			return requester.check.id;
 		}
 		if (post.verification || slot?.check && post.kind === "work")
 			throw Error("Verification requires a matched host result. Use status, then verify, resume or takeover.");
@@ -1586,10 +1575,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		return checks;
 	}
-	isCheckPending(requestId: string): boolean { return this.#checks.get(requestId)?.state === "pending"; }
+	isCheckPending(requestId: string): boolean { return this.#board.check(requestId)?.state === "pending"; }
 	checkStatus(requestId: string) {
-		const item = this.#checks.get(requestId);
-		if (!item) throw Error("Unknown verification request");
+		const item = this.#board.check(requestId);
+		if (!item) throw Error("Unknown or expired verification request. Inspect previous results before requesting new work.");
 		return { request: item.request, state: item.state, result: item.result && this.currentResult(item.result) };
 	}
 	private currentResult(result: VerificationResult): VerificationResult {
@@ -1599,8 +1588,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	async verify(requestId: string, commands: unknown, open: OpenVerification, signal: AbortSignal,
 		hasPrefix?: () => boolean): Promise<VerificationResult> {
-		const item = this.#checks.get(requestId);
-		if (this.#closed || !item) throw Error("Verification unavailable");
+		const item = this.#board.check(requestId);
+		if (this.#closed || !item) throw Error("Verification unavailable or expired. No commands started by this call. Do not replay prior work.");
 		const request = item.request;
 		matchCommands(request, commands);
 		if (item.result) return this.currentResult(item.result);
@@ -1648,6 +1637,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				}
 				this.releaseWrite();
 				result.endEpoch = this.#epoch;
+				this.#board.retire(item);
 			}
 		}
 		if (this.#closed || slot.check !== item) throw Error("Verification stopped");
@@ -1663,6 +1653,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		item.result = Object.freeze(result);
 		this.activity.check(-1, item.state !== "running" && this.activity.verifying);
 		item.state = "completed";
+		this.#board.retire(item);
 		slot.check = undefined;
 		if (action === "takeover") this.handOff(slot);
 		else {
@@ -1720,7 +1711,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		await Promise.all([this.waitForIdle(), this.wake.drain()]);
 		if (this.#failure) throw this.#failure;
 		this.#board.dispose();
-		this.#checks.clear();
 		this.#repair = undefined;
 		this.#findings.clear();
 		this.#boost = undefined;

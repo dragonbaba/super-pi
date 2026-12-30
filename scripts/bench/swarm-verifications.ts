@@ -1,0 +1,128 @@
+// In-memory SwarmTeam, real handoffs and board pages. Only the worker and command channel are simulated.
+import assert from "node:assert/strict";
+import { Session } from "node:inspector/promises";
+import { setImmediate as tick } from "node:timers/promises";
+import type { Member } from "../../packages/coding-agent/src/core/swarm/backend.ts";
+import type { WorkerGrant } from "../../packages/coding-agent/src/core/swarm/host.ts";
+import { Pending, VERIFICATION_RECEIPTS, type Result } from "../../packages/coding-agent/src/core/swarm/protocol.ts";
+import { SwarmTeam } from "../../packages/coding-agent/src/core/swarm/team.ts";
+import type { VerificationChannel } from "../../packages/coding-agent/src/core/swarm/verification.ts";
+import { currentCommit } from "./benchmark.ts";
+
+if (!globalThis.gc) throw Error("Use --expose-gc");
+const prefix = process.argv.includes("--prefix");
+const capacity = VERIFICATION_RECEIPTS;
+const signal = new AbortController().signal;
+const workerId = "id-review" as Member["workerId"];
+const member: Member = { workerId, name: "review", visibility: "shared", capability: "verifier", brief: "review",
+	scope: "fixture", charter: "audit", deliverable: "report", stopCondition: "done",
+	route: "fixture", thinkingLevel: "off", tools: [], commands: "none" };
+const commands = [{ tool: "bash" as const, cwd: ".", command: "npm test" }];
+let executions = 0, releases = 0, receipts = 0, pages = 0, turns = 0, peakHeap = 0;
+const channel: VerificationChannel = {
+	async execute(name) {
+		if (name !== "read") executions++;
+		return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1, isError: false,
+			content: [{ type: "text", text: "fixture" }], details: name === "read" ? {} :
+				{ sandbox: true, shellExecution: { version: 1, producer: "local-shell", started: true,
+					executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
+					cwd: "fixture", exitCode: 0, signal: null, termination: "exit",
+					output: { complete: true, log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } };
+	},
+	async dispose() { releases++; },
+};
+async function open() { return channel; }
+async function collect() {
+	for (let i = 0; i < 4; i++) { await tick(); globalThis.gc!(); }
+	return process.memoryUsage().heapUsed;
+}
+const refs: WeakRef<object>[] = [];
+const samples: number[] = [];
+async function run(count: number) {
+	let job: Pending<Result>;
+	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, undefined, () => ({
+		async start() {}, async close() {}, cancel() { job.resolve({ status: "done", text: "stop" }); },
+		submit() { turns++; job = new Pending<Result>(); return job.promise; },
+	}));
+	refs.push(new WeakRef(team));
+	const grant = { workerId, model: { api: "openai-completions", provider: "fixture", id: "fixture" }, signal,
+		maxConcurrent: 1, assertCurrent() { team.assertLease(workerId); } } as unknown as WorkerGrant;
+	team.accept({ members: [member], bindings: [], teamId: "fixture", generation: 1, signal,
+		root: { canonical: "fixture", device: 1n, inode: 1n } }, [grant]);
+	await tick();
+	let nextId: string | undefined;
+	try {
+		for (let i = 0; i < count; i++) {
+			const requestId = nextId ?? "check-" + i;
+			const verification = { requestId, commands, inputs: ["candidate.ts"], purpose: "verify", expectedCheck: "suite" };
+			team.board(workerId, { op: "post", post: { kind: "verification_request", to: "coordinator", text: "check", verification } });
+			job!.resolve({ status: "blocked", text: "verify" });
+			await team.waitForIdle();
+			const request = JSON.parse(team.read());
+			assert.equal(request.messages[0].verification.requestId, requestId);
+			team.read(request.cursor);
+			const result = await team.verify(requestId, commands, open, signal);
+			assert.equal(result.status, "unverified");
+			assert.equal(result.checks[0].exitCode, 0);
+			assert.equal(await team.verify(requestId, commands, open, signal), result);
+			if (i === 0) refs.push(new WeakRef(result), new WeakRef(team.checkStatus(requestId).request));
+			await tick();
+			const reply = JSON.parse(team.board(workerId, { op: "read" }));
+			assert.equal(reply.messages[0].verification.requestId, requestId);
+			const ack = JSON.parse(team.board(workerId, { op: "read", cursor: reply.cursor }));
+			assert.equal(ack.messages.length, 0);
+			nextId = ack.nextVerificationId;
+			pages += 2;
+			receipts++;
+			if ((i & 63) === 63) peakHeap = Math.max(peakHeap, process.memoryUsage().heapUsed);
+			if ((i + 1) % 2500 === 0) {
+				samples.push(await collect());
+				assert.equal(refs.at(-1)!.deref(), undefined);
+				assert.equal(refs.at(-2)!.deref(), undefined);
+			}
+		}
+		assert.equal(team.epoch, count);
+		assert.equal(team.pendingChecks().length, 0);
+	} finally {
+		await team.drain();
+	}
+}
+const inspector = new Session();
+async function measure() {
+	const rounds = prefix ? 32 : 1, count = prefix ? capacity : 10_000;
+	executions = releases = receipts = pages = turns = peakHeap = 0;
+	await inspector.post("HeapProfiler.startSampling", { samplingInterval: 4096,
+		includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+	const start = performance.now(), before = process.cpuUsage();
+	for (let i = 0; i < rounds; i++) await run(count);
+	const cpu = process.cpuUsage(before), wallMs = performance.now() - start;
+	const { profile } = await inspector.post("HeapProfiler.stopSampling");
+	assert.equal(receipts, rounds * count);
+	assert.equal(executions, receipts);
+	assert.equal(pages, receipts * 2);
+	assert.equal(releases, receipts);
+	assert.equal(turns, receipts + rounds);
+	const sites = new Map<string, number>();
+	let bytes = 0;
+	function visit(node: typeof profile.head) {
+		bytes += node.selfSize;
+		const name = node.callFrame.functionName || "(anonymous)";
+		sites.set(name, (sites.get(name) ?? 0) + node.selfSize);
+		if (node.children) for (const child of node.children) visit(child);
+	}
+	visit(profile.head);
+	return { rounds, count, executions, receipts, pages, releases, turns, cpuMs: (cpu.user + cpu.system) / 1000,
+		wallMs, sampledPerCheck: bytes / receipts, top: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5) };
+}
+inspector.connect();
+try {
+	for (let i = 0; i < 3; i++) await run(capacity);
+	const initialHeap = await collect();
+	const report = await measure();
+	const retainedHeap = await collect();
+	for (const ref of refs) assert.equal(ref.deref(), undefined);
+	console.log(JSON.stringify({ base: currentCommit(), node: process.version, ...report, initialHeap, peakHeap,
+		retainedHeap, samples, peakRSSKiB: process.resourceUsage().maxRSS, releasedRefs: refs.length }));
+} finally {
+	inspector.disconnect();
+}

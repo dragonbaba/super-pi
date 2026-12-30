@@ -11,6 +11,8 @@ interface MethodTarget {
 
 const HOT_METHODS: readonly MethodTarget[] = [
 	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "project" },
+	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "releaseVerification" },
+	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "retire" },
 	{ path: "packages/coding-agent/src/modes/interactive/components/swarm-panel.ts", className: "SwarmPanel", methodName: "notice" },
 	{ path: "packages/coding-agent/src/modes/interactive/components/swarm-panel.ts", className: "SwarmPanel", methodName: "refresh" },
 	{ path: "packages/coding-agent/src/modes/interactive/components/swarm-panel.ts", className: "SwarmPanel", methodName: "render" },

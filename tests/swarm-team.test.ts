@@ -11,8 +11,8 @@ import { Board, PAGE_CONTENT_BYTES } from "../packages/coding-agent/src/core/swa
 import { conclusion, excerpt, reportPage, revealPage } from "../packages/coding-agent/src/core/swarm/reports.ts";
 import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
-import { requestFor, type VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
-import { BOARD_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK,
+import { observation, requestFor, type VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
+import { BOARD_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK, VERIFICATION_RECEIPTS,
 	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 function member(name: string, blindGroup?: string, write = false): Member {
@@ -3322,7 +3322,6 @@ test("a slow response reports once without replay, including through pause and s
 	assert.equal(events.filter(e => e === "turn reader").length, 1);
 });
 
-// Characterize bounded history separately from actual pending work. Move these boundaries with SV-02.
 for (const scenario of ["run", "decline", "read-only follow-up", "batch"]) test("verification history with no pending requests: " + scenario, async t => {
 	const decline = scenario === "decline";
 	const { team, accept, finish } = fixture();
@@ -3344,11 +3343,14 @@ for (const scenario of ["run", "decline", "read-only follow-up", "batch"]) test(
 	};
 	const signal = new AbortController().signal;
 	const open = async () => channel;
-	const limit = BOARD_BYTES / PAGE_BYTES;
-	const count = scenario === "batch" ? 1 : scenario === "read-only follow-up" ? 2 : limit;
+	const limit = VERIFICATION_RECEIPTS;
+	const count = scenario === "batch" ? 1 : scenario === "read-only follow-up" ? 2 : limit * 3;
 	const firstCommands = scenario === "batch" ? [verification.commands[0], verification.commands[0]] : verification.commands;
+	let nextId: string | undefined;
+	const accepted: string[] = [];
 	for (let i = 0; i < count; i++) {
-		const requestId = "check-" + i;
+		const requestId = nextId ?? "check-" + i;
+		accepted.push(requestId);
 		const commands = i && scenario === "read-only follow-up" ?
 			[{ ...verification.commands[0], command: "git diff --stat" }] : firstCommands;
 		const id = team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId, commands } } });
@@ -3366,17 +3368,127 @@ for (const scenario of ["run", "decline", "read-only follow-up", "batch"]) test(
 		await tick();
 		const reply = JSON.parse(team.board("id-review", { op: "read" }));
 		assert.equal(reply.messages.length, 1);
-		team.board("id-review", { op: "read", cursor: reply.cursor });
-		assert.equal(team.checkStatus(requestId).result?.status, decline ? "rejected" : "unverified");
+		const ack = JSON.parse(team.board("id-review", { op: "read", cursor: reply.cursor }));
+		nextId = ack.nextVerificationId;
+		assert.equal(typeof nextId, i + 1 < limit ? "undefined" : "string");
+		const state = team.checkStatus(requestId);
+		assert.equal(state.result?.status, decline ? "rejected" : "unverified");
+		assert.equal(await team.verify(requestId, commands, open, signal), state.result);
+		if (nextId) {
+			assert.equal(JSON.parse(team.board("id-review", { op: "read" })).nextVerificationId, nextId);
+			assert.throws(() => team.board("id-review", request), /VERIFICATION_ID/);
+		}
+		if (i >= limit) {
+			const expired = accepted[i - limit];
+			assert.throws(() => team.checkStatus(expired), /expired/);
+			await assert.rejects(team.verify(expired, commands, open, signal), /expired/);
+			assert.throws(() => team.board("id-review", { ...request, post: { ...request.post,
+				verification: { ...verification, requestId: expired } } }), /VERIFICATION_ID/);
+		}
 	}
 	assert.equal(team.pendingChecks().length, 0);
-	if (count === limit) assert.throws(() => team.board("id-review", request), /Verification capacity exhausted/);
 	// Same inputs. Separate writes invalidate prior evidence, read-only follow-ups and batches do not.
-	const first = await team.verify("check-0", firstCommands, open, signal);
+	const first = await team.verify(accepted[Math.max(0, count - limit)], firstCommands, open, signal);
 	assert.equal(first.status, decline ? "rejected" : scenario === "run" ? "stale" : "unverified");
-	assert.equal(team.epoch, decline ? 0 : scenario === "run" ? limit : 1);
+	assert.equal(team.epoch, decline ? 0 : scenario === "run" ? count : 1);
 	assert.equal(runs, decline ? 0 : count * firstCommands.length);
 	assert.equal(releases, decline ? 0 : count);
+});
+
+test("verification recycling waits for the coordinator's issued prefix and does not consume an ID on failure", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	accept(reviewer);
+	await tick();
+	let cursor = "", next: string | undefined;
+	for (let i = 0; i < VERIFICATION_RECEIPTS; i++) {
+		const id = team.board("id-review", { ...request, post: { ...request.post,
+			verification: { ...verification, requestId: "held-" + i } } });
+		finish("review", { status: "blocked", text: "verify" });
+		await team.waitForIdle();
+		if (!i) cursor = JSON.parse(team.read()).cursor;
+		team.decide("resume", "review", id, "Decline");
+		await tick();
+		const result = JSON.parse(team.board("id-review", { op: "read" }));
+		next = JSON.parse(team.board("id-review", { op: "read", cursor: result.cursor })).nextVerificationId;
+	}
+	assert.ok(next);
+	const fresh = { ...request, post: { ...request.post, verification: { ...verification, requestId: next } } };
+	assert.throws(() => team.board("id-review", fresh), /VERIFICATION_BUSY/);
+	assert.equal(team.checkStatus("held-0").state, "completed");
+	assert.equal(JSON.parse(team.read()).cursor, cursor);
+	const nextPage = JSON.parse(team.read(cursor));
+	assert.equal(nextPage.messages[0].verification.requestId, "held-1");
+	team.read(cursor);
+	team.board("id-review", fresh);
+	assert.throws(() => team.checkStatus("held-0"), /expired/);
+	assert.equal(team.checkStatus("held-1").state, "completed");
+	assert.equal(team.checkStatus(next).state, "pending");
+	assert.match(team.board("id-review", fresh), /pending/);
+	assert.throws(() => team.board("id-review", { ...fresh, post: { ...fresh.post,
+		verification: { ...fresh.post.verification, purpose: "changed" } } }), /already in use/);
+});
+
+test("verification recycling preserves unread results, worker identity and pending cleanup", () => {
+	const board = new Board();
+	board.reserve([reviewer, { ...member("other"), capability: "verifier" }, member("reader"),
+		{ ...member("third"), capability: "verifier" }]);
+	const spec = (worker: string, requestId: string) => requestFor({ ...verification, requestId }, worker, "team", 0);
+	for (let i = 0; i < VERIFICATION_RECEIPTS; i++) {
+		const item = board.request(spec("id-review", "hold-" + i));
+		board.read("coordinator", JSON.parse(board.read("coordinator")).cursor);
+		const result = observation(item.request, 0);
+		result.status = "rejected";
+		board.reply(result);
+		item.state = "completed";
+		item.result = result;
+	}
+	const page = JSON.parse(board.read("id-review"));
+	assert.equal(page.nextVerificationId, undefined);
+	assert.equal(JSON.parse(board.read("id-reader")).nextVerificationId, undefined);
+	assert.equal(JSON.parse(board.read("coordinator")).nextVerificationId, undefined);
+	const next = JSON.parse(board.read("id-other")).nextVerificationId;
+	assert.ok(next);
+	assert.throws(() => board.request(spec("id-review", next)), /VERIFICATION_ID/);
+	assert.throws(() => board.request(spec("id-other", next)), /VERIFICATION_BUSY/);
+	board.finish("id-review", 0, "completed", "finished");
+	while (board.bytes < BOARD_BYTES - 2 * POST_BYTES)
+		board.post("coordinator", { to: "reader", kind: "note", text: "x".repeat(POST_BYTES) });
+	assert.throws(() => board.request(spec("id-other", next)), /Board capacity exhausted/);
+	assert.equal(board.check("hold-0")?.state, "completed");
+	assert.equal(JSON.parse(board.read("id-other")).nextVerificationId, next);
+	board.finish("id-reader", 0, "completed", "closed");
+	const check = board.request(spec("id-other", next));
+	assert.equal(board.check("hold-0"), undefined);
+	assert.equal(board.check(next), check);
+	assert.equal(board.check("hold-1")?.state, "completed");
+	board.read("coordinator", JSON.parse(board.read("coordinator")).cursor);
+	check.state = "cancelled";
+	check.controller = new AbortController();
+	board.finish("id-other", 0, "killed", "");
+	assert.equal(check.unread, 0);
+	assert.equal(board.records, 4);
+	// Leave every new coordinator page unread. The only remaining potential victim is still cleaning up.
+	for (let i = 1; i < VERIFICATION_RECEIPTS; i++) {
+		const token = JSON.parse(board.read("id-third")).nextVerificationId;
+		const held = board.request(spec("id-third", token));
+		const result = observation(held.request, 0);
+		result.status = "rejected";
+		board.reply(result);
+		held.state = "completed";
+		held.result = result;
+		board.read("id-third", JSON.parse(board.read("id-third")).cursor);
+	}
+	const last = spec("id-third", JSON.parse(board.read("id-third")).nextVerificationId);
+	assert.throws(() => board.request(last), /VERIFICATION_BUSY/);
+	assert.equal(board.check(next), check);
+	check.controller = undefined;
+	board.retire(check);
+	board.request(last);
+	assert.equal(board.check(next), undefined);
+	board.dispose();
+	assert.equal(board.check(last.requestId), undefined);
+	assert.equal(board.check(next), undefined);
 });
 
 for (const bytes of [1, POST_BYTES]) test("completed members fill history with no active leases, bytes=" + bytes, async t => {

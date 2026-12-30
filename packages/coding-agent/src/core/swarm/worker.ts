@@ -140,7 +140,7 @@ const postTool: AgentTool<typeof postParameters> = {
 	},
 };
 const readTool: AgentTool<typeof readParameters> = {
-	name: "board_read", label: "Inbox", description: "Read only your own inbox. Acknowledge each page by passing its cursor, even if remaining=0. Otherwise the same page repeats. Do not poll an empty inbox.",
+	name: "board_read", label: "Inbox", description: "Read only your own inbox. Acknowledge each page by passing its cursor, even if remaining=0. Otherwise the same page repeats. When the empty response supplies nextVerificationId, use it as verification.requestId for new work only. Do not poll an empty inbox.",
 	parameters: readParameters, execute: (_id, args) => exchange({ op: "read", cursor: args.cursor }),
 };
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, normalize, sep, win32 } from "node:path";
-import { Value } from "typebox/value";
+import { Compile } from "typebox/compile";
 import type { SubagentExecution } from "../files/subagent-execution.ts";
 import type { ReadToolDetails } from "../tools/read.ts";
 import { hasSuccessfulShellExit, readShellExecution, shellExecutionSucceeded } from "../tools/shell-execution.ts";
@@ -40,6 +40,10 @@ export interface VerificationResult {
 export type VerificationChannel = Pick<SubagentExecution, "execute" | "dispose"> & Partial<Pick<SubagentExecution, "matchesSandboxReply">>;
 export type OpenVerification = (request: VerificationRequest, assertCurrent: () => void, signal: AbortSignal) => Promise<VerificationChannel>;
 
+// The schemas never depend on the current team. Avoid compiling on startup or once per verification.
+let requestSchema: ReturnType<typeof Compile<typeof verificationSchema>> | undefined;
+let commandListSchema: ReturnType<typeof Compile<typeof commandsSchema>> | undefined;
+
 const traversal = /(^|[\\/])\.\.([\\/]|$)/;
 const drive = /^[A-Za-z]:/;
 function relative(value: string): boolean {
@@ -47,7 +51,7 @@ function relative(value: string): boolean {
 }
 
 export function requestFor(spec: unknown, workerId: string, scopeId: string, targetEpoch: number, mode?: SessionPermissionMode): VerificationRequest {
-	if (!Value.Check(verificationSchema, spec) || !spec.requestId.trim() || spec.requestId.includes("\0") ||
+	if (!(requestSchema ??= Compile(verificationSchema)).Check(spec) || !spec.requestId.trim() || spec.requestId.includes("\0") ||
 		Buffer.byteLength(JSON.stringify(spec)) > POST_BYTES) throw Error("Invalid or oversized verification request");
 	const commands: CheckCommand[] = [];
 	for (const { tool, cwd, command } of spec.commands) {
@@ -67,7 +71,7 @@ export function requestFor(spec: unknown, workerId: string, scopeId: string, tar
 }
 
 export function matchCommands(request: VerificationRequest, commands: unknown): void {
-	if (!Value.Check(commandsSchema, commands) || commands.length !== request.commands.length)
+	if (!(commandListSchema ??= Compile(commandsSchema)).Check(commands) || commands.length !== request.commands.length)
 		throw Error("Review the exact verification commands first");
 	for (let i = 0; i < commands.length; i++) {
 		const next = commands[i], original = request.commands[i];

@@ -15,7 +15,7 @@ import toolClassification from "../packages/tool-classification/src/index.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { AssistantMessageComponent } from "../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
-import { IDLE_WORKER_MS, Pending, SLOW_RESPONSE_MS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import { IDLE_WORKER_MS, Pending, SLOW_RESPONSE_MS, VERIFICATION_RECEIPTS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import type { Context } from "@super-pi/ai";
 import type { ExtensionAPI } from "../packages/coding-agent/src/core/extensions/types.ts";
@@ -2044,6 +2044,80 @@ for (const reason of ["wake_ready", "wake_unavailable"]) test("verify keeps the 
 	assert.equal(waits.mock.callCount(), 1);
 	assert.equal(runs, 2);
 	assert.equal(team.active(), 1);
+});
+
+test("compiled verifier reads host-issued IDs across verification receipt turnover", { timeout: 30_000 }, async t => {
+	const count = VERIFICATION_RECEIPTS + 3;
+	const worker = { name: "review", capability: "verifier", visibility: "shared", route: "reviewer", scope: "a.ts", brief: "inspect" };
+	const commands = [{ tool: "bash", cwd: ".", command: "npm test" }];
+	let step = 0, submitted = 0, failure: unknown;
+	// One worker turn posts a request and waits. The next reads and acknowledges its result before posting again.
+	const server = createServer(async (req, res) => {
+		try {
+			let body = "";
+			for await (const data of req) body += data;
+			const last = JSON.parse(body).messages.at(-1);
+			const phase = step++ % 4;
+			let tool: [string, object] | undefined;
+			if (phase === 0 && submitted < count) {
+				const next = submitted ? JSON.parse(last.content).nextVerificationId : undefined;
+				assert.equal(typeof next, submitted < VERIFICATION_RECEIPTS ? "undefined" : "string");
+				const verification = { requestId: next ?? "check-" + submitted, commands, inputs: ["a.ts"], purpose: "verify", expectedCheck: "suite" };
+				tool = ["board_post", { kind: "verification_request", to: "coordinator", text: "check", verification }];
+				submitted++;
+			} else if (phase === 2) tool = ["board_read", {}];
+			else if (phase === 3) {
+				const page = JSON.parse(last.content);
+				assert.equal(page.messages[0].verification.status, "rejected");
+				assert.ok(page.cursor);
+				tool = ["board_read", { cursor: page.cursor }];
+			}
+			const delta = tool ? { tool_calls: [{ index: 0, id: "board" + step, type: "function",
+				function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] } : { content: phase === 1 ? "waiting" : "done" };
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.end("data: " + JSON.stringify({ id: "turn-" + step, choices: [{ index: 0, delta, finish_reason: tool ? "tool_calls" : "stop" }],
+				usage: { prompt_tokens: 7, completion_tokens: 4, total_tokens: 11 } }) + "\n\ndata: [DONE]\n\n");
+		} catch (error) {
+			failure = error;
+			res.writeHead(400);
+			res.end();
+		}
+	});
+	server.listen(0, "127.0.0.1");
+	t.after(() => { server.close(); server.closeAllConnections(); });
+	await once(server, "listening");
+	const address = server.address();
+	assert.ok(address && typeof address === "object");
+	const model = { ...ALPHA_MODEL, provider: "openai", api: "openai-completions" as const, id: "worker",
+		baseUrl: "http://127.0.0.1:" + address.port + "/v1", contextWindow: 1_000_000 };
+	let turn = 0;
+	const runtime = alphaModelRuntime(() => turn++ ? response("accepted") :
+		call(1, { action: "spawn", members: [worker], continueTurn: true }));
+	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	saveSwarmPool(join(f.root, "agent"), [{ id: "reviewer", identity: modelIdentity(model), allowedUses: ["verifier"],
+		allowedThinking: ["off"], maxConcurrent: 1 }]);
+	await f.mode.init();
+	const team = new SwarmTeam({ maxTasks: 1, maxConcurrent: 1 });
+	await f.session.startSwarm(team);
+	await f.session.prompt("verify");
+	for (let i = 0; i < count; i++) {
+		await team.waitForIdle();
+		if (failure) throw failure;
+		const status = team.status(worker.name);
+		assert.ok(status.blockerId);
+		const page = JSON.parse(team.read());
+		assert.equal(page.messages[0].verification.requestId, status.requestId);
+		team.read(page.cursor);
+		team.decide("resume", worker.name, status.blockerId, "Declined, continue review");
+	}
+	await team.waitForIdle();
+	if (failure) throw failure;
+	assert.equal(team.status(worker.name).state, "completed");
+	assert.equal(submitted, count);
+	assert.throws(() => team.checkStatus("check-0"), /expired/);
+	await f.session.stopSwarm();
 });
 
 for (const scenario of ["stable", "external", "denied input", "changed", "binary", "binary changed", "prefix", "subdirectory", "build without wait", "resume", "takeover", "live MXC"]) test("interactive verifier hands off once and keeps chat clean: " + scenario, {
