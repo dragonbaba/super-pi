@@ -82,6 +82,13 @@ export class WorkerActivity {
 		if (row.slow) this.slow--;
 		this.rows.delete(id);
 	}
+	forgetCompleted(id: string): void {
+		const row = this.rows.get(id);
+		if (!this.closed && row?.phase === "done") {
+			this.remove(id, row);
+			this.notify(performance.now());
+		}
+	}
 	/** Drop old results, keeping overlapping work and unresolved checks visible. */
 	begin(): void {
 		if (this.closed) return;

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ThinkingLevel } from "@super-pi/agent-core";
 import { Value } from "typebox/value";
 import { requestIdSchema } from "./verification-schema.ts";
@@ -36,8 +37,24 @@ export function addressKey(name: string): string {
 	return name.normalize("NFKC").toLowerCase();
 }
 
-/** Keep old reports addressable. Reserve every submitted name before choosing any suffix. */
-export function assignMemberNames(members: readonly SwarmMember[], occupied: ReadonlySet<string>,
+/** Admission-only view of the board's current address index. */
+export interface MemberAddresses {
+	has(key: string): boolean;
+	readonly rotated?: boolean;
+	claimed?(key: string): boolean;
+	nextSuffix?(key: string): number;
+}
+
+function suffixed(key: string, suffix: string): string {
+	let stem = "";
+	for (const letter of key) {
+		if (stem.length + letter.length + suffix.length > MAX_ADDRESS_CHARS) break;
+		stem += letter;
+	}
+	return stem + suffix;
+}
+
+export function assignMemberNames(members: readonly SwarmMember[], occupied: MemberAddresses,
 	completed?: (name: string) => boolean): readonly SwarmMember[] {
 	const submitted = new Set<string>();
 	for (const member of members) {
@@ -48,17 +65,13 @@ export function assignMemberNames(members: readonly SwarmMember[], occupied: Rea
 	let renamed: Map<string, string> | undefined;
 	for (const member of members) {
 		const key = addressKey(member.name);
-		if (!occupied.has(key)) continue;
-		if (member.visibility !== "shared" || !completed?.(member.name))
+		const taken = occupied.has(key);
+		if (!taken && !occupied.rotated) continue;
+		if (occupied.claimed?.(key) || taken && (member.visibility !== "shared" || !completed?.(member.name)))
 			throw Error(`Swarm duplicate member name "${member.name}". Check status before assigning more work. Use a fresh name for a new task. Nothing started.`);
-		for (let n = 2; ; n++) {
-			const suffix = "-" + n;
-			let stem = "";
-			for (const letter of key) {
-				if (stem.length + letter.length + suffix.length > MAX_ADDRESS_CHARS) break;
-				stem += letter;
-			}
-			const name = stem + suffix;
+		// After the first removal a free spelling could be an old address. "~" cannot occur in user names.
+		for (let n = occupied.rotated ? 2 : occupied.nextSuffix?.(key) ?? 2; ; n++) {
+			const name = suffixed(key, occupied.rotated ? "~" + randomUUID() : "-" + n);
 			if (occupied.has(name) || submitted.has(name)) continue;
 			submitted.add(name);
 			(renamed ??= new Map()).set(key, name);
@@ -68,11 +81,18 @@ export function assignMemberNames(members: readonly SwarmMember[], occupied: Rea
 	if (!renamed) return members;
 	// Do not rewrite names embedded in task prose. Give shared peers the authoritative mapping.
 	let addressChanges = "Use these new addresses for this batch only:";
-	for (const [previous, current] of renamed) addressChanges += " " + previous + " -> " + current + ".";
+	for (const member of members) {
+		if (member.visibility === "blind") continue;
+		const previous = addressKey(member.name), current = renamed.get(previous);
+		if (current) addressChanges += " " + previous + " -> " + current + ".";
+	}
 	const result: SwarmMember[] = [];
 	for (const member of members) {
-		if (member.visibility === "blind") { result.push(member); continue; }
 		const name = renamed.get(addressKey(member.name));
+		if (member.visibility === "blind") {
+			result.push(name ? Object.freeze({ ...member, name, requestedName: member.name }) : member);
+			continue;
+		}
 		const after = member.after && (renamed.get(member.after) ?? member.after);
 		result.push(Object.freeze({ ...member, addressChanges, after, ...(name ? { name, requestedName: member.name } : {}) }));
 	}

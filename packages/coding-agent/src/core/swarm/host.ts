@@ -29,9 +29,10 @@ import { commandsSchema, requestIdSchema } from "./verification-schema.ts";
 import type { VerificationResult } from "./verification.ts";
 import type { SwarmTeam } from "./team.ts";
 import type { Wake } from "./wake.ts";
-import { AUTHOR_READY, POST_BYTES, REPORT_BYTES, supportsWorkerApi, type WorkerAuth } from "./protocol.ts";
+import { AUTHOR_READY, BOARD_RECORDS, POST_BYTES, REPORT_BYTES, supportsWorkerApi, type WorkerAuth } from "./protocol.ts";
 import { prepareWorkerAuth } from "./request-auth.ts";
 
+const noNames: readonly string[] = [];
 const address = Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS });
 export function swarmLimits(agentDir: string) {
 	return loadSubagentLimits(join(getConfigDir(agentDir), "subagent-limits.json"));
@@ -67,7 +68,8 @@ const parameters = Type.Object({
 	continueTurn: Type.Optional(Type.Boolean({ description: "Spawn only. Continue independent work alongside readers. Active verifiers and blind members require a read-only workspace until handoff." })),
 	offset: Type.Optional(Type.Integer({ minimum: 0, maximum: REPORT_BYTES })),
 	name: Type.Optional(address), blindGroup: Type.Optional(address),
-	cursor: Type.Optional(Type.String({ maxLength: 36, description: "Confirm a read page. Ordinary blockers return to you once the worker yields. Handle them via resume or takeover. This never approves checks." })), requestId: Type.Optional(requestIdSchema),
+	cursor: Type.Optional(Type.String({ maxLength: 36, description: "Confirm a read page. Ordinary blockers return to you once the worker yields. Handle them via resume or takeover. This never approves checks." })), requestId: Type.Optional(Type.String({ ...requestIdSchema,
+		description: "For a new keyed spawn use nextSpawnId when returned by spawn or status. Preserve the original requestId for retries. Never re-key expired work." })),
 	postScope: Type.Optional(Type.String({ minLength: 36, maxLength: 36,
 		description: "Post with requestId only. For new posts copy status.postScope when present. Retries must keep the original scope, including omission. Never re-key expired work." })),
 	kind: Type.Optional(Type.Union([Type.Literal("work"), Type.Literal("note")], { description: "Work needs a fresh requestId. Notes only inform. For a pending decision use resume or takeover." })),
@@ -175,6 +177,7 @@ export interface SwarmScheduler {
 	acquireTool?: SwarmTeam["acquireTool"];
 	/** Commit all reservations synchronously, before any worker starts. Throw on capacity/lease conflict. */
 	accept(batch: SwarmBatch, grants: readonly WorkerGrant[]): void;
+	readonly addresses?: SwarmTeam["addresses"];
 	readonly completedShared?: (name: string) => boolean;
 	names(): readonly string[];
 	active(route?: string): number;
@@ -278,7 +281,9 @@ export class SwarmHost {
 	#postScope?: string;
 	#nextPostScope?: string;
 	#turnPosts?: Map<string, PostReceipt>;
-	// Every accepted batch occupies at least one team slot for the rest of this host's lifetime.
+	// Bound retained names, including large batches. After overflow, only the issued ID can start fresh keyed work.
+	#spawnNames = 0;
+	#nextSpawnId?: string;
 	readonly #spawns = new Map<string, { digest: string; accepted: { name: string; workerId: string }[] }>();
 	readonly #usage = new Map<string, { route: string; provider: string; model: string; input: number; output: number;
 		cacheRead: number; cacheWrite: number; totalTokens: number; cost: number | null }>();
@@ -311,10 +316,11 @@ export class SwarmHost {
 		this.#admission = new SwarmAdmission(options.boundary, this.definition, () => {
 			this.assertActive();
 			for (const { model } of this.#routes) this.#checkBinding(model);
-			const names = options.scheduler.names();
+			const addresses = options.scheduler.controls && options.scheduler.addresses;
+			const names = addresses ? noNames : options.scheduler.names();
 			return { definition: this.definition, policy: this, teamId: this.#team, cwd: options.cwd, mode: options.mode, queues: options.scheduler.queues,
 				build: options.scheduler.controls?.ordered, completedShared: options.scheduler.completedShared,
-				signal: this.#controller.signal, runtime: options.runtime, names, remaining: options.scheduler.controls?.remaining ??
+				signal: this.#controller.signal, runtime: options.runtime, names, addresses, remaining: options.scheduler.controls?.remaining ??
 					(options.limits.maxTasks === undefined ? HARD_MAX_TASKS : options.limits.maxTasks - names.length), tools: options.tools(),
 				routes: this.#routes.map(route => ({ ...route, active: options.scheduler.active(route.id) })) };
 		});
@@ -349,6 +355,11 @@ export class SwarmHost {
 		return key;
 	}
 
+	#checkSpawnId(id: string): void {
+		if (this.#nextSpawnId && id !== this.#nextSpawnId)
+			throw Error("Unknown or expired spawn requestId. Nothing started. Check status. Only for new work use status.nextSpawnId.");
+	}
+
 	readonly #execute: ToolDefinition["execute"] = async (id, key, signal) => {
 		if (!key || typeof key !== "object") throw Error("Missing Swarm invocation authority");
 		const grant = this.#grants.get(key);
@@ -367,15 +378,19 @@ export class SwarmHost {
 		const previousSpawn = retry && this.#spawns.get(retry.requestId);
 		if (retry && previousSpawn) {
 			if (previousSpawn.digest !== retry.digest) throw Error("Conflicting spawn requestId. Check the accepted team before assigning new work.");
-			text = JSON.stringify({ accepted: previousSpawn.accepted, waiting: false, reason: "already_accepted",
+			text = JSON.stringify({ accepted: previousSpawn.accepted, nextSpawnId: this.#nextSpawnId, waiting: false, reason: "already_accepted",
 				guidance: "Already accepted. No additional workers started. Use status for the current outcome." });
 		} else if (grant.ticket) {
+			if (retry) this.#checkSpawnId(retry.requestId);
 			const batch = await this.#admission.consume(this.definition, id, grant.ticket);
 			grant.check();
 			grant.signal.throwIfAborted();
 			signal?.throwIfAborted();
 			this.assertActive();
-			if (retry && this.#spawns.has(retry.requestId)) throw Error("Spawn already accepted during admission. Check status.");
+			if (retry) {
+				if (this.#spawns.has(retry.requestId)) throw Error("Spawn already accepted during admission. Check status.");
+				this.#checkSpawnId(retry.requestId);
+			}
 			const { scheduler, limits } = this.#options;
 			if (!scheduler.queues && scheduler.active() + batch.members.length > limits.maxConcurrent) throw Error("Swarm concurrency exceeded");
 			const grants = [];
@@ -383,7 +398,17 @@ export class SwarmHost {
 				grants.push(this.#worker(batch.members[i], batch.bindings[i], batch.root, batch.generation, grant.open, grant.check, grant.id));
 			scheduler.accept(batch, Object.freeze(grants));
 			const accepted = batch.members.map(m => ({ name: m.name, workerId: m.workerId, requestedName: m.requestedName }));
-			if (retry) this.#spawns.set(retry.requestId, { digest: retry.digest, accepted });
+			if (retry) {
+				this.#spawnNames += accepted.length;
+				const issue = this.#nextSpawnId !== undefined || this.#spawnNames >= BOARD_RECORDS;
+				while (this.#spawnNames > BOARD_RECORDS) {
+					const oldest = this.#spawns.keys().next().value!;
+					this.#spawnNames -= this.#spawns.get(oldest)!.accepted.length;
+					this.#spawns.delete(oldest);
+				}
+				this.#spawns.set(retry.requestId, { digest: retry.digest, accepted });
+				if (issue) this.#nextSpawnId = randomUUID();
+			}
 			// Ask for a wake even on continuation. A queued writer already fences the next read.
 			const handoff = team?.requestWait();
 			const reason = grant.ticket.continueTurn && !team?.blocksParentReads ? "continue_turn" : handoff ?? "wake_unavailable";
@@ -393,7 +418,7 @@ export class SwarmHost {
 			if (continuing) for (const member of batch.members) {
 				if (member.visibility === "shared") scopes.push({ name: member.name, scope: member.scope });
 			}
-			text = JSON.stringify({ accepted, guidance: continuing ? REVIEW_GUIDANCE + FILE_OWNERSHIP + SPAWN_GUIDANCE : SPAWN_GUIDANCE,
+			text = JSON.stringify({ accepted, nextSpawnId: this.#nextSpawnId, guidance: continuing ? REVIEW_GUIDANCE + FILE_OWNERSHIP + SPAWN_GUIDANCE : SPAWN_GUIDANCE,
 				scopes: scopes.length ? scopes : undefined, waiting: terminate, reason });
 		} else if (grant.control?.action === "wait") {
 			const reason = team?.requestWait() ?? "wake_unavailable";
@@ -534,7 +559,7 @@ export class SwarmHost {
 				if (team.ordered) team.coordination.status();
 				const roster = [];
 				for (const name of scheduler.names()) roster.push({ name, ...team.status(name) });
-				return JSON.stringify({ ...team.summary(), postScope: this.#nextPostScope ?? this.#postScope, roster, pendingChecks: team.pendingChecks(),
+				return JSON.stringify({ ...team.summary(), nextSpawnId: this.#nextSpawnId, postScope: this.#nextPostScope ?? this.#postScope, roster, pendingChecks: team.pendingChecks(),
 					repairs: team.repairStatus(), blindGroups: team.blindGroups(), usage: Array.from(this.#usage.values()) });
 			}
 			case "read":
@@ -740,6 +765,8 @@ export class SwarmHost {
 		this.#posts.clear();
 		this.#postScope = this.#nextPostScope = undefined;
 		this.#spawns.clear();
+		this.#nextSpawnId = undefined;
+		this.#spawnNames = 0;
 		this.#delegated.clear();
 		this.#usage.clear();
 		this.#admission.dispose();

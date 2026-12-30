@@ -40,4 +40,4 @@ node --expose-gc --experimental-strip-types scripts/bench/tui-worker-dock.ts
 node --expose-gc --experimental-strip-types scripts/bench/swarm-posts.ts --panel
 ```
 
-类型检查、离线构建、140 项热路径检查与 364 项相关测试通过。默认跳过的 Windows MXC 用例按[前轮方法](swarm-post-receipts.md#复验)在真实沙箱与模拟提供商上单独通过。未使用付费模型。第 1,025 名成员、盲组归档和跨重启恢复仍待后续验证。
+类型检查、离线构建、140 项热路径检查与 364 项相关测试通过。默认跳过的 Windows MXC 用例按[前轮方法](swarm-post-receipts.md#复验)在真实沙箱与模拟提供商上单独通过。未使用付费模型。本轮尚未覆盖第 1,025 名成员。后续见[成员轮换验证](swarm-member-turnover.md)。盲组归档和跨重启恢复待验证。

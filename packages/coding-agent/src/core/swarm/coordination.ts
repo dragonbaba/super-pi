@@ -91,7 +91,7 @@ export class SwarmCoordination {
 	visit(target: string): void {
 		if (!this.#afterHandoff || !this.#owners.size) return;
 		const id = this.#owners.get(process.platform === "win32" ? target.toLowerCase() : target);
-		if (!id) return;
+		if (!id || !this.participants.has(id)) return;
 		this.revisited.add(id);
 		if (this.revisited.size > 1) this.#pending |= Signal.Owners;
 	}

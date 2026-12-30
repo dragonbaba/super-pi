@@ -203,6 +203,28 @@ test("completed shared names reserve a fresh address without stealing batch name
 	await assert.rejects(f.gate.consume(f.definition, "call", aliasRace), /"build" during admission/);
 });
 
+test("rotation rejects earlier tickets, rewrites dependencies and keeps blind labels out of public instructions", async t => {
+	const f = fixture(t);
+	const stale = await f.prepare(member("old"));
+	const addresses = { rotated: true, has() { return false; }, claimed(key: string) { return key === "busy"; } };
+	f.change({ addresses });
+	await assert.rejects(f.gate.consume(f.definition, "call", stale), /changed during admission/);
+	await assert.rejects(f.prepare(member("busy")), /duplicate/);
+	await assert.rejects(f.prepare(member("x~old")), /name/);
+	const mixed = await f.prepare(member("shared"), { ...member("private"), visibility: "blind", blindGroup: "group" });
+	const rows = (await f.gate.consume(f.definition, "call", mixed)).members;
+	assert.match(rows[0].addressChanges!, /shared -> shared~/);
+	assert.doesNotMatch(rows[0].addressChanges!, /private/);
+	assert.equal(rows[1].addressChanges, undefined);
+	f.change({ build: true, queues: true });
+	const name = "字".repeat(MAX_ADDRESS_CHARS);
+	const ordered = await f.prepare(member(name, "implementer"), { ...member("second"), after: name });
+	const batch = await f.gate.consume(f.definition, "call", ordered);
+	assert.ok(batch.members[0].name.length <= MAX_ADDRESS_CHARS);
+	assert.equal(batch.members[1].after, batch.members[0].name);
+	assert.equal(batch.members[1].requestedName, "second");
+});
+
 test("dynamic responsibilities never confer tools or a model route and invalid batches are atomic", async t => {
 	const f = fixture(t);
 	for (const invalid of [member("coordinator"), member("name\u202E"), member("a", "owner"),

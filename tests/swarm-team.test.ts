@@ -3585,6 +3585,74 @@ test("only consecutive shared report pages qualify, a partial reread pins the bo
 	assert.equal(board.availableSubmissions, count);
 });
 
+test("record pressure keeps unread senders, predecessors, replacements and reports being paged", () => {
+	const board = new Board();
+	const pinned = [member("reader"), member("author", undefined, true), { ...member("child"), after: "author" },
+		{ ...member("cover"), replaces: "old" }, member("long"), member("gone")];
+	board.reserve(pinned);
+	board.post("id-reader", { kind: "note", to: "coordinator", text: "note" });
+	const issued = JSON.parse(board.read("coordinator"));
+	for (const name of ["reader", "author", "cover", "long", "gone"]) {
+		board.finish("id-" + name, 0, "completed", name === "long" ? "\u0002".repeat(POST_BYTES) : name);
+		reportPage(board.outcome("id-" + name)!, 0, board);
+	}
+	const count = BOARD_RECORDS - board.records;
+	for (let i = 0; i < count; i++) {
+		const current = member("old" + i);
+		board.reserve([current]);
+		board.finish(current.workerId, 0, "completed", "x");
+	}
+	assert.equal(board.availableSubmissions, 1);
+	assert.throws(() => board.reserve([member("bad"), member("batch")]), /capacity/);
+	assert.equal(board.resolve("gone"), "id-gone");
+	board.reserve([member("new")]);
+	assert.throws(() => board.resolve("gone"), /expired/);
+	assert.throws(() => board.reserve([member("gone")]));
+	for (const name of ["reader", "author", "cover", "long"]) assert.equal(board.outcome("id-" + name)?.name, name);
+	assert.equal(board.availableSubmissions, 0);
+	board.read("coordinator", issued.cursor);
+	board.read("coordinator", issued.cursor);
+	assert.equal(board.availableSubmissions, 2);
+	board.finish("id-child", 0, "completed", "child");
+	assert.equal(board.availableSubmissions, 3);
+	board.dispose();
+});
+
+test("turnover releases completed members from the open panel, dock and task indices", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("review a project");
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	let renders = 0;
+	const panel = new SwarmPanel(team, { terminal: { rows: 32 }, requestRender() { renders++; } } as unknown as import("@super-pi/tui").TUI, () => {});
+	t.after(() => panel.dispose());
+	for (let i = 0; i <= BOARD_RECORDS; i++) {
+		const name = "entry" + i;
+		if (i === BOARD_RECORDS) {
+			assert.match(panel.render(100).join("\n"), /entry0\b/);
+			renders = 0;
+		}
+		accept(member(name));
+		await tick();
+		finish(name);
+		await team.waitForIdle();
+		team.readReport(name);
+		team.wake.acknowledge(team.wake.snapshot());
+	}
+	assert.equal(team.coordination.participants.size, BOARD_RECORDS);
+	assert.equal(team.coordination.participants.has("id-entry0"), false);
+	assert.equal(team.activity.rows.has("id-entry0"), false);
+	assert.equal(team.activity.counts.done, BOARD_RECORDS);
+	assert.equal(team.summary().done, BOARD_RECORDS + 1);
+	assert.equal(team.size, 0);
+	assert.equal(renders, 1);
+	const lines = panel.render(100).join("\n");
+	assert.doesNotMatch(lines, /entry0\b/);
+	assert.match(lines, new RegExp("entry" + (BOARD_RECORDS - 1)));
+	assert.throws(() => team.readReport("entry0"), /expired/);
+});
+
 test("board pressure charges messages and reserved verification replies only on commit", () => {
 	const board = new Board();
 	const verifier = { ...member("check"), capability: "verifier" as const };
