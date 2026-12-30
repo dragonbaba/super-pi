@@ -87,13 +87,17 @@ test("member turnover preserves the original spawn receipt until eviction and ne
 	const address = original.accepted[0];
 	assert.equal((await call({ action: "read", name: address.name })).workerId, address.workerId);
 	team.wake.acknowledge(team.wake.snapshot());
+	const blind = { ...shared, visibility: "blind", name: "m1", blindGroup: "batch" };
 	let nextSpawnId: string | undefined;
 	for (let i = 1; i < BOARD_RECORDS; i += HARD_MAX_TASKS) {
 		const members = [];
-		for (let j = i; j < i + HARD_MAX_TASKS && j < BOARD_RECORDS; j++) members.push({ ...shared, name: "m" + j });
+		for (let j = i; j < i + HARD_MAX_TASKS && j < BOARD_RECORDS; j++) members.push(j === 1 ? blind : { ...shared, name: "m" + j });
 		const batch = await call({ action: "spawn", members, requestId: "fill" + i });
 		await team.waitForIdle();
-		for (const item of batch.accepted) assert.equal(JSON.parse(team.readReport(item.name)).text, item.name);
+		for (const item of batch.accepted) {
+			if (item.name === blind.name) assert.equal((await call({ action: "reveal", blindGroup: item.blindGroup }))[0].text, item.name);
+			else assert.equal(JSON.parse(team.readReport(item.name)).text, item.name);
+		}
 		team.wake.acknowledge(team.wake.snapshot());
 		nextSpawnId = batch.nextSpawnId;
 	}
@@ -130,6 +134,17 @@ test("member turnover preserves the original spawn receipt until eviction and ne
 	assert.equal(team.names().length, BOARD_RECORDS);
 	assert.equal(team.summary().archived, 2);
 	assert.equal(starts, BOARD_RECORDS + 2);
+	const again = { action: "spawn", members: [blind, { ...blind, name: "peer" }], requestId: another.nextSpawnId };
+	const { accepted } = await call(again);
+	await team.waitForIdle();
+	assert.match(accepted[0].blindGroup, /^batch~/);
+	assert.equal(accepted[1].blindGroup, accepted[0].blindGroup);
+	assert.deepEqual((await call(again)).accepted, accepted);
+	await assert.rejects(call({ action: "reveal", blindGroup: "batch", offset: 1 }), /expired Swarm blind group/);
+	const revealed = await call({ action: "reveal", blindGroup: accepted[0].blindGroup });
+	assert.equal(revealed.length, accepted.length);
+	for (let i = 0; i < accepted.length; i++) assert.equal(revealed[i].workerId, accepted[i].workerId);
+	assert.equal(starts, BOARD_RECORDS + 4);
 	assert.equal(team.active() + team.resident, 0);
 	await f.session.stopSwarm();
 });

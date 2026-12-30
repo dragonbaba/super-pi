@@ -29,6 +29,10 @@ export class WakeGate {
 		this.deliver = deliver;
 		this.onHandoff = onHandoff;
 	}
+	retireMember(id: string, group?: string): void {
+		this.pending.delete("route/" + id);
+		if (group) this.pending.delete("barrier/" + group);
+	}
 	withdrawHandoff(name: string): void { this.pending.delete("context_limit/" + name); }
 	withdrawSlow(id: string): void { this.pending.delete("slow/" + id); }
 	withdrawInterruption(id: string): void { this.pending.delete("interrupted/" + id); }

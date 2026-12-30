@@ -20,7 +20,6 @@ import type { SettingsManager } from "../settings-manager.ts";
 import { MAX_ADDRESS_CHARS, MAX_FIELD_CHARS, MAX_TASK_CHARS } from "../tasks/assignment-limits.ts";
 import { HARD_MAX_TASKS, loadSubagentLimits, type SubagentLimits } from "../tasks/limits.ts";
 import { SwarmAdmission, type SpawnTicket } from "./admission.ts";
-import { revealPage } from "./reports.ts";
 import { EMPTY_INBOX, type WorkAssignment } from "./board.ts";
 import { NEXT_ROUND } from "./coordination.ts";
 import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts";
@@ -169,7 +168,7 @@ export interface WorkerGrant {
 	recordUsage(sequence: number, usage: Usage): void;
 }
 export interface SwarmScheduler {
-	readonly controls?: Pick<SwarmTeam, "remaining" | "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readReport" | "post" | "reveal" | "kill" |
+	readonly controls?: Pick<SwarmTeam, "remaining" | "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readReport" | "post" | "readReveal" | "kill" |
 		"checkStatus" | "isCheckPending" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost" |
 		"postBatch" | "decide" | "recover" | "coordination" | "coordinationContext" | "authorContext" | "stableReviewActive" | "canReplan" |
 		"commandSignal" | "exclusiveCommand" | "stopCommand" | "stopRequest">;
@@ -223,7 +222,7 @@ const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with ind
 	'to delegate them in parallel before inspecting files in CodeMode. Use the routes below directly. Only call models for additional model details. ' +
 	'On follow-ups reuse prior results and reassess new scope. Handle simple, indivisible, solo or serial requests directly without spawning. ' +
 	'For shared members send name, route, capability, short scope and one brief including acceptance. Use accepted[].name for follow-ups. Completed shared names may receive a suffix. Include replaces for failed work. The host orders roles. Authors may depend on an earlier author. Omit after for verifiers. ' +
-	'Blind members require visibility "blind" and blindGroup. ';
+	'Blind members require visibility "blind" and blindGroup. Reveal using accepted[].blindGroup and nextOffset. Read preview bodies by name. ';
 const REVIEW_GUIDANCE = "While a verifier or blind member is active, keep the entire workspace read-only. Handle ready events first. Use swarm wait once for active work if wakes are available. After handoff, read findings and re-read targets before editing. ";
 const STABILITY_GAP = "The epoch advanced again with matching declared inputs. Retain both execution records. Report insufficient stability once. Do not rerun checks solely to refresh epochs.";
 const ACTIVE_REVIEW = "Review in progress. " + REVIEW_GUIDANCE;
@@ -401,7 +400,7 @@ export class SwarmHost {
 			for (let i = 0; i < batch.members.length; i++)
 				grants.push(this.#worker(batch.members[i], batch.bindings[i], batch.root, batch.generation, grant.open, grant.check, grant.id));
 			scheduler.accept(batch, Object.freeze(grants));
-			const accepted = batch.members.map(m => ({ name: m.name, workerId: m.workerId, requestedName: m.requestedName }));
+			const accepted = batch.members.map(m => ({ name: m.name, workerId: m.workerId, requestedName: m.requestedName, blindGroup: m.blindGroup }));
 			if (retry) {
 				this.#spawnNames += accepted.length;
 				const issue = this.#nextSpawnId !== undefined || this.#spawnNames >= BOARD_RECORDS;
@@ -572,7 +571,7 @@ export class SwarmHost {
 				if (cmd.requestId) return JSON.stringify(team.checkStatus(cmd.requestId));
 				if (cmd.name) return team.readReport(cmd.name, cmd.offset);
 				return team.read(cmd.cursor);
-			case "reveal": return revealPage(team.reveal(cmd.blindGroup), cmd.offset);
+			case "reveal": return team.readReveal(cmd.blindGroup, cmd.offset);
 			case "kill": team.kill(cmd.name); return JSON.stringify({ stopping: cmd.name });
 			case "stop_command":
 				team.stopCommand(cmd.name, cmd.requestId);

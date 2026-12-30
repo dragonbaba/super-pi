@@ -8,7 +8,7 @@ import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import type { NativeMutationScope } from "../files/session-files.ts";
 import { canShareShellReadLease, findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
-import { Board, coordinator, PeerWorkStalled, type BoardView, type Check, type Exit, type MemberIdentity, type WorkAssignment } from "./board.ts";
+import { Board, coordinator, PeerWorkStalled, type BoardView, type Check, type Exit, type Submission, type MemberIdentity, type WorkAssignment } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
 import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
@@ -16,7 +16,7 @@ import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STA
 import { verificationEvidence } from "./verification-evidence.ts";
 import { matchCommands, observation, previousTask, requestFor, runChecks, sameVerification, staleVerification, type OpenVerification, type VerificationChannel,
 	type VerificationResult } from "./verification.ts";
-import { excerpt, reportPage } from "./reports.ts";
+import { excerpt, reportPage, revealPage } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
 import { WorkerActivity, WorkerClock, type QueueReason, type ToolWait, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
@@ -56,7 +56,7 @@ export interface TeamView extends BoardView {
 }
 interface Build {
 	remaining: number;
-	interruptedBy?: string;
+	interruptedBy?: MemberIdentity;
 }
 // Failed members of one explicit replacement chain share a disposition, never a report or grant.
 interface Recovery {
@@ -133,12 +133,22 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #issues = new Set<Slot>();
 	readonly #pending = new Set<Slot>();
 	readonly #routes = new Map<string, number>();
+	#archivedRecovered = 0;
+	#archivedReviews: { name: string; author: string }[] = [];
+	#omittedReviews = 0;
 	readonly #board = new Board(member => {
+		const slot = this.#members.get(member.workerId)!;
+		if (slot.skippedFor && this.coordination.participants.has(member.workerId)) {
+			if (this.#archivedReviews.length < BOARD_RECORDS)
+				this.#archivedReviews.push({ name: member.name, author: slot.skippedFor });
+			else this.#omittedReviews++;
+		}
+		if (this.activity.rows.get(member.workerId)?.phase === "recovered") this.#archivedRecovered++;
 		this.#members.delete(member.workerId);
-		this.#done--;
 		this.coordination.participants.delete(member.workerId);
 		this.coordination.revisited.delete(member.workerId);
-		this.activity.forgetCompleted(member.workerId);
+		this.wake.retireMember(member.workerId, member.blindGroup);
+		this.activity.forgetSettled(member.workerId);
 		this.#view?.removed?.(member.name);
 	});
 	readonly addresses: MemberAddresses;
@@ -218,7 +228,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	get epoch(): number { return this.#epoch; }
 	/** Only work that has not handed back its turn consumes admission capacity.
 	 * The board keeps identities and sealed outcomes separately from live assignments. */
-	get size(): number { return this.#members.size - this.#done - this.#failed - this.#stopped - this.#waiting; }
+	get size(): number { return this.#members.size + this.#board.archived - this.#done - this.#failed - this.#stopped - this.#waiting; }
 	get remaining(): number {
 		const available = this.#board.availableSubmissions;
 		return this.#limits.maxTasks === undefined ? available : Math.min(available, Math.max(0, this.#limits.maxTasks - this.size));
@@ -289,6 +299,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#taskId = randomUUID();
 		this.#revision++;
 		this.activity.begin();
+		this.clearArchivedTask();
 		this.coordination.reset(task);
 		this.#board.resetHandoffs();
 		this.#findings.clear();
@@ -330,11 +341,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			epoch: this.#epoch, exclusiveCommand: this.exclusiveCommand, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
 			(!this.#running && !this.#draining && this.#pending.size && this.#hot === this.#limits.maxConcurrent ? "resident_limit" : undefined),
 			members: this.size, remaining: this.remaining, working: this.#running - this.#verifying,
-			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done + this.#board.archived,
+			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done,
 			...(this.#board.archived ? { archived: this.#board.archived } : {}),
+			...(this.#archivedReviews.length ? { archivedSkippedReviews: this.#archivedReviews, omittedSkippedReviews: this.#omittedReviews || undefined } : {}),
 			failed: this.#failed, stopped: this.#stopped, resident: this.#hot, pending: this.wake.snapshot(),
 			...(this.#failed ? { unhandledFailures: this.activity.counts.failed, reassigned: this.activity.counts.reassigned,
-				recovered: this.activity.counts.recovered } : {}) };
+				recovered: this.#archivedRecovered + this.activity.counts.recovered } : {}) };
 	}
 	repairStatus() {
 		const item = this.#repair;
@@ -562,9 +574,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#revision++;
 		for (const id of chain.failures) {
 			const failed = this.#members.get(id)!;
+			if (chain.state === "recovered") this.#board.recovered(id);
 			this.progress(failed, chain.state);
 			this.#view?.changed(failed.member.name);
 		}
+		if (chain.state === "recovered") chain.failures = [];
 	}
 	/** Explicit coordinator confirmation covers local integration and authors who handed off for review. */
 	recover(name: string, text: string) {
@@ -594,6 +608,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		else {
 			chain.state = "failed";
 			chain.replacement = undefined;
+			if (exit === "quota") slot.replaces = undefined;
 			if (exit === "failed") {
 				chain.failures.push(slot.member.workerId);
 				slot.recovery = chain;
@@ -973,10 +988,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (prior?.initialFailed || (review && build?.interruptedBy !== undefined)) {
 				// The decision may already be closed. Record the actual cancellation on the reviewer.
 				if (review && build?.interruptedBy !== undefined && !slot.member.blindGroup) {
-					const author = this.#members.get(build.interruptedBy)!;
-					if (!author.member.blindGroup) {
-						slot.skippedFor = author.member.name;
-						if (author.state === "waiting" || author.state === "failed") {
+					if (!build.interruptedBy.blindGroup) {
+						slot.skippedFor = build.interruptedBy.name;
+						const author = this.#members.get(build.interruptedBy.workerId);
+						if (author && (author.state === "waiting" || author.state === "failed")) {
 							author.skippedReview ??= slot.member.name;
 							this.#view?.changed(author.member.name);
 						}
@@ -1182,7 +1197,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const write = slot.member.capability === "implementer";
 		if (build && write) {
 			if (!success) {
-				build.interruptedBy ??= slot.member.workerId;
+				build.interruptedBy ??= slot.member;
 				slot.initialFailed = true;
 			}
 			build.remaining--;
@@ -1512,7 +1527,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			decisions.push({ name: slot.member.name, blockerId: slot.blockId, issue: slot.blockSummary, skippedReview: slot.skippedReview });
 		}
 		// The cancelled member's identity survives a new assignment to its author, but never a task reset.
-		let omittedReviews = 0, omittedFailures = 0;
+		let omittedReviews = this.#omittedReviews, omittedFailures = 0;
 		let failures;
 		for (const id of participants) {
 			const slot = this.#members.get(id);
@@ -1528,6 +1543,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			remaining -= slot.member.name.length + slot.skippedFor.length + 32;
 			if (remaining < 0) omittedReviews++;
 			else skippedReviews.push({ name: slot.member.name, author: slot.skippedFor });
+		}
+		for (const review of this.#archivedReviews) {
+			remaining -= review.name.length + review.author.length + 32;
+			if (remaining < 0) omittedReviews++;
+			else skippedReviews.push(review);
 		}
 		// Prefer actual file owners when a long-lived team exceeds the prompt excerpt budget.
 		let budget = SCOPE_LIST_BUDGET;
@@ -1605,8 +1625,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return blindGroup ? { available: false, blindGroup, guidance: "Use reveal(blindGroup) once the group is ready." }
 			: { available: false };
 	}
-	reveal(group: string) {
-		const submissions = this.#board.reveal(group);
+	readReveal(group: string, offset?: number): string {
+		return revealPage(this.#board.reveal(group, this.onReveal, offset), offset, this.#board);
+	}
+	reveal(group: string) { return this.#board.reveal(group, this.onReveal); }
+	private readonly onReveal = (group: string, submissions: readonly Submission[]): void => {
 		if (this.#boost && this.#boost.group === addressKey(group)) this.#boost.revealed = true;
 		for (const item of submissions) {
 			// A new task retires terminal activity rows, but old reports remain pageable.
@@ -1614,8 +1637,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				this.coordination.revealedFailure(item.workerId);
 			this.#view?.changed(item.name);
 		}
-		return submissions;
-	}
+	};
 	outcome(name: string) { return this.#board.outcome(this.#board.resolve(name)); }
 	/** Coordinator status only. Keep commands behind read(requestId) and wait for the handoff. */
 	pendingChecks() {
@@ -1775,8 +1797,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			return Promise.resolve();
 		return (this.#idle ??= new Pending<void>()).promise;
 	}
+	private clearArchivedTask(): void {
+		this.#archivedRecovered = this.#omittedReviews = 0;
+		if (this.#archivedReviews.length) this.#archivedReviews = [];
+	}
 	revoke(): void {
 		if (this.#closed) return;
+		this.clearArchivedTask();
 		this.#closed = true;
 		this.#command?.control?.controller.abort();
 		this.coordination.reset("");
