@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { getConfigDir } from "../../config.ts";
 import type { Api, AssistantMessage, Model, ToolResultMessage, Usage } from "@super-pi/ai";
 import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { Compile } from "typebox/compile";
 import type { SessionExecutionBoundary } from "../execution-boundary.ts";
 import type { ExtensionRunner } from "../extensions/runner.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
@@ -68,14 +68,17 @@ const parameters = Type.Object({
 	offset: Type.Optional(Type.Integer({ minimum: 0, maximum: REPORT_BYTES })),
 	name: Type.Optional(address), blindGroup: Type.Optional(address),
 	cursor: Type.Optional(Type.String({ maxLength: 36, description: "Confirm a read page. Ordinary blockers return to you once the worker yields. Handle them via resume or takeover. This never approves checks." })), requestId: Type.Optional(requestIdSchema),
+	postScope: Type.Optional(Type.String({ minLength: 36, maxLength: 36,
+		description: "Post with requestId only. For new posts copy status.postScope when present. Retries must keep the original scope, including omission. Never re-key expired work." })),
 	kind: Type.Optional(Type.Union([Type.Literal("work"), Type.Literal("note")], { description: "Work needs a fresh requestId. Notes only inform. For a pending decision use resume or takeover." })),
 	text: Type.Optional(Type.String({ minLength: 1, maxLength: POST_BYTES })), commands: Type.Optional(commandsSchema),
 }, { additionalProperties: false });
 
+type PostReceipt = { key: string; id: string };
 type Action = { action: "status" } | { action: "wait" } | { action: "read"; name?: string; requestId?: string; cursor?: string; offset?: number }
-	| { action: "post"; name: string; text: string; kind: "note"; requestId?: string }
-	| { action: "post"; name: string; text: string; kind: "work"; requestId: string }
-	| { action: "post"; kind: "work"; requestId: string; assignments: WorkAssignment[] }
+	| { action: "post"; name: string; text: string; kind: "note"; requestId?: undefined; postScope?: undefined }
+	| { action: "post"; name: string; text: string; kind: "work" | "note"; requestId: string; postScope?: string }
+	| { action: "post"; kind: "work"; requestId: string; postScope?: string; assignments: WorkAssignment[] }
 	| { action: "resume" | "takeover"; name: string; blockerId: string; text?: string; scope?: string }
 	| { action: "recover"; name: string; text: string }
 	| { action: "kill"; name: string } | { action: "stop_command" | "stop_request"; name: string; requestId: string }
@@ -91,15 +94,18 @@ function invalidFields(action: unknown): never {
 		case "stop_command": throw Error("Use stop_command with name and requestId from status.exclusiveCommand.");
 		case "stop_request": throw Error("Use stop_request with name and response.requestId from status.roster.");
 		case "recover": throw Error("Use recover with the failed member's name and completion evidence in text.");
-		case "post": throw Error("Use post with name, kind and text. For work include a unique requestId. For note it is optional. For parallel work replace name and text with assignments [{name,text}, ...].");
+		case "post": throw Error("Use post with name, kind and text. For work include a unique requestId. For note it is optional. Only posts with requestId accept postScope. For parallel work replace name and text with assignments [{name,text}, ...].");
 		case "verify": throw Error("Use verify with exactly requestId and commands.");
 		case "resume": case "takeover": throw Error("Use resume(name,blockerId,text) or takeover(name,blockerId) with the blockerId from status.roster.");
 		default: throw Error("Invalid Swarm control");
 	}
 }
 
+// Compile the static control schema once, only when a team first uses it.
+function compileControl() { return Compile(parameters); }
+let controlSchema: ReturnType<typeof compileControl> | undefined;
 function control(input: Record<string, unknown>): Action {
-	if (!Value.Check(parameters, input)) invalidFields(input.action);
+	if (!(controlSchema ??= compileControl()).Check(input)) invalidFields(input.action);
 	const keys = Object.keys(input).length;
 	switch (input.action) {
 		case "status": if (keys === 1) return { action: "status" }; break;
@@ -122,20 +128,21 @@ function control(input: Record<string, unknown>): Action {
 			if (keys === 1 || keys === 2 && (input.name || input.requestId || input.cursor))
 				return { action: "read", name: input.name, requestId: input.requestId, cursor: input.cursor };
 			break;
-		case "post":
-			if (keys === 4 && input.kind === "work" && input.requestId && input.assignments) {
+		case "post": {
+			const postScope = input.postScope;
+			const fields = postScope === undefined ? keys : keys - 1;
+			if (fields === 4 && input.kind === "work" && input.requestId && input.assignments) {
 				const assignments = [];
 				for (const { name, text } of input.assignments) assignments.push({ name, text });
-				return { action: "post", kind: "work", requestId: input.requestId, assignments };
+				return { action: "post", kind: "work", requestId: input.requestId, postScope, assignments };
 			}
 			if (!input.name || !input.text) break;
 			if (keys === 4 && input.kind === "note")
 				return { action: "post", name: input.name, text: input.text, kind: "note" };
-			if (keys === 5 && input.kind === "work" && input.requestId)
-				return { action: "post", name: input.name, text: input.text, kind: "work", requestId: input.requestId };
-			if (keys === 5 && input.kind === "note" && input.requestId)
-				return { action: "post", name: input.name, text: input.text, kind: input.kind, requestId: input.requestId };
+			if (fields === 5 && input.requestId && (input.kind === "work" || input.kind === "note"))
+				return { action: "post", name: input.name, text: input.text, kind: input.kind, requestId: input.requestId, postScope };
 			break;
+		}
 		case "verify":
 			if (keys === 3 && input.requestId && input.commands)
 				return { action: "verify", requestId: input.requestId, commands: structuredClone(input.commands) };
@@ -266,7 +273,11 @@ export class SwarmHost {
 	readonly #verification = new Set<string>();
 	isVerification(id: string): boolean { return this.#verification.has(id); }
 	readonly #delegated = new Map<string, { workerId: string; investigation: boolean }>();
-	readonly #posts = new Map<string, { key: string; id: string }>();
+	// Explicit IDs can span assistant turns. Only the original window accepts unscoped IDs.
+	readonly #posts = new Map<string, PostReceipt>();
+	#postScope?: string;
+	#nextPostScope?: string;
+	#turnPosts?: Map<string, PostReceipt>;
 	// Every accepted batch occupies at least one team slot for the rest of this host's lifetime.
 	readonly #spawns = new Map<string, { digest: string; accepted: { name: string; workerId: string }[] }>();
 	readonly #usage = new Map<string, { route: string; provider: string; model: string; input: number; output: number;
@@ -391,16 +402,29 @@ export class SwarmHost {
 		} else if (grant.control?.action === "post") {
 			if (!team) throw Error("No Swarm runtime");
 			const cmd = grant.control;
-			// Providers can reuse tool IDs across assistant messages. Only explicit IDs span turns.
-			const receipt = cmd.requestId === undefined ? "call:" + this.#assistant + ":" + grant.id : "request:" + cmd.requestId;
-			const key = createHash("sha256").update(JSON.stringify(cmd)).digest("hex"), previous = this.#posts.get(receipt);
+			const implicit = cmd.requestId === undefined;
+			const receipt = cmd.requestId ?? grant.id;
+			const posts = implicit ? (this.#turnPosts ??= new Map<string, PostReceipt>()) : this.#posts;
+			const rotate = !implicit && this.#nextPostScope !== undefined && cmd.postScope === this.#nextPostScope;
+			if (!implicit && !rotate && cmd.postScope !== this.#postScope)
+				throw Error("Swarm post scope expired or unknown. Nothing sent now. Inspect status and prior results. Never re-key a retry.");
+			const previous = rotate ? undefined : posts.get(receipt);
+			if (!implicit && !rotate && !previous && this.#nextPostScope !== undefined)
+				throw Error("Swarm post scope full. Nothing sent. For new posts only, use status.postScope. Keep the original scope on retries.");
+			const key = createHash("sha256").update(JSON.stringify(cmd)).digest("hex");
 			if (previous) {
 				if (previous.key !== key) throw Error("Conflicting post requestId");
 				text = previous.id;
 			} else {
-				if (this.#posts.size >= HARD_MAX_TASKS) throw Error("Swarm post receipt capacity exhausted");
 				text = "assignments" in cmd ? team.postBatch(cmd.assignments) : team.post({ kind: cmd.kind, text: cmd.text, to: cmd.name });
-				this.#posts.set(receipt, { key, id: text });
+				// A failed delivery must not seal the old window. Inboxes and assignments stay with the team.
+				if (rotate) {
+					posts.clear();
+					this.#postScope = cmd.postScope;
+					this.#nextPostScope = undefined;
+				}
+				posts.set(receipt, { key, id: text });
+				if (!implicit && posts.size === HARD_MAX_TASKS) this.#nextPostScope = randomUUID();
 				if (cmd.kind === "work" && team.blocksParentReads) terminate = team.requestWait() === "waiting";
 			}
 		} else if (grant.control) {
@@ -510,7 +534,7 @@ export class SwarmHost {
 				if (team.ordered) team.coordination.status();
 				const roster = [];
 				for (const name of scheduler.names()) roster.push({ name, ...team.status(name) });
-				return JSON.stringify({ ...team.summary(), roster, pendingChecks: team.pendingChecks(),
+				return JSON.stringify({ ...team.summary(), postScope: this.#nextPostScope ?? this.#postScope, roster, pendingChecks: team.pendingChecks(),
 					repairs: team.repairStatus(), blindGroups: team.blindGroups(), usage: Array.from(this.#usage.values()) });
 			}
 			case "read":
@@ -695,6 +719,7 @@ export class SwarmHost {
 	endTurn(final = false): void {
 		if (final) this.#pollRevision = -1;
 		this.#assistant = undefined; this.#calls.clear(); this.#success.clear();
+		this.#turnPosts = undefined;
 	}
 
 	assertPayload(payload: unknown): void {
@@ -716,6 +741,7 @@ export class SwarmHost {
 		this.#identity.delete(this.definition);
 		this.#grants = new WeakMap();
 		this.#posts.clear();
+		this.#postScope = this.#nextPostScope = undefined;
 		this.#spawns.clear();
 		this.#delegated.clear();
 		this.#usage.clear();

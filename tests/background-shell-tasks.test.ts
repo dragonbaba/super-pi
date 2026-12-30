@@ -27,7 +27,8 @@ const { createBashTool, createBashToolDefinition } = await import("../packages/c
 const { createPowerShellTool } = await import("../packages/coding-agent/src/core/tools/powershell.ts");
 const { OutputAccumulator } = await import("../packages/coding-agent/src/core/tools/output-accumulator.ts");
 const { registerLocalShellBackend } = await import("../packages/coding-agent/src/core/tools/shell-cwd.ts");
-const { attachForegroundShellLaunch } = await import("../packages/coding-agent/src/core/tools/shell-background.ts");
+const { attachForegroundShellLaunch, DEFAULT_BACKGROUND_SHELL_TIMEOUT, MAX_BACKGROUND_SHELL_TIMEOUT } =
+	await import("../packages/coding-agent/src/core/tools/shell-background.ts");
 const { Agent } = await import("../packages/agent/src/agent.ts");
 const { createAssistantMessageEventStream } = await import("../packages/ai/src/utils/event-stream.ts");
 const { createExtensionRuntime, ExtensionRunner, loadExtensionFromFactory, wrapRegisteredTools } = await import("../packages/coding-agent/src/core/extensions/index.ts");
@@ -129,7 +130,11 @@ test("background availability and effective caps are advertised before submissio
 	h.tools.set("tasks", managed); h.owner.assertAvailable(h.ctx);
 	const tool = createBashToolDefinition(root);
 	assert.throws(() => tool.prepareArguments!({ command: "echo test", background: true }), /explicit cwd/);
-	assert.throws(() => tool.prepareArguments!({ command: "echo test", cwd: ".", background: true, timeout: 7201 }), /7200/);
+	const background = { command: "echo test", cwd: ".", background: true };
+	assert.equal(DEFAULT_BACKGROUND_SHELL_TIMEOUT, 1800);
+	assert.equal(MAX_BACKGROUND_SHELL_TIMEOUT, 7200);
+	assert.doesNotThrow(() => tool.prepareArguments!({ ...background, timeout: MAX_BACKGROUND_SHELL_TIMEOUT }));
+	assert.throws(() => tool.prepareArguments!({ ...background, timeout: MAX_BACKGROUND_SHELL_TIMEOUT + 1 }), /7200/);
 	await assert.rejects(tool.execute("unowned", { command: "echo test", cwd: ".", background: true }, undefined, undefined, {} as any), /fresh shell authorization/);
 });
 
