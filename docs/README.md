@@ -182,6 +182,7 @@
 - [Native Swarm 长期验证与交付计划](native-swarm-verification-plan.md)说明候选与证据、回执回收、依赖失效、持续观测、唤醒、补审、恢复和工作区隔离。查看[实施顺序](native-swarm-verification-plan.md#6-实施顺序与阶段出口)和[长期压力测试](native-swarm-verification-plan.md#74-长期压力测试)。当前能力见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。
 - [Swarm 主控发帖与渲染验证](evidence/swarm-post-receipts.md)记录回执轮换、跨回合重试、连续投递和成员页重绘对照。
 - [Swarm 验证回执轮换](evidence/swarm-verification-receipts.md)记录持续验证、两端收件确认、取消清理和旧编号防重放。
+- [Swarm 验证身份与执行事实](evidence/swarm-verification-evidence.md)记录任务切换、部分执行、回执过期、重复失效提示及收件页开销。
 - [Swarm 共享报告保留](evidence/swarm-report-retention.md)记录字节回收、连续翻页、旧地址查询、盲组保护和面板刷新。
 - [Swarm 成员轮换与派工重试](evidence/swarm-member-turnover.md)记录连续交接、同名重用、旧地址保护、收件依赖和派工开销。
 - [Swarm 阻塞与验证申请](evidence/swarm-decisions.md)记录同轮解除、退回修订、协调器接管和底栏告警的回归验证。

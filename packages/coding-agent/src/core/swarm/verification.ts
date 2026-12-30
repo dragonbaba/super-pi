@@ -11,6 +11,7 @@ import { commandsSchema, verificationSchema, type CheckCommand, type Verificatio
 export interface VerificationRequest extends VerificationSpec {
 	readonly workerId: string;
 	readonly scopeId: string;
+	readonly taskId: string;
 	readonly targetEpoch: number;
 }
 export interface CheckObservation {
@@ -19,6 +20,8 @@ export interface CheckObservation {
 	signal: string | null;
 	status: "exited" | "blocked" | "unknown" | "cancelled";
 	toolError: boolean;
+	successful: boolean;
+	sideEffects: "none" | "unknown";
 	outputComplete: boolean | "unknown";
 	output: string;
 	truncated: boolean;
@@ -26,6 +29,9 @@ export interface CheckObservation {
 export interface VerificationResult {
 	requestId: string;
 	scopeId: string;
+	taskId: string;
+	verificationId?: string;
+	previousRequestId?: string;
 	executor: "coordinator";
 	workerId: string;
 	targetEpoch: number;
@@ -50,7 +56,8 @@ function relative(value: string): boolean {
 	return !isAbsolute(value) && !win32.isAbsolute(value) && !drive.test(value) && !traversal.test(value);
 }
 
-export function requestFor(spec: unknown, workerId: string, scopeId: string, targetEpoch: number, mode?: SessionPermissionMode): VerificationRequest {
+export function requestFor(spec: unknown, workerId: string, scopeId: string, targetEpoch: number, mode?: SessionPermissionMode,
+	taskId = scopeId): VerificationRequest {
 	if (!(requestSchema ??= Compile(verificationSchema)).Check(spec) || !spec.requestId.trim() || spec.requestId.includes("\0") ||
 		Buffer.byteLength(JSON.stringify(spec)) > POST_BYTES) throw Error("Invalid or oversized verification request");
 	const commands: CheckCommand[] = [];
@@ -66,22 +73,36 @@ export function requestFor(spec: unknown, workerId: string, scopeId: string, tar
 		if (!path.trim() || path.includes("\0") || !host && !relative(path)) throw new BoardRejection("verification_input");
 	}
 	Object.freeze(inputs); Object.freeze(commands);
-	return Object.freeze({ requestId: spec.requestId, workerId, scopeId, targetEpoch, commands, inputs,
+	return Object.freeze({ requestId: spec.requestId, workerId, scopeId, taskId, targetEpoch, commands, inputs,
 		expectedCheck: spec.expectedCheck, purpose: spec.purpose });
+}
+
+function sameCommands(left: CheckCommand[], right: CheckCommand[]): boolean {
+	for (let i = 0; i < left.length; i++) {
+		const a = left[i], b = right[i];
+		if (a.cwd !== b.cwd || a.command !== b.command || a.tool !== b.tool) return false;
+	}
+	return true;
+}
+
+// A retry always refers to the original task and epoch. Never rebind it to a new assignment.
+export function sameVerification(a: VerificationRequest, b: VerificationRequest): boolean {
+	if (a.requestId !== b.requestId || a.workerId !== b.workerId || a.scopeId !== b.scopeId ||
+		a.expectedCheck !== b.expectedCheck || a.purpose !== b.purpose ||
+		a.inputs.length !== b.inputs.length || a.commands.length !== b.commands.length) return false;
+	for (let i = 0; i < a.inputs.length; i++) if (a.inputs[i] !== b.inputs[i]) return false;
+	return sameCommands(a.commands, b.commands);
 }
 
 export function matchCommands(request: VerificationRequest, commands: unknown): void {
 	if (!(commandListSchema ??= Compile(commandsSchema)).Check(commands) || commands.length !== request.commands.length)
 		throw Error("Review the exact verification commands first");
-	for (let i = 0; i < commands.length; i++) {
-		const next = commands[i], original = request.commands[i];
-		if (next.cwd !== original.cwd || next.command !== original.command || next.tool !== original.tool)
-			throw Error("Verification commands changed");
-	}
+	if (!sameCommands(request.commands, commands)) throw Error("Verification commands changed");
 }
 
 const sha256 = /^[a-f0-9]{64}$/;
-export const staleVerification = "Workspace changed. Review prior checks and request fresh verification on the current workspace with a new requestId. Do not replay completed work.";
+export const staleVerification = "Workspace changed. Inspect read(requestId). Do not rerun checks solely to refresh an epoch. Only a new verification path needs a new requestId.";
+export const previousTask = "This request belongs to an earlier task. Do not apply its results to the current task or replay the commands.";
 
 // Hash only through the authorized tool. Custom readers must provide a complete text view.
 async function digest(channel: VerificationChannel, paths: readonly string[], check: () => void,
@@ -138,22 +159,24 @@ async function digest(channel: VerificationChannel, paths: readonly string[], ch
 }
 
 export function observation(request: VerificationRequest, epoch: number): VerificationResult {
-	return { requestId: request.requestId, executor: "coordinator", workerId: request.workerId, scopeId: request.scopeId,
+	const result: VerificationResult = { requestId: request.requestId, executor: "coordinator", workerId: request.workerId, scopeId: request.scopeId, taskId: request.taskId,
 		targetEpoch: request.targetEpoch, startEpoch: epoch, endEpoch: epoch, inputDigest: null, endDigest: null,
-		...(request.targetEpoch === epoch ? { status: "blocked" as const } : { status: "stale" as const, diagnostic: staleVerification }), checks: [] };
+		status: request.targetEpoch === epoch ? "blocked" : "stale", checks: [] };
+	if (result.status === "stale") result.diagnostic = staleVerification;
+	return result;
 }
 
 export async function runChecks(request: VerificationRequest, result: VerificationResult, channel: VerificationChannel,
 	check: () => void, markDirty: (tool: CheckCommand["tool"], command: string) => void, signal: AbortSignal): Promise<void> {
 	result.inputDigest = await digest(channel, request.inputs, check, result, "before");
 	if (!result.inputDigest) return;
-	let complete = true;
+	let complete = true, failed = false;
 	for (let i = 0; i < request.commands.length; i++) {
+		check();
 		const { tool, command, cwd } = request.commands[i];
 		const entry: CheckObservation = { index: i, exitCode: null, signal: null, status: "unknown",
-			toolError: true, outputComplete: "unknown", output: "", truncated: false };
+			toolError: true, successful: false, sideEffects: "unknown", outputComplete: "unknown", output: "", truncated: false };
 		result.checks.push(entry);
-		check();
 		markDirty(tool, command);
 		// The verified parent profile already defaults to the workspace root. Explicit cwd is
 		// unsupported with shell prefixes. Never fall back to that root for a subdirectory.
@@ -162,11 +185,13 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 		const facts = readShellExecution(reply.details);
 		entry.signal = facts?.signal ?? null;
 		entry.toolError = reply.isError;
+		if (facts) entry.sideEffects = facts.sideEffects;
 		entry.outputComplete = facts?.output.complete ?? "unknown";
 		if (facts?.output.tailTruncated || entry.outputComplete === false) entry.truncated = true;
 		if (facts?.executionStatus === "exited" && facts.started === true && facts.exitCode !== null) {
 			entry.status = "exited";
 			entry.exitCode = facts.exitCode;
+			if (facts.exitCode !== 0) failed = true;
 		} else if (signal.aborted || facts?.termination === "cancelled") entry.status = "cancelled";
 		else if (facts?.started === false || reply.executionStatus === "not_executed") entry.status = "blocked";
 		const limit = Math.floor(POST_BYTES / 8 / request.commands.length);
@@ -184,13 +209,14 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 			complete = false;
 			break;
 		}
+		entry.successful = true;
 	}
 	result.endDigest = await digest(channel, request.inputs, check, result, "after");
 	if (result.endDigest && result.endDigest !== result.inputDigest) {
 		result.status = "stale";
 		result.diagnostic = "Input content changed. " + staleVerification;
 	}
-	else if (result.checks.some(entry => entry.status === "exited" && entry.exitCode !== 0)) result.status = "failed";
+	else if (failed) result.status = "failed";
 	else if (complete && result.endDigest) result.status = "unverified";
 	else if (!result.diagnostic) {
 		const last = result.checks.at(-1)!;

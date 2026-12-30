@@ -1,0 +1,37 @@
+import { createHash } from "node:crypto";
+import type { VerificationRequest, VerificationResult } from "./verification.ts";
+
+/** Only explicit read(requestId) needs the expanded explanation. No board, workspace or tool access. */
+export function verificationEvidence(request: VerificationRequest, recorded: VerificationResult,
+	current: VerificationResult, taskId: string) {
+	// One derived check per expectation within a task. A changed method has its own version.
+	// Validated commands and paths exclude NUL. Hash the exact strings in order, without copying the request.
+	const criterionId = createHash("sha256").update(request.taskId).update("\0")
+		.update(request.expectedCheck, "utf16le").digest("hex");
+	const version = createHash("sha256").update(criterionId)
+		.update(String(request.commands.length)).update("/").update(String(request.inputs.length)).update("/");
+	for (const command of request.commands) {
+		version.update(command.tool, "utf16le").update("\0", "utf16le").update(command.cwd, "utf16le")
+			.update("\0", "utf16le").update(command.command, "utf16le").update("\0", "utf16le");
+	}
+	for (const path of request.inputs) version.update(path, "utf16le").update("\0", "utf16le");
+	version.update(request.purpose, "utf16le");
+	const commands = [];
+	for (let i = 0; i < request.commands.length; i++) {
+		const check = recorded.checks[i];
+		commands.push(!check ? "not_run" : check.successful ? "exit_zero" :
+			check.status === "exited" && check.exitCode !== 0 ? "exit_nonzero" :
+			check.status === "blocked" || check.status === "cancelled" ? check.status : "unconfirmed");
+	}
+	const reason = request.taskId !== taskId ? "task_changed" :
+		recorded.endDigest !== null && recorded.inputDigest !== recorded.endDigest ? "inputs_changed" :
+		current.status === "stale" ? "workspace_changed" :
+		recorded.status === "unverified" ? "stability_unproven" : recorded.status;
+	return {
+		criterionId, criterionVersion: version.digest("hex"),
+		// A fingerprint of only the declared inputs, scoped by the task. It never attests a stable snapshot.
+		candidateId: recorded.inputDigest === null ? null : request.taskId + "/" + recorded.inputDigest,
+		recordedStatus: recorded.status, recordedDiagnostic: recorded.diagnostic, commands,
+		applicability: reason, stable: false,
+	};
+}
