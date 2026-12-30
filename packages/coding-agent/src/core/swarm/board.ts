@@ -54,7 +54,11 @@ export interface Check {
 }
 interface Inbox {
 	member?: MemberIdentity;
-	letters: { letter: Letter; bytes: number; at: number }[];
+	letters: { letter: Letter; bytes: number; at: number; sender?: Inbox }[];
+	holds: number;
+	alias?: string;
+	nextSuffix?: number;
+	replacement?: boolean;
 	workIssued: number;
 	workAcknowledged: number;
 	lastCoordinatorWork: number;
@@ -81,7 +85,7 @@ function measure(text: string, limit = POST_BYTES): number {
 }
 
 function createInbox(member?: MemberIdentity): Inbox {
-	return { member, letters: [], workIssued: 0, workAcknowledged: 0, lastCoordinatorWork: 0 };
+	return { member, letters: [], holds: 0, workIssued: 0, workAcknowledged: 0, lastCoordinatorWork: 0 };
 }
 
 export const coordinator = "coordinator";
@@ -94,6 +98,19 @@ export const PAGE_CONTENT_BYTES = PAGE_BYTES - 128;
 export class Board {
 	readonly #inboxes = new Map<string, Inbox>([[coordinator, createInbox()]]);
 	readonly #addresses = new Map<string, string>([[coordinator, coordinator]]);
+	readonly #aliases = new Set<string>();
+	readonly #removable = new Set<Inbox>();
+	#removed = 0;
+	readonly #removedMember?: (member: MemberIdentity) => void;
+	constructor(removed?: (member: MemberIdentity) => void) { this.#removedMember = removed; }
+	get rotated(): boolean { return this.#removed !== 0; }
+	get archived(): number { return this.#removed; }
+	has(key: string): boolean { return this.#addresses.has(key); }
+	claimed(key: string): boolean { return this.#aliases.has(key); }
+	nextSuffix(key: string): number {
+		const id = this.#addresses.get(key);
+		return id ? this.#inboxes.get(id)?.nextSuffix ?? 2 : 2;
+	}
 	readonly #groups = new Map<string, Group>();
 	readonly #handoffs = new Set<string>();
 	// A single bounded table for active checks and recent receipts. Only fully released records enter the FIFO.
@@ -116,22 +133,47 @@ export class Board {
 	get records(): number { return this.#records; }
 
 	get availableSubmissions(): number {
-		return Math.min(BOARD_RECORDS - this.#records, Math.floor((BOARD_BYTES - this.#bytes + this.#reclaimable) / POST_BYTES));
+		return Math.min(BOARD_RECORDS - this.#records + this.#removable.size, Math.floor((BOARD_BYTES - this.#bytes + this.#reclaimable) / POST_BYTES));
 	}
 	/** Called only after serializing a valid member page. A new partial read pins its original body. */
 	reported(item: Submission, offset: number, end: number): void {
 		const inbox = this.#inboxes.get(item.workerId);
 		if (!inbox?.reportBytes || inbox.final !== item) return;
-		if (end < item.text.length && this.#served.delete(inbox)) this.#reclaimable -= inbox.reportBytes;
+		if (end < item.text.length && this.#served.delete(inbox)) {
+			this.#reclaimable -= inbox.reportBytes;
+			this.#removable.delete(inbox);
+		}
 		if (offset !== 0 && offset !== inbox.nextOffset) return;
 		inbox.nextOffset = end;
 		if (end === item.text.length && !this.#served.has(inbox)) {
 			this.#served.add(inbox);
 			this.#reclaimable += inbox.reportBytes;
+			if (!inbox.holds && !inbox.replacement) this.#removable.add(inbox);
 		}
 	}
+	private releaseHold(inbox: Inbox): void {
+		inbox.holds--;
+		if (!inbox.holds && !inbox.replacement && (inbox.final?.expired || this.#served.has(inbox)))
+			this.#removable.add(inbox);
+	}
 	/** No eviction during preflight. This runs only for a committed reservation or write. */
-	private makeRoom(bytes: number): void {
+	private makeRoom(bytes: number, records = 0): void {
+		if (this.#records + records > BOARD_RECORDS) {
+			for (const inbox of this.#removable) {
+				const member = inbox.member!;
+				this.#removable.delete(inbox);
+				if (this.#served.delete(inbox)) {
+					this.#bytes -= inbox.reportBytes!;
+					this.#reclaimable -= inbox.reportBytes!;
+				}
+				this.#inboxes.delete(member.workerId);
+				this.#addresses.delete(addressKey(member.name));
+				this.#records--;
+				this.#removed++;
+				this.#removedMember?.(member);
+				if (this.#records + records <= BOARD_RECORDS) break;
+			}
+		}
 		if (this.#bytes + bytes <= BOARD_BYTES) return;
 		for (const inbox of this.#served) {
 			this.#served.delete(inbox);
@@ -151,17 +193,34 @@ export class Board {
 		const names = new Set<string>(), ids = new Set<string>();
 		for (const member of members) {
 			const key = addressKey(member.name);
+			if (this.rotated && !key.includes("~")) throw Error("Swarm address rotation requires a new admission. Nothing started.");
+			if (member.requestedName && this.#aliases.has(addressKey(member.requestedName))) throw Error("Duplicate Swarm alias");
+			if (member.after && !names.has(addressKey(member.after))) throw Error("Missing Swarm predecessor");
 			if (this.#addresses.has(key) || names.has(key) || ids.has(member.workerId) || this.#inboxes.has(member.workerId))
 				throw Error("Duplicate Swarm address");
 			if (member.blindGroup && this.#groups.has(member.blindGroup)) throw Error("Blind group already frozen");
 			names.add(key); ids.add(member.workerId);
 		}
-		this.makeRoom(members.length * POST_BYTES);
+		this.makeRoom(members.length * POST_BYTES, members.length);
 		for (const member of members) {
 			this.#records++;
 			this.#bytes += POST_BYTES;
 			const { workerId, name, route, capability, visibility, charter, thinkingLevel, blindGroup, after } = member;
-			this.#inboxes.set(workerId, createInbox({ workerId, name, route, capability, visibility, charter, thinkingLevel, blindGroup, after }));
+			const inbox = createInbox({ workerId, name, route, capability, visibility, charter, thinkingLevel, blindGroup, after });
+			if (member.requestedName) {
+				inbox.alias = addressKey(member.requestedName);
+				this.#aliases.add(inbox.alias);
+				// Occupied suffixes are permanent until the first removal. Failed preflights consume none.
+				if (!this.rotated) {
+					const source = this.#addresses.get(inbox.alias);
+					const suffix = Number(name.slice(name.lastIndexOf("-") + 1));
+					if (source && Number.isSafeInteger(suffix) && suffix >= 2 && suffix <= BOARD_RECORDS)
+						this.#inboxes.get(source)!.nextSuffix = suffix + 1;
+				}
+			}
+			if (member.replaces) inbox.replacement = true;
+			this.#inboxes.set(workerId, inbox);
+			if (after) this.#inboxes.get(this.resolve(after))!.holds++;
 			this.#addresses.set(addressKey(member.name), member.workerId);
 			if (member.blindGroup) {
 				let group = this.#groups.get(member.blindGroup);
@@ -182,7 +241,7 @@ export class Board {
 	}
 	resolve(name: string): string {
 		const id = this.findAddress(name);
-		if (!id) throw Error("Unknown Swarm address");
+		if (!id) throw Error(this.rotated ? "Unknown or expired Swarm address" : "Unknown Swarm address");
 		return id;
 	}
 	post(sender: string, post: Post, scope?: string): { id: string; target: string } {
@@ -211,7 +270,7 @@ export class Board {
 		}
 		const letter: Letter = { id: randomUUID(), source: from.member ? "worker" : "coordinator", user_input: false,
 			from: from.member?.name ?? coordinator, kind: post.kind, text: post.text, scope };
-		this.enqueue(to, letter);
+		this.enqueue(to, letter, from.member ? from : undefined);
 		if (handoff) {
 			// Keep recent duplicate evidence bounded without stopping unrelated assignments.
 			if (this.#handoffs.size >= BOARD_RECORDS) this.#handoffs.delete(this.#handoffs.values().next().value!);
@@ -244,12 +303,12 @@ export class Board {
 	}
 	/** Only the scheduler can stamp a repair or its reply with an observed workspace epoch. */
 	repair(sender: string, target: string, text: string, evidence: string, epoch: number): string {
-		const reviewer = this.shared(sender).member, author = this.shared(target);
+		const from = this.shared(sender), reviewer = from.member, author = this.shared(target);
 		if (reviewer?.capability !== "verifier" || author.member?.capability !== "implementer")
 			throw Error("Repair requires a shared verifier and implementer");
 		if (measure(text) + measure(evidence) > POST_BYTES) throw Error("Repair exceeds post budget");
 		const id = randomUUID();
-		this.enqueue(author, { id, source: "worker", user_input: false, from: reviewer.name, kind: "repair", text, evidence, epoch });
+		this.enqueue(author, { id, source: "worker", user_input: false, from: reviewer.name, kind: "repair", text, evidence, epoch }, from);
 		return id;
 	}
 	/** A queued author cannot have read this new letter. Leave any previously issued page intact. */
@@ -260,32 +319,34 @@ export class Board {
 			if (item.letter.id !== id || item.letter.kind !== "repair") continue;
 			this.#bytes -= item.bytes;
 			this.#records--;
+			if (item.sender) this.releaseHold(item.sender);
 			inbox.letters.splice(i, 1);
 			return;
 		}
 	}
 	recheck(sender: string, target: string, replyTo: string, text: string, epoch: number): void {
-		const author = this.shared(sender).member, reviewer = this.shared(target);
+		const from = this.shared(sender), author = from.member, reviewer = this.shared(target);
 		if (author?.capability !== "implementer" || reviewer.member?.capability !== "verifier")
 			throw Error("Invalid repair handoff");
 		measure(text);
 		this.enqueue(reviewer, { id: randomUUID(), source: "worker", user_input: false, from: author.name,
-			kind: "recheck", replyTo, text, epoch });
+			kind: "recheck", replyTo, text, epoch }, from);
 	}
-	private enqueue(to: Inbox, letter: Letter): void {
-		this.commit(to, letter, this.measureLetter(letter, this.#bytes, this.#records));
+	private enqueue(to: Inbox, letter: Letter, sender?: Inbox): void {
+		this.commit(to, letter, this.measureLetter(letter, this.#bytes, this.#records), sender);
 	}
 	private measureLetter(letter: Letter, used: number, records: number): number {
 		const bytes = Buffer.byteLength(JSON.stringify(letter));
-		if (records >= BOARD_RECORDS || used + bytes > BOARD_BYTES + this.#reclaimable || bytes > PAGE_CONTENT_BYTES)
+		if (records >= BOARD_RECORDS + this.#removable.size || used + bytes > BOARD_BYTES + this.#reclaimable || bytes > PAGE_CONTENT_BYTES)
 			throw Error("Board capacity exhausted. Acknowledge pending pages first.");
 		return bytes;
 	}
-	private commit(to: Inbox, letter: Letter, bytes: number): void {
-		this.makeRoom(bytes);
+	private commit(to: Inbox, letter: Letter, bytes: number, sender?: Inbox): void {
+		this.makeRoom(bytes, 1);
+		if (sender) sender.holds++;
 		this.#bytes += bytes; this.#records++;
 		const at = Date.now();
-		to.letters.push({ letter, bytes, at });
+		to.letters.push({ letter, bytes, at, sender });
 		if (letter.kind === "work") {
 			to.workIssued++;
 			if (letter.source === "coordinator") to.lastCoordinatorWork = to.workIssued;
@@ -353,7 +414,7 @@ export class Board {
 		from.reserved = check;
 		this.#records++;
 		this.#bytes += PAGE_BYTES;
-		this.commit(to, letter, bytes);
+		this.commit(to, letter, bytes, from);
 		return check;
 	}
 	reply(result: VerificationResult, text?: string, scope?: string): void {
@@ -381,6 +442,7 @@ export class Board {
 			for (let i = 0; i < count; i++) {
 				const item = inbox.letters[i];
 				this.#bytes -= item.bytes;
+				if (item.sender) this.releaseHold(item.sender);
 				if (item.letter.kind === "work") inbox.workAcknowledged++;
 				if (item.letter.verification) this.releaseVerification(item.letter.verification.requestId);
 				if (item.letter.kind === "blocked" && id === coordinator) onBlockReceipt?.(item.letter.from, item.letter.id);
@@ -423,8 +485,14 @@ export class Board {
 			this.releaseVerification(inbox.reserved.request.requestId);
 			inbox.reserved = undefined;
 		}
+		if (inbox.alias) {
+			this.#aliases.delete(inbox.alias);
+			inbox.alias = undefined;
+		}
+		if (member.after) this.releaseHold(this.#inboxes.get(this.resolve(member.after))!);
 		// A sealed inbox cannot acknowledge another page. Only its final reservation survives.
 		for (const item of inbox.letters) {
+			if (item.sender) this.releaseHold(item.sender);
 			this.#bytes -= item.bytes;
 			if (item.letter.verification) this.releaseVerification(item.letter.verification.requestId);
 		}
@@ -480,6 +548,7 @@ export class Board {
 	dispose(): void {
 		this.#view = undefined;
 		this.resetHandoffs();
+		this.#removable.clear(); this.#aliases.clear(); this.#removed = 0;
 		this.#served.clear(); this.#reclaimable = 0;
 		this.#retired.clear(); this.#checks.clear();
 		this.#groups.clear(); this.#addresses.clear(); this.#inboxes.clear();

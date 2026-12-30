@@ -183,6 +183,7 @@
 - [Swarm 主控发帖与渲染验证](evidence/swarm-post-receipts.md)记录回执轮换、跨回合重试、连续投递和成员页重绘对照。
 - [Swarm 验证回执轮换](evidence/swarm-verification-receipts.md)记录持续验证、两端收件确认、取消清理和旧编号防重放。
 - [Swarm 共享报告保留](evidence/swarm-report-retention.md)记录字节回收、连续翻页、旧地址查询、盲组保护和面板刷新。
+- [Swarm 成员轮换与派工重试](evidence/swarm-member-turnover.md)记录连续交接、同名重用、旧地址保护、收件依赖和派工开销。
 - [Swarm 阻塞与验证申请](evidence/swarm-decisions.md)记录同轮解除、退回修订、协调器接管和底栏告警的回归验证。
 - [Swarm 失败恢复](evidence/swarm-recovery.md)记录成员请求诊断、恢复时调整文件范围、接手与再次失败的验证。
 - [Swarm 盲组揭示后的失败恢复](evidence/swarm-revealed-failure.md)记录同角色接手、验收、组间隔离和底栏告警的回归验证。

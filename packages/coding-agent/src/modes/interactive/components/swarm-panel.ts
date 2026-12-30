@@ -112,6 +112,25 @@ export class SwarmPanel implements TeamView {
 		this.refresh();
 	}
 
+	removed(name: string): void {
+		const index = this.indices.get(name);
+		if (index === undefined) return;
+		this.indices.delete(name);
+		this.recent.delete(name);
+		const last = this.rows.pop()!;
+		if (index < this.rows.length) {
+			this.rows[index] = last;
+			this.indices.set(last.name, index);
+		}
+		if (this.selected === index) {
+			if (this.nav.current === "steer" || this.nav.current === "kill") this.back();
+			this.selected = Math.min(index, Math.max(0, this.rows.length - 1));
+			this.displayed = undefined;
+			this.pages.reset();
+		} else if (this.selected === this.rows.length) this.selected = index;
+		this.refresh();
+	}
+
 	expired(item: Submission): void {
 		const index = this.indices.get(item.name);
 		if (index === undefined) return;

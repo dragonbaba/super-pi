@@ -17,8 +17,8 @@ import { InMemoryCredentialStore } from "../packages/ai/src/auth/credential-stor
 import { ModelRuntime } from "../packages/coding-agent/src/core/model-runtime.ts";
 import { prepareWorkerAuth } from "../packages/coding-agent/src/core/swarm/request-auth.ts";
 import type { ExtensionAPI } from "../packages/coding-agent/src/core/extensions/types.ts";
-import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
-import { Pending, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
+import type { SwarmBatch, SwarmHost, SwarmScheduler, WorkerGrant } from "../packages/coding-agent/src/core/swarm/host.ts";
+import { BOARD_RECORDS, Pending, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { HARD_MAX_TASKS } from "../packages/coding-agent/src/core/tasks/assignment-limits.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
 import { modelSelection } from "../packages/coding-agent/src/core/swarm/models.ts";
@@ -55,6 +55,84 @@ function provider(input: Record<string, unknown>) {
 		return finalStream(message);
 	});
 }
+
+test("member turnover preserves the original spawn receipt until eviction and never routes to a reused address", async t => {
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	let starts = 0;
+	const team = new SwarmTeam({ maxConcurrent: 4, maxTasks: HARD_MAX_TASKS }, undefined, (_grant, info) => ({
+		async start() { starts++; }, async close() {}, cancel() {},
+		async submit() { return { status: "done", text: info.name }; },
+	}));
+	team.selectTask("investigate");
+	await f.session.startSwarm(team);
+	const host = (f.session as unknown as { _swarm: { host: SwarmHost } })._swarm.host;
+	const signal = new AbortController().signal;
+	function check() {}
+	function unexpected(): never { throw Error("unexpected delegation"); }
+	async function call(args: Record<string, unknown>) {
+		const key = await host.authorize("call", args, signal, check, unexpected);
+		try {
+			const result = await host.definition.execute("call", key, signal, undefined, undefined!);
+			const part = result.content[0];
+			assert.ok(!result.isError && part.type === "text");
+			return JSON.parse(part.text);
+		} finally { host.endTurn(); }
+	}
+	const shared = { name: "reader", capability: "observer", visibility: "shared", route: "primary", brief: "inspect", scope: "file" };
+	const first = { action: "spawn", requestId: "first", members: [shared] };
+	const original = await call(first);
+	await team.waitForIdle();
+	const address = original.accepted[0];
+	assert.equal((await call({ action: "read", name: address.name })).workerId, address.workerId);
+	team.wake.acknowledge(team.wake.snapshot());
+	let nextSpawnId: string | undefined;
+	for (let i = 1; i < BOARD_RECORDS; i += HARD_MAX_TASKS) {
+		const members = [];
+		for (let j = i; j < i + HARD_MAX_TASKS && j < BOARD_RECORDS; j++) members.push({ ...shared, name: "m" + j });
+		const batch = await call({ action: "spawn", members, requestId: "fill" + i });
+		await team.waitForIdle();
+		for (const item of batch.accepted) assert.equal(JSON.parse(team.readReport(item.name)).text, item.name);
+		team.wake.acknowledge(team.wake.snapshot());
+		nextSpawnId = batch.nextSpawnId;
+	}
+	assert.equal(starts, BOARD_RECORDS);
+	assert.equal(typeof nextSpawnId, "string");
+	assert.equal((await call({ action: "status" })).nextSpawnId, nextSpawnId);
+	assert.deepEqual((await call(first)).accepted, original.accepted);
+	await assert.rejects(call({ ...first, members: [{ ...shared, brief: "conflict" }] }), /Conflicting/);
+	await assert.rejects(call({ ...first, requestId: "unissued" }), /expired spawn/);
+	await assert.rejects(call({ ...first, requestId: nextSpawnId, members: [{ ...shared, replaces: "unknown" }] }));
+	assert.deepEqual((await call(first)).accepted, original.accepted);
+	const late = await host.authorize("later", first, signal, check, unexpected);
+	const next = { ...first, requestId: nextSpawnId };
+	const shifted = await call(next);
+	await team.waitForIdle();
+	assert.equal(shifted.accepted[0].name, "reader-2");
+	assert.deepEqual((await call(next)).accepted, shifted.accepted);
+	await assert.rejects(host.definition.execute("later", late, signal, undefined, undefined!), /expired spawn/);
+	await assert.rejects(call(first), /expired spawn/);
+	assert.equal(starts, BOARD_RECORDS + 1);
+	assert.equal(team.summary().archived, 1);
+	assert.equal(team.summary().done, starts);
+	assert.equal(team.size, 0);
+	team.selectTask("follow-up");
+	const another = await call({ ...first, requestId: shifted.nextSpawnId });
+	const rotated = another.accepted[0];
+	assert.match(rotated.name, /^reader~/);
+	assert.equal(rotated.requestedName, "reader");
+	assert.notEqual(rotated.workerId, address.workerId);
+	await team.waitForIdle();
+	await assert.rejects(call({ action: "read", name: "reader", offset: 1 }), /expired Swarm address/);
+	await assert.rejects(call({ action: "post", name: "reader", kind: "note", text: "stale" }), /expired Swarm address/);
+	assert.equal((await call({ action: "read", name: rotated.name })).workerId, rotated.workerId);
+	assert.equal(team.names().length, BOARD_RECORDS);
+	assert.equal(team.summary().archived, 2);
+	assert.equal(starts, BOARD_RECORDS + 2);
+	assert.equal(team.active() + team.resident, 0);
+	await f.session.stopSwarm();
+});
 
 test("coordinator post receipts rotate only after successful delivery and preserve active inboxes", async t => {
 	let calls: Record<string, unknown>[] = [], replying = false, worker = "", turns = 0;

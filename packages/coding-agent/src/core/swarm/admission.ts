@@ -6,7 +6,7 @@ import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import { primaryDelegationRoot } from "../files/native-delegation.ts";
 import { allowsDelegatedTool } from "../files/subagent-execution.ts";
 import { assertPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
-import { addressKey, assignMemberNames, parseSpawn, type SwarmMember } from "./members.ts";
+import { addressKey, assignMemberNames, parseSpawn, type MemberAddresses, type SwarmMember } from "./members.ts";
 import { checkRoutes, type SwarmRoutes, visibleModels } from "./routes.ts";
 
 /** Supplied by the host, never deserialized from a tool call. Replace policy on any change
@@ -20,6 +20,7 @@ export interface SwarmHostView extends SwarmRoutes {
 	readonly cwd: string;
 	readonly mode: SessionPermissionMode;
 	readonly names: readonly string[];
+	readonly addresses?: MemberAddresses;
 	readonly completedShared?: (name: string) => boolean;
 	readonly remaining: number;
 	readonly tools: readonly string[];
@@ -27,17 +28,24 @@ export interface SwarmHostView extends SwarmRoutes {
 
 function planMembers(view: SwarmHostView, members: readonly SwarmMember[], preparing = false) {
 	if (!Number.isSafeInteger(view.remaining) || members.length > view.remaining) throw Error("Swarm team capacity exceeded");
-	const names = new Set<string>();
-	for (const name of view.names) names.add(addressKey(name));
+	let names = view.addresses;
+	if (!names) {
+		const keys = new Set<string>();
+		for (const name of view.names) keys.add(addressKey(name));
+		names = keys;
+	}
 	if (preparing) members = assignMemberNames(members, names, view.completedShared);
 	const bindings = checkRoutes(view, members);
 	const result = [];
 	for (let i = 0; i < members.length; i++) {
 		const member = members[i], key = addressKey(member.name);
-		if (!preparing && member.requestedName && !view.completedShared?.(member.requestedName))
-			throw Error(`Swarm duplicate member name "${member.requestedName}" during admission. Check status. Nothing started.`);
+		if (!preparing && names.rotated && !key.includes("~")) throw Error("Swarm addresses changed during admission. Nothing started.");
+		if (!preparing && member.requestedName) {
+			const original = addressKey(member.requestedName);
+			if (names.claimed?.(original) || (!names.rotated || names.has(original)) && !view.completedShared?.(member.requestedName))
+				throw Error(`Swarm duplicate member name "${member.requestedName}" during admission. Check status. Nothing started.`);
+		}
 		if (names.has(key)) throw Error(`Swarm duplicate member name "${member.name}" during admission. Check status. Nothing started.`);
-		names.add(key);
 		const investigation = member.capability !== "implementer";
 		const writable = bindings[i].canImplement && view.mode !== "read-only";
 		if (!investigation && !writable) throw Error("Swarm write access denied");

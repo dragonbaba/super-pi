@@ -19,7 +19,7 @@ import { excerpt, reportPage } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
 import { WorkerActivity, WorkerClock, type QueueReason, type ToolWait, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
-import { addressKey, reviseScope } from "./members.ts";
+import { addressKey, reviseScope, type MemberAddresses } from "./members.ts";
 import { workerRuntime } from "./worker-runtime.ts";
 
 type Release = () => void;
@@ -49,6 +49,7 @@ interface Handoff {
 	text: string;
 }
 export interface TeamView extends BoardView {
+	removed?(name: string): void;
 	changed(name?: string): void;
 	close(): void;
 }
@@ -122,7 +123,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #issues = new Set<Slot>();
 	readonly #pending = new Set<Slot>();
 	readonly #routes = new Map<string, number>();
-	readonly #board = new Board();
+	readonly #board = new Board(member => {
+		this.#members.delete(member.workerId);
+		this.#done--;
+		this.coordination.participants.delete(member.workerId);
+		this.coordination.revisited.delete(member.workerId);
+		this.activity.forgetCompleted(member.workerId);
+		this.#view?.removed?.(member.name);
+	});
+	readonly addresses: MemberAddresses;
 	readonly #handoffs = new Set<Check>();
 	// At most one return per shared observer. Batch with the existing quiet wake after close.
 	readonly #returns = new Set<Slot>();
@@ -182,6 +191,14 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 
 	constructor(limits: SubagentLimits, deliver?: Deliver, factory: Factory = resident) {
 		this.#limits = limits;
+		// One admission view per team. Never expose the board or copy the roster into a ticket.
+		const board = this.#board;
+		this.addresses = {
+			get rotated() { return board.rotated; },
+			has(key) { return board.has(key); },
+			claimed(key) { return board.claimed(key); },
+			nextSuffix(key) { return board.nextSuffix(key); },
+		};
 		this.activity = new WorkerActivity(BOARD_RECORDS);
 		this.#factory = factory;
 		this.wake = new WakeGate(deliver, this.acceptHandoff);
@@ -205,6 +222,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		};
 		this.#view = {
 			owner: view, close,
+			removed(name) { try { view.removed?.(name); } catch { close(); } },
 			expired(item) { try { view.expired?.(item); } catch { close(); } },
 			changed(name) { try { view.changed(name); } catch { close(); } },
 			notice(at, from, to, kind, text) { try { view.notice(at, from, to, kind, text); } catch { close(); } },
@@ -296,7 +314,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return { epoch: this.#epoch, exclusiveCommand: this.exclusiveCommand, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
 			(!this.#running && !this.#draining && this.#pending.size && this.#hot === this.#limits.maxConcurrent ? "resident_limit" : undefined),
 			members: this.size, remaining: this.remaining, working: this.#running - this.#verifying,
-			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done,
+			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done + this.#board.archived,
+			...(this.#board.archived ? { archived: this.#board.archived } : {}),
 			failed: this.#failed, stopped: this.#stopped, resident: this.#hot, pending: this.wake.snapshot(),
 			...(this.#failed ? { unhandledFailures: this.activity.counts.failed, reassigned: this.activity.counts.reassigned,
 				recovered: this.activity.counts.recovered } : {}) };
@@ -340,12 +359,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const slot = this.lookup(name);
 		if (slot.state !== "completed" || slot.member.visibility !== "shared") return false;
 		// A repeated spawn without a requestId must not create another copy of a live assignment.
-		const key = addressKey(name);
-		for (const current of this.#members.values()) {
-			const prior = current.assignment?.requestedName;
-			if (prior && addressKey(prior) === key) return false;
-		}
-		return true;
+		return !this.#board.claimed(addressKey(name));
 	};
 	private lookup(name: string): Slot {
 		const slot = this.#members.get(this.#board.resolve(name));
