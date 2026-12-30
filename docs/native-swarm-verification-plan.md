@@ -1,6 +1,6 @@
 # Native Swarm 长期验证与交付计划
 
-**状态**　分批实施中。基线为 Super Pi `main` 的 `49ae4b50e`。SV-01 已补齐离线回归与计数。SV-02 已覆盖[主控 `post` 与面板通知](evidence/swarm-post-receipts.md)及[验证回执轮换](evidence/swarm-verification-receipts.md)。终态成员和报告容量仍待解决。当前用法见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。其余任务、数据字段与界面示例仍为提案。
+**状态**　分批实施中。基线为 Super Pi `main` 的 `49ae4b50e`。SV-01 已补齐离线回归与计数。SV-02 已覆盖[主控 `post` 与面板通知](evidence/swarm-post-receipts.md)及[验证回执轮换](evidence/swarm-verification-receipts.md)。[共享报告的字节回收](evidence/swarm-report-retention.md)已覆盖 R5 的首个边界。成员记录轮换和盲组归档仍待解决。当前用法见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。其余任务、数据字段与界面示例仍为提案。
 
 用户可以直接在 Swarm 中设置需要长期保持的验证目标。只要还有获准且能产生新证据的工作，团队就继续执行。每次交接、返修、压缩和恢复后，主控都能确定哪些条件已满足、哪些证据失效、哪些问题需要决定。团队空闲、验收通过、最终答复已交付分别记录。
 
@@ -332,7 +332,7 @@ SV-03 先建立身份和判定，SV-11 再提供可证明的稳定快照。保�
 | [ ] SV-12 | SV-11 | 先单名隔离作者，再验证多工作区并行、B/W/M 三方核对、授权内整合和失败保留。 | 脏基线无损、构建产物互不污染、冲突不覆盖用户成果、整合后重新验证。隔离无法证明时安全退回。 |
 | [ ] SV-13 | SV-12 | 在 Boost 和评测工具中单独验证可选多方案竞争。 | 选择理由、淘汰依据、不可比、全失败和复核推翻初选均可复查。默认单候选路径不变。 |
 
-**首个实施单元。** SV-01 的 R1 至 R7 通过[团队测试](../tests/swarm-team.test.ts)、[原生宿主](../tests/swarm-host.test.ts)和[后台工具](../tests/background-shell-tasks.test.ts)固化。SV-02 已覆盖 R6 和 R3。R5 的报告字节数和成员记录数仍保留原始失败边界。每项沿用[热路径分配契约](performance/hot-path-allocation-contract.md)，对照相同有效负载的 CPU、分配、保留内存及释放情况。面板同时检查稳定读取、成员切换、时间线与不可见消息。性能结论须附工作量、输出与已知波动。
+**首个实施单元。** SV-01 的 R1 至 R7 通过[团队测试](../tests/swarm-team.test.ts)、[原生宿主](../tests/swarm-host.test.ts)和[后台工具](../tests/background-shell-tasks.test.ts)固化。SV-02 已覆盖 R6、R3 和 R5 的共享报告字节回收。单队 4 KiB 报告连续读完后能接纳 1,024 名成员。仍须处理第 1,025 名成员、旧地址保护、派工回执和盲组归档。每项沿用[热路径分配契约](performance/hot-path-allocation-contract.md)，对照相同有效负载的 CPU、分配、保留内存及释放情况。面板同时检查稳定读取、成员切换、时间线与不可见消息。性能结论须附工作量、输出与已知波动。
 
 **第一批 SV-01 至 SV-10** 在共享工作区交付长期任务跟踪、证据治理与恢复。SV-02 与 SV-03 可分别设计，但同一调度器的修改应串行集成。每项先跑自身最小回归，SV-10 负责综合验证，不替代前面各项的回归。
 

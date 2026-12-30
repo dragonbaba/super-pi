@@ -1,4 +1,4 @@
-import type { Submission } from "./board.ts";
+import type { Board, Submission } from "./board.ts";
 import { PAGE_BYTES, POST_BYTES, REPORT_BYTES } from "./protocol.ts";
 
 const marker = "\n[… truncated …]\n";
@@ -36,18 +36,24 @@ export function conclusion(parts: readonly { type: string; text?: string }[]) {
 }
 
 // Paging here is independent of inbox acknowledgement. Only sealed, visible submissions reach these functions.
-export function reportPage(item: Submission, offset = 0): string {
+export function reportPage(item: Submission, offset = 0, board?: Board): string {
+	if (item.expired) return JSON.stringify(item);
 	const text = item.text;
 	if (offset > 0 && (offset >= text.length || (text.charCodeAt(offset) & 0xfc00) === 0xdc00))
 		throw Error("Use the returned report offset");
 	if (!offset && text.length < PAGE_BYTES) {
 		const full = JSON.stringify(item);
-		if (Buffer.byteLength(full) <= PAGE_BYTES) return full;
+		if (Buffer.byteLength(full) <= PAGE_BYTES) {
+			board?.reported(item, 0, text.length);
+			return full;
+		}
 	}
 	// JSON can escape one UTF-16 unit as six ASCII bytes. Keep space for the envelope.
 	let end = Math.min(text.length, offset + Math.floor(PAGE_BYTES / 8));
 	if ((text.charCodeAt(end) & 0xfc00) === 0xdc00) end--;
-	return JSON.stringify({ ...item, text: text.slice(offset, end), offset, nextOffset: end < text.length ? end : undefined });
+	const page = JSON.stringify({ ...item, text: text.slice(offset, end), offset, nextOffset: end < text.length ? end : undefined });
+	board?.reported(item, offset, end);
+	return page;
 }
 
 export function revealPage(items: readonly Submission[], offset = 0): string {
