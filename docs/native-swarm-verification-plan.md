@@ -1,6 +1,6 @@
 # Native Swarm 长期验证与交付计划
 
-**状态**　分批实施中。基线为 Super Pi `main` 的 `49ae4b50e`。SV-01 已补齐离线回归与计数。SV-02 已覆盖[主控 `post` 与面板通知](evidence/swarm-post-receipts.md)及[验证回执轮换](evidence/swarm-verification-receipts.md)。[共享报告的字节回收](evidence/swarm-report-retention.md)已覆盖 R5 的首个边界。[共享成员与派工回执轮换](evidence/swarm-member-turnover.md)已覆盖 R5 的记录数边界。盲组及接管链的归档仍待解决。SV-03 已覆盖[验证身份与执行事实](evidence/swarm-verification-evidence.md)，当前仅能识别已声明输入，尚无稳定快照。当前用法见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。其余任务、数据字段与界面示例仍为提案。
+**状态**　分批实施中。基线为 Super Pi `main` 的 `49ae4b50e`。SV-01 已补齐离线回归与计数。SV-02 已覆盖[主控 `post` 与面板通知](evidence/swarm-post-receipts.md)及[验证回执轮换](evidence/swarm-verification-receipts.md)。[共享报告的字节回收](evidence/swarm-report-retention.md)已覆盖 R5 的首个边界。[共享成员与派工回执轮换](evidence/swarm-member-turnover.md)已覆盖 R5 的记录数边界。盲组及接管链的归档仍待解决。SV-03 已覆盖[验证身份与执行事实](evidence/swarm-verification-evidence.md)，当前仅能识别已声明输入，尚无稳定快照。SV-04 已接入[用户来源和验证依赖](evidence/swarm-task-revisions.md)。明确替换和撤回按来源编号追踪，普通补充保留原文供主控核对。当前用法见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。其余任务、数据字段与界面示例仍为提案。
 
 用户可以直接在 Swarm 中设置需要长期保持的验证目标。只要还有获准且能产生新证据的工作，团队就继续执行。每次交接、返修、压缩和恢复后，主控都能确定哪些条件已满足、哪些证据失效、哪些问题需要决定。团队空闲、验收通过、最终答复已交付分别记录。
 
@@ -321,7 +321,7 @@ SV-03 先建立身份和判定，SV-11 再提供可证明的稳定快照。保�
 | [x] SV-01 | 无 | 在 `swarm-team`、`swarm-host`、`swarm-preview` 与后台任务测试复现 R1–R7。建立容量、代次、唤醒和资源释放计数。 | 明确基线失败、预期保守行为和未证实风险。修复断言随对应实现交付，不能单独合入已知失败测试。 |
 | [ ] SV-02 | SV-01 | 在 `host.ts`、`team.ts`、`board.ts`、`reports.ts` 和协议层分项解决主控回执、验证回执、成员身份与报告的保留。 | R3、R5、R6 跨旧边界持续轮换。有效重交不重复执行，过期重交安全拒绝。未读页、跨页报告、隐藏组、跨代去重及内存模式均有证据。 |
 | [x] SV-03 | SV-01 | 定义任务、条件版本和候选身份，在 `verification.ts`、`verification-schema.ts`、`team.ts` 分离执行事实与当前适用性。 | R4 的分批、合批、只读对照均可解释。没有稳定性依据时保留不确定结论，不触发相互重跑。 |
-| [ ] SV-04 | SV-03 | 在 `coordination.ts`、`members.ts` 和宿主建立用户修订、来源与执行、证据、失效三类依赖。 | 显式限制不可自行放宽。追加、撤回、冲突、局部失效、未知变更及依赖环均可追踪。 |
+| [x] SV-04 | SV-03 | 在 `coordination.ts`、`members.ts` 和宿主建立用户修订、来源与执行、证据、失效三类依赖。 | 显式限制不可自行放宽。追加、撤回、冲突、局部失效、未知变更及依赖环均可追踪。 |
 | [ ] SV-05 | SV-02、SV-04 | 在调度器、协作板、`reports.ts` 和成员指引中建立失败归因、进展判断、独立复核与补审。 | R1 补审和再次过期分别可见。R2 的重复路径交主控一次，真实新证据可继续。偶发失败不能被最后一次成功抹除。 |
 | [ ] SV-06 | SV-05 | 先在 `wake.ts`、`agent-session.ts`、`managed-tasks.ts` 和 `background-shell.ts` 统一团队通知归属，再接入观测来源、缺项提醒和完成判定。 | 合并、迟到与停止竞态测试通过。R7 在支持的环境用真实进程验证连续性和清理。不支持时明确限制，单有拒绝用例不能通过。 |
 | [ ] SV-07 | SV-06 | 分层提供主控上下文，核对唤醒、自动压缩、后续请求和实际发送边界。 | 压缩前后条件、权限、工具配对和供应商续传一致。固定活动量时不反复注入历史。 |

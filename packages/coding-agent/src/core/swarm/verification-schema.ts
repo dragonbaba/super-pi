@@ -12,8 +12,13 @@ export const commandsSchema = Type.Array(Type.Object({
 	cwd: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS, description: "Workspace-relative. Use . for the project root." }),
 }, { additionalProperties: false }), { minItems: 1, maxItems: MAX_CHECKS,
 	description: "Group compatible checks on the same inputs in execution order. Later commands stay pending if a check fails." });
+export const sourceIdSchema = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+	description: "Optional user source number from the coordinator. A reference cannot override any user restrictions." });
 export const verificationSchema = Type.Object({
 	requestId: requestIdSchema, commands: commandsSchema,
+	sourceId: Type.Optional(sourceIdSchema),
+	dependsOn: Type.Optional(Type.Array(requestIdSchema, { minItems: 1,
+		description: "Earlier completed verification request IDs used as evidence. Include only actual dependencies." })),
 	inputs: Type.Array(field, { minItems: 1, maxItems: 16,
 		description: "Candidate files for authorized reads. Native verification hashes entire text or binary files. Custom readers must return complete text. Host modes accept external paths. Sandbox inputs must be workspace-relative." }),
 	expectedCheck: Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS,

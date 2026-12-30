@@ -270,7 +270,9 @@ test("only an ordered queue accepts mixed roles and validates dependencies again
 	await assert.rejects(f.prepare(a, { ...v, after: "first" }, b), /all authors/);
 	await assert.rejects(f.prepare({ ...member("reader"), visibility: "blind", blindGroup: "x" }, a), /shared/);
 	await assert.rejects(f.prepare(a, { ...v, visibility: "blind", blindGroup: "x" }), /shared/);
-	await assert.rejects(f.prepare({ ...a, after: "second" }, b), /earlier author/);
+	await assert.rejects(f.prepare({ ...a, after: "second" }, b), /first requires an earlier author "second"/);
+	await assert.rejects(f.prepare({ ...a, after: "second" }, { ...b, after: "FIRST" }), /cycle: first -> second -> first/);
+	await assert.rejects(f.prepare({ ...a, after: "missing" }), /Missing earlier author "missing" for first/);
 	for (const after of ["first", "first,missing", "first,first", "first,,second", "first,second,first"])
 		await assert.rejects(f.prepare(a, b, { ...v, after }), /all authors/);
 	await assert.rejects(f.prepare(member("reader"), { ...v, after: "reader" }), /all authors/);

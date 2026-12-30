@@ -4,8 +4,11 @@ import { MAX_FIELD_CHARS } from "../tasks/assignment-limits.ts";
 import { readShellExecution } from "../tools/shell-execution.ts";
 import { BOARD_RECORDS } from "./protocol.ts";
 import { excerpt } from "./reports.ts";
+import { TaskRevisions } from "./revisions.ts";
+import type { SessionManager } from "../session-manager.ts";
 
 export const NEXT_ROUND = "After each handoff or new finding, reconcile evidence with the core goal and active work. " +
+	"Use status.latestSourceId and read(sourceId) for earlier requirements. Resolve conflicts with the user. Keep all restrictions. " +
 	"Track unmet acceptance criteria. Plan confirmed in-scope fixes by cause and dependency. First delegate independent unfinished scopes in parallel. " +
 	'For available shared waiting or hibernated members use one swarm({"action":"post","kind":"work","requestId":"fresh-id","assignments":[{"name":"...","text":"fix and acceptance check"},...]}) or spawn new names for new scopes. ' +
 	"Verify fixes, then return to the original deliverables. Keep serial integration local. New user instructions override earlier goals. Stop when done or blocked without a way forward. Never duplicate work. ";
@@ -20,7 +23,9 @@ interface Receipt { mutationReceiptVersion?: number; preview?: boolean; items?: 
 
 /** Task-local hints only. Never grant access, schedule a model call or infer a defect from tool output text. */
 export class SwarmCoordination {
-	#goal = "";
+	readonly revisions = new TaskRevisions();
+	// Input identity survives the agent loop. A role label or matching text alone is not provenance.
+	#inputs = new WeakMap<object, string>();
 	#latest = "";
 	#afterHandoff = false;
 	#seen = 0;
@@ -31,17 +36,28 @@ export class SwarmCoordination {
 	readonly participants = new Set<string>();
 
 	reset(task: string): void {
+		this.#inputs = new WeakMap();
+		this.revisions.reset(task);
 		this.#owners.clear();
 		this.participants.clear();
-		this.#goal = excerpt(task, 384);
 		this.#latest = "";
 		this.#afterHandoff = false;
 		this.#clearSignals();
 	}
 
-	user(text: string): void {
-		if (!this.#goal) this.#goal = excerpt(text, 384);
-		else this.#latest = excerpt(text, 256);
+	trackInput(message: object, text: string): void { this.#inputs.set(message, text); }
+
+	accepted(message: object, text: string, entryId: string, session: SessionManager): void {
+		const original = this.#inputs.get(message);
+		this.#inputs.delete(message);
+		if (original !== text) return;
+		if (text.startsWith("/swarm ")) this.revisions.attachTask(entryId, session);
+		else this.user(text, entryId, session);
+	}
+
+	user(text: string, entryId?: string, session?: SessionManager): void {
+		if (!this.revisions.user(text, entryId, session)) return;
+		if (this.revisions.revision > 1) this.#latest = excerpt(text, 256);
 		this.#clearSignals();
 	}
 
@@ -133,7 +149,9 @@ export class SwarmCoordination {
 
 	context(available: readonly unknown[], decisions: readonly unknown[], total: number,
 		skippedReviews: readonly unknown[], omittedReviews: number, failures?: readonly unknown[], omittedFailures = 0): string {
-		return JSON.stringify({ user_input: false, goalExcerpt: this.#goal || undefined, latestExcerpt: this.#latest || undefined,
+		return JSON.stringify({ user_input: false, goalExcerpt: this.revisions.goal, latestExcerpt: this.#latest || undefined,
+			taskRevision: this.revisions.revision, rootSourceId: this.revisions.rootId, latestSourceId: this.revisions.latest,
+			sourceConflicts: this.revisions.conflicts || undefined, incompleteSources: this.revisions.incomplete || undefined,
 			decisions: total ? decisions : undefined, moreDecisions: total > decisions.length ? total - decisions.length : undefined,
 			guidance: total ? "Unfinished work. Use resume(name,blockerId,text) or takeover(name,blockerId) now. Include scope to revise the file boundary. Use status for omitted decisions." : undefined,
 			skippedReviews: skippedReviews.length ? skippedReviews : undefined, moreSkippedReviews: omittedReviews || undefined,

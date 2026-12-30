@@ -25,7 +25,7 @@ import { EMPTY_INBOX, type WorkAssignment } from "./board.ts";
 import { NEXT_ROUND } from "./coordination.ts";
 import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts";
 import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
-import { commandsSchema, requestIdSchema } from "./verification-schema.ts";
+import { commandsSchema, requestIdSchema, sourceIdSchema } from "./verification-schema.ts";
 import type { VerificationResult } from "./verification.ts";
 import type { SwarmTeam } from "./team.ts";
 import type { Wake } from "./wake.ts";
@@ -66,7 +66,8 @@ const parameters = Type.Object({
 	}, { additionalProperties: false }), { minItems: 1, maxItems: HARD_MAX_TASKS,
 		description: "post(kind:work) only. One requestId for the batch. Give each available shared waiting or hibernated member a distinct fix and acceptance check. Omit top-level name and text. Rejected batches send nothing. Check the numbered targets against status before resubmitting." })),
 	continueTurn: Type.Optional(Type.Boolean({ description: "Spawn only. Continue independent work alongside readers. Active verifiers and blind members require a read-only workspace until handoff." })),
-	offset: Type.Optional(Type.Integer({ minimum: 0, maximum: REPORT_BYTES })),
+	sourceId: Type.Optional(Type.Integer({ ...sourceIdSchema, description: "Read the original user requirement. Start at status.latestSourceId, follow previousSourceId. Only users may revise or withdraw it." })),
+	offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
 	name: Type.Optional(address), blindGroup: Type.Optional(address),
 	cursor: Type.Optional(Type.String({ maxLength: 36, description: "Confirm a read page. Ordinary blockers return to you once the worker yields. Handle them via resume or takeover. This never approves checks." })), requestId: Type.Optional(Type.String({ ...requestIdSchema,
 		description: "For a new keyed spawn use nextSpawnId when returned by spawn or status. Preserve the original requestId for retries. Never re-key expired work." })),
@@ -77,7 +78,7 @@ const parameters = Type.Object({
 }, { additionalProperties: false });
 
 type PostReceipt = { key: string; id: string };
-type Action = { action: "status" } | { action: "wait" } | { action: "read"; name?: string; requestId?: string; cursor?: string; offset?: number }
+type Action = { action: "status" } | { action: "wait" } | { action: "read"; name?: string; requestId?: string; cursor?: string; sourceId?: number; offset?: number }
 	| { action: "post"; name: string; text: string; kind: "note"; requestId?: undefined; postScope?: undefined }
 	| { action: "post"; name: string; text: string; kind: "work" | "note"; requestId: string; postScope?: string }
 	| { action: "post"; kind: "work"; requestId: string; postScope?: string; assignments: WorkAssignment[] }
@@ -90,7 +91,7 @@ type Action = { action: "status" } | { action: "wait" } | { action: "read"; name
 function invalidFields(action: unknown): never {
 	switch (action) {
 		case "status": case "models": case "wait": throw Error("Use action " + action + " alone.");
-		case "read": throw Error("Use read alone for inbox, or with exactly one of name, requestId or a returned cursor. Only read(name) accepts a returned offset.");
+		case "read": throw Error("Use read alone for inbox, or with exactly one of name, requestId a returned cursor or sourceId. Only read(name) and read(sourceId) accept a returned offset.");
 		case "reveal": throw Error("Use reveal with blindGroup only, plus a returned offset for another page.");
 		case "kill": throw Error("Use kill with name only.");
 		case "stop_command": throw Error("Use stop_command with name and requestId from status.exclusiveCommand.");
@@ -122,11 +123,13 @@ function control(input: Record<string, unknown>): Action {
 				return { action: input.action, name: input.name, blockerId: input.blockerId, text: input.text, scope: input.scope };
 			break;
 		case "reveal":
-			if (input.blindGroup && keys === (input.offset === undefined ? 2 : 3))
+			if (input.blindGroup && keys === (input.offset === undefined ? 2 : 3) && (input.offset === undefined || input.offset <= REPORT_BYTES))
 				return { action: "reveal", blindGroup: input.blindGroup, offset: input.offset };
 			break;
 		case "read":
-			if (keys === 3 && input.name && input.offset !== undefined) return { action: "read", name: input.name, offset: input.offset };
+			if (input.sourceId !== undefined && keys === (input.offset === undefined ? 2 : 3))
+				return { action: "read", sourceId: input.sourceId, offset: input.offset };
+			if (keys === 3 && input.name && input.offset !== undefined && input.offset <= REPORT_BYTES) return { action: "read", name: input.name, offset: input.offset };
 			if (keys === 1 || keys === 2 && (input.name || input.requestId || input.cursor))
 				return { action: "read", name: input.name, requestId: input.requestId, cursor: input.cursor };
 			break;
@@ -565,6 +568,7 @@ export class SwarmHost {
 					repairs: team.repairStatus(), blindGroups: team.blindGroups(), usage: Array.from(this.#usage.values()) });
 			}
 			case "read":
+				if (cmd.sourceId !== undefined) return team.coordination.revisions.read(cmd.sourceId, cmd.offset);
 				if (cmd.requestId) return JSON.stringify(team.checkStatus(cmd.requestId));
 				if (cmd.name) return team.readReport(cmd.name, cmd.offset);
 				return team.read(cmd.cursor);
