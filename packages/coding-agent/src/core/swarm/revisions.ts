@@ -98,7 +98,8 @@ export class TaskRevisions {
 			this.#append(text, remove ? "withdraw" : "amend", entryId, target);
 			prior.replacedBy = this.#lastId;
 			this.#changed = this.#revision;
-			if (prior.kind === "conflict") this.#conflicts--;
+			// In a full window #append may already have retired this exact conflict.
+			if (prior.kind === "conflict" && this.#sources.has(prior.id)) this.#conflicts--;
 		}
 		return true;
 	}

@@ -3458,12 +3458,18 @@ test("rolling user sources keep the active restriction and never reuse an expire
 	t.after(() => team.drain());
 	team.selectTask("Do not publish");
 	const plan = team.coordination;
-	for (let i = 0; i <= BOARD_RECORDS; i++) plan.user("check " + i);
+	plan.user("withdraw requirement #99999");
+	for (let i = 0; i < BOARD_RECORDS - 1; i++) plan.user("check " + i);
 	assert.equal(team.summary().incompleteSources, true);
 	assert.equal(JSON.parse(plan.revisions.read(1)).text, "Do not publish");
+	assert.equal(team.summary().sourceConflicts, 1);
+	// Resolving the oldest conflict and evicting it are the same removal.
+	plan.user("withdraw requirement #2");
+	assert.equal(team.summary().sourceConflicts, undefined);
 	assert.throws(() => plan.revisions.read(2), /expired/);
 	plan.user("withdraw requirement #2");
 	assert.equal(team.summary().sourceConflicts, 1);
+	assert.equal(JSON.parse(team.coordinationContext()).sourceConflicts, 1);
 	plan.user("revise requirement #1 Read only");
 	assert.equal(team.summary().rootSourceId, team.summary().latestSourceId);
 	assert.match(team.coordinationContext(), /Read only/);
