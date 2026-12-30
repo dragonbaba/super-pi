@@ -56,19 +56,27 @@ export function reportPage(item: Submission, offset = 0, board?: Board): string 
 	return page;
 }
 
-export function revealPage(items: readonly Submission[], offset = 0): string {
+export function revealPage(items: readonly Submission[], offset = 0, board?: Board): string {
 	if (offset >= items.length) throw Error("Use the returned reveal offset");
 	let page = "[", remaining = PAGE_BYTES - 128;
 	for (let i = offset; i < items.length; i++) {
 		const item = items[i];
 		let row = JSON.stringify(item);
-		if (Buffer.byteLength(row) + 1 > PAGE_BYTES - 128) {
+		let bytes = Buffer.byteLength(row) + 1;
+		const preview = bytes > PAGE_BYTES - 128;
+		if (preview) {
 			row = JSON.stringify({ ...item, text: excerpt(item.text, POST_BYTES / 2), preview: true });
+			bytes = Buffer.byteLength(row) + 1;
 		}
-		remaining -= Buffer.byteLength(row) + 1;
-		if (remaining < 0) return '{"submissions":' + page + '],"nextOffset":' + i + '}';
+		remaining -= bytes;
+		if (remaining < 0) {
+			board?.revealedPage(items, offset, i);
+			return '{"submissions":' + page + '],"nextOffset":' + i + '}';
+		}
+		if (!preview) board?.reported(item, 0, item.text.length);
 		if (i !== offset) page += ",";
 		page += row;
 	}
+	board?.revealedPage(items, offset, items.length);
 	return offset ? '{"submissions":' + page + "]}" : page + "]";
 }

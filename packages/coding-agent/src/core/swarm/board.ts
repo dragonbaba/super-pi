@@ -75,7 +75,6 @@ interface Inbox {
 	holds: number;
 	alias?: string;
 	nextSuffix?: number;
-	replacement?: boolean;
 	workIssued: number;
 	workAcknowledged: number;
 	lastCoordinatorWork: number;
@@ -90,6 +89,8 @@ interface Inbox {
 interface Group {
 	ids: string[];
 	remaining: number;
+	// Undefined until the first reveal. A cached page source may expire independently.
+	nextOffset?: number;
 	revealed?: readonly Submission[];
 }
 
@@ -142,7 +143,7 @@ export class Board {
 		this.#handoffs.clear();
 		this.#stall = undefined;
 	}
-	// Entries still belong to their sealed inbox. Only fully served shared reports can yield bytes.
+	// Entries still belong to their sealed inbox. Only fully served reports can yield bytes.
 	readonly #served = new Set<Inbox>();
 	#reclaimable = 0;
 	#sequence = 0;
@@ -154,26 +155,49 @@ export class Board {
 	get availableSubmissions(): number {
 		return Math.min(BOARD_RECORDS - this.#records + this.#removable.size, Math.floor((BOARD_BYTES - this.#bytes + this.#reclaimable) / POST_BYTES));
 	}
-	/** Called only after serializing a valid member page. A new partial read pins its original body. */
+	/** Only contiguous delivery qualifies. A partial reread pins the original again. */
 	reported(item: Submission, offset: number, end: number): void {
 		const inbox = this.#inboxes.get(item.workerId);
-		if (!inbox?.reportBytes || inbox.final !== item) return;
-		if (end < item.text.length && this.#served.delete(inbox)) {
-			this.#reclaimable -= inbox.reportBytes;
+		if (!inbox || inbox.final !== item || item.expired) return;
+		if (offset !== 0 && offset !== inbox.nextOffset) {
+			if (end === item.text.length || inbox.nextOffset !== item.text.length) return;
+			inbox.nextOffset = undefined;
+		} else inbox.nextOffset = end;
+		this.refresh(inbox);
+	}
+	/** An open reveal owns its entire snapshot, even rows already read by name. */
+	revealedPage(items: readonly Submission[], offset: number, end: number): void {
+		const name = this.#inboxes.get(items[0].workerId)?.member?.blindGroup;
+		const group = name && this.#groups.get(name);
+		if (!group || group.revealed !== items) return;
+		const complete = group.nextOffset === items.length;
+		if (offset === 0 || offset === group.nextOffset) group.nextOffset = end;
+		else if (complete && end < items.length) group.nextOffset = 0;
+		if (complete !== (group.nextOffset === items.length))
+			for (const id of group.ids) this.refresh(this.#inboxes.get(id)!);
+	}
+	private refresh(inbox: Inbox): void {
+		const item = inbox.final;
+		if (!item) return;
+		const name = inbox.member!.blindGroup;
+		const group = name && this.#groups.get(name);
+		if ((group && group.nextOffset !== group.ids.length) || (!item.expired && inbox.nextOffset !== item.text.length)) {
+			if (this.#served.delete(inbox)) this.#reclaimable -= inbox.reportBytes!;
 			this.#removable.delete(inbox);
+			return;
 		}
-		if (offset !== 0 && offset !== inbox.nextOffset) return;
-		inbox.nextOffset = end;
-		if (end === item.text.length && !this.#served.has(inbox)) {
+		if (inbox.reportBytes && !this.#served.has(inbox)) {
 			this.#served.add(inbox);
 			this.#reclaimable += inbox.reportBytes;
-			if (!inbox.holds && !inbox.replacement) this.#removable.add(inbox);
 		}
+		if (!inbox.holds) this.#removable.add(inbox);
 	}
 	private releaseHold(inbox: Inbox): void {
 		inbox.holds--;
-		if (!inbox.holds && !inbox.replacement && (inbox.final?.expired || this.#served.has(inbox)))
-			this.#removable.add(inbox);
+		if (!inbox.holds) this.refresh(inbox);
+	}
+	recovered(id: string): void {
+		this.releaseHold(this.#inboxes.get(id)!);
 	}
 	/** No eviction during preflight. This runs only for a committed reservation or write. */
 	private makeRoom(bytes: number, records = 0): void {
@@ -185,6 +209,8 @@ export class Board {
 					this.#bytes -= inbox.reportBytes!;
 					this.#reclaimable -= inbox.reportBytes!;
 				}
+				// Only a fully delivered group can lose a row. Its other members stay public by address.
+				if (member.blindGroup) this.#groups.delete(member.blindGroup);
 				this.#inboxes.delete(member.workerId);
 				this.#addresses.delete(addressKey(member.name));
 				this.#records--;
@@ -202,6 +228,8 @@ export class Board {
 			const item = inbox.final!;
 			inbox.final = Object.freeze({ workerId: item.workerId, name: item.name, epoch: item.epoch, route: item.route,
 				exit: item.exit, seq: item.seq, at: item.at, text: "", expired: true });
+			const group = inbox.member!.blindGroup && this.#groups.get(inbox.member!.blindGroup);
+			if (group) group.revealed = undefined;
 			this.#view?.expired?.(inbox.final);
 			if (this.#bytes + bytes <= BOARD_BYTES) break;
 		}
@@ -212,7 +240,8 @@ export class Board {
 		const names = new Set<string>(), ids = new Set<string>();
 		for (const member of members) {
 			const key = addressKey(member.name);
-			if (this.rotated && !key.includes("~")) throw Error("Swarm address rotation requires a new admission. Nothing started.");
+			if (this.rotated && (!key.includes("~") || member.blindGroup && !member.blindGroup.includes("~")))
+				throw Error("Swarm address rotation requires a new admission. Nothing started.");
 			if (member.requestedName && this.#aliases.has(addressKey(member.requestedName))) throw Error("Duplicate Swarm alias");
 			if (member.after && !names.has(addressKey(member.after))) throw Error("Missing Swarm predecessor");
 			if (this.#addresses.has(key) || names.has(key) || ids.has(member.workerId) || this.#inboxes.has(member.workerId))
@@ -237,7 +266,6 @@ export class Board {
 						this.#inboxes.get(source)!.nextSuffix = suffix + 1;
 				}
 			}
-			if (member.replaces) inbox.replacement = true;
 			this.#inboxes.set(workerId, inbox);
 			if (after) this.#inboxes.get(this.resolve(after))!.holds++;
 			this.#addresses.set(addressKey(member.name), member.workerId);
@@ -566,7 +594,8 @@ export class Board {
 		}
 		if (bytes > POST_BYTES) this.makeRoom(bytes - POST_BYTES);
 		this.#bytes -= POST_BYTES - bytes;
-		if (bytes && !member.blindGroup) inbox.reportBytes = bytes;
+		if (exit === "failed") inbox.holds++; // Only the owner of the recovery chain releases this hold.
+		if (bytes) inbox.reportBytes = bytes;
 		inbox.final = Object.freeze({ workerId: id, name: member.name, epoch, route: member.route, exit,
 			...(exit === "failed" && failure ? { failure } : {}),
 			...(exit === "failed" && diagnostic ? { diagnostic: Object.freeze(diagnostic) } : {}),
@@ -575,31 +604,39 @@ export class Board {
 		return undefined;
 	}
 	get hasUnrevealedGroup(): boolean {
-		for (const group of this.#groups.values()) if (!group.revealed) return true;
+		for (const group of this.#groups.values()) if (group.nextOffset === undefined) return true;
 		return false;
 	}
 	blindGroups() {
 		const groups = [];
 		for (const [blindGroup, group] of this.#groups) {
-			const revealed = group.revealed !== undefined;
+			const revealed = group.nextOffset !== undefined;
 			groups.push({ blindGroup, remaining: group.remaining, readyForReveal: !revealed && group.remaining === 0, revealed });
 		}
 		return groups;
 	}
-	reveal(name: string): readonly Submission[] {
+	reveal(name: string, onReveal?: (name: string, items: readonly Submission[]) => void, offset = 0): readonly Submission[] {
 		if (typeof name !== "string" || name.length > MAX_ADDRESS_CHARS) throw Error("Invalid Swarm blind group");
 		const group = this.#groups.get(addressKey(name));
-		if (!group || group.remaining) throw Error("Swarm blind barrier not ready");
+		if (!group) throw Error("Unknown or expired Swarm blind group. Check the accepted blindGroup or read by member name.");
+		if (group.remaining) throw Error("Swarm blind barrier not ready");
+		if (offset >= group.ids.length) throw Error("Use the returned reveal offset");
 		if (!group.revealed) {
 			const initial: Submission[] = [];
 			for (const id of group.ids) initial.push(this.#inboxes.get(id)!.final!);
 			group.revealed = Object.freeze(initial);
 		}
+		if (group.nextOffset === undefined) {
+			group.nextOffset = 0;
+			onReveal?.(name, group.revealed);
+		}
 		return group.revealed;
 	}
 	outcome(id: string): Submission | undefined {
 		const inbox = this.#inboxes.get(id);
-		if (inbox?.member?.blindGroup && !this.#groups.get(inbox.member.blindGroup)?.revealed) return;
+		const name = inbox?.member?.blindGroup;
+		const group = name && this.#groups.get(name);
+		if (group && group.nextOffset === undefined) return;
 		return inbox?.final;
 	}
 	dispose(): void {

@@ -87,10 +87,18 @@ export function assignMemberNames(members: readonly SwarmMember[], occupied: Mem
 		if (current) addressChanges += " " + previous + " -> " + current + ".";
 	}
 	const result: SwarmMember[] = [];
+	let groups: Map<string, string> | undefined;
 	for (const member of members) {
 		const name = renamed.get(addressKey(member.name));
 		if (member.visibility === "blind") {
-			result.push(name ? Object.freeze({ ...member, name, requestedName: member.name }) : member);
+			let blindGroup = member.blindGroup!;
+			if (occupied.rotated) {
+				// A retired group must never serve another group's continuation offset.
+				groups ??= new Map();
+				if (!groups.has(blindGroup)) groups.set(blindGroup, suffixed(blindGroup, "~" + randomUUID()));
+				blindGroup = groups.get(blindGroup)!;
+			}
+			result.push(name ? Object.freeze({ ...member, name, blindGroup, requestedName: member.name }) : member);
 			continue;
 		}
 		const after = member.after && (renamed.get(member.after) ?? member.after);

@@ -82,9 +82,9 @@ export class WorkerActivity {
 		if (row.slow) this.slow--;
 		this.rows.delete(id);
 	}
-	forgetCompleted(id: string): void {
+	forgetSettled(id: string): void {
 		const row = this.rows.get(id);
-		if (!this.closed && row?.phase === "done") {
+		if (!this.closed && row && (row.phase === "done" || row.phase === "recovered" || row.phase === "stopped")) {
 			this.remove(id, row);
 			this.notify(performance.now());
 		}

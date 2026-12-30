@@ -2341,6 +2341,8 @@ test("blind submissions are sealed and stay private until everyone submits or ex
 	finish("three");
 	await team.waitForIdle();
 	assert.deepEqual(team.blindGroups(), [{ blindGroup: "first", remaining: 0, readyForReveal: true, revealed: false }]);
+	assert.throws(() => team.readReveal("first", 3), /offset/);
+	assert.equal(team.outcome("two"), undefined);
 	const initial = team.reveal("Ｆirst");
 	assert.deepEqual(team.blindGroups(), [{ blindGroup: "first", remaining: 0, readyForReveal: false, revealed: true }]);
 	assert.equal(team.readMember("two"), initial[1]);
@@ -3760,7 +3762,7 @@ test("fully served shared reports release bytes on demand and invalidate only th
 	assert.throws(() => team.post({ to: "reader0", kind: "work", text: "old" }));
 });
 
-test("only consecutive shared report pages qualify, a partial reread pins the body and invalid reservations release nothing", () => {
+test("member pages and reveal pages independently protect bodies, including on partial reread", () => {
 	const board = new Board();
 	const escaped = "\u0002".repeat(POST_BYTES);
 	board.reserve([member("first"), member("blind", "secret"), member("other")]);
@@ -3799,18 +3801,28 @@ test("only consecutive shared report pages qualify, a partial reread pins the bo
 	assert.equal(board.availableSubmissions, 0);
 	page(first);
 	assert.equal(board.availableSubmissions, 0);
+	revealPage(board.reveal("secret"), 0, board);
+	assert.equal(board.availableSubmissions, 1);
+	board.reserve([member("pressure")]);
+	assert.equal(board.outcome("id-blind")?.expired, true);
+	assert.equal(board.hasUnrevealedGroup, false);
+	const expired = board.reveal("secret");
+	assert.equal(expired[0], board.outcome("id-blind"));
+	assert.equal(JSON.parse(revealPage(expired, 0, board))[0].text, "");
 	board.dispose();
 	assert.equal(board.availableSubmissions, count);
 });
 
-test("record pressure keeps unread senders, predecessors, replacements and reports being paged", () => {
+test("record pressure keeps unread senders, predecessors, unresolved failures and reports being paged", () => {
 	const board = new Board();
 	const pinned = [member("reader"), member("author", undefined, true), { ...member("child"), after: "author" },
-		{ ...member("cover"), replaces: "old" }, member("long"), member("gone")];
+		member("failed"), member("long"), member("gone")];
 	board.reserve(pinned);
 	board.post("id-reader", { kind: "note", to: "coordinator", text: "note" });
 	const issued = JSON.parse(board.read("coordinator"));
-	for (const name of ["reader", "author", "cover", "long", "gone"]) {
+	board.finish("id-failed", 0, "failed", "");
+	reportPage(board.outcome("id-failed")!, 0, board);
+	for (const name of ["reader", "author", "long", "gone"]) {
 		board.finish("id-" + name, 0, "completed", name === "long" ? "\u0002".repeat(POST_BYTES) : name);
 		reportPage(board.outcome("id-" + name)!, 0, board);
 	}
@@ -3826,7 +3838,7 @@ test("record pressure keeps unread senders, predecessors, replacements and repor
 	board.reserve([member("new")]);
 	assert.throws(() => board.resolve("gone"), /expired/);
 	assert.throws(() => board.reserve([member("gone")]));
-	for (const name of ["reader", "author", "cover", "long"]) assert.equal(board.outcome("id-" + name)?.name, name);
+	for (const name of ["reader", "author", "failed", "long"]) assert.equal(board.outcome("id-" + name)?.name, name);
 	assert.equal(board.availableSubmissions, 0);
 	board.read("coordinator", issued.cursor);
 	board.read("coordinator", issued.cursor);
@@ -3836,39 +3848,66 @@ test("record pressure keeps unread senders, predecessors, replacements and repor
 	board.dispose();
 });
 
-test("turnover releases completed members from the open panel, dock and task indices", async t => {
+test("turnover retires settled chains, keeps skipped review facts and updates only the visible panel", async t => {
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
-	team.selectTask("review a project");
+	team.selectTask("build a project");
 	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
 	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
 	let renders = 0;
 	const panel = new SwarmPanel(team, { terminal: { rows: 32 }, requestRender() { renders++; } } as unknown as import("@super-pi/tui").TUI, () => {});
 	t.after(() => panel.dispose());
-	for (let i = 0; i <= BOARD_RECORDS; i++) {
-		const name = "entry" + i;
-		if (i === BOARD_RECORDS) {
-			assert.match(panel.render(100).join("\n"), /entry0\b/);
-			renders = 0;
-		}
-		accept(member(name));
+	accept(member("entry0", undefined, true), reviewer);
+	await tick();
+	finish("entry0", { status: "failed" });
+	await team.waitForIdle();
+	assert.equal(JSON.parse(team.readReport("review")).exit, "killed");
+	team.readReport("entry0");
+	accept({ ...member("entry2", undefined, true), replaces: "entry0" });
+	await tick();
+	finish("entry2");
+	await team.waitForIdle();
+	team.readReport("entry2");
+	accept(member("entry3", "old"));
+	await tick();
+	finish("entry3", { status: "failed" });
+	await team.waitForIdle();
+	team.readReveal("old");
+	team.recover("entry3", "completed locally");
+	for (let i = 4; i < BOARD_RECORDS; i += FIXTURE_CONCURRENCY) {
+		const batch = Array.from({ length: FIXTURE_CONCURRENCY }, (_, j) => member("entry" + (i + j)));
+		accept(...batch);
 		await tick();
-		finish(name);
+		for (const item of batch) finish(item.name);
 		await team.waitForIdle();
-		team.readReport(name);
+		for (const item of batch) team.readReport(item.name);
 		team.wake.acknowledge(team.wake.snapshot());
 	}
-	assert.equal(team.coordination.participants.size, BOARD_RECORDS);
-	assert.equal(team.coordination.participants.has("id-entry0"), false);
-	assert.equal(team.activity.rows.has("id-entry0"), false);
-	assert.equal(team.activity.counts.done, BOARD_RECORDS);
-	assert.equal(team.summary().done, BOARD_RECORDS + 1);
-	assert.equal(team.size, 0);
+	assert.match(panel.render(100).join("\n"), /entry0\b/);
+	renders = 0;
+	accept(member("new1"), member("new2"), member("new3"), member("new4"), member("new5"));
 	assert.equal(renders, 1);
-	const lines = panel.render(100).join("\n");
-	assert.doesNotMatch(lines, /entry0\b/);
-	assert.match(lines, new RegExp("entry" + (BOARD_RECORDS - 1)));
-	assert.throws(() => team.readReport("entry0"), /expired/);
+	assert.equal(team.size, 5);
+	assert.equal(team.coordination.participants.size, BOARD_RECORDS);
+	assert.equal(team.activity.rows.size, BOARD_RECORDS);
+	assert.equal(team.activity.counts.done, BOARD_RECORDS - 5);
+	assert.equal(team.activity.counts.recovered + team.activity.counts.stopped, 0);
+	assert.equal(team.summary().done, BOARD_RECORDS - 3);
+	assert.equal(team.summary().failed, 2);
+	assert.equal(team.summary().recovered, 2);
+	assert.equal(team.summary().stopped, 1);
+	assert.equal(team.summary().archived, 5);
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "entry0" }]);
+	assert.doesNotMatch(panel.render(100).join("\n"), /entry[0-4]\b/);
+	for (const name of ["entry0", "review", "entry2", "entry3", "entry4"]) {
+		assert.equal(team.coordination.participants.has("id-" + name), false);
+		assert.equal(team.activity.rows.has("id-" + name), false);
+		assert.throws(() => team.readReport(name), /expired/);
+	}
+	assert.throws(() => team.readReveal("old", 1), /expired/);
+	team.selectTask("next");
+	assert.equal(team.summary().recovered, 0);
+	assert.equal(team.summary().archivedSkippedReviews, undefined);
 });
 
 test("board pressure charges messages and reserved verification replies only on commit", () => {
@@ -4025,7 +4064,7 @@ test("report previews preserve both edges and page only after reveal", () => {
 	const rows = board.reveal("sealed");
 	let offset = 0, seen = 0;
 	do {
-		const raw = revealPage(rows, offset);
+		const raw = revealPage(rows, offset, board);
 		assert.ok(Buffer.byteLength(raw) <= PAGE_BYTES);
 		const page = JSON.parse(raw);
 		for (const item of page.submissions ?? page) {
@@ -4035,15 +4074,26 @@ test("report previews preserve both edges and page only after reveal", () => {
 		offset = page.nextOffset;
 	} while (offset);
 	assert.equal(seen, members.length);
+	const available = Math.floor((BOARD_BYTES - board.bytes) / POST_BYTES);
+	assert.equal(board.availableSubmissions, available, "previews do not release bodies");
 	let whole = "";
 	do {
-		const raw = reportPage(rows[0], offset);
+		const raw = reportPage(rows[0], offset, board);
 		assert.ok(Buffer.byteLength(raw) <= PAGE_BYTES);
 		const page = JSON.parse(raw);
 		whole += page.text;
 		offset = page.nextOffset;
 	} while (offset);
 	assert.equal(whole, escaped);
+	const served = board.availableSubmissions;
+	assert.ok(served > available);
+	const next = JSON.parse(revealPage(rows, 0, board)).nextOffset;
+	assert.ok(next);
+	assert.equal(board.availableSubmissions, available);
+	revealPage(rows, rows.length - 1, board);
+	assert.equal(board.availableSubmissions, available);
+	for (let cursor = next; cursor;) cursor = JSON.parse(revealPage(rows, cursor, board)).nextOffset;
+	assert.equal(board.availableSubmissions, served);
 	assert.throws(() => reportPage(rows[0], escaped.length - 1));
 	assert.equal(board.reveal("sealed"), rows);
 	board.dispose();
