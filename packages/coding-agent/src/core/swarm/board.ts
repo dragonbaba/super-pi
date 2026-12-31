@@ -632,6 +632,11 @@ export class Board {
 		}
 		return group.revealed;
 	}
+	/** Only contiguous report reads and a completed blind reveal count. Previews never qualify. */
+	readSubmission(id: string): Submission | undefined {
+		const inbox = this.#inboxes.get(id);
+		return inbox && this.#served.has(inbox) ? inbox.final : undefined;
+	}
 	outcome(id: string): Submission | undefined {
 		const inbox = this.#inboxes.get(id);
 		const name = inbox?.member?.blindGroup;

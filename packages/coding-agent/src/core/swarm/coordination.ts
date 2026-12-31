@@ -157,7 +157,7 @@ export class SwarmCoordination {
 			skippedReviews: skippedReviews.length ? skippedReviews : undefined, moreSkippedReviews: omittedReviews || undefined,
 			failures, moreFailures: omittedFailures || undefined,
 			failureGuidance: failures || omittedFailures ? "Inspect partial work. If unassigned spawn a shared member in the same role with replaces set to the failed name. Do not duplicate assigned work. After verifying local completion or handoff use recover(name,text) with evidence. Check status for omissions." : undefined,
-			reviewGuidance: skippedReviews.length || omittedReviews ? "These reviews did not run. Check later evidence and reassign only missing checks after integration. Use status for omitted reviews." : undefined,
+			reviewGuidance: skippedReviews.length || omittedReviews ? "Inspect status for reviewId and scope. After integration assign an independent verifier with that scope. Read the full report and resolve all findings before record_review(reviewId,reviewerId,evidence). Use the report's workerId as reviewerId." : undefined,
 			available: available.length ? available : undefined });
 	}
 }

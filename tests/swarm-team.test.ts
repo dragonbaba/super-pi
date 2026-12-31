@@ -95,6 +95,39 @@ test("parallel follow-ups admit all or none, renew sleeping authors together and
 		assert.equal(events.filter(e => e.startsWith("renew ")).length, 4 * (wave - 1));
 	}
 	assert.equal(team.summary().failed, 0);
+
+	team.selectTask("build the next release");
+	team.postBatch([assignments[0], assignments[1]]);
+	await tick();
+	finish("weather", { status: "blocked", interrupted: true, text: "Interrupted release" });
+	await team.waitForIdle();
+	assert.equal(team.status("review").state, "killed");
+	assert.equal(team.status("review").review?.state, "pending");
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "weather", state: "pending" }]);
+	accept({ ...member("early"), capability: "verifier" });
+	await tick();
+	finish("early");
+	await team.waitForIdle();
+	team.readReport("early");
+	team.kill("weather");
+	await team.waitForIdle();
+	assert.throws(() => team.recordReview("id-review", "id-early", "Before stop"), /after handoff/);
+	accept({ ...member("fresh"), capability: "verifier" });
+	await tick();
+	finish("fresh");
+	await team.waitForIdle();
+	const report = JSON.parse(team.readReport("fresh"));
+	assert.equal(team.recordReview("id-review", report.workerId, "Checked release after stop").state, "reviewed");
+
+	accept(member("old", undefined, true), { ...member("late"), capability: "verifier" });
+	await tick();
+	team.selectTask("build a third release");
+	team.post({ kind: "work", to: "late", text: "also inspect the third release" });
+	finish("old", { status: "failed" });
+	await team.waitForIdle();
+	assert.equal(team.status("late").skippedFor, "old");
+	assert.equal(team.status("late").review, undefined);
+	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews, undefined);
 });
 
 test("batch rejection identifies unavailable shared members without disclosing private targets or delivering partial work", async t => {
@@ -1785,7 +1818,7 @@ test("taking over before yield preserves the cancelled review without reopening 
 	assert.match(team.coordination.checkpoint([{ toolName: "swarm" } as import("@super-pi/ai").ToolResultMessage], true)!, /compaction/);
 	const context = JSON.parse(team.coordinationContext());
 	assert.equal(context.decisions, undefined);
-	assert.deepEqual(context.skippedReviews, [{ name: "review", author: "author" }]);
+	assert.deepEqual(context.skippedReviews, [{ name: "review", author: "author", state: "pending" }]);
 	assert.equal(prompts.length, 1);
 	team.post({ kind: "work", to: "author", text: "new work" });
 	await tick();
@@ -3228,18 +3261,49 @@ test("interrupting a slow author keeps the recovered work separate from the skip
 	await team.waitForIdle();
 	assert.equal(starts.length, 1);
 	assert.equal(team.status("author").state, "completed");
-	const skipped = [{ name: "review", author: "author" }];
+	const skipped = [{ name: "review", author: "author", state: "pending" }];
 	team.wake.acknowledge(team.wake.snapshot());
 	assert.equal(team.unfinished, false);
 	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, skipped);
-	accept({ ...member("second"), capability: "verifier" });
+	const gap = team.status("review").review!;
+	assert.equal(gap.state, "pending");
+	assert.equal(gap.scope, "file");
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const panel = new SwarmPanel(team, { terminal: { rows: 32 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
+	t.after(() => panel.close());
+	panel.handleInput("\x1b[B");
+	assert.match(panel.render(120).join(""), /待补审/);
+	accept(member("observer"), { ...member("partial"), capability: "verifier", scope: "part" },
+		{ ...member("second"), capability: "verifier" });
 	await tick();
-	finish("second");
+	finish("observer");
+	finish("partial");
+	finish("second", { status: "done", text: "x".repeat(PAGE_BYTES) });
 	await team.waitForIdle();
+	const record = (id: string) => team.recordReview(gap.reviewId, id, "Checked the integrated file. No open findings.");
+	for (const name of ["observer", "partial"]) assert.throws(() => record(JSON.parse(team.readReport(name)).workerId), /verifier/);
+	let page = JSON.parse(team.readReport("second"));
+	assert.ok(page.nextOffset);
+	assert.throws(() => record(page.workerId), /read/);
+	while (page.nextOffset) page = JSON.parse(team.readReport("second", page.nextOffset));
 	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, skipped);
-	const epoch = team.status("second").epoch;
+	team.wake.acknowledge(team.wake.snapshot());
+	const reviewed = record(page.workerId);
+	assert.equal(reviewed.state, "reviewed");
+	assert.equal(reviewed.proof?.seq, page.seq);
+	assert.equal(team.status("review").state, "killed");
+	assert.equal(team.unfinished, false);
+	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews, undefined);
+	const frame = panel.render(120);
+	assert.match(frame.join(""), /已补审/);
+	assert.ok(frame.join("").includes("补审记录 · 版本 " + page.epoch + "  second"));
+	assert.equal(panel.render(120), frame);
 	team.invalidate();
-	assert.equal(team.evidence(epoch), "stale");
+	assert.equal(team.evidence(page.epoch), "stale");
+	assert.equal(record(page.workerId).state, "stale");
+	assert.match(panel.render(120).join(""), /补审已过期/);
+	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews[0].state, "stale");
 });
 
 for (const resumable of [true, false]) test("interrupted author handoff retains the missed review, resumable=" + resumable, async t => {
@@ -3265,18 +3329,31 @@ for (const resumable of [true, false]) test("interrupted author handoff retains 
 	assert.match(frame.join(""), /未执行审查 review.*HTTP 503.*交接消息已送达/);
 	assert.match(frame.join(""), resumable ? /Resume with blockerId/ : /历史超出保留上限/);
 	panel.close();
+	const reviewId = team.status("review").review!.reviewId;
+	accept({ ...member("early"), capability: "verifier" });
+	await tick();
+	finish("early");
+	await team.waitForIdle();
+	team.readReport("early");
+	assert.throws(() => team.recordReview(reviewId, "id-early", "Before handoff"), /handoff/);
 	const receipt = resumable ? team.decide("takeover", "author", author.blockerId!) :
 		team.recover("author", "verified existing work");
 	assert.equal(receipt.skippedReview, "review");
 	assert.match(receipt.guidance!, /Reassign/);
 	assert.equal(team.summary().unhandledFailures ?? 0, 0);
-	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "author" }]);
-	accept({ ...member("recheck"), capability: "verifier" });
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "author", state: "pending" }]);
+	assert.throws(() => team.recordReview(reviewId, "id-early", "Before handoff"), /after handoff/);
+	accept({ ...member("recheck", "independent"), capability: "verifier" });
 	await tick();
-	finish("recheck");
+	finish("recheck", { status: "done", text: "report", originalBytes: resumable ? undefined : REPORT_BYTES + 1 });
 	await team.waitForIdle();
 	assert.equal(team.status("review").state, "killed");
 	assert.equal(team.status("recheck").state, "completed");
+	const record = () => team.recordReview(reviewId, "id-recheck", "Checked all findings");
+	assert.throws(record, /read/);
+	team.readReveal("independent");
+	if (resumable) assert.equal(record().state, "reviewed");
+	else assert.throws(record, /Truncated/);
 });
 
 test("response recovery withdraws only the matching alert, preserving other members and quiet handoffs", async () => {
@@ -3874,13 +3951,16 @@ test("turnover retires settled chains, keeps skipped review facts and updates on
 	await team.waitForIdle();
 	team.readReveal("old");
 	team.recover("entry3", "completed locally");
+	const reviewId = team.status("review").review!.reviewId;
 	for (let i = 4; i < BOARD_RECORDS; i += FIXTURE_CONCURRENCY) {
 		const batch = Array.from({ length: FIXTURE_CONCURRENCY }, (_, j) => member("entry" + (i + j)));
+		if (i === 4) for (let k = 0; k < 2; k++) batch[k] = { ...batch[k], capability: "verifier" };
 		accept(...batch);
 		await tick();
 		for (const item of batch) finish(item.name);
 		await team.waitForIdle();
 		for (const item of batch) team.readReport(item.name);
+		if (i === 4) assert.equal(team.recordReview(reviewId, "id-entry4", "No findings").state, "reviewed");
 		team.wake.acknowledge(team.wake.snapshot());
 	}
 	assert.match(panel.render(100).join("\n"), /entry0\b/);
@@ -3897,7 +3977,11 @@ test("turnover retires settled chains, keeps skipped review facts and updates on
 	assert.equal(team.summary().recovered, 2);
 	assert.equal(team.summary().stopped, 1);
 	assert.equal(team.summary().archived, 5);
-	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "entry0" }]);
+	assert.equal(team.summary().archivedSkippedReviews![0].state, "unavailable");
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "entry0", state: "unavailable" }]);
+	team.recordReview(reviewId, "id-entry5", "Independent confirmation");
+	assert.equal(team.summary().archivedSkippedReviews![0].state, "reviewed");
+	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews, undefined);
 	assert.doesNotMatch(panel.render(100).join("\n"), /entry[0-4]\b/);
 	for (const name of ["entry0", "review", "entry2", "entry3", "entry4"]) {
 		assert.equal(team.coordination.participants.has("id-" + name), false);

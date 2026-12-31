@@ -18,9 +18,17 @@ const bidi = /\p{Bidi_Control}/gu;
 const empty: string[] = [];
 function plain(value: string): string { return safeMenuText(value).replace(bidi, ""); }
 
+type ReviewState = ReturnType<SwarmTeam["reviewState"]>;
+const reviewLabels = { pending: "待补审", reviewed: "已补审", stale: "补审已过期", unavailable: "补审报告已失效" };
+
+function reviewSummary(team: SwarmTeam, row: Row, state: ReviewState): string {
+	const proof = state && team.reviewProof(row.reviewId!);
+	return (state ? reviewLabels[state] + "  " : "") + "原审查未执行，前置成员 " + plain(row.skippedFor!) + " 当时未完成" +
+		(proof ? "\n补审记录 · 版本 " + proof.epoch + "  " + plain(proof.reviewer) : "");
+}
+
 function summary(row: Row, recent?: string): string {
 	if (row.visibility === "blind" && !row.submission) return "盲测尚未揭示";
-	if (row.skippedFor) return "前置成员 " + plain(row.skippedFor) + " 未完成，审查未执行";
 	const fault = row.diagnostic;
 	const missed = row.skippedReview ? "未执行审查 " + plain(row.skippedReview) + "\n" : "";
 	if (fault || row.replacedBy || row.recoveryEvidence) {
@@ -67,6 +75,7 @@ export class SwarmPanel implements TeamView {
 	private readonly paste = new PasteBuffer();
 	private readonly pages = new DialogPages();
 	private displayed?: Row;
+	private displayedReview?: ReviewState;
 	private readonly rows: Row[] = [];
 	private readonly indices = new Map<string, number>();
 	private readonly recent = new Map<string, string>();
@@ -136,7 +145,10 @@ export class SwarmPanel implements TeamView {
 		if (index === undefined) return;
 		const row = this.rows[index];
 		row.submission = item;
-		if (this.displayed !== row) return;
+		if (this.displayed !== row) {
+			if (this.displayed?.reviewId && this.team?.reviewState(this.displayed.reviewId) !== this.displayedReview) this.refresh();
+			return;
+		}
 		this.displayed = undefined;
 		this.pages.reset();
 		if (this.nav.current === "members") this.refresh();
@@ -307,12 +319,18 @@ export class SwarmPanel implements TeamView {
 	render(width: number): string[] {
 		if (!this.team || width < 1) return empty;
 		const height = menuHeight(this.tui!.terminal.rows);
+		const row = this.rows[this.selected];
+		const review = row?.reviewId ? this.team.reviewState(row.reviewId) : undefined;
+		if (review !== this.displayedReview) {
+			this.displayedReview = review;
+			this.displayed = undefined;
+			this.frame = undefined;
+		}
 		if (this.frame && width === this.width && height === this.height) return this.frame;
 		this.width = width;
 		this.height = height;
 		const lines: string[] = [];
 		const screen = this.nav.current;
-		const row = this.rows[this.selected];
 		this.painted = undefined;
 		if (height < 6 || width < 22) {
 			lines.push(truncatePanelText("放大窗口 · Esc 返回", width));
@@ -357,7 +375,9 @@ export class SwarmPanel implements TeamView {
 				plain(row.model) + "  ·  " + (row.thinkingLevel ?? "off") + "\n" +
 				(row.tokens === undefined ? "用量未报" : row.tokens + " tokens  ·  缓存 " + (row.cacheRead ?? "未知") + "  ·  " +
 					(row.cost === undefined ? "费用未知" : "≈ $" + row.cost.toFixed(5))) +
-				"\n职责  " + plain(row.charter) + "\n证据 · 版本 " + row.epoch + "  " + summary(row, this.recent.get(row.name)));
+				"\n职责  " + plain(row.charter) + "\n" +
+				(row.skippedFor ? reviewSummary(this.team!, row, this.displayedReview) :
+					"证据 · 版本 " + row.epoch + "  " + summary(row, this.recent.get(row.name))));
 		}
 		this.pages.layout(cols, available);
 		for (let i = 0; i < roster; i++) {
