@@ -112,7 +112,7 @@ import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
 import { SessionListCache } from "../../core/session-list-cache.ts";
 import { type SessionEntry, SessionManager, sessionEntryToContextMessages, treeNavigationLeafId } from "../../core/session-manager.ts";
-import { startedVerification, swarmFileNotice, swarmRecoveryNotice, VERIFICATION_START } from "../../core/swarm/delivery-history.ts";
+import { recordDispatch, startedVerification, swarmFileNotice, swarmRecoveryNotice, VERIFICATION_START } from "../../core/swarm/delivery-history.ts";
 import { formatToolResultBudgetStatus, parseToolResultBudgetCommand } from "../../core/tool-result-budget-status.ts";
 import { formatAutoCompactionStatus, parseAutoCompactionPercentage } from "../../core/auto-compaction-status.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
@@ -5817,7 +5817,8 @@ export class InteractiveMode {
 		const items: RenderSessionItem[] = [];
 		let assistant: Extract<SessionEntry, { type: "message" }> | undefined;
 		let controls: Map<object, "hide" | "redact"> | undefined;
-		let spawn: string | undefined;
+		// Only a replay with multiple trusted dispatches needs an index. Drop it at stop or after this rebuild.
+		let spawn: string | Map<string, number> | undefined;
 		let spawnIndex = -1, answered = -1, firstFile = -1, lastFile = -1;
 		let checkpoint: Extract<SessionEntry, { type: "message" }> | undefined;
 		let linked = false;
@@ -5851,7 +5852,10 @@ export class InteractiveMode {
 					const match = archivedControlCall(assistant, entry, controls ??= new Map());
 					if (match === true) {
 						if (verification === entry.swarmVerificationId) verification = undefined;
-					} else if (match) { spawn = match; spawnIndex = index; }
+					} else if (match && !this.session.interactiveSwarm) {
+						spawn = recordDispatch(spawn, spawnIndex, match, index);
+						spawnIndex = index;
+					}
 				}
 			} else if (entry.type === "custom" && entry.customType === VERIFICATION_START) {
 				// Verification holds the exclusive writer lease. A new batch cannot settle an earlier missing result.
@@ -5860,10 +5864,11 @@ export class InteractiveMode {
 				if (!verification) interrupted = true;
 				continue; // Recovery metadata never creates a transcript item or breaks a read group.
 			} else if (entry.type === "custom" && entry.customType === FILE_RESULT_ENTRY) {
-				if (firstFile <= spawnIndex) firstFile = index;
+				if (spawn && firstFile < 0) firstFile = index;
 				lastFile = index;
 			} else if (entry.type === "custom" && entry.customType === "swarm-stopped-v1") {
 				spawn = undefined;
+				firstFile = -1;
 				checkpoint = undefined;
 			}
 			if (entry.type === "compaction") {
@@ -5885,7 +5890,7 @@ export class InteractiveMode {
 		if (checkpoint) notice += swarmRecoveryNotice(checkpoint, this.sessionManager, linked);
 		if (spawn) {
 			if (answered < spawnIndex) notice += "上次团队派工后没有最终答复。";
-			if (lastFile > spawnIndex) notice += swarmFileNotice(entries, spawn, firstFile, lastFile, answered);
+			if (firstFile >= 0) notice += swarmFileNotice(entries, spawn, firstFile, lastFile, answered);
 		}
 		if (!notice) return;
 		const manager = this.sessionManager;

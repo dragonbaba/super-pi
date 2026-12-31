@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { MAX_STRUCTURED_MUTATION_RECEIPTS, validMutationOutcome } from "../files/change-receipts.ts";
-import { delegatedCallPrefix, FILE_RESULT_ENTRY, type FileResultEnvelope, parseFileResultEnvelope,
+import { delegatedCallPrefix, delegatedPrefixEnd, FILE_RESULT_ENTRY, type FileResultEnvelope, parseFileResultEnvelope,
 	parseFileResultPayload, sameResultBinding } from "../files/file-result-protocol.ts";
 import type { SessionEntry, SessionManager, SessionMessageEntry } from "../session-manager.ts";
 import type { SwarmCriteria } from "./criteria.ts";
@@ -108,9 +108,24 @@ export function startedVerification(data: unknown, assistantId?: string): string
 		count(start.revision) && count(start.epoch)) return start.verificationId;
 }
 
+/** The first receipt for a call ID is the earliest point its journal can belong to this branch. */
+export function recordDispatch(spawn: string | Map<string, number> | undefined, previous: number, id: string, index: number) {
+	if (!spawn) return id;
+	if (typeof spawn === "string") {
+		const first = delegatedCallPrefix(spawn);
+		spawn = new Map<string, number>();
+		spawn.set(first, previous);
+	}
+	const prefix = delegatedCallPrefix(id);
+	if (!spawn.has(prefix)) spawn.set(prefix, index);
+	return spawn;
+}
+
 /** A progress reply may precede a delegated write. Only its own result can settle an intent. */
-export function swarmFileNotice(entries: SessionEntry[], spawn: string, start: number, end: number, answered: number): string {
-	const prefix = delegatedCallPrefix(spawn);
+export function swarmFileNotice(entries: SessionEntry[], spawn: string | ReadonlyMap<string, number>,
+	start: number, end: number, answered: number): string {
+	const owners = typeof spawn === "string" ? delegatedCallPrefix(spawn) : spawn;
+	let lastId: string | undefined, acceptedAt: number | undefined;
 	const uncertain = "团队文件操作未确认，副作用待查。请勿直接重试。";
 	let changed = false;
 	// Only unresolved intents in this replay. Never retain decoded payloads or index completed calls.
@@ -119,7 +134,16 @@ export function swarmFileNotice(entries: SessionEntry[], spawn: string, start: n
 		const entry = entries[i];
 		if (entry.type !== "custom" || entry.customType !== FILE_RESULT_ENTRY) continue;
 		const id = (entry.data as FileResultEnvelope | undefined)?.toolCallId;
-		if (typeof id !== "string" || !id.startsWith(prefix)) continue;
+		if (typeof id !== "string") continue;
+		if (id !== lastId) {
+			lastId = id;
+			const length = delegatedPrefixEnd(id);
+			if (!length) acceptedAt = undefined;
+			else if (typeof owners === "string")
+				acceptedAt = length === owners.length && id.startsWith(owners) ? start - 1 : undefined;
+			else acceptedAt = owners.get(id.slice(0, length));
+		}
+		if (acceptedAt === undefined || acceptedAt >= i) continue;
 		try {
 			const data = parseFileResultEnvelope(entry.data);
 			const item = parseFileResultPayload(data);
