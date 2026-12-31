@@ -94,13 +94,22 @@ export class SwarmDeliveryHistory {
 
 function count(value: number): boolean { return Number.isSafeInteger(value) && value >= 0; }
 
-const taskId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const identity = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export const VERIFICATION_START = "swarm-verification-start-v1";
+
+export function startedVerification(data: unknown, assistantId?: string): string | undefined {
+	const start = data as { assistantId: string; verificationId: string; taskId: string; revision: number; epoch: number };
+	if (assistantId && start?.assistantId === assistantId && typeof start.verificationId === "string" &&
+		identity.test(start.verificationId) && typeof start.taskId === "string" && identity.test(start.taskId) &&
+		count(start.revision) && count(start.epoch)) return start.verificationId;
+}
 
 export function swarmRecoveryNotice(entry: SessionMessageEntry, session: SessionManager, linked: boolean): string {
 	const mark = entry.swarmCheckpoint;
 	const uncertain = "上次团队验证记录不完整或会话、工作区已变化。验收与交付待核对。";
 	if (!linked || !mark || mark.v !== 1 || mark.scope !== scope(session) || typeof mark.taskId !== "string" ||
-		!taskId.test(mark.taskId) || !count(mark.revision) || !mark.revision || !count(mark.criteria) || !mark.criteria ||
+		!identity.test(mark.taskId) || !count(mark.revision) || !mark.revision || !count(mark.criteria) || !mark.criteria ||
 		!count(mark.epoch)) return uncertain;
 	const { phase, facts } = mark;
 	const prefix = "上次登记验证的团队任务第 " + mark.revision + " 版。";

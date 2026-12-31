@@ -88,6 +88,8 @@ export interface SessionMessageEntry extends SessionEntryBase {
 	message: AgentMessage;
 	/** Host presentation only. Never part of the tool result or provider history. */
 	swarmCallEntryId?: string;
+	/** Host-observed terminal execution, paired with the pre-command admission on this branch. */
+	swarmVerificationId?: string;
 	/** Fold only this assistant's thinking in the transcript, including after restart. */
 	swarmThinking?: true;
 	/** Read-only recovery facts, outside the message sent to the provider. */
@@ -1241,7 +1243,8 @@ export class SessionManager {
 	 * so it is easier to find them.
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
-	appendMessage(message: Message | CustomMessage | BashExecutionMessage, swarmCallEntryId?: string,
+	appendMessage(message: Message | CustomMessage | BashExecutionMessage,
+		swarmOwner?: string | { assistantId: string; verificationId: string },
 		undispatchedControl?: string, swarmThinking = false, retry = false, delivery?: SwarmDeliveryHistory): string {
 		const entry: SessionMessageEntry = {
 			type: "message",
@@ -1257,7 +1260,9 @@ export class SessionManager {
 				entry.retryOf = parent.id;
 			}
 		}
-		if (swarmCallEntryId && message.role === "toolResult") {
+		if (swarmOwner && message.role === "toolResult") {
+			const swarmCallEntryId = typeof swarmOwner === "string" ? swarmOwner : swarmOwner.assistantId;
+			if (typeof swarmOwner !== "string") entry.swarmVerificationId = swarmOwner.verificationId;
 			if (message.isError) entry.swarmRedaction = {
 				assistantId: swarmCallEntryId, toolName: message.toolName, callIds: [message.toolCallId],
 			};

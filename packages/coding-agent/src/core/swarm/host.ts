@@ -25,7 +25,9 @@ import { NEXT_ROUND } from "./coordination.ts";
 import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts";
 import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
 import { commandsSchema, criterionSchema, failureCauseSchema, requestIdSchema, sourceIdSchema, type Criterion, type FailureCause } from "./verification-schema.ts";
-import type { VerificationResult } from "./verification.ts";
+import type { VerificationResult, VerificationStart } from "./verification.ts";
+import type { SessionManager } from "../session-manager.ts";
+import { VERIFICATION_START } from "./delivery-history.ts";
 import type { Sampling } from "./observations.ts";
 import type { SwarmTeam } from "./team.ts";
 import type { Wake } from "./wake.ts";
@@ -250,6 +252,7 @@ export interface SwarmOptions {
 	definition(): ToolDefinition | undefined;
 	tools(): string[];
 	hasShellPrefix?(): boolean;
+	verificationSession?: SessionManager;
 	observationAuthority?(): AbortSignal | undefined;
 	observationBranch?(): string | null;
 	assertCurrent(): void;
@@ -324,7 +327,7 @@ export class SwarmHost {
 	readonly #routePrompt: string;
 	readonly #controller = new AbortController();
 	#grants = new WeakMap<object, Grant>();
-	readonly #success = new Map<string, string>();
+	readonly #receipts = new Map<string, string | { text: string; assistantId: string; verificationId: string; error: boolean }>();
 	readonly #calls = new Set<string>();
 	// Only the approved verification channel owns a whole-workspace tool lease.
 	readonly #verification = new Set<string>();
@@ -426,6 +429,7 @@ export class SwarmHost {
 		grant.signal.throwIfAborted();
 		signal?.throwIfAborted();
 		let text: string;
+		let verificationId: string | undefined;
 		let terminate = false;
 		const team = this.#options.scheduler.controls;
 		const lastPoll = this.#pollRevision;
@@ -523,10 +527,16 @@ export class SwarmHost {
 			else {
 				const reason = fresh ? team?.requestWait() : undefined;
 				terminate = reason === "waiting";
+				// Only the original, host-observed outcome may settle this batch's start record.
+				const last = reply.checks.at(-1);
+				if (fresh && last && (reply.status === "failed" || last.successful && reply.status !== "blocked" ||
+					last.status === "blocked" && last.sideEffects === "none")) verificationId = reply.verificationId;
 				if (reply.status === "blocked") {
 					text = `Verification was blocked (${JSON.stringify(reply.requestId)}). ${reply.failureKind ?? ""} ${reply.diagnostic ?? ""} ` +
 						(reply.checks.length ? "Inspect read(requestId) for recorded checks. " : "No commands ran. ") +
 						"Do not retry the same requestId." + (fresh ? " " + REVIEW_GUIDANCE : "");
+					if (verificationId && this.#assistant)
+						this.#receipts.set(id, { text, assistantId: this.#assistant, verificationId, error: true });
 					return { content: [{ type: "text", text }], details: undefined, isError: true, terminate };
 				}
 				text = JSON.stringify(fresh ? { ...reply, waiting: terminate, reason,
@@ -548,7 +558,8 @@ export class SwarmHost {
 			const guidance = routes.length ? this.#strategy() : undefined;
 			text = JSON.stringify({ routes, guidance });
 		}
-		this.#success.set(id, text);
+		this.#receipts.set(id, verificationId && this.#assistant ?
+			{ text, assistantId: this.#assistant, verificationId, error: false } : text);
 		return { content: [{ type: "text", text }], details: undefined, terminate };
 	};
 
@@ -609,6 +620,16 @@ export class SwarmHost {
 		const team = this.#options.scheduler.controls;
 		return this.#routePrompt && team?.ordered && !team.build ? DISPATCH_REMINDER : undefined;
 	}
+
+	readonly #recordVerification: VerificationStart = (verificationId, request) => {
+		this.assertActive();
+		const manager = this.#options.verificationSession!;
+		const assistantId = this.#assistant;
+		if (!assistantId || !manager.getEntry(assistantId)) throw Error("Missing verification owner");
+		if (manager.isPersisted()) manager.ensureOperationStorage();
+		manager.appendCustomEntry(VERIFICATION_START, { assistantId, verificationId, taskId: request.taskId,
+			revision: request.taskRevision, epoch: request.targetEpoch });
+	};
 
 	async #control(cmd: Exclude<Action, { action: "wait" | "post" }>, grant: Grant, execution?: AbortSignal): Promise<string | VerificationResult> {
 		const { scheduler, mode, boundary, cwd } = this.#options;
@@ -672,7 +693,7 @@ export class SwarmHost {
 					return grant.open({ verification: true, profile: { mode, workspace: root.canonical, cwd: root.canonical, directories: this.#options.directories,
 						writable: mode !== "read-only", generation: boundary.generation }, tools, delegated: this.#verification,
 						signal: lease, assertCurrent: guard, toolCallId: grant.id });
-				}, signal, this.#options.hasShellPrefix);
+				}, signal, this.#options.hasShellPrefix, this.#options.verificationSession ? this.#recordVerification : undefined);
 			}
 		}
 	}
@@ -809,14 +830,26 @@ export class SwarmHost {
 	controlOwner(message: ToolResultMessage): string | undefined {
 		if (message.toolName === this.definition.name && this.#calls.has(message.toolCallId)) return this.#assistant;
 	}
+	archiveReceipt(message: ToolResultMessage) {
+		const owner = this.controlOwner(message);
+		if (!owner) return;
+		if (message.details === undefined && message.content.length === 1 && message.content[0].type === "text") {
+			const saved = this.#receipts.get(message.toolCallId);
+			if (typeof saved === "string") {
+				if (!message.isError && saved === message.content[0].text) return owner;
+			} else if (saved && saved.assistantId === owner && saved.error === !!message.isError &&
+				saved.text === message.content[0].text) return saved;
+		}
+		if (message.isError) return owner;
+	}
 	receipt(message: ToolResultMessage): string | undefined {
-		if (message.isError || message.details !== undefined ||
-			message.content.length !== 1 || message.content[0].type !== "text") return;
-		if (this.#success.get(message.toolCallId) === message.content[0].text) return this.controlOwner(message);
+		if (message.isError) return;
+		const saved = this.archiveReceipt(message);
+		return typeof saved === "string" ? saved : saved?.assistantId;
 	}
 	endTurn(final = false): void {
 		if (final) this.#pollRevision = -1;
-		this.#assistant = undefined; this.#calls.clear(); this.#success.clear();
+		this.#assistant = undefined; this.#calls.clear(); this.#receipts.clear();
 		this.#turnPosts = undefined;
 	}
 

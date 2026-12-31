@@ -15,6 +15,7 @@ export interface VerificationRequest extends VerificationSpec {
 	readonly targetEpoch: number;
 	readonly taskRevision: number;
 }
+export type VerificationStart = (verificationId: string, request: VerificationRequest) => void;
 export interface CheckObservation {
 	index: number;
 	exitCode: number | null;
@@ -193,12 +194,24 @@ export function observation(request: VerificationRequest, epoch: number): Verifi
 }
 
 export async function runChecks(request: VerificationRequest, result: VerificationResult, channel: VerificationChannel,
-	check: () => void, markDirty: (tool: CheckCommand["tool"], command: string) => void, signal: AbortSignal): Promise<void> {
+	check: () => void, markDirty: (tool: CheckCommand["tool"], command: string) => void, signal: AbortSignal,
+	recordStart?: VerificationStart): Promise<void> {
 	result.inputDigest = await digest(channel, request.inputs, check, result, "before");
 	if (!result.inputDigest) return;
 	let complete = true, failed = false;
 	for (let i = 0; i < request.commands.length; i++) {
 		check();
+		// One admission record covers this exclusive batch, including a crash between commands.
+		if (i === 0 && recordStart) {
+			try { recordStart(result.verificationId!, request); }
+			catch {
+				result.status = "blocked";
+				result.failureKind = "history_unavailable";
+				result.diagnostic = "Verification could not record its start. Check session storage before a new request.";
+				return;
+			}
+			check();
+		}
 		const { tool, command, cwd } = request.commands[i];
 		const entry: CheckObservation = { index: i, exitCode: null, signal: null, status: "unknown",
 			toolError: true, successful: false, sideEffects: "unknown", outputComplete: "unknown", output: "", truncated: false };

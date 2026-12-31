@@ -17,6 +17,7 @@ import { AssistantMessageComponent } from "../packages/coding-agent/src/modes/in
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
 import { IDLE_WORKER_MS, Pending, SLOW_RESPONSE_MS, VERIFICATION_RECEIPTS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../packages/coding-agent/src/core/swarm/team.ts";
+import { VERIFICATION_START } from "../packages/coding-agent/src/core/swarm/delivery-history.ts";
 import type { Context } from "@super-pi/ai";
 import type { ExtensionAPI } from "../packages/coding-agent/src/core/extensions/types.ts";
 import { prefixModels, prefixTransport } from "./helpers/provider-prefix-transport.ts";
@@ -2197,7 +2198,7 @@ test("verification reports one stability gap and mixed exits without replay on v
 	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, undefined, (_grant, info) => ({
 		async start() {}, async close() {}, cancel() {},
 		async submit() {
-			if (++runs === 5) return { status: "done", text: "done" } as const;
+			if (++runs === 6) return { status: "done", text: "done" } as const;
 			team.board(info.workerId, { op: "post", post: { kind: "verification_request", to: "coordinator", text: "check",
 				verification: { requestId: "run-" + runs, commands, inputs: ["a.txt"], expectedCheck: "exit", purpose: "check" } } });
 			return { status: "blocked", text: "" } as const;
@@ -2208,8 +2209,9 @@ test("verification reports one stability gap and mixed exits without replay on v
 	const spawn = { action: "spawn", requestId, continueTurn: true, members: [{ ...assignment.members[0], capability: "verifier" }] };
 	const note = { action: "post", name: spawn.members[0].name, kind: "note", requestId, text: "retain evidence" };
 	const second = { action: "verify", requestId: "run-2", commands };
+	const blocked = { ...second, requestId: "run-5" };
 	const calls = [spawn, note, { ...second, requestId }, second, { ...second, requestId: "run-3" },
-		{ ...second, requestId: "run-4" }, { action: "classify_failure", requestId, cause: "test", evidence: "fixture missing on first run" },
+		{ ...second, requestId: "run-4" }, blocked, blocked, { action: "classify_failure", requestId, cause: "test", evidence: "fixture missing on first run" },
 		{ action: "read", requestId }, second, { action: "read", requestId }, note, spawn];
 	const runtime = alphaModelRuntime(() => {
 		const index = turn++;
@@ -2225,21 +2227,52 @@ test("verification reports one stability gap and mixed exits without replay on v
 	await f.mode.init();
 	await f.session.startSwarm(team);
 	const post = t.mock.method(team, "post");
+	const persist = manager._persist.bind(manager);
+	let starts = 0;
+	t.mock.method(manager, "_persist", (entry: Parameters<typeof persist>[0]) => {
+		if (entry.type === "custom" && entry.customType === VERIFICATION_START && ++starts === 5) throw Error("disk full");
+		persist(entry);
+	});
 	for (const [i, action] of calls.entries()) {
-		if (i === 8) team.selectTask("inspect recorded results");
+		if (i === 10) team.selectTask("inspect recorded results");
 		await f.session.prompt(action.action + " " + i);
 		await team.waitForIdle();
 		team.wake.acknowledge(team.wake.snapshot());
 	}
 	await f.session.stopSwarm();
-	const replies = [];
-	for (const entry of SessionManager.open(manager.getSessionFile()!, sessions).getBranch()) {
+	const disk = SessionManager.open(manager.getSessionFile()!, sessions);
+	const branch = disk.getBranch(), replies = [];
+	const attempts = branch.filter(e => e.type === "custom").filter(e => e.customType === VERIFICATION_START);
+	assert.equal(starts, 5);
+	assert.equal(attempts.length, 4);
+	assert.doesNotMatch(JSON.stringify(attempts), /executions\.txt|a\.txt|run-/);
+	const notices: string[] = [];
+	t.mock.method(f.internal, "showWarning", (s: string) => notices.push(s));
+	f.internal.renderSessionEntries(disk.getBranch(attempts[0].id));
+	assert.match(notices.pop()!, /验证记录中断.*副作用待查.*请勿直接重试/);
+	f.internal.renderSessionEntries(branch);
+	assert.deepEqual(notices, []);
+	// Neither a later batch, a cached retry nor a stop marker settles a missing result.
+	const missing = branch.find(e => e.type === "message" && e.swarmVerificationId);
+	f.internal.renderSessionEntries(branch.filter(e => e !== missing));
+	assert.match(notices.pop()!, /副作用待查/);
+	let refused = 0, paired = 0;
+	for (const entry of branch) {
 		if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.toolName !== "swarm") continue;
 		const part = entry.message.content[0];
-		assert.ok(!entry.message.isError && entry.swarmCallEntryId && part.type === "text");
+		if (entry.message.isError) {
+			assert.ok(part.type === "text" && !entry.swarmVerificationId && entry.swarmRedaction);
+			assert.match(part.text, /history_unavailable.*No commands ran/);
+			refused++;
+			continue;
+		}
+		if (entry.swarmVerificationId) assert.equal(entry.swarmVerificationId, (attempts[paired++].data as { verificationId: string }).verificationId);
+		assert.ok(entry.swarmCallEntryId && part.type === "text");
 		replies.push(JSON.parse(part.text));
 	}
-	assert.equal(replies.length, calls.length);
+	assert.equal(refused, 2);
+	assert.equal(paired, 4);
+	assert.equal(replies.length + refused, calls.length);
 	const [original, posted, failure, a, b, c, diagnosis, observed, repeated, prior, postedAgain, retry] = replies;
 	assert.equal(failure.failureKind, "command_failed");
 	assert.deepEqual(a.mixed, { failureId: requestId, successId: second.requestId });
@@ -2263,7 +2296,7 @@ test("verification reports one stability gap and mixed exits without replay on v
 	assert.equal(post.mock.callCount(), 1);
 	assert.equal(retry.reason, "already_accepted");
 	assert.deepEqual(retry.accepted, original.accepted);
-	assert.equal(runs, 5);
+	assert.equal(runs, 6);
 	assert.equal(team.epoch, 4);
 	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim().split(/\r?\n/).length, 4);
 });

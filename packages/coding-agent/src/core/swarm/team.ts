@@ -19,7 +19,7 @@ import type { Criterion, FailureCause } from "./verification-schema.ts";
 import { verificationEvidence, verificationIdentity } from "./verification-evidence.ts";
 import { SwarmCriteria } from "./criteria.ts";
 import { SwarmDeliveryHistory } from "./delivery-history.ts";
-import { matchCommands, observation, previousTask, requestFor, runChecks, sameVerification, staleVerification, type OpenVerification, type VerificationChannel,
+import { matchCommands, observation, previousTask, requestFor, runChecks, sameVerification, staleVerification, type OpenVerification, type VerificationChannel, type VerificationStart,
 	type VerificationResult } from "./verification.ts";
 import { excerpt, reportPage, revealPage } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
@@ -1926,7 +1926,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return result;
 	}
 	async verify(requestId: string, commands: unknown, open: OpenVerification, signal: AbortSignal,
-		hasPrefix?: () => boolean): Promise<VerificationResult> {
+		hasPrefix?: () => boolean, recordStart?: VerificationStart): Promise<VerificationResult> {
 		const item = this.#board.check(requestId);
 		if (this.#closed || !item) throw Error("Verification unavailable or expired. No commands started by this call. Do not replay prior work.");
 		const request = item.request;
@@ -1963,7 +1963,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				await runChecks(request, result, channel, check, (tool, command) => {
 					if (tool === "bash" && hasPrefix?.() || findNonReadOnlyShellSegment(tool, command) !== undefined)
 						this.#dirty = true;
-				}, lease);
+				}, lease, recordStart);
 			} catch {
 				result.status = "blocked";
 				result.failureKind = lease.aborted ? "cancelled" : this.#epoch !== request.targetEpoch ? "workspace_changed" :

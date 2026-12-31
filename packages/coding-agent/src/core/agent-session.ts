@@ -2580,6 +2580,7 @@ export class AgentSession {
 			hasShellPrefix: () => !!this.settingsManager.getShellCommandPrefix(),
 			observationAuthority: () => this._swarm?.interactive === owner ? runtime.nativeTasks?.shell.authoritySignal : undefined,
 			observationBranch: () => manager.getLeafId(),
+			verificationSession: manager,
 			definition: () => this.getToolDefinition("swarm"),
 			assertCurrent: () => {
 				if (this._swarm?.host !== host || this._operationDisposed || manager.getSessionId() !== session ||
@@ -2685,9 +2686,9 @@ export class AgentSession {
 		if (this._swarm && this.isSwarmControl(message.toolName)) return this._swarm.host.receipt(message);
 	}
 
-	private _archivedControlOwner(message: import("@super-pi/ai").ToolResultMessage): string | undefined {
+	private _archivedControlOwner(message: import("@super-pi/ai").ToolResultMessage) {
 		if (!this._swarm || !this.isSwarmControl(message.toolName)) return;
-		return message.isError ? this._swarm.host.controlOwner(message) : this._swarm.host.receipt(message);
+		return this._swarm.host.archiveReceipt(message);
 	}
 
 	/** Names of tools currently set on the agent. */
