@@ -13,9 +13,9 @@ import { decode, encode, errorText, WORKSPACE_MESSAGE_PREFIX, WORKSPACE_TOOLS, t
 export { SubagentParentClient, WORKSPACE_MESSAGE_PREFIX, type SubagentExecutionProfile } from "./subagent-parent-client.ts";
 import { resolveToolPath } from "./file-path.ts";
 import type { TSchema } from "typebox";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { ReadonlySessionManager } from "../session-manager.ts";
-import { parseFileResultReference } from "./file-result-protocol.ts";
+import { delegatedCallPrefix, parseFileResultReference } from "./file-result-protocol.ts";
 
 import { INVESTIGATION_TOOLS } from "./investigation.ts";
 export { INVESTIGATION_TOOLS };
@@ -229,8 +229,7 @@ export class SubagentExecution {
         this.parentSignal = options.signal; this.session = session;
         this.authPath = join(getConfigDir(options.agentDir ?? getAgentDir()), "auth.json");
         this.authRaw = normalizeAuthKey(this.authPath);
-        const parentId = options.toolCallId.length <= 128 ? options.toolCallId : createHash("sha256").update(options.toolCallId).digest("hex");
-        this.delegationPrefix = `${parentId}:delegated:${randomUUID()}:`;
+        this.delegationPrefix = delegatedCallPrefix(options.toolCallId) + randomUUID() + ":";
         for (const name of options.tools) {
             if (!allowsDelegatedTool(name, options.profile.mode, options.profile.writable, options.investigation)) continue;
             const definition = definitions.get(name);

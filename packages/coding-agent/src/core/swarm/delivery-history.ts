@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import type { SessionManager, SessionMessageEntry } from "../session-manager.ts";
+import { MAX_STRUCTURED_MUTATION_RECEIPTS, validMutationOutcome } from "../files/change-receipts.ts";
+import { delegatedCallPrefix, FILE_RESULT_ENTRY, type FileResultEnvelope, parseFileResultEnvelope,
+	parseFileResultPayload, sameResultBinding } from "../files/file-result-protocol.ts";
+import type { SessionEntry, SessionManager, SessionMessageEntry } from "../session-manager.ts";
 import type { SwarmCriteria } from "./criteria.ts";
 import type { SwarmTeam } from "./team.ts";
 
@@ -103,6 +106,50 @@ export function startedVerification(data: unknown, assistantId?: string): string
 	if (assistantId && start?.assistantId === assistantId && typeof start.verificationId === "string" &&
 		identity.test(start.verificationId) && typeof start.taskId === "string" && identity.test(start.taskId) &&
 		count(start.revision) && count(start.epoch)) return start.verificationId;
+}
+
+/** A progress reply may precede a delegated write. Only its own result can settle an intent. */
+export function swarmFileNotice(entries: SessionEntry[], spawn: string, start: number, end: number, answered: number): string {
+	const prefix = delegatedCallPrefix(spawn);
+	const uncertain = "团队文件操作未确认，副作用待查。请勿直接重试。";
+	let changed = false;
+	// Only unresolved intents in this replay. Never retain decoded payloads or index completed calls.
+	let open: Map<string, { id: string; index: number; previous: FileResultEnvelope; changed?: boolean }> | undefined;
+	for (let i = start; i <= end; i++) {
+		const entry = entries[i];
+		if (entry.type !== "custom" || entry.customType !== FILE_RESULT_ENTRY) continue;
+		const id = (entry.data as FileResultEnvelope | undefined)?.toolCallId;
+		if (typeof id !== "string" || !id.startsWith(prefix)) continue;
+		try {
+			const data = parseFileResultEnvelope(entry.data);
+			const item = parseFileResultPayload(data);
+			if (item.phase === "intent") {
+				open ??= new Map();
+				if (item.index === undefined || open.size >= MAX_STRUCTURED_MUTATION_RECEIPTS || open.has(entry.id)) return uncertain;
+				open.set(entry.id, { id: entry.id, index: item.index, previous: data });
+			} else if (item.phase === "commit" || item.phase === "result") {
+				if (!open || typeof item.intentId !== "string") return uncertain;
+				const intent = open.get(item.intentId);
+				if (!intent || item.index !== intent.index || !sameResultBinding(intent.previous, data) ||
+					data.previousId !== intent.id || data.previousHash !== intent.previous.hash ||
+					data.sequence !== intent.previous.sequence + 1 || !validMutationOutcome(item.status, item.stateChanged, item) ||
+					item.requiresVerification || item.status === "partial" || item.status === "state_unknown" ||
+					item.status === "not_started") return uncertain;
+				if (item.phase === "commit") {
+					if (intent.id !== item.intentId) return uncertain;
+					intent.id = entry.id;
+					intent.previous = data;
+					intent.changed = item.stateChanged === true;
+				} else {
+					if (intent.changed !== undefined && intent.changed !== item.stateChanged) return uncertain;
+					open.delete(item.intentId);
+					if (i > answered && item.stateChanged === true) changed = true;
+				}
+			}
+		} catch { return uncertain; }
+	}
+	if (open?.size) return uncertain;
+	return changed ? "团队派工已有文件变更记录。" : "";
 }
 
 export function swarmRecoveryNotice(entry: SessionMessageEntry, session: SessionManager, linked: boolean): string {

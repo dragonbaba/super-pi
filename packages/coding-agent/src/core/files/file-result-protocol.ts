@@ -5,6 +5,12 @@ import { FILE_RESULT_PAGE_BYTES, FILE_RESULT_PAGE_RECORDS, FILE_RESULT_PAYLOAD_B
 
 export const FILE_RESULT_ENTRY = "file-mutation-progress-v3";
 export const FILE_MUTATION_CALL_ENTRY = "file-mutation-call-v3";
+
+/** Shared by delegated execution and branch recovery. Long IDs must leave room for the nested call suffix. */
+export function delegatedCallPrefix(parentId: string): string {
+  return (parentId.length <= 128 ? parentId : createHash("sha256").update(parentId).digest("hex")) + ":delegated:";
+}
+
 export { FILE_RESULT_PAGE_BYTES, FILE_RESULT_PAGE_RECORDS, FILE_RESULT_PAYLOAD_BYTES };
 export const FileResultParameters = Type.Object({
   ref: Type.String({ minLength: 1, maxLength: FILE_RESULT_REFERENCE_CHARACTERS, description: "Durable resultRef from a file mutation in this session branch; never a filesystem path or a Codemode result.ref." }),

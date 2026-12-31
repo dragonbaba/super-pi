@@ -13,6 +13,7 @@ import { getModel } from "@super-pi/ai/compat";
 import { buildOpenAICodexRequestBody } from "../packages/ai/src/api/openai-codex-responses.ts";
 import toolClassification from "../packages/tool-classification/src/index.ts";
 import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
+import { FILE_RESULT_ENTRY, parseFileResultEnvelope, parseFileResultPayload } from "../packages/coding-agent/src/core/files/file-result-protocol.ts";
 import { AssistantMessageComponent } from "../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 import { loadSwarmPool, modelIdentity, saveSwarmPool } from "../packages/coding-agent/src/core/swarm/pool.ts";
 import { IDLE_WORKER_MS, Pending, SLOW_RESPONSE_MS, VERIFICATION_RECEIPTS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
@@ -206,7 +207,10 @@ test("interactive four-member batch overlaps two compiled authors and a research
 	const runtime = alphaModelRuntime((_model, context) => {
 		if (++turn !== 2) return response("final report");
 		assert.match(context.systemPrompt ?? "", /local \(implementer, observer-shell, verifier, max concurrent 4\)/);
-		return call(1, { action: "spawn", members: [members[2], members[0], members[3], members[1]] });
+		const request = alphaMessage([{ type: "toolCall", name: "swarm", id: "long-spawn-".repeat(12),
+			arguments: { action: "spawn", members: [members[2], members[0], members[3], members[1]] } }]);
+		request.stopReason = "toolUse";
+		return finalStream(request);
 	});
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
@@ -237,7 +241,25 @@ test("interactive four-member batch overlaps two compiled authors and a research
 	assert.match(replies.get("audit")!, /first-output[\s\S]*second-output/);
 	assert.equal(team.resident, 0);
 	assert.equal(team.queued, 0);
+	const history = f.sessionManager.getBranch();
 	await f.internal.defaultEditor.onSubmit("/swarm stop");
+
+	// The progress reply preceded both writes. Rebuild the same branch at the actual journal boundaries.
+	const notices: string[] = [];
+	t.mock.method(f.internal, "showWarning", (s: string) => notices.push(s));
+	const intent = history.findIndex(e => e.type === "custom" && e.customType === FILE_RESULT_ENTRY &&
+		parseFileResultPayload(parseFileResultEnvelope(e.data)).phase === "intent");
+	assert.ok(intent > 0);
+	f.internal.renderSessionEntries(history.slice(0, intent));
+	assert.equal(notices.length, 0);
+	f.internal.renderSessionEntries(history.slice(0, intent + 1));
+	assert.match(notices[0], /文件.*副作用待查/);
+	f.internal.renderSessionEntries(history);
+	assert.match(notices[1], /已有文件变更记录/);
+	assert.doesNotMatch(notices[1], /副作用待查/);
+	assert.doesNotMatch(notices.join(""), /melon|service|first-output|second-output/);
+	f.internal.renderSessionEntries(f.sessionManager.getBranch());
+	assert.equal(notices.length, 2);
 });
 
 for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"]) test("compiled shared workers hand off under " + strategy, { timeout: 30_000 }, async t => {
