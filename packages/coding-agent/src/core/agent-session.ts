@@ -2273,6 +2273,7 @@ export class AgentSession {
 		if (this.agent.onToolResultObserved === this._handleToolResultObserved) this.agent.onToolResultObserved = undefined;
 		if (this._operationDisposed) return;
 		this._operationDisposed = true;
+		if (this.swarmRecovery) this.swarmRecovery = undefined;
 		if (this._prefixManifestOwner) this._prefixManifestRecorder?.releaseOwner(this._prefixManifestOwner);
 		this._prefixManifestOwner = undefined;
 		// Publish before callbacks can reenter. Disposal is a request; the lease
@@ -2534,6 +2535,9 @@ export class AgentSession {
 		return undefined;
 	}
 
+	/** One bounded, host-formatted notice from this session's visible branch. No entry or team references. */
+	declare swarmRecovery?: { sessionId: string; generation: number; leaf: string; notice: string };
+
 	// Latch at message start so a stop during streaming cannot change the replay decision.
 	private _swarmAssistant = false;
 	get swarmAssistant(): boolean { return this._swarmAssistant; }
@@ -2637,6 +2641,7 @@ export class AgentSession {
 		if (!this._swarm) return;
 		if (!this.isIdle || this.agent.state.isStreaming) throw Error("Wait for the current turn before stopping Swarm");
 		const record = this._swarm.interactive?.size || this._swarm.interactive?.hasTrackedConditions;
+		if (this.swarmRecovery) this.swarmRecovery = undefined;
 		const manager = this.sessionManager;
 		await this._closeSwarm();
 		if (record && manager === this.sessionManager && !this._operationDisposed)
@@ -3692,11 +3697,17 @@ export class AgentSession {
 		}
 		this._systemPromptOverride = state.hook?.systemPrompt === undefined ? undefined
 			: retargetPrompt(state.hook.systemPrompt, state.hook.promptTail, promptTail(this._baseSystemPromptComposition));
+		const recovery = this.swarmRecovery;
+		if (recovery) this.swarmRecovery = undefined;
 		// Keep coordination in the effective prompt across tools and wakes, outside replayable user history.
 		if (this._swarm?.interactive) {
 			if (!state.text.startsWith("/swarm ")) this._swarm.interactive.acceptPlainPrompt();
 			if (state.trackSwarmInput) this._swarm.interactive.coordination.trackInput(messages[0], state.text);
-			this._systemPromptOverride = (this._systemPromptOverride ?? this._baseSystemPrompt) + "\n\n" + this._swarm.host.taskPrompt();
+			const notice = recovery && state.trackSwarmInput && recovery.sessionId === this.sessionManager.getSessionId() &&
+				recovery.generation === this.sessionManager.getContextGeneration() && recovery.leaf === this.sessionManager.getLeafId()
+				? recovery.notice : undefined;
+			this._systemPromptOverride = (this._systemPromptOverride ?? this._baseSystemPrompt) + "\n\n" +
+				this._swarm.host.taskPrompt(state.text, notice);
 		}
 		this.agent.state.systemPrompt = this._systemPromptOverride ?? this._baseSystemPrompt;
 	}

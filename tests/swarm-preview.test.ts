@@ -455,8 +455,20 @@ test("tracked Swarm replies and missing facts recover on their own branch withou
 	const root = mkdtempSync(join(tmpdir(), "swarm-recovery-"));
 	const manager = SessionManager.create(root, join(root, "sessions"));
 	let calls = 0;
+	const prompts: string[] = [];
 	const runtime = alphaModelRuntime((_model, context) => {
-		assert.doesNotMatch(JSON.stringify(context.messages), /swarmCheckpoint/);
+		assert.doesNotMatch(JSON.stringify(context.messages), /swarmCheckpoint|Previous branch summary/);
+		if (calls >= 4) {
+			prompts.push(context.systemPrompt ?? "");
+			if (calls === 4) {
+				assert.doesNotMatch(JSON.stringify(context.messages), /Swarm is active for this request/);
+				return call(++calls, { action: "models" });
+			}
+			if (calls === 5) {
+				assert.equal(context.messages.at(-1)?.role, "toolResult");
+				assert.doesNotMatch(JSON.stringify(context.messages.at(-1)), /dispatch independent scopes now/);
+			}
+		}
 		return ++calls === 1 ? call(1, { action: "track", criterion: { name: "private-check", sourceId: 1, kind: "exit_zero" } }) :
 			response("ordinary answer");
 	});
@@ -498,6 +510,28 @@ test("tracked Swarm replies and missing facts recover on their own branch withou
 	assert.match(notices.pop()!, /记录不完整或会话、工作区已变化/);
 	assert.equal(calls, 4);
 	assert.equal(f.session.interactiveSwarm, undefined);
+
+	// Reuse the visible branch summary only on the explicitly resumed request, including tool continuations.
+	manager.branch(reply.id);
+	f.internal.rebuildChatFromMessages();
+	assert.ok(f.session.swarmRecovery);
+	await f.internal.defaultEditor.onSubmit("/swarm 继续");
+	assert.match(prompts[0], /Previous branch summary.*覆盖 0\/1.*已保存答复/);
+	assert.match(prompts[0], /Inspect uncertain effects first/);
+	assert.doesNotMatch(prompts[0], /private-|your first call is swarm|dispatch independent scopes now/);
+	assert.equal(f.session.swarmRecovery, undefined);
+	assert.equal(prompts[1], prompts[0]);
+	await f.session.prompt("new independent task");
+	assert.doesNotMatch(prompts[2], /Previous branch summary/);
+	assert.doesNotMatch(JSON.stringify(manager.getBranch()), /Previous branch summary/);
+	await f.session.stopSwarm();
+
+	manager.branch(reply.id);
+	f.internal.rebuildChatFromMessages();
+	manager.branch(marked[2].id);
+	manager.branch(reply.id);
+	await f.internal.defaultEditor.onSubmit("/swarm continue");
+	assert.doesNotMatch(prompts[3], /Previous branch summary/);
 });
 
 test("failed Swarm appends keep the last saved mark and a changed candidate cannot confirm the reply", t => {

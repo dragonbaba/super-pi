@@ -5873,6 +5873,7 @@ export class InteractiveMode {
 			}
 		}
 		this.renderSessionItems(items, options, controls);
+		if (this.session.swarmRecovery) this.session.swarmRecovery = undefined;
 		if ((!checkpoint && !pendingSpawn && !interrupted && !verification) || this.session.interactiveSwarm) return;
 		let notice = interrupted || verification ? "团队验证记录中断，命令可能已运行，副作用待查。请勿直接重试。" : "";
 		if (checkpoint) notice += swarmRecoveryNotice(checkpoint, this.sessionManager, linked);
@@ -5895,7 +5896,13 @@ export class InteractiveMode {
 			}
 			notice += "上次团队派工后没有最终答复。" + (changed ? "已有文件变更记录。" : "");
 		}
-		this.showWarning(notice + "未自动续跑。请先核对工作区，再用 /swarm 说明剩余任务。");
+		const manager = this.sessionManager;
+		const leaf = entries.at(-1);
+		if (leaf && leaf === manager.getLeafEntry()) {
+			this.session.swarmRecovery = { sessionId: manager.getSessionId(), generation: manager.getContextGeneration(),
+				leaf: leaf.id, notice };
+		}
+		this.showWarning(notice + "未自动续跑。请先核对工作区，再用 /swarm 继续 或说明剩余任务。");
 	}
 
 	/**
