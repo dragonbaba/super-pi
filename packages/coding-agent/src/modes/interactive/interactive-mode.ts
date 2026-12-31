@@ -112,7 +112,7 @@ import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
 import { SessionListCache } from "../../core/session-list-cache.ts";
 import { type SessionEntry, SessionManager, sessionEntryToContextMessages, treeNavigationLeafId } from "../../core/session-manager.ts";
-import { swarmRecoveryNotice } from "../../core/swarm/delivery-history.ts";
+import { startedVerification, swarmRecoveryNotice, VERIFICATION_START } from "../../core/swarm/delivery-history.ts";
 import { formatToolResultBudgetStatus, parseToolResultBudgetCommand } from "../../core/tool-result-budget-status.ts";
 import { formatAutoCompactionStatus, parseAutoCompactionPercentage } from "../../core/auto-compaction-status.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
@@ -5820,10 +5820,16 @@ export class InteractiveMode {
 		let pendingSpawn: string | undefined;
 		let checkpoint: Extract<SessionEntry, { type: "message" }> | undefined;
 		let linked = false;
+		let verification: string | undefined;
+		let interrupted = false;
 		let pendingIndex = 0;
 		for (let index = 0; index < entries.length; index++) {
 			const entry = entries[index];
 			if (entry.type === "message") {
+				if (verification && (entry.message.role === "assistant" || entry.message.role === "user")) {
+					interrupted = true;
+					verification = undefined;
+				}
 				if (entry.swarmCheckpoint !== undefined) {
 					const mark = entry.swarmCheckpoint;
 					linked = mark?.previous === undefined ? entries[0].parentId === null :
@@ -5839,9 +5845,17 @@ export class InteractiveMode {
 					}
 				} else if (entry.message.role === "user") assistant = pendingSpawn = undefined;
 				if (entry.swarmCallEntryId || entry.swarmRedaction) {
-					const id = archivedControlCall(assistant, entry, controls ??= new Map());
-					if (id) { pendingSpawn = id; pendingIndex = index; }
+					const match = archivedControlCall(assistant, entry, controls ??= new Map());
+					if (match === true) {
+						if (verification === entry.swarmVerificationId) verification = undefined;
+					} else if (match) { pendingSpawn = match; pendingIndex = index; }
 				}
+			} else if (entry.type === "custom" && entry.customType === VERIFICATION_START) {
+				// Verification holds the exclusive writer lease. A new batch cannot settle an earlier missing result.
+				if (verification) interrupted = true;
+				verification = startedVerification(entry.data, assistant?.id);
+				if (!verification) interrupted = true;
+				continue; // Recovery metadata never creates a transcript item or breaks a read group.
 			} else if (entry.type === "custom" && entry.customType === "swarm-stopped-v1") {
 				pendingSpawn = undefined;
 				checkpoint = undefined;
@@ -5859,8 +5873,9 @@ export class InteractiveMode {
 			}
 		}
 		this.renderSessionItems(items, options, controls);
-		if ((!checkpoint && !pendingSpawn) || this.session.interactiveSwarm) return;
-		let notice = checkpoint ? swarmRecoveryNotice(checkpoint, this.sessionManager, linked) : "";
+		if ((!checkpoint && !pendingSpawn && !interrupted && !verification) || this.session.interactiveSwarm) return;
+		let notice = interrupted || verification ? "团队验证记录中断，命令可能已运行，副作用待查。请勿直接重试。" : "";
+		if (checkpoint) notice += swarmRecoveryNotice(checkpoint, this.sessionManager, linked);
 		if (pendingSpawn) {
 			// Only inspect the unmatched tail of this branch. Never run a historical tool or infer success from usage.
 			const prefix = pendingSpawn + ":delegated:";
