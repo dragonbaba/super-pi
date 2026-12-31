@@ -22,6 +22,8 @@ export interface SwarmHostView extends SwarmRoutes {
 	readonly names: readonly string[];
 	readonly addresses?: MemberAddresses;
 	readonly completedShared?: (name: string) => boolean;
+	/** A live lookup returns the receipt, or throws if the original window is sealed. */
+	readonly lookupSpawn?: (requestId: string) => { readonly digest: string } | undefined;
 	readonly remaining: number;
 	readonly tools: readonly string[];
 }
@@ -134,30 +136,34 @@ export class SwarmAdmission {
 		finally { this.#boundary.endPreparation(); }
 	}
 
-	async prepare(definition: ToolDefinition, callId: string, input: unknown, signal: AbortSignal,
-		accepted?: ReadonlyMap<string, unknown>): Promise<SpawnTicket> {
+	async prepare(definition: ToolDefinition, callId: string, input: unknown, signal: AbortSignal): Promise<SpawnTicket> {
 		signal.throwIfAborted();
-		const { cwd, mode, policy, teamId, build, queues } = this.#view(definition);
+		const { cwd, mode, policy, teamId, build, queues, lookupSpawn } = this.#view(definition);
 		if (!callId) throw Error("Missing Swarm invocation");
-		const { members, dispatch, continueTurn, requestId } = parseSpawn(input, build && queues === true);
+		const { members, dispatch, continueTurn, requestId } = parseSpawn(input);
+		// A retained result has no dispatch authority. Only a new batch must fit the current phase.
+		// The scheduler's dispatch order always leads with authors when present.
+		const prior = requestId !== undefined && lookupSpawn?.(requestId);
+		if (!prior && (!build || queues !== true) && dispatch.length > 1 && dispatch[0].capability === "implementer")
+			throw Error("Use one exclusive implementer in this mode. Review in the next phase.");
 		// Fingerprint only validated, normalized fields. No assignment text is retained in the receipt.
 		const retry = requestId === undefined ? undefined : Object.freeze({ requestId,
 			digest: createHash("sha256").update(JSON.stringify([continueTurn, members])).digest("hex") });
 		const ticket = Object.freeze({ continueTurn, retry });
-		// A receipt lookup has no dispatch authority and must not compete with its own live names.
-		if (retry && accepted?.has(retry.requestId)) return ticket;
+		if (prior) return ticket;
 		const root = await this.#inspect(cwd);
 		const view = this.#view(definition);
 		signal.throwIfAborted();
 		if (view.policy !== policy || view.teamId !== teamId || view.mode !== mode || view.cwd !== cwd ||
 			view.build !== build || build && !view.queues)
 			throw Error("Swarm policy changed");
+		if (retry && view.lookupSpawn?.(retry.requestId)) return ticket;
 		const plan = planMembers(view, dispatch, true);
 		this.#registration!.tickets.set(ticket, { callId, signal, teamId, policy, mode, root, plan, build });
 		return ticket;
 	}
 
-	async consume(definition: ToolDefinition, callId: string, ticket: object) {
+	async consume(definition: ToolDefinition, callId: string, ticket: SpawnTicket) {
 		const tickets = this.#registration?.tickets;
 		const prepared = tickets?.get(ticket);
 		tickets?.delete(ticket);
@@ -172,6 +178,8 @@ export class SwarmAdmission {
 			throw Error("Swarm policy changed");
 		if (root.canonical !== prepared.root.canonical || root.device !== prepared.root.device || root.inode !== prepared.root.inode)
 			throw Error("Swarm workspace changed");
+		// A sibling can commit during the root check. It owns the names and the sole dispatch.
+		if (ticket.retry && view.lookupSpawn?.(ticket.retry.requestId)) return;
 		const next = planMembers(view, prepared.plan.members);
 		const members = [];
 		for (let i = 0; i < next.members.length; i++) {

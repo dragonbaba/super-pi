@@ -2113,38 +2113,58 @@ test("verification reports one stability gap without replaying either command on
 			return { status: "blocked", text: "" } as const;
 		},
 	}));
-	const replies: any[] = [];
-	const runtime = alphaModelRuntime((_model, context) => {
-		if (++turn === 1) return call(turn, { action: "spawn", continueTurn: true, members: [
-			{ ...assignment.members[0], capability: "verifier" },
-		] });
-		if (turn % 2) {
-			if (turn === 11) return call(turn, { action: "read", requestId: "run-1" });
-			return call(turn, { action: "verify", requestId: "run-" + (turn === 9 ? 2 : (turn - 1) / 2), commands });
-		}
-		const last = context.messages.at(-1);
-		if (last?.role === "toolResult" && last.content[0]?.type === "text") replies.push(JSON.parse(last.content[0].text));
-		return response("done");
+	// The same key belongs to three different operations, including after an epoch and task change.
+	const requestId = "run-1";
+	const spawn = { action: "spawn", requestId, continueTurn: true, members: [{ ...assignment.members[0], capability: "verifier" }] };
+	const note = { action: "post", name: spawn.members[0].name, kind: "note", requestId, text: "retain evidence" };
+	const second = { action: "verify", requestId: "run-2", commands };
+	const calls = [spawn, note, { ...second, requestId }, second, { ...second, requestId: "run-3" },
+		second, { action: "read", requestId }, note, spawn];
+	const runtime = alphaModelRuntime(() => {
+		const index = turn++;
+		return index % 2 ? response("done") : call(index, calls[index / 2]);
 	});
-	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
-	t.after(() => f.release());
+	const root = mkdtempSync(join(tmpdir(), "swarm-verification-"));
+	const sessions = join(root, "sessions");
+	const manager = SessionManager.create(root, sessions);
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true,
+		fixtureRoot: root, sessionManager: manager });
+	t.after(async () => { await f.release(); rmSync(root, { recursive: true, force: true }); });
 	writeFileSync(join(f.root, "a.txt"), "candidate");
 	await f.mode.init();
 	await f.session.startSwarm(team);
-	for (const prompt of ["start", "check A", "check B", "check C", "inspect B", "inspect A"]) {
-		await f.session.prompt(prompt);
+	const post = t.mock.method(team, "post");
+	for (const [i, action] of calls.entries()) {
+		if (i === 5) team.selectTask("inspect recorded results");
+		await f.session.prompt(action.action + " " + i);
 		await team.waitForIdle();
 		team.wake.acknowledge(team.wake.snapshot());
 	}
-	assert.doesNotMatch(replies[1].guidance, /insufficient stability/);
-	assert.match(replies[2].guidance, /insufficient stability/);
-	assert.equal(replies[2].previousRequestId, "run-1");
-	assert.doesNotMatch(replies[3].guidance, /insufficient stability/);
-	assert.equal(replies[4].guidance, undefined);
-	assert.equal(replies[4].verificationId, replies[2].verificationId);
-	assert.equal(replies[5].result.status, "stale");
-	assert.equal(replies[5].evidence.recordedStatus, "unverified");
-	assert.deepEqual(replies[5].evidence.commands, ["exit_zero"]);
+	await f.session.stopSwarm();
+	const replies = [];
+	for (const entry of SessionManager.open(manager.getSessionFile()!, sessions).getBranch()) {
+		if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.toolName !== "swarm") continue;
+		const part = entry.message.content[0];
+		assert.ok(!entry.message.isError && entry.swarmCallEntryId && part.type === "text");
+		replies.push(JSON.parse(part.text));
+	}
+	assert.equal(replies.length, calls.length);
+	const [original, posted, a, b, c, repeated, prior, postedAgain, retry] = replies;
+	assert.doesNotMatch(a.guidance, /insufficient stability/);
+	assert.match(b.guidance, /insufficient stability/);
+	assert.equal(b.previousRequestId, requestId);
+	assert.doesNotMatch(c.guidance, /insufficient stability/);
+	assert.equal(repeated.guidance, undefined);
+	assert.equal(repeated.verificationId, b.verificationId);
+	assert.equal(repeated.status, "stale");
+	assert.equal(prior.result.status, "stale");
+	assert.equal(prior.evidence.applicability, "task_changed");
+	assert.equal(prior.evidence.recordedStatus, "unverified");
+	assert.deepEqual(prior.evidence.commands, ["exit_zero"]);
+	assert.deepEqual(postedAgain, posted);
+	assert.equal(post.mock.callCount(), 1);
+	assert.equal(retry.reason, "already_accepted");
+	assert.deepEqual(retry.accepted, original.accepted);
 	assert.equal(runs, 4);
 	assert.equal(team.epoch, 3);
 	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim().split(/\r?\n/).length, 3);
