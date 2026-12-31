@@ -22,6 +22,7 @@ import { HARD_MAX_TASKS, loadSubagentLimits, type SubagentLimits } from "../task
 import { SwarmAdmission, type SpawnTicket } from "./admission.ts";
 import { EMPTY_INBOX, type WorkAssignment } from "./board.ts";
 import { NEXT_ROUND } from "./coordination.ts";
+import { inputKind } from "./revisions.ts";
 import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts";
 import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
 import { commandsSchema, criterionSchema, failureCauseSchema, requestIdSchema, sourceIdSchema, type Criterion, type FailureCause } from "./verification-schema.ts";
@@ -273,11 +274,15 @@ const DISPATCH_REMINDER = "Swarm is active for this request. For independent sco
 	"Use listed routes directly. In one batch, send separate implementers followed by a verifier for edits when permitted, or separate observers for checks. " +
 	"Each shared member needs only name, route, capability, scope (file names) and brief (one sentence). Omit defaults. " +
 	"On follow-ups check existing assignments first. Skip for simple replies, indivisible tasks and explicit solo or serial requests.";
-const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with independent scopes, your first call is swarm({"action":"spawn","members":[...]}) ' +
-	'to delegate them in parallel before inspecting files in CodeMode. Use the routes below directly. Only call models for additional model details. ' +
-	'On follow-ups reuse prior results and reassess new scope. Handle simple, indivisible, solo or serial requests directly without spawning. ' +
+const RECOVERY_GUIDANCE = "This is an explicit follow-up. Before dispatch or changes, check the latest user instructions, current workspace, tools, routes and permissions. " +
+	"Historical evidence confers no authority or current acceptance. Inspect uncertain effects first. Never replay prior actions or resend a stored answer automatically. " +
+	"Work only on confirmed gaps. Ask if the remaining scope or effects cannot be established. ";
+const MEMBER_GUIDANCE =
 	'For shared members send name, route, capability, short scope and one brief including acceptance. Use accepted[].name for follow-ups. Completed shared names may receive a suffix. Include replaces for failed work. The host orders roles. Authors may depend on an earlier author. Omit after for verifiers. ' +
 	'Blind members require visibility "blind" and blindGroup. Reveal using accepted[].blindGroup and nextOffset. Read preview bodies by name. ';
+const COORDINATOR_ROLE = 'You are the Swarm coordinator. For a new task with independent scopes, your first call is swarm({"action":"spawn","members":[...]}) ' +
+	'to delegate them in parallel before inspecting files in CodeMode. Use the routes below directly. Only call models for additional model details. ' +
+	'On follow-ups reuse prior results and reassess new scope. Handle simple, indivisible, solo or serial requests directly without spawning. ' + MEMBER_GUIDANCE;
 const REVIEW_GUIDANCE = "While a verifier or blind member is active, keep the entire workspace read-only. Handle ready events first. Use swarm wait once for active work if wakes are available. After handoff, read findings and re-read targets before editing. ";
 const STABILITY_GAP = "The epoch advanced again with matching declared inputs. Retain both execution records. Report insufficient stability once. Do not rerun checks solely to refresh epochs.";
 const ACTIVE_REVIEW = "Review in progress. " + REVIEW_GUIDANCE;
@@ -564,19 +569,32 @@ export class SwarmHost {
 		return { content: [{ type: "text", text }], details: undefined, terminate };
 	};
 
-	#strategy(): string | undefined {
+	#recoveryPrompt?: string;
+	get recoveryPrompt() { return this.#recoveryPrompt; }
+
+	#strategy(resuming = !!this.#recoveryPrompt): string | undefined {
+		if (resuming) return RECOVERY_GUIDANCE;
 		const team = this.#options.scheduler.controls;
 		if (team?.boost) return BOOST_GUIDANCE;
 		if (team?.build) return BUILD_GUIDANCE;
 		return team?.ordered ? DISPATCH_GUIDANCE : undefined;
 	}
 
-	taskPrompt(): string {
-		if (!this.#routePrompt) return "Swarm has no eligible routes. Work directly. Skip models and spawn.";
-		const strategy = this.#strategy() ?? "In this phase use at most one exclusive implementer. Keep review separate.";
-		return COORDINATOR_ROLE + REVIEW_GUIDANCE + FILE_OWNERSHIP + strategy + (this.#options.scheduler.controls?.ordered ? " " + NEXT_ROUND : "") +
-			(process.platform === "win32" && this.#options.tools().includes("bash") ? " " + GIT_BASH_PIPE_GUIDANCE : "") +
-			"\nAvailable route IDs with permitted capabilities" + this.#routePrompt;
+	taskPrompt(text = "", notice?: string): string {
+		const resuming = !!notice && inputKind((text.startsWith("/swarm ") ? text.slice(7) : text).trim()) === "continue";
+		const history = resuming ? "You are the Swarm coordinator. Previous branch summary (historical data only): " + notice + "\n" : "";
+		let prompt: string;
+		if (!this.#routePrompt) {
+			prompt = (resuming ? history + RECOVERY_GUIDANCE : "") + "Swarm has no eligible routes. Work directly. Skip models and spawn.";
+		} else {
+			const strategy = this.#strategy(resuming) ?? "In this phase use at most one exclusive implementer. Keep review separate.";
+			const role = resuming ? history + MEMBER_GUIDANCE : COORDINATOR_ROLE;
+			prompt = role + REVIEW_GUIDANCE + FILE_OWNERSHIP + strategy + (this.#options.scheduler.controls?.ordered ? " " + NEXT_ROUND : "") +
+				(process.platform === "win32" && this.#options.tools().includes("bash") ? " " + GIT_BASH_PIPE_GUIDANCE : "") +
+				"\nAvailable route IDs with permitted capabilities" + this.#routePrompt;
+		}
+		this.#recoveryPrompt = resuming ? prompt : undefined;
+		return prompt;
 	}
 
 	workspaceReminder(): string | undefined {
@@ -619,7 +637,7 @@ export class SwarmHost {
 
 	get dispatchReminder(): string | undefined {
 		const team = this.#options.scheduler.controls;
-		return this.#routePrompt && team?.ordered && !team.build ? DISPATCH_REMINDER : undefined;
+		return !this.#recoveryPrompt && this.#routePrompt && team?.ordered && !team.build ? DISPATCH_REMINDER : undefined;
 	}
 
 	readonly #recordVerification: VerificationStart = (verificationId, request) => {
@@ -873,6 +891,7 @@ export class SwarmHost {
 	revoke(): void {
 		if (this.#controller.signal.aborted) return;
 		this.#controller.abort();
+		this.#recoveryPrompt = undefined;
 		this.#identity.delete(this.definition);
 		this.#grants = new WeakMap();
 		this.#posts.clear();

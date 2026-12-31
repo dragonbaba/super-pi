@@ -327,6 +327,7 @@ export class Agent {
 
 	public convertToLlm: AgentLlmConverter;
 	public prepareModelRequest?: AgentLoopConfig["prepareModelRequest"];
+	declare queuedUserSystemPrompt?: AgentLoopConfig["queuedUserSystemPrompt"];
 	public transformContext?: AgentLoopConfig["transformContext"];
 	public streamFunction: StreamFn;
 	public getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
@@ -561,13 +562,13 @@ export class Agent {
 		if (consumeQueued || lastMessage.role === "assistant") {
 			const queuedSteering = this.steeringQueue.drain();
 			if (queuedSteering.length > 0) {
-				await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true }, recovery);
+				await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true }, recovery, true);
 				return;
 			}
 
 			const queuedFollowUps = this.followUpQueue.drain();
 			if (queuedFollowUps.length > 0) {
-				await this.runPromptMessages(queuedFollowUps, undefined, recovery);
+				await this.runPromptMessages(queuedFollowUps, undefined, recovery, true);
 				return;
 			}
 
@@ -596,11 +597,16 @@ export class Agent {
 		return [{ role: "user", content, timestamp: Date.now() }];
 	}
 
-	private withUserObservation(messages: AgentMessage[]): AgentMessage[] {
-		if (!this.userTurnObservation) return messages;
+	private withUserObservation(messages: AgentMessage[], queuedAtStart = false): AgentMessage[] {
+		if (!this.userTurnObservation && !(queuedAtStart && this.queuedUserSystemPrompt)) return messages;
 		for (let i = 0; i < messages.length; i++) {
 			if (messages[i].role !== "user") continue;
-			const observation = this.userTurnObservation();
+			// continue() can drain a queued batch before it creates a new loop context.
+			if (queuedAtStart) {
+				const prompt = this.queuedUserSystemPrompt?.();
+				if (prompt !== undefined) this._state.systemPrompt = prompt;
+			}
+			const observation = this.userTurnObservation?.();
 			if (!observation) break;
 			// Preserve caller ownership and the position of previously queued observations.
 			const batch = messages.slice();
@@ -614,10 +620,11 @@ export class Agent {
 		messages: AgentMessage[],
 		options: { skipInitialSteeringPoll?: boolean; onAccepted?: () => void } = {},
 		recovery?: AgentTurnRecovery,
+		queuedAtStart = false,
 	): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
 			await runAgentLoop(
-				this.withUserObservation(messages),
+				this.withUserObservation(messages, queuedAtStart),
 				this.createContextSnapshot(),
 				this.createLoopConfig(options),
 				(event) => this.processEvents(event),
@@ -666,6 +673,7 @@ export class Agent {
 			toolExecution: this.toolExecution,
 			runControl: this.runControl,
 			getCurrentTools: this.getCurrentTools,
+			queuedUserSystemPrompt: this.queuedUserSystemPrompt,
 			eventInstrumentation: this.eventInstrumentation,
 			beforeToolCall: this.beforeToolCall,
 			afterToolCall: this.afterToolCall,

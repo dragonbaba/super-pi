@@ -319,6 +319,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	getSteeringMessages?: () => Promise<AgentMessage[]>;
 
+	/** Refresh request-only instructions when a queued user message is admitted, never on tool continuations. */
+	queuedUserSystemPrompt?: () => string | undefined;
+
 	/**
 	 * Returns follow-up messages to process after the agent would otherwise stop.
 	 *

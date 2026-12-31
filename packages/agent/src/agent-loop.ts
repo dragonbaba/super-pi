@@ -264,6 +264,8 @@ async function runLoop(
 					// A steer changes the routing identity within the same task. Only a
 					// subsequent user task starts another budget. Task notices do neither.
 					if (message.role === "user") {
+						const prompt = config.queuedUserSystemPrompt?.();
+						if (prompt !== undefined) currentContext.systemPrompt = prompt;
 						codexTurnScope = { startedAt: isFollowUp ? Date.now() : codexTurnScope.startedAt };
 						isFollowUp = false;
 					}
