@@ -8,7 +8,7 @@ import type { SwarmTeam, TeamView } from "../../../core/swarm/team.ts";
 import { POST_BYTES } from "../../../core/swarm/protocol.ts";
 import { theme } from "../theme/theme.ts";
 import { menuHeight, panelRule } from "./menu-panel.ts";
-import { blockerLabels, queueLabels } from "./worker-dock.ts";
+import { blockerLabels, coverageLabel, queueLabels } from "./worker-dock.ts";
 
 type Screen = "members" | "timeline" | "steer" | "kill";
 type Row = ReturnType<SwarmTeam["inspect"]>;
@@ -79,7 +79,7 @@ export class SwarmPanel implements TeamView {
 	private readonly rows: Row[] = [];
 	private readonly indices = new Map<string, number>();
 	private readonly recent = new Map<string, string>();
-	private readonly events: { at: number; line: string }[] = [];
+	private readonly events: { at: number; line: string; compact: string }[] = [];
 	private selected = 0;
 	private offset = 0;
 	private input?: Input;
@@ -177,7 +177,8 @@ export class SwarmPanel implements TeamView {
 		}
 		// Keep newest first, without allocating a splice result or retaining the evicted row.
 		for (let j = Math.min(events.length, MAX_EVENTS - 1); j > i; j--) events[j] = events[j - 1];
-		events[i] = { at, line };
+		// Reuse the bounded preview. A timestamp and route alone can fill a narrow viewport.
+		events[i] = { at, line, compact: text ? detail : line };
 		if (visible) this.refresh();
 	}
 
@@ -338,13 +339,17 @@ export class SwarmPanel implements TeamView {
 			lines.push(theme.fg("accent", theme.bold(fit(" Swarm  /  " + (screen === "timeline" ? "时间线" : "成员") +
 				"   " + this.rows.length + " 人   驻留 " + this.team.resident + "   版本 " + this.team.epoch, width))));
 			const rule = panelRule(width);
-			lines.push(rule);
+			const facts = this.team.activity.coverage;
+			lines.push(facts && (screen === "members" || screen === "timeline") ?
+				theme.fg("muted", fit(coverageLabel(facts), width)) : rule);
 			const capacity = height - 4;
 			let hint = "↑↓ 成员  Tab 时间线  PgUp/Dn 证据  E 纠偏  K 终止  Esc 关闭";
 			if (screen === "timeline") {
 				this.offset = Math.max(0, Math.min(this.offset, this.events.length - capacity));
-				for (let i = this.offset; i < this.events.length && i - this.offset < capacity; i++)
-					lines.push(fit(this.events[i].line, width));
+				for (let i = this.offset; i < this.events.length && i - this.offset < capacity; i++) {
+					const event = this.events[i];
+					lines.push(fit(width < 48 ? event.compact : event.line, width));
+				}
 				if (!this.events.length) lines.push("暂无活动");
 				hint = "↑↓ 滚动  Tab 成员  Esc 返回  ·  最近 " + this.events.length + " 条";
 			} else if (!row) lines.push("暂无成员");
