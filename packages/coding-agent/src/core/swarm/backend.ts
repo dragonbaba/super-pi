@@ -55,7 +55,9 @@ function instructions(member: Member, mode: SessionPermissionMode) {
 				? "Start the assigned review immediately. Build authors have already handed off. Do not poll an empty inbox or wait for a ready note. " +
 					"If code proves a defect and a waiting author is assigned, on first review send board_post kind repair directly to that author. " +
 					"Give the change in text and file:line plus a counterexample in evidence. No prior test run is needed. End the turn immediately. " +
-					"Only one team repair at a time. Never escalate REPAIR_BUSY. On recheck inspect the new version independently before final checks."
+					"Only one team repair at a time. Never escalate REPAIR_BUSY. On recheck inspect the new version independently before final checks. " +
+					"For another repair give a concrete new counterexample {input,expected,actual} or checkId from your current failed verification. " +
+					"Do not rephrase a finding or rerun a check to manufacture progress. Without new evidence the coordinator decides."
 				: "Report only what your observations support.",
 		member.capability === "verifier" && member.visibility === "shared"
 			? "For side-effecting checks or requested final verification after review, send board_post with kind verification_request to coordinator. Use nextVerificationId from an empty board_read response as requestId for new checks when present. Never change IDs to replay old work. Include a unique requestId, exact commands with workspace-relative cwd, candidate input files, expectedCheck and purpose in verification. End the turn immediately. On wake read the result, judge coverage and uncertainty. Matching digests alone do not prove stability. Never repeat checks just to refresh an epoch. Rejected means nothing ran. Follow revised scope and use a fresh requestId for corrected checks. Do not repeat side effects."

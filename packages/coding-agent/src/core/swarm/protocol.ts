@@ -11,6 +11,7 @@ export const BOARD_BYTES = 1024 * 1024;
 export const BOARD_RECORDS = 1024;
 export const VERIFICATION_RECEIPTS = BOARD_BYTES / PAGE_BYTES;
 export const SLOW_RESPONSE_MS = 5 * 60_000;
+export const REPAIR_PAUSED = "Repair paused for coordinator review. No work was sent. End this turn.";
 export const STALLED_WORK = "Peer dispatch paused. No work was sent. End this turn and await a new coordinator assignment.";
 export const AUTHOR_READY = 'board_post({to:"coordinator",kind:"note",text:"<brief readiness summary>",wait:true})';
 export const REPAIR_BUSY = "[REPAIR_BUSY] Only one repair can run at a time. The first request still stands. Defer other findings until recheck.";
@@ -58,7 +59,11 @@ export function supportsWorkerApi(api: Api): boolean {
 	return (workerApis as readonly string[]).includes(api);
 }
 export type PostKind = "note" | "work" | "repair" | "blocked" | "resolved" | "approval" | "dispute" | "verification_request";
-export interface Post { to: string; kind: PostKind; text: string; evidence?: string; verification?: VerificationSpec }
+export interface Counterexample { input: string; expected: string; actual: string }
+export interface Post {
+	to: string; kind: PostKind; text: string; evidence?: string; verification?: VerificationSpec;
+	counterexample?: Counterexample; checkId?: string;
+}
 // The request policy describes what the worker configured, not a count of packets sent by an SDK.
 export const workerTransport = "sse";
 export const workerMaxRetries = 0;
