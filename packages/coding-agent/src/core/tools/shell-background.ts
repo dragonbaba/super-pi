@@ -1,4 +1,5 @@
 import type { AgentToolResult } from "@super-pi/agent-core";
+import type { ShellOrigin } from "../swarm/wake.ts";
 import type { BashToolDetails } from "./bash.ts";
 
 const BACKGROUND_LAUNCH = Symbol.for("super-pi.shell-background-launch");
@@ -11,6 +12,7 @@ export interface ShellFamilyOwner {
 	unconfirmed: boolean;
 	workspace?: {
 		readonly signal: AbortSignal;
+		readonly swarm?: { beginShell(authority: AbortSignal): ShellOrigin };
 		acquire(signal: AbortSignal): (() => void) | Promise<() => void> | undefined;
 		assertCurrent(): void;
 		cleanupFailed(): void;

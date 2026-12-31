@@ -11,6 +11,8 @@ import { Board, PAGE_CONTENT_BYTES } from "../packages/coding-agent/src/core/swa
 import { conclusion, excerpt, reportPage, revealPage } from "../packages/coding-agent/src/core/swarm/reports.ts";
 import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
+import { HARD_MAX_TASKS } from "../packages/coding-agent/src/core/tasks/assignment-limits.ts";
+import { sendShellCompletion } from "../packages/coding-agent/src/core/tasks/managed-tasks.ts";
 import { observation, requestFor, type VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
 import { BOARD_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, REPAIR_PAUSED, STALLED_WORK, VERIFICATION_RECEIPTS,
 	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
@@ -3178,13 +3180,82 @@ test("a replacement for the same key during delivery survives acknowledgement of
 	await tick();
 	gate.raise("quiet", "2");
 	gate.raise("route", "worker");
+	const origin = gate.beginShell(new AbortController().signal, "task", 1, 0);
+	gate.shellCompleted(origin, { id: "shell", agent: "bash", state: "completed", createdAt: 1 }, "call");
+	gate.endShell(origin);
 	first.resolve(true);
+	gate.pause(); // The first snapshot was admitted before the acknowledgement continuation.
 	await tick();
-	assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [["1", "review"], ["2", "worker"]]);
-	assert.equal(gate.watermark, 4);
+	assert.equal(gate.watermark, 2);
+	gate.resume();
+	await tick();
+	assert.deepEqual(batches.map(batch => batch.map(item => item.id)), [["1", "review"], ["2", "worker", "shell"]]);
+	assert.equal(gate.watermark, 5);
 	assert.equal(gate.hasPending, false);
 	gate.revoke();
 	await gate.drain();
+});
+
+test("shell completions follow the launch task through acknowledgement, revision, pause and turnover", async t => {
+	const { team } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build");
+	const gate = team.wake;
+	gate.pause();
+	const branch = new AbortController();
+	const origin = team.beginShell(branch.signal);
+	let ordinary = 0;
+	const host = { sendMessage(_message: unknown, options?: { triggerTurn?: boolean }) {
+		assert.equal(options?.triggerTurn, true);
+		ordinary++;
+	} };
+	const task = { id: "original", agent: "bash", createdAt: 1, state: "failed" as const, result: "private output" };
+	sendShellCompletion(host, task, "unrelated");
+	assert.equal(ordinary, 1);
+	assert.equal(gate.hasPending, false);
+	assert.equal(gate.canWake, false);
+	team.coordination.user("revise requirement #1 use another fixture");
+	sendShellCompletion(host, task, "original-call", origin);
+	gate.endShell(origin);
+	const first = gate.snapshot();
+	assert.ok(first[0].kind === "shell");
+	assert.equal(first[0].taskRevision, 1);
+	assert.equal(first[0].callId, "original-call");
+	assert.doesNotMatch(JSON.stringify(first), /private output/);
+	for (let i = 0; i < HARD_MAX_TASKS; i++) {
+		const next = team.beginShell(branch.signal);
+		sendShellCompletion(host, { ...task, id: "later-" + i }, "later", next);
+		gate.endShell(next);
+	}
+	gate.acknowledge(first);
+	assert.equal(gate.snapshot().length, HARD_MAX_TASKS + 1);
+	assert.ok(gate.snapshot().some(item => item.kind === "shell_history"));
+	const prior = team.beginShell(branch.signal);
+	team.selectTask("new");
+	const current = team.beginShell(branch.signal);
+	sendShellCompletion(host, task, "late", prior);
+	gate.endShell(prior);
+	assert.equal(gate.hasPending, false);
+	assert.equal(gate.hasActiveShells, true);
+	sendShellCompletion(host, task, "fresh", current);
+	gate.endShell(current);
+	gate.acknowledge(first);
+	assert.equal(gate.snapshot().length, 1);
+	const closing = team.beginShell(branch.signal);
+	branch.abort();
+	assert.equal(gate.hasPending, false);
+	const replacement = team.beginShell(new AbortController().signal);
+	gate.endShell(closing);
+	assert.equal(gate.hasActiveShells, true);
+	let drained = false;
+	const done = team.drain().then(() => { drained = true; });
+	await tick();
+	assert.equal(drained, false);
+	sendShellCompletion(host, task, "stopped", replacement);
+	gate.endShell(replacement);
+	await done;
+	assert.equal(gate.hasPending, false);
+	assert.equal(ordinary, 1);
 });
 
 test("busy, in-flight, failed and interrupted Coordinator deliveries preserve watermarks without polling", async () => {

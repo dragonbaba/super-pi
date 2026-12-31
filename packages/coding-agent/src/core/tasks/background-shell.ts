@@ -5,8 +5,9 @@ import { readShellExecution } from "../tools/shell-execution.ts";
 import type { BackgroundShellExecution, BackgroundShellLaunch, ForegroundShellLaunch, ShellFamilyOwner, ShellForegroundControl } from "../tools/shell-background.ts";
 import type { BashToolDetails } from "../tools/bash.ts";
 import type { ExtensionContext } from "../extensions/types.ts";
+import type { ShellOrigin } from "../swarm/wake.ts";
 import type { TaskHost } from "./managed-tasks.ts";
-import { registerManagedTasks, configureTaskHistory, formatManagedTask, sendTaskCompletion, SHELL_TASK_RESULT_EVENT, type ManagedTaskRegistration } from "./managed-tasks.ts";
+import { registerManagedTasks, configureTaskHistory, formatManagedTask, sendShellCompletion, SHELL_TASK_RESULT_EVENT, type ManagedTaskRegistration } from "./managed-tasks.ts";
 import { loadSubagentLimits, HARD_MAX_CONCURRENT, HARD_MAX_TASKS } from "./limits.ts";
 import { SubagentScheduler, type TaskReservation } from "./scheduler.ts";
 import { SubagentTasks, type ManagedSubagentTask } from "./tasks.ts";
@@ -175,15 +176,21 @@ export class BackgroundShellTasks {
 			try { task = this.tasks.create(name, cwd, ctx.sessionManager?.getLeafId(), true); }
 			catch (error) { reservation.release(); throw error; }
 			const input = { command, cwd, background: true as const };
-			const operation = this.run(task, reservation, this.authority.signal, execute, release, assertCurrent, callId, input, ctx.cwd, this.sessionGeneration, undefined, family);
+			const authority = this.authority.signal;
+			const origin = family?.workspace?.swarm?.beginShell(authority);
+			const operation = this.run(task, reservation, authority, execute, release, assertCurrent, callId, input, ctx.cwd, this.sessionGeneration, undefined, family, origin);
 			this.pending.add(operation);
-			void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation));
+			const settled = () => {
+				this.pending.delete(operation);
+				if (origin) origin.gate.endShell(origin);
+			};
+			void operation.then(settled, settled);
 			return { content: [{ type: "text", text: `Background command accepted: ${task.id}. Acceptance is not completion. Continue independent work; use tasks status/wait/cancel with this ID.` }], details: { backgroundTask: { id: task.id, state: "queued", kind: "shell" } } };
 		};
 	}
 
 	private async run(task: ManagedSubagentTask, reservation: TaskReservation, authority: AbortSignal, execute: BackgroundShellExecution, release: () => void,
-		assertCurrent: () => void, callId: string, input: { command: string; cwd: string; background: true }, sessionCwd: string, generation: number, foreground?: ForegroundShell, family?: ShellFamilyOwner): Promise<void> {
+		assertCurrent: () => void, callId: string, input: { command: string; cwd: string; background: true }, sessionCwd: string, generation: number, foreground?: ForegroundShell, family?: ShellFamilyOwner, origin?: ShellOrigin): Promise<void> {
 		const workspace = family?.workspace;
 		const lifetime = foreground?.owner.signal ?? workspace?.signal;
 		const signal = AbortSignal.any(lifetime ? [authority, task.controller!.signal, lifetime] : [authority, task.controller!.signal]);
@@ -237,7 +244,7 @@ export class BackgroundShellTasks {
 		this.pi.events.emit(SHELL_TASK_RESULT_EVENT, { toolName: task.agent, toolCallId: callId, input, cwd: sessionCwd, details, isError: failed || signal.aborted });
 		if (authority.aborted || workspace?.signal.aborted) return;
 		try {
-			sendTaskCompletion(this.pi, "shell", [task], callId);
+			sendShellCompletion(this.pi, task, callId, origin);
 		} catch { /* Session replacement can invalidate delivery after process cleanup. */ }
 	}
 

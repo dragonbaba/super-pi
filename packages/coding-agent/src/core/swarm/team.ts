@@ -317,6 +317,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	/** Explicit interactive submission starts a fresh task. Accepted batches keep their own fences. */
 	selectTask(task: string): void {
+		this.wake.resetShells();
 		this.#taskId = randomUUID();
 		this.#revision++;
 		this.activity.begin();
@@ -376,11 +377,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			active: item && { author: item.author.member.name, reviewer: item.reviewer.member.name, epoch: item.epoch } };
 	}
 	get unfinished(): boolean {
-		return !this.#closed && !!(this.activity.unfinished || this.#issues.size || this.#draining || this.#pendingWork || this.wake.hasPending);
+		return !this.#closed && !!(this.activity.unfinished || this.#issues.size || this.#draining || this.#pendingWork || this.wake.hasActiveShells || this.wake.hasPending);
 	}
 	/** Keep lifecycle ownership of open decisions without suppressing unrelated follow-ups. */
 	get canReplan(): boolean {
-		return !this.#closed && !this.#failure && !this.#draining && !this.#pendingWork && !this.activity.pending &&
+		return !this.#closed && !this.#failure && !this.#draining && !this.#pendingWork && !this.wake.hasActiveShells && !this.activity.pending &&
 			!this.activity.verifying && !this.#repair && !this.#board.hasUnrevealedGroup;
 	}
 	get queued(): number { return this.#pending.size; }
@@ -388,11 +389,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	get stableReviewActive(): boolean { return this.#stableReaders > 0; }
 	get revision(): number { return this.#revision + this.coordination.revisions.sequence; }
 	get wakeWatermark(): number { return this.wake.watermark; }
+	beginShell(authority: AbortSignal) { return this.wake.beginShell(authority, this.#taskId, this.coordination.revisions.revision, this.#epoch); }
 	/** A handoff, never a blocking wait. A queue stalled behind resident waiters has no future event. */
 	requestWait() {
 		if (this.wake.hasPending) return "wake_ready";
 		if (!this.#running && !this.#draining) {
-			if (!this.#pending.size) return "no_active_work";
+			if (!this.#pending.size) {
+				if (!this.wake.hasActiveShells) return "no_active_work";
+				return this.wake.canWake ? "waiting" : "wake_unavailable";
+			}
 			if (!this.#scheduled && !this.#readers && !this.#writer) return "queue_blocked";
 		}
 		if (this.#closed || !this.wake.canWake) return "wake_unavailable";
