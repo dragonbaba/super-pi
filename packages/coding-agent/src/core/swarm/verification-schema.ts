@@ -6,6 +6,11 @@ import { POST_BYTES } from "./protocol.ts";
 export const MAX_CHECKS = 4;
 export const requestIdSchema = Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS });
 const field = Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS });
+export const failureCauseSchema = Type.Union([
+	Type.Literal("implementation"), Type.Literal("test"), Type.Literal("environment"),
+	Type.Literal("requirements"), Type.Literal("workspace"), Type.Literal("intermittent"),
+]);
+export type FailureCause = Static<typeof failureCauseSchema>;
 export const commandsSchema = Type.Array(Type.Object({
 	tool: Type.Union([Type.Literal("bash"), Type.Literal("powershell")]),
 	command: Type.String({ minLength: 1, maxLength: POST_BYTES }),

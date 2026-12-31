@@ -6,6 +6,7 @@ import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, PAGE_BYTES, POST_BYTES, REP
 import { excerpt } from "./reports.ts";
 import { RepairHistory, repairKey, type RepairDecision } from "./repair-history.ts";
 import type { Member } from "./backend.ts";
+import { comparisonKey, VerificationHistory, type Attribution } from "./verification-history.ts";
 import type { VerificationRequest, VerificationResult } from "./verification.ts";
 
 export type Exit = "completed" | "failed" | "killed";
@@ -53,6 +54,8 @@ export interface Check {
 	unread: number;
 	gapReported?: boolean;
 	assignmentChanged?: boolean;
+	comparisonKey?: string;
+	attribution?: Attribution;
 	// Transitive closure of earlier receipt IDs only. No results or backlinks survive eviction.
 	upstream?: ReadonlySet<string>;
 	state: "pending" | "running" | "completed" | "cancelled";
@@ -135,6 +138,8 @@ export class Board {
 	readonly #groups = new Map<string, Group>();
 	readonly #handoffs = new Set<string>();
 	#repairs?: RepairHistory;
+	#history?: VerificationHistory;
+	get history() { return this.#history; }
 	// A single bounded table for active checks and recent receipts. Only fully released records enter the FIFO.
 	readonly #checks = new Map<string, Check>();
 	// Secondary index into the same bounded receipt window. Never retain an evicted check.
@@ -352,7 +357,7 @@ export class Board {
 		this.resetHandoffs();
 		return receipt;
 	}
-	resetRepairs(): void { this.#repairs = undefined; }
+	resetTaskHistory(): void { this.#repairs = undefined; this.#history = undefined; }
 	redirectRepair(sender: string, target: string): void { this.#repairs?.redirect(sender, target); }
 	/** Only the scheduler can stamp a repair or its reply with an observed workspace epoch. */
 	repair(sender: string, target: string, post: Post, epoch: number, check?: Check): string | RepairDecision {
@@ -510,8 +515,7 @@ export class Board {
 		this.commit(to, delivery);
 		return check;
 	}
-	private linkVerification(check: Check, result: VerificationResult, input: string): void {
-		const prior = this.#latestByInput.get(input);
+	private linkVerification(check: Check, result: VerificationResult, prior: Check | undefined): void {
 		if (!prior?.result || prior.result.taskId !== result.taskId || prior.result.endEpoch !== result.startEpoch ||
 			prior.request.taskRevision !== check.request.taskRevision) return;
 		// Read-only follow-ups keep prior observations current. Flag only the first invalidation in a chain.
@@ -521,18 +525,27 @@ export class Board {
 			check.gapReported = true;
 		}
 	}
-	reply(result: VerificationResult, text?: string, scope?: string): void {
+	reply(result: VerificationResult, text?: string, scope?: string, lastChange = 0): void {
 		const to = this.shared(result.workerId);
 		if (to.reserved?.request.requestId !== result.requestId) throw Error("No pending verification");
 		if (text !== undefined) measure(text);
 		const check = to.reserved;
 		const input = result.status === "unverified" && result.inputDigest === result.endDigest ? result.inputDigest : null;
-		if (input) this.linkVerification(check, result, input);
+		const prior = result.inputDigest ? this.#latestByInput.get(result.inputDigest) : undefined;
+		if (input) this.linkVerification(check, result, prior);
+		const key = comparisonKey(check.request, result, lastChange, prior);
+		if (key) this.#history?.link(key, result);
 		const letter: Letter = { id: randomUUID(), source: "coordinator", user_input: false, from: coordinator,
 			kind: "verification_result", text: text ?? (result.status === "rejected" ? "Coordinator took over. No checks ran. Do not retry."
 				: result.status === "blocked" ? "Check the diagnostic and existing results. Resolve the cause before a new request. Never repeat this requestId."
+				: result.mixed ? "Both exits observed. Inspect assumptions, environment and prior failure before any repair. Never retry just to get a pass."
+				: result.status === "failed" ? "Inspect the failure. Check the test and environment before attributing a defect."
 				: "Review observed results against expectedCheck"), verification: result, scope };
 		const delivery = this.prepareDelivery(letter, this.#bytes - PAGE_BYTES, this.#records - 1);
+		if (key) {
+			check.comparisonKey = key;
+			(this.#history ??= new VerificationHistory()).record(key, result);
+		}
 		to.reserved = undefined;
 		this.#records--;
 		this.#bytes -= PAGE_BYTES;
@@ -671,7 +684,7 @@ export class Board {
 		return inbox?.final;
 	}
 	dispose(): void {
-		this.resetRepairs();
+		this.resetTaskHistory();
 		this.#view = undefined;
 		this.resetHandoffs();
 		this.#removable.clear(); this.#aliases.clear(); this.#removed = 0;

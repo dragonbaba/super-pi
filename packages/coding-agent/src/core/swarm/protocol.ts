@@ -18,6 +18,7 @@ export const REPAIR_BUSY = "[REPAIR_BUSY] Only one repair can run at a time. The
 const boardErrors = Object.freeze({
 	verification_id: "[VERIFICATION_ID] Unknown or expired ID. Nothing submitted now. Do not resubmit old work. For a new check only, use nextVerificationId from the last acknowledged board_read page.",
 	verification_busy: "[VERIFICATION_BUSY] Pending requests or unread verification pages. No new request admitted. Acknowledge your pages and return control to the coordinator. Do not poll.",
+	verification_conflict: "[VERIFICATION_CONFLICT] Mixed outcomes or a non-implementation diagnosis. No repair sent. Report the conflicting evidence to the coordinator. Do not retry.",
 	verification_cwd: "[VERIFICATION_CWD] Command cwd must be workspace-relative. Use . for the project root. No command ran.",
 	verification_input: "[VERIFICATION_INPUT] Supply a valid input file path. Sandbox inputs must be workspace-relative. No command ran.",
 	repair_busy: REPAIR_BUSY,

@@ -139,7 +139,7 @@ export class SwarmCoordination {
 		if (!signals && !compacted) return;
 		this.#seen |= signals;
 		let cue = CHECKPOINT;
-		if (signals & Signal.Failure) cue += "Check the failure or nonzero exit before assigning repairs. ";
+		if (signals & Signal.Failure) cue += "Check the failure or nonzero exit before assigning repairs. Distinguish a defect from a test, environment or requirements issue. ";
 		if (signals & Signal.Owners) cue += "You revisited files changed by different members. Reconcile any edits already made. ";
 		if (signals & Signal.Media) cue += "Inspect the visual result for unmet criteria. ";
 		if (signals & Signal.Status) cue += "Status alone assigns no work. ";
