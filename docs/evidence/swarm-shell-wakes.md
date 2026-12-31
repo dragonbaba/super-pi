@@ -9,7 +9,7 @@
 ## 本地回归
 
 - 同一真实命令在暂停时仍为 2 次模型请求。原任务编号能查到输出和退出码。恢复后合并交接与完成，仅增加一次请求。另两组真实命令分别改变和保持待编辑文件，读取、启动、编辑及后续响应共 4 次请求。私有通知位于编辑结果之后。
-- Windows、Node 26.13.0，类型检查与离线构建通过。团队 179 项，宿主 8 项，交互 2 项，普通后台及消息顺序 8 项，压缩 2 项，热路径 141 项。使用本地进程和离线模型。压缩测试覆盖既有提示与重放，不代表在线服务、MXC、两小时持续观测或所有事件交错已经验收。
+- Windows、Node 26.13.0，类型检查与离线构建通过。团队 179 项，宿主 8 项，交互 3 项，普通后台及消息顺序 8 项，压缩 2 项，工具配对 1 项，热路径 141 项。常驻工具说明为 1,798 字符，详细查询提示按完成事件附加。使用本地进程和离线模型。压缩测试覆盖既有提示与重放，不代表在线服务、MXC、两小时持续观测或所有事件交错已经验收。
 
 ## 性能与回收
 
@@ -36,7 +36,8 @@ npm run check
 npm run build:offline
 node --experimental-strip-types --test --test-concurrency=1 --test-name-pattern="background shell|Swarm foreground|CodeMode edit waits|native review coverage" tests/swarm-host.test.ts
 node --expose-gc --experimental-strip-types --test --test-concurrency=1 tests/swarm-team.test.ts
-node --experimental-strip-types --test --test-name-pattern="idle Swarm wake|interruption holds a coalesced wake|wake after tool result" tests/swarm-preview.test.ts
+node --experimental-strip-types --test --test-name-pattern="Swarm TUI commands maintain|idle Swarm wake|interruption holds a coalesced wake|wake after tool result" tests/swarm-preview.test.ts
+node --experimental-strip-types --test --test-name-pattern="Swarm yields a paired result" tests/codex-request-body.test.ts
 node --experimental-strip-types --test --test-concurrency=1 --test-name-pattern="task reports join|idle custom-message drain|terminal background evidence|old task completion|session tree and permission|permission invalidation and shutdown|background nonzero completion" tests/background-shell-tasks.test.ts tests/custom-message-ordering.test.ts
 node --experimental-strip-types --test --test-name-pattern="wake instructions" tests/provider-contract/openai-compaction-lifecycle.contract.test.ts
 npm run test:hot
