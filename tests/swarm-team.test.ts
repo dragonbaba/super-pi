@@ -95,6 +95,39 @@ test("parallel follow-ups admit all or none, renew sleeping authors together and
 		assert.equal(events.filter(e => e.startsWith("renew ")).length, 4 * (wave - 1));
 	}
 	assert.equal(team.summary().failed, 0);
+
+	team.selectTask("build the next release");
+	team.postBatch([assignments[0], assignments[1]]);
+	await tick();
+	finish("weather", { status: "blocked", interrupted: true, text: "Interrupted release" });
+	await team.waitForIdle();
+	assert.equal(team.status("review").state, "killed");
+	assert.equal(team.status("review").review?.state, "pending");
+	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, [{ name: "review", author: "weather", state: "pending" }]);
+	accept({ ...member("early"), capability: "verifier" });
+	await tick();
+	finish("early");
+	await team.waitForIdle();
+	team.readReport("early");
+	team.kill("weather");
+	await team.waitForIdle();
+	assert.throws(() => team.recordReview("id-review", "id-early", "Before stop"), /after handoff/);
+	accept({ ...member("fresh"), capability: "verifier" });
+	await tick();
+	finish("fresh");
+	await team.waitForIdle();
+	const report = JSON.parse(team.readReport("fresh"));
+	assert.equal(team.recordReview("id-review", report.workerId, "Checked release after stop").state, "reviewed");
+
+	accept(member("old", undefined, true), { ...member("late"), capability: "verifier" });
+	await tick();
+	team.selectTask("build a third release");
+	team.post({ kind: "work", to: "late", text: "also inspect the third release" });
+	finish("old", { status: "failed" });
+	await team.waitForIdle();
+	assert.equal(team.status("late").skippedFor, "old");
+	assert.equal(team.status("late").review, undefined);
+	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews, undefined);
 });
 
 test("batch rejection identifies unavailable shared members without disclosing private targets or delivering partial work", async t => {

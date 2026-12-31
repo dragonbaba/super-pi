@@ -56,6 +56,8 @@ export interface TeamView extends BoardView {
 	close(): void;
 }
 interface Build {
+	// A queued reviewer can be cancelled before run() adopts a reassignment, or receive later work meanwhile.
+	readonly taskId: string;
 	remaining: number;
 	interruptedBy?: MemberIdentity;
 }
@@ -726,7 +728,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (opening) opening.group = batch.members[0].blindGroup;
 		this.#team = batch.teamId;
 		this.#root = batch.root;
-		const build = authors ? { remaining: 0 } : undefined;
+		const build = authors ? { taskId: this.#taskId, remaining: 0 } : undefined;
 		for (let i = 0; i < grants.length; i++) {
 			const member = batch.members[i];
 			const model = grants[i].model;
@@ -1064,7 +1066,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 					if (!build.interruptedBy.blindGroup) {
 						slot.skippedFor = build.interruptedBy.name;
 						const author = this.#members.get(build.interruptedBy.workerId);
-						if (slot.taskId === this.#taskId) {
+						if (build.taskId === this.#taskId) {
 							const { workerId, name } = slot.member;
 							// Share only the cutoff, so a later takeover advances all affected reviews in O(1).
 							const handoff = author?.reviewHandoff ?? { after: 0 };
@@ -1364,7 +1366,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const fault = report?.diagnostic;
 			slot.failureHint = fault?.httpStatus ? "HTTP " + fault.httpStatus : fault?.code ?? report?.failure;
 		}
-		else this.#stopped++;
+		else {
+			this.#stopped++;
+			if (slot.reviewHandoff && slot.reason !== "normal" && slot.reason !== "handed_off")
+				slot.reviewHandoff.after = ++this.#revision;
+		}
 		this.progress(slot, exit === "completed" ? "done" : exit === "killed" ? "stopped" : "failed");
 		this.finishReplacement(slot, exit);
 		slot.reason = undefined;
@@ -1381,7 +1387,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		slot.state = "created";
 		if (batch) slot.build = batch;
 		else if (this.#ordered && slot.member.capability === "implementer" && slot !== this.#repair?.author)
-			slot.build = { remaining: 1 };
+			slot.build = { taskId: this.#taskId, remaining: 1 };
 		this.progress(slot, "queued");
 		slot.reason = undefined;
 		this.#view?.changed(slot.member.name);
@@ -1678,7 +1684,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const id = this.#board.assign(work);
 		this.#revision++;
 		this.#wakeWhenQuiet = true;
-		const build = this.#ordered && authors ? { remaining: authors } : undefined;
+		const build = this.#ordered && authors ? { taskId: this.#taskId, remaining: authors } : undefined;
 		for (const slot of slots) {
 			slot.nextTaskId = this.#taskId;
 			slot.nextTaskRevision = this.coordination.revisions.revision;
