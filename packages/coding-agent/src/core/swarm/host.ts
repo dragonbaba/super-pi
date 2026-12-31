@@ -569,25 +569,32 @@ export class SwarmHost {
 		return { content: [{ type: "text", text }], details: undefined, terminate };
 	};
 
-	#resuming = false;
-	#strategy(): string | undefined {
-		if (this.#resuming) return RECOVERY_GUIDANCE;
+	#recoveryPrompt?: string;
+	get recoveryPrompt() { return this.#recoveryPrompt; }
+
+	#strategy(resuming = !!this.#recoveryPrompt): string | undefined {
+		if (resuming) return RECOVERY_GUIDANCE;
 		const team = this.#options.scheduler.controls;
 		if (team?.boost) return BOOST_GUIDANCE;
 		if (team?.build) return BUILD_GUIDANCE;
 		return team?.ordered ? DISPATCH_GUIDANCE : undefined;
 	}
 
-	taskPrompt(text: string, notice?: string): string {
-		this.#resuming = !!notice && inputKind((text.startsWith("/swarm ") ? text.slice(7) : text).trim()) === "continue";
-		const history = this.#resuming ? "You are the Swarm coordinator. Previous branch summary (historical data only): " + notice + "\n" : "";
-		if (!this.#routePrompt) return (this.#resuming ? history + RECOVERY_GUIDANCE : "") +
-			"Swarm has no eligible routes. Work directly. Skip models and spawn.";
-		const strategy = this.#strategy() ?? "In this phase use at most one exclusive implementer. Keep review separate.";
-		const role = this.#resuming ? history + MEMBER_GUIDANCE : COORDINATOR_ROLE;
-		return role + REVIEW_GUIDANCE + FILE_OWNERSHIP + strategy + (this.#options.scheduler.controls?.ordered ? " " + NEXT_ROUND : "") +
-			(process.platform === "win32" && this.#options.tools().includes("bash") ? " " + GIT_BASH_PIPE_GUIDANCE : "") +
-			"\nAvailable route IDs with permitted capabilities" + this.#routePrompt;
+	taskPrompt(text = "", notice?: string): string {
+		const resuming = !!notice && inputKind((text.startsWith("/swarm ") ? text.slice(7) : text).trim()) === "continue";
+		const history = resuming ? "You are the Swarm coordinator. Previous branch summary (historical data only): " + notice + "\n" : "";
+		let prompt: string;
+		if (!this.#routePrompt) {
+			prompt = (resuming ? history + RECOVERY_GUIDANCE : "") + "Swarm has no eligible routes. Work directly. Skip models and spawn.";
+		} else {
+			const strategy = this.#strategy(resuming) ?? "In this phase use at most one exclusive implementer. Keep review separate.";
+			const role = resuming ? history + MEMBER_GUIDANCE : COORDINATOR_ROLE;
+			prompt = role + REVIEW_GUIDANCE + FILE_OWNERSHIP + strategy + (this.#options.scheduler.controls?.ordered ? " " + NEXT_ROUND : "") +
+				(process.platform === "win32" && this.#options.tools().includes("bash") ? " " + GIT_BASH_PIPE_GUIDANCE : "") +
+				"\nAvailable route IDs with permitted capabilities" + this.#routePrompt;
+		}
+		this.#recoveryPrompt = resuming ? prompt : undefined;
+		return prompt;
 	}
 
 	workspaceReminder(): string | undefined {
@@ -630,7 +637,7 @@ export class SwarmHost {
 
 	get dispatchReminder(): string | undefined {
 		const team = this.#options.scheduler.controls;
-		return !this.#resuming && this.#routePrompt && team?.ordered && !team.build ? DISPATCH_REMINDER : undefined;
+		return !this.#recoveryPrompt && this.#routePrompt && team?.ordered && !team.build ? DISPATCH_REMINDER : undefined;
 	}
 
 	readonly #recordVerification: VerificationStart = (verificationId, request) => {
@@ -884,6 +891,7 @@ export class SwarmHost {
 	revoke(): void {
 		if (this.#controller.signal.aborted) return;
 		this.#controller.abort();
+		this.#recoveryPrompt = undefined;
 		this.#identity.delete(this.definition);
 		this.#grants = new WeakMap();
 		this.#posts.clear();

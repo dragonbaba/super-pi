@@ -2516,6 +2516,18 @@ export class AgentSession {
 		const active = this._swarm as AgentSession["_swarm"];
 		if (!active || active.stopping) throw Error("Swarm session changed");
 		active.interactive = team;
+		// Follow-ups and steering can be admitted inside the running loop, bypassing _acceptUserPrompt.
+		this.agent.queuedUserSystemPrompt = () => {
+			const swarm = this._swarm;
+			const suffix = swarm?.host.recoveryPrompt;
+			if (!swarm?.interactive || !suffix) return;
+			const previous = this.systemPrompt;
+			const normal = swarm.host.taskPrompt();
+			// Preserve the effective extension/model prefix, including any retargeting during tool calls.
+			const prompt = previous.endsWith(suffix) ? previous.slice(0, -suffix.length) + normal : previous;
+			this._systemPromptOverride = this.agent.state.systemPrompt = prompt;
+			return prompt;
+		};
 		if (!submitting) team.selectTask("");
 		return team;
 	}
@@ -2656,6 +2668,7 @@ export class AgentSession {
 		return current.stopping = current.host.drain().then(() => {
 			if (this._swarm !== current) return;
 			current.unregister();
+			if (current.interactive) this.agent.queuedUserSystemPrompt = undefined;
 			this._swarm = undefined;
 			if (this._operationDisposed) {
 				// Do not rebuild prompts or reactivate delegation during teardown. Replace
