@@ -141,12 +141,15 @@ export class TaskHistory {
 		return records;
 	}
 
-	private open(): void {
+	private open(requireNew = false): void {
 		if (this.closed) throw new Error("Task history is closed.");
 		if (this.db || !this.path) return;
 		this.parentIdentity = this.directoryIdentity();
 		try { closeSync(openSync(this.path, "wx", 0o600)); }
-		catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			if (requireNew) throw new Error("Task history appeared after session load; reload before verification.");
+		}
 		this.identity = this.fileIdentity();
 		const { DatabaseSync: Database } = require("node:sqlite") as typeof import("node:sqlite");
 		// SQLite creates the rollback journal beside this file. Use the Windows
@@ -212,6 +215,13 @@ export class TaskHistory {
 			this.db = undefined; db.close(); this.counters.openHandles--;
 			throw error;
 		}
+	}
+
+	/** A verification uses the shell writer but keeps its operation ID in the session branch. */
+	requireWriter(): void {
+		if (!this.path) throw new Error("Missing task history storage.");
+		if (this.db) this.assertOwner();
+		else this.open(true); // An existing database would already have been loaded with this session.
 	}
 
 	save(record: TaskObservation): void {

@@ -27,6 +27,7 @@ import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
 import { commandsSchema, criterionSchema, failureCauseSchema, requestIdSchema, sourceIdSchema, type Criterion, type FailureCause } from "./verification-schema.ts";
 import type { VerificationResult, VerificationStart } from "./verification.ts";
 import type { SessionManager } from "../session-manager.ts";
+import type { SubagentTasks } from "../tasks/tasks.ts";
 import { VERIFICATION_START } from "./delivery-history.ts";
 import type { Sampling } from "./observations.ts";
 import type { SwarmTeam } from "./team.ts";
@@ -252,7 +253,7 @@ export interface SwarmOptions {
 	definition(): ToolDefinition | undefined;
 	tools(): string[];
 	hasShellPrefix?(): boolean;
-	verificationSession?: SessionManager;
+	verificationSession?: { manager: SessionManager; tasks: SubagentTasks };
 	observationAuthority?(): AbortSignal | undefined;
 	observationBranch?(): string | null;
 	assertCurrent(): void;
@@ -623,10 +624,13 @@ export class SwarmHost {
 
 	readonly #recordVerification: VerificationStart = (verificationId, request) => {
 		this.assertActive();
-		const manager = this.#options.verificationSession!;
+		const { manager, tasks } = this.#options.verificationSession!;
 		const assistantId = this.#assistant;
 		if (!assistantId || !manager.getEntry(assistantId)) throw Error("Missing verification owner");
-		if (manager.isPersisted()) manager.ensureOperationStorage();
+		if (manager.isPersisted()) {
+			tasks.requireHistoryWriter(manager.getSessionFile(), manager.getSessionId(), this.#options.cwd);
+			manager.ensureOperationStorage();
+		}
 		manager.appendCustomEntry(VERIFICATION_START, { assistantId, verificationId, taskId: request.taskId,
 			revision: request.taskRevision, epoch: request.targetEpoch });
 	};

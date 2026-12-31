@@ -116,6 +116,24 @@ test("a real exited writer recovers queued/running observations as interrupted a
 	assert.deepEqual(readdirSync(h.cwd), ["session.jsonl.tasks-subagent-v1.sqlite"], "only bounded metadata is persisted");
 });
 
+test("verification claims the shell writer without creating a task and rejects owners with stale history", t => {
+	const h = fixture(t), first = h.open("shell"), stale = h.open("shell");
+	const { file, id, cwd } = h.session;
+	assert.throws(() => first.requireHistoryWriter(file, "other", cwd), /not bound/);
+	assert.deepEqual(readdirSync(cwd), []);
+	first.requireHistoryWriter(file, id, cwd);
+	first.requireHistoryWriter(file, id, cwd);
+	const second = h.open("shell");
+	assert.throws(() => second.requireHistoryWriter(file, id, cwd), /live or uninspectable runtime/);
+	const path = taskHistoryPath(file, "shell");
+	assert.deepEqual(snapshot(path).tasks, []);
+	first.dispose();
+	assert.throws(() => stale.requireHistoryWriter(file, id, cwd), /appeared after session load/);
+	const reopened = h.open("shell");
+	reopened.requireHistoryWriter(file, id, cwd);
+	assert.deepEqual(snapshot(path).tasks, []);
+});
+
 test("a concurrent runtime is denied without changing the first writer or its terminal result", t => {
 	const h = fixture(t), first = h.open(), task = first.create("scout");
 	first.start(task);

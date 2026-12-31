@@ -116,6 +116,14 @@ export class SubagentTasks {
 	assertHistoryAvailable(): void {
 		if (this.historyError) throw new Error(this.historyStatus);
 	}
+	requireHistoryWriter(file: string | undefined, id: string, cwd: string): void {
+		this.assertHistoryAvailable();
+		const session = this.historySession;
+		if (this.closed || !this.history || !file || session?.file !== file || session.id !== id || session.cwd !== cwd)
+			throw new Error("Task history is not bound to this session and workspace.");
+		try { this.history.requireWriter(); }
+		catch (error) { this.recordHistoryError(error); throw new Error(this.historyStatus); }
+	}
 	private recordHistoryError(error: unknown): void {
 		this.historyError ??= (error instanceof Error ? error.message : String(error)).slice(0, 1000);
 	}

@@ -207,7 +207,7 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 			catch {
 				result.status = "blocked";
 				result.failureKind = "history_unavailable";
-				result.diagnostic = "Verification could not record its start. Check session storage before a new request.";
+				result.diagnostic = "Verification could not record its start. Check session storage and concurrent writers, then reload before a new request.";
 				return;
 			}
 			check();

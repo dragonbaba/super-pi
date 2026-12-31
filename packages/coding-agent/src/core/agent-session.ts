@@ -2580,7 +2580,7 @@ export class AgentSession {
 			hasShellPrefix: () => !!this.settingsManager.getShellCommandPrefix(),
 			observationAuthority: () => this._swarm?.interactive === owner ? runtime.nativeTasks?.shell.authoritySignal : undefined,
 			observationBranch: () => manager.getLeafId(),
-			verificationSession: manager,
+			verificationSession: { manager, tasks: runtime.nativeTasks.shell.tasks },
 			definition: () => this.getToolDefinition("swarm"),
 			assertCurrent: () => {
 				if (this._swarm?.host !== host || this._operationDisposed || manager.getSessionId() !== session ||
