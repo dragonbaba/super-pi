@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, sep } from "node:path";
 import { getMutationQueueKey } from "../tools/file-mutation-queue.ts";
@@ -12,8 +12,9 @@ import type { SubagentLimits } from "../tasks/limits.ts";
 import { Board, coordinator, PeerWorkStalled, type BoardView, type Check, type Exit, type Submission, type MemberIdentity, type WorkAssignment } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
 import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
-import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, STALLED_WORK,
+import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, REPAIR_PAUSED, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result, type WorkerDiagnostic } from "./protocol.ts";
+import type { RepairDecision } from "./repair-history.ts";
 import { verificationEvidence } from "./verification-evidence.ts";
 import { matchCommands, observation, previousTask, requestFor, runChecks, sameVerification, staleVerification, type OpenVerification, type VerificationChannel,
 	type VerificationResult } from "./verification.ts";
@@ -110,6 +111,7 @@ interface Slot {
 	blockSummary?: string;
 	blockReceived?: boolean;
 	blockedThrough?: number;
+	repairDecision?: RepairDecision;
 	skippedReview?: string;
 	skippedFor?: string;
 	reviewHandoff?: MissedReview["handoff"];
@@ -173,7 +175,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #handoffs = new Set<Check>();
 	// At most one return per shared observer. Batch with the existing quiet wake after close.
 	readonly #returns = new Set<Slot>();
-	readonly #findings = new Set<string>();
 	#repairRounds = 0;
 	#repair?: { id: string; author: Slot; reviewer: Slot; epoch: number };
 	readonly #limits: SubagentLimits;
@@ -321,7 +322,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.clearArchivedTask();
 		this.coordination.reset(task);
 		this.#board.resetHandoffs();
-		this.#findings.clear();
+		this.#board.resetRepairs();
 		this.#build = buildTask.test(task);
 		this.#ordered = !singlePhaseTask.test(task);
 		this.#boost = boostTask.test(task) ? { revealed: false } : undefined;
@@ -435,6 +436,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			...(response ? { response: { model: slot.model, ...response } } : {}),
 			...(slot.queueReason ? { queueReason: slot.queueReason } : {}),
 			...(slot.blocker && slot.reason !== "handed_off" ? { blocker: slot.blocker } : {}),
+			...(slot.repairDecision ? { repairDecision: slot.repairDecision } : {}),
 			...(slot.skippedReview ? { skippedReview: slot.skippedReview } : {}),
 			...(slot.skippedFor ? { skippedFor: slot.skippedFor, review: review ? this.reviewDetail(review) : undefined } : {}),
 			...(slot.replaces ? { replaces: slot.replaces } : {}),
@@ -472,10 +474,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private clearBlocker(slot: Slot): void {
 		if (slot.blockId) {
+			if (slot.repairDecision && slot.state === "working") this.wake.releaseEscalation();
 			this.wake.withdrawEscalation(slot.blockId);
 			this.wake.withdrawInterruption(slot.member.workerId);
 			this.#issues.delete(slot);
 		}
+		slot.repairDecision = undefined;
 		slot.blockId = slot.blockSummary = slot.skippedReview = undefined;
 		slot.blockReceived = undefined;
 		slot.blockedThrough = undefined;
@@ -1248,10 +1252,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const again = !member.blindGroup && this.#board.pendingWork(member.workerId, Math.max(coveredWork, slot.blockedThrough ?? 0));
 		if (!this.#closed && !slot.lost && !slot.killed && !member.blindGroup &&
 			(result.status === "waiting" || result.status === "blocked" || result.status === "done" &&
-				(again || slot.check || this.#repair?.reviewer === slot || this.#repair?.author === slot))) {
+				(again || slot.check || slot.repairDecision || this.#repair?.reviewer === slot || this.#repair?.author === slot))) {
 			slot.state = "waiting";
 			this.#waiting++;
-			slot.reason = slot.check ? "blocked" : slot.handled ? "handed_off" : result.status === "blocked" ? "blocked" : "normal";
+			slot.reason = slot.check || slot.repairDecision ? "blocked" : slot.handled ? "handed_off" : result.status === "blocked" ? "blocked" : "normal";
 			slot.handled = undefined;
 			if (slot.check) slot.blocker = "verification";
 			else if (slot.reason === "blocked") {
@@ -1262,14 +1266,18 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				} else slot.blocker ??= "worker";
 			} else this.clearBlocker(slot);
 			this.progress(slot, slot.reason === "blocked" ? "blocked" : "waiting");
-			if (slot.blockId && this.#ordered) this.#wakeWhenQuiet = true;
+			if (slot.blockId && this.#ordered && !slot.repairDecision) this.#wakeWhenQuiet = true;
 			this.unlock(slot, slot.reason === "normal");
+			if (slot.repairDecision) {
+				this.wake.releaseEscalation();
+				this.wake.raise("escalation", slot.blockId!);
+			}
 			const summary = excerpt(result.text);
 			// Set releasing synchronously, before any directed work can enqueue this member again.
 			// Keep checks and repair ownership on the host while the process drains.
 			if (result.cold) {
 				void this.hibernate(slot, { at: 0, epoch: this.#epoch, text: summary });
-				if (slot.reason === "blocked" && !slot.check) this.#wakeWhenQuiet = true;
+				if (slot.reason === "blocked" && !slot.check && !slot.repairDecision) this.#wakeWhenQuiet = true;
 			}
 			if (this.#repair?.author === slot) this.returnRepair(slot, summary);
 			else if (slot.check) this.#handoffs.add(slot.check);
@@ -1415,16 +1423,37 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	private requestRepair(sender: string, author: Slot | undefined, post: Post): string {
 		const reviewer = this.#members.get(sender);
 		if (!reviewer || !author || typeof post.evidence !== "string" || post.evidence.length > POST_BYTES ||
-			post.verification || reviewer.check ||
+			post.verification || reviewer.check || reviewer.taskId !== this.#taskId ||
 			author.state !== "waiting" || author.reason !== "normal" || author.killed ||
 			reviewer.epoch !== this.#epoch || this.#dirty || this.#authors) throw Error("Repair needs fresh evidence and an available author");
 		for (const pending of this.#pending)
 			if (pending.member.capability === "implementer") throw Error("Another writer is queued");
-		const finding = createHash("sha256").update(author.member.workerId).update("\0").update(post.evidence.trim()).digest("hex");
-		if (this.#findings.has(finding)) throw Error("Repeated evidence. Escalate to coordinator.");
-		const id = this.#board.repair(sender, author.member.workerId, post.text, post.evidence, this.#epoch);
-		if (this.#findings.size >= BOARD_RECORDS) this.#findings.delete(this.#findings.values().next().value!);
-		this.#findings.add(finding);
+		if (reviewer.repairDecision) return REPAIR_PAUSED;
+		if (reviewer.blocker) throw new BoardRejection("no_block");
+		let check: Check | undefined;
+		if (post.checkId !== undefined) {
+			check = this.#board.check(post.checkId);
+			const result = check?.result;
+			if (!check || !result || check.request.workerId !== sender || this.verificationIssue(check) ||
+				result.status !== "failed" || result.endEpoch !== this.#epoch || !result.inputDigest ||
+				result.inputDigest !== result.endDigest)
+				throw Error("Use a current failed check of this verifier with unchanged observed inputs.");
+		}
+		const id = this.#board.repair(sender, author.member.workerId, post, this.#epoch, check);
+		if (typeof id !== "string") {
+			// Hold only the reviewer. No author letter, write lease or automatic retry.
+			this.wake.reserveEscalation();
+			reviewer.repairDecision = id;
+			reviewer.blocker = "worker";
+			reviewer.blockId = randomUUID();
+			reviewer.blockSummary = "Repair for " + id.author + (id.reason === "repeated" ? " repeats prior evidence." :
+				" needs evidence of progress.") + " Inspect repairDecision. Resume with a new experiment or take over.";
+			reviewer.blockedThrough = this.#board.workSequence(sender);
+			this.#issues.add(reviewer);
+			this.#revision++;
+			this.#view?.changed(reviewer.member.name);
+			return REPAIR_PAUSED;
+		}
 		this.#repairRounds++;
 		this.#repair = { id, reviewer, author, epoch: this.#epoch };
 		// The writer cannot acquire its lease until the reviewer and every other reader settle.
@@ -1459,6 +1488,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private postFrom(sender: string, post: Post, revised?: Member): string {
 		if (this.#closed) throw Error("Team closed");
+		if (post.kind !== "repair" && (post.counterexample !== undefined || post.checkId !== undefined))
+			throw new BoardRejection("repair_evidence");
 		if (this.#repair && (post.kind === "repair" || sender === this.#repair.reviewer.member.workerId && post.kind !== "note"))
 			throw new BoardRejection("repair_busy");
 		// Sender-only corrections must not reveal whether a private address exists.
@@ -1469,7 +1500,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const slot = this.#members.get(target);
 		const source = this.#members.get(sender);
 		if (post.kind === "resolved") {
-			if (!source || source.check || target !== coordinator || post.verification ||
+			if (!source || source.check || source.repairDecision || target !== coordinator || post.verification ||
 				(source.handled !== "resume" && (!source.blockId || source.blocker !== "worker")))
 				throw new BoardRejection("no_block");
 			const { id } = this.#board.post(sender, post);
@@ -1531,6 +1562,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (post.kind !== "note") this.wake.raise("escalation", id);
 		} else if (post.kind === "work") {
 			if (sender === coordinator) {
+				if (slot.repairDecision) this.#board.redirectRepair(slot.member.workerId, slot.repairDecision.prior.authorId);
 				// A running turn retains its identity until a new assignment actually takes over.
 				slot.nextTaskId = this.#taskId;
 				slot.nextTaskRevision = this.coordination.revisions.revision;
@@ -1550,6 +1582,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	post(post: Post): string { return this.postFrom(coordinator, post); }
 	private handOff(slot: Slot): void {
+		if (slot.repairDecision) this.#board.redirectRepair(slot.member.workerId, slot.repairDecision.prior.authorId);
 		this.clearBlocker(slot);
 		if (slot.state === "working") {
 			// The current turn still owns its lease. Only suppress this exact blocker on return.
@@ -1927,7 +1960,6 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (this.#failure) throw this.#failure;
 		this.#board.dispose();
 		this.#repair = undefined;
-		this.#findings.clear();
 		this.#boost = undefined;
 		this.#handoffs.clear();
 		this.#issues.clear();

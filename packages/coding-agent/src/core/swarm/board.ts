@@ -4,6 +4,7 @@ import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { addressKey } from "./members.ts";
 import { BOARD_BYTES, BOARD_RECORDS, BoardRejection, PAGE_BYTES, POST_BYTES, REPORT_BYTES, VERIFICATION_RECEIPTS, type Post, type WorkerDiagnostic } from "./protocol.ts";
 import { excerpt } from "./reports.ts";
+import { RepairHistory, repairKey, type RepairDecision } from "./repair-history.ts";
 import type { Member } from "./backend.ts";
 import type { VerificationRequest, VerificationResult } from "./verification.ts";
 
@@ -31,6 +32,8 @@ interface Letter {
 	scope?: string;
 	text: string;
 	evidence?: string;
+	counterexample?: Post["counterexample"];
+	checkId?: string;
 	epoch?: number;
 	replyTo?: string;
 	verification?: VerificationRequest | VerificationResult;
@@ -94,8 +97,8 @@ interface Group {
 	revealed?: readonly Submission[];
 }
 
-function measure(text: string, limit = POST_BYTES): number {
-	if (typeof text !== "string" || text.length > limit || !text.trim() || text.includes("\0"))
+function measure(text: string, limit = POST_BYTES, literal = false): number {
+	if (typeof text !== "string" || text.length > limit || (!literal && !text.trim()) || text.includes("\0"))
 		throw Error("Invalid Swarm board text");
 	const bytes = Buffer.byteLength(text);
 	if (bytes > limit) throw Error("Swarm board post exceeds byte budget");
@@ -131,6 +134,7 @@ export class Board {
 	}
 	readonly #groups = new Map<string, Group>();
 	readonly #handoffs = new Set<string>();
+	#repairs?: RepairHistory;
 	// A single bounded table for active checks and recent receipts. Only fully released records enter the FIFO.
 	readonly #checks = new Map<string, Check>();
 	// Secondary index into the same bounded receipt window. Never retain an evicted check.
@@ -348,14 +352,35 @@ export class Board {
 		this.resetHandoffs();
 		return receipt;
 	}
+	resetRepairs(): void { this.#repairs = undefined; }
+	redirectRepair(sender: string, target: string): void { this.#repairs?.redirect(sender, target); }
 	/** Only the scheduler can stamp a repair or its reply with an observed workspace epoch. */
-	repair(sender: string, target: string, text: string, evidence: string, epoch: number): string {
+	repair(sender: string, target: string, post: Post, epoch: number, check?: Check): string | RepairDecision {
 		const from = this.shared(sender), reviewer = from.member, author = this.shared(target);
 		if (reviewer?.capability !== "verifier" || author.member?.capability !== "implementer")
 			throw Error("Repair requires a shared verifier and implementer");
-		if (measure(text) + measure(evidence) > POST_BYTES) throw Error("Repair exceeds post budget");
+		let bytes = measure(post.text) + measure(post.evidence!);
+		const example = post.counterexample;
+		if (example !== undefined) {
+			if (!example || post.checkId !== undefined || Object.keys(example).length !== 3)
+				throw Error("Supply one counterexample or a verification checkId.");
+			bytes += measure(example.input, POST_BYTES, true) + measure(example.expected, POST_BYTES, true) +
+				measure(example.actual, POST_BYTES, true);
+			if (example.expected === example.actual) throw Error("A counterexample must show a difference.");
+		}
+		if (post.checkId !== undefined) {
+			if (!check?.result || check.request.requestId !== post.checkId) throw Error("Missing repair verification.");
+			bytes += measure(post.checkId);
+		}
+		if (bytes > POST_BYTES) throw Error("Repair exceeds post budget");
+		const history = this.#repairs ??= new RepairHistory();
+		const key = repairKey(target, post, check);
+		const decision = history.decision(key, sender, target, author.member.name, post);
+		if (decision) return decision;
 		const id = randomUUID();
-		this.enqueue(author, { id, source: "worker", user_input: false, from: reviewer.name, kind: "repair", text, evidence, epoch }, from);
+		this.enqueue(author, { id, source: "worker", user_input: false, from: reviewer.name, kind: "repair",
+			text: post.text, evidence: post.evidence, counterexample: post.counterexample, checkId: post.checkId, epoch }, from);
+		history.accepted(key, sender, target, id, epoch, post);
 		return id;
 	}
 	/** A queued author cannot have read this new letter. Leave any previously issued page intact. */
@@ -378,6 +403,7 @@ export class Board {
 		measure(text);
 		this.enqueue(reviewer, { id: randomUUID(), source: "worker", user_input: false, from: author.name,
 			kind: "recheck", replyTo, text, epoch }, from);
+		this.#repairs?.rechecked(replyTo, text);
 	}
 	private enqueue(to: Inbox, letter: Letter, sender?: Inbox): void {
 		this.commit(to, this.prepareDelivery(letter, this.#bytes, this.#records, sender));
@@ -645,6 +671,7 @@ export class Board {
 		return inbox?.final;
 	}
 	dispose(): void {
+		this.resetRepairs();
 		this.#view = undefined;
 		this.resetHandoffs();
 		this.#removable.clear(); this.#aliases.clear(); this.#removed = 0;

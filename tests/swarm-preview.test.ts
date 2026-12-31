@@ -245,9 +245,11 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 	const relay = strategy === "relay";
 	const script: (string | [string, object])[] = [
 		["board_post", { kind: "note", to: "coordinator", text: "private-ready", wait: true }], "ready",
-		["board_post", { kind: "repair", to: "author", text: "recover missing row", evidence: "source.txt:1" }],
+		["board_post", { kind: "repair", to: "author", text: "recover missing row", evidence: "source.txt:1",
+			counterexample: { input: "empty row", expected: "preserved", actual: "missing" } }],
 		["board_read", {}], ["write", { path: "source.txt", content: "restored-row" }], "private-repair-summary",
-		["board_read", {}], ["read", { path: "source.txt" }], "private-recheck",
+		["board_read", {}], ["read", { path: "source.txt" }], strategy === "shared" ?
+			["board_post", { kind: "repair", to: "author", text: "try again", evidence: "source.txt:1 row still missing" }] : "private-recheck",
 	];
 	if (build) script.unshift(
 		["write", { path: "formats.ts", content: "export const row = 'initial-row';" }],
@@ -392,13 +394,19 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 	assert.match(JSON.stringify(firstReview.messages[0]), /empty inbox.*code proves.*waiting author.*first review.*repair directly/i);
 	assert.match(JSON.stringify(firstReview.messages[0]), /side-effecting checks.*verification_request/i);
 	assert.match(firstReview.tools.find((tool: any) => tool.function.name === "board_read").function.description, /cursor.*remaining=0/);
-	assert.match(JSON.stringify(requests.at(-5).messages.at(-1)), /source.txt:1/);
+	assert.match(JSON.stringify(requests.at(-5).messages.at(-1)), /source.txt:1.*empty row.*preserved.*missing/);
 	assert.match(JSON.stringify(requests.at(-2).messages.at(-1)), /private-repair-summary/);
 	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /restored-row/);
 	assert.doesNotMatch(JSON.stringify(requests.at(-2).tools), /"name":"write"/);
 	assert.equal(readFileSync(join(f.root, "source.txt"), "utf8").trim(), "restored-row");
-	assert.equal(team.outcome("review")?.epoch, build ? 3 : 2);
-	assert.equal(team.outcome("review")?.epoch, team.epoch);
+	if (strategy === "shared") {
+		assert.equal(team.status("review").reason, "blocked");
+		assert.equal(team.status("review").repairDecision?.prior.result, "private-repair-summary");
+		assert.equal(team.epoch, 2);
+	} else {
+		assert.equal(team.outcome("review")?.epoch, build ? 3 : 2);
+		assert.equal(team.outcome("review")?.epoch, team.epoch);
+	}
 	assert.equal(team.repairStatus().rounds, 1);
 	if (cold) {
 		assert.match(JSON.stringify(requests[0].messages), /original-assignment/);

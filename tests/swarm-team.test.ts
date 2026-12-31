@@ -12,7 +12,7 @@ import { conclusion, excerpt, reportPage, revealPage } from "../packages/coding-
 import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import { observation, requestFor, type VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
-import { BOARD_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, STALLED_WORK, VERIFICATION_RECEIPTS,
+import { BOARD_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, REPAIR_PAUSED, STALLED_WORK, VERIFICATION_RECEIPTS,
 	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 
 function member(name: string, blindGroup?: string, write = false): Member {
@@ -2826,10 +2826,11 @@ test("a shared repair hands off a fresh exclusive lease, then returns to the sam
 	for (const evidence of ["", " ", "a\0b", "汉".repeat(POST_BYTES / 2)])
 		assert.throws(() => team.board("id-review", { ...repair, post: { ...repair.post, evidence } }));
 	assert.equal(team.repairStatus().rounds, 0);
-	for (let round = 1; round <= 5; round++) {
-		// The last two attempts describe the same line with different wording and no file edits.
-		const evidence = round === 5 ? "file.ts:4 missing empty row" : "file.ts:" + round;
-		const id = team.board("id-review", { ...repair, post: { ...repair.post, evidence } });
+	const request = (evidence: string, input?: string) => team.board("id-review", { ...repair, post: { ...repair.post, evidence,
+		counterexample: input ? { input, expected: "1", actual: "0" } : undefined } });
+	for (let round = 1; round <= 3; round++) {
+		const evidence = "file.ts:4 empty row case " + round;
+		const id = request(evidence, round === 1 ? undefined : "row" + round);
 		assert.equal(team.repairStatus().active?.epoch, round);
 		assert.throws(() => team.board("id-review", repair));
 		assert.throws(() => team.post({ to: "review", kind: "work", text: "jump the handoff" }));
@@ -2844,7 +2845,8 @@ test("a shared repair hands off a fresh exclusive lease, then returns to the sam
 		assert.throws(() => team.enterParent("read", {}));
 		const page = JSON.parse(team.board("id-author", { op: "read" }));
 		assert.deepEqual(page.messages, [{ id, user_input: false, source: "worker", from: "review",
-			kind: "repair", text: repair.post.text, evidence, epoch: round }]);
+			kind: "repair", text: repair.post.text, evidence, epoch: round,
+			...(round === 1 ? {} : { counterexample: { input: "row" + round, expected: "1", actual: "0" } }) }]);
 		team.board("id-author", { op: "read", cursor: page.cursor });
 		finish("author", { status: "done", text: "check this change" });
 		await tick();
@@ -2854,14 +2856,50 @@ test("a shared repair hands off a fresh exclusive lease, then returns to the sam
 		assert.equal(reply.messages[0].kind, "recheck");
 		assert.equal(reply.messages[0].user_input, false);
 		team.board("id-review", { op: "read", cursor: reply.cursor });
-		assert.throws(() => team.board("id-review", { ...repair, post: { ...repair.post, evidence: " " + evidence } }), /Repeated/);
+		if (round === 1) {
+			assert.throws(() => team.board("id-review", { ...repair, post: { ...repair.post,
+				counterexample: { input: "x", expected: "a", actual: "a" } } }), /difference/);
+			assert.equal(request("file.ts:4 the empty row disappeared"), REPAIR_PAUSED);
+			assert.equal(request("file.ts:4 missing blank line"), REPAIR_PAUSED);
+			assert.equal(team.repairStatus().active, undefined);
+			assert.deepEqual(team.wake.snapshot(), []);
+			finish("review", { status: "blocked", text: REPAIR_PAUSED });
+			await team.waitForIdle();
+			const status = team.status("review");
+			assert.equal(status.reason, "blocked");
+			assert.equal(status.repairDecision?.prior.id, id);
+			assert.equal(status.repairDecision?.prior.result, "check this change");
+			assert.equal(team.wake.snapshot().length, 1);
+			assert.equal(team.wake.snapshot()[0].id, status.blockerId);
+			team.wake.acknowledge(team.wake.snapshot());
+			assert.equal(events.filter(e => e === "turn peer").length, 1);
+			team.post({ kind: "work", to: "peer", text: "independent review" });
+			await tick();
+			finish("peer");
+			await team.waitForIdle();
+			assert.equal(team.status("peer").state, "completed");
+			assert.equal(team.status("review").blockerId, status.blockerId);
+			team.wake.acknowledge(team.wake.snapshot());
+			team.decide("resume", "review", status.blockerId!, "Try two distinct inputs");
+			await tick();
+			const work = JSON.parse(team.board("id-review", { op: "read" }));
+			team.board("id-review", { op: "read", cursor: work.cursor });
+			assert.equal(team.status("review").repairDecision, undefined);
+			assert.throws(() => request(" " + evidence), /Repeated/);
+		}
 	}
-	assert.equal(team.repairStatus().rounds, 5);
-	assert.equal(events.filter(e => e === "turn peer").length, 1);
-	assert.deepEqual(team.wake.snapshot(), []);
-	finish("review");
+	assert.equal(team.repairStatus().rounds, 3);
+	assert.equal(events.filter(e => e === "turn peer").length, 2);
+	assert.equal(request("file.ts:4 row2 still missing", "row2"), REPAIR_PAUSED);
+	finish("review", { status: "waiting", text: "Awaiting repair" });
 	await team.waitForIdle();
-	assert.equal(team.outcome("review")?.epoch, 6);
+	assert.equal(team.status("review").repairDecision?.reason, "repeated");
+	assert.equal(team.status("review").repairDecision?.prior.counterexample?.input, "row2");
+	assert.equal(team.wake.snapshot().length, 1);
+	team.decide("takeover", "review", team.status("review").blockerId!);
+	assert.equal(team.status("review").repairDecision, undefined);
+	assert.deepEqual(team.wake.snapshot(), []);
+	assert.equal(events.filter(e => e === "turn author").length, 4);
 	await team.drain();
 	assert.equal(team.repairStatus().rounds, 0);
 	assert.equal(team.resident, 0);
@@ -2988,8 +3026,9 @@ test("withdrawal leaves the issued page and later notes intact and returns the e
 	board.reserve([member("author", undefined, true), reviewer]);
 	board.post("coordinator", { to: "author", kind: "note", text: "before" });
 	const page = board.read("id-author");
-	const id = board.repair("id-review", "id-author", "fix", "case:1", 1);
+	const id = board.repair("id-review", "id-author", { ...repair.post, text: "fix", evidence: "case:1" }, 1);
 	board.post("coordinator", { to: "author", kind: "note", text: "after" });
+	assert.ok(typeof id === "string");
 	board.withdrawRepair("id-author", id);
 	assert.deepEqual(JSON.parse(board.read("id-author")), { ...JSON.parse(page), remaining: 1 });
 	assert.equal(board.records, 4);
@@ -3517,20 +3556,66 @@ for (const scenario of ["failure", "task before", "task during", "task after", "
 	assert.equal(runs, scenario === "task before" ? 0 : scenario === "task during" || revision ? 1 : scenario === "failure" ? 2 : 3);
 });
 
-function verificationChannel(counters: { runs: number; releases: number }): VerificationChannel {
+function verificationChannel(counters: { runs: number; releases: number }, exitCode = 0, input = "same"): VerificationChannel {
 	return {
 		async execute(name) {
 			if (name !== "read") counters.runs++;
 			return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1, isError: false,
-				content: [{ type: "text", text: "same" }], details: name === "read" ? {} :
+				content: [{ type: "text", text: name === "read" ? input : "same" }], details: name === "read" ? {} :
 					{ sandbox: true, shellExecution: { version: 1, producer: "local-shell", started: true,
 						executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
-						cwd: "fixture", exitCode: 0, signal: null, termination: "exit",
+						cwd: "fixture", exitCode, signal: null, termination: "exit",
 						output: { complete: true, log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } };
 		},
 		async dispose() { counters.releases++; },
 	};
 }
+
+test("repair progress comes from current observed inputs and exits, never a new receipt ID", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build tests");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	finish("author", { status: "waiting", text: "ready" });
+	await tick();
+	const counts = { runs: 0, releases: 0 };
+	const signal = new AbortController().signal;
+	const send = (checkId: string) => team.board("id-review", { ...repair, post: { ...repair.post, checkId } });
+	const ack = (worker: string) => {
+		const page = JSON.parse(team.board(worker, { op: "read" }));
+		team.board(worker, { op: "read", cursor: page.cursor });
+		return page.messages[0];
+	};
+	for (const input of ["first", "changed", "first"]) {
+		const requestId = counts.runs === 1 ? "验证".repeat(20) : "check-" + counts.runs;
+		assert.throws(() => send(requestId), /current failed/);
+		team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId } } });
+		finish("review", { status: "blocked", text: "verify" });
+		await team.waitForIdle();
+		team.read(JSON.parse(team.read()).cursor);
+		const result = await team.verify(requestId, verification.commands, async () => verificationChannel(counts, 1, input), signal);
+		assert.equal(result.status, "failed");
+		await tick();
+		assert.equal(ack("id-review").verification.requestId, requestId);
+		const id = send(requestId);
+		finish("review", { status: "waiting", text: "recheck" });
+		if (counts.runs === 3) {
+			assert.equal(id, REPAIR_PAUSED);
+			await team.waitForIdle();
+			assert.equal(team.status("review").repairDecision?.prior.checkId, "check-0");
+			break;
+		}
+		await tick();
+		assert.equal(ack("id-author").checkId, requestId);
+		finish("author", { status: "done", text: "check the candidate" });
+		await tick();
+		assert.equal(ack("id-review").replyTo, id);
+		assert.throws(() => send(requestId), /current failed/);
+	}
+	assert.equal(team.repairStatus().rounds, 2);
+	assert.deepEqual(counts, { runs: 3, releases: 3 });
+});
 
 test("rolling user sources keep the active restriction and never reuse an expired number", async t => {
 	const { team } = fixture();

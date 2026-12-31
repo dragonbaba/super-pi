@@ -4,11 +4,11 @@ import { Type, type Api, type Model } from "@super-pi/ai";
 import { SubagentParentClient } from "../files/subagent-parent-client.ts";
 import { MAX_ADDRESS_CHARS } from "../tasks/assignment-limits.ts";
 import { WORKER_REFRESH_MS } from "../tasks/worker-activity.ts";
-import { verificationSchema } from "./verification-schema.ts";
+import { requestIdSchema, verificationSchema } from "./verification-schema.ts";
 import { conclusion } from "./reports.ts";
 import { isContextOverflow } from "@super-pi/ai/utils/overflow";
 import { assertCheckpointJson, CheckpointCapacityError } from "../tasks/checkpoints.ts";
-import { Pending, POST_BYTES, REPAIR_BUSY, STALLED_WORK, boardRejectionMessage, workerMaxRetries, workerTransport,
+import { Pending, POST_BYTES, REPAIR_BUSY, REPAIR_PAUSED, STALLED_WORK, boardRejectionMessage, workerMaxRetries, workerTransport,
 	type BoardOperation, type ChildPacket, type ParentPacket, type Post, type Result, type WorkerAuth } from "./protocol.ts";
 
 // A worker owns one Agent, one adapter and one sequential workspace proxy. No CLI bootstrap.
@@ -59,7 +59,8 @@ function failed(): void {
 let client: SubagentParentClient | undefined;
 let adapter: { streamSimple: StreamFn; dispose?(): Promise<void> } | undefined;
 let agent: Agent | undefined;
-let closing = false, working = false, waiting = false, blocked = false, repairing = false;
+let closing = false, working = false, waiting = false, blocked = false;
+let repairing: typeof REPAIR_BUSY | typeof REPAIR_PAUSED | undefined;
 let turn = 0, sequence = 0, usage = 0;
 let auth: Pending<WorkerAuth> | undefined;
 let board: Pending<string> | undefined;
@@ -99,29 +100,37 @@ async function exchange(action: BoardOperation) {
 	const text = await pending.promise;
 	return { content: [{ type: "text" as const, text }], details: undefined };
 }
+const exampleValue = Type.String({ maxLength: POST_BYTES });
 const postParameters = Type.Object({
 	to: Type.String({ minLength: 1, maxLength: MAX_ADDRESS_CHARS }), kind: Type.Union([Type.Literal("work"), Type.Literal("note"), Type.Literal("blocked"),
 		Type.Literal("resolved"), Type.Literal("approval"), Type.Literal("dispute"), Type.Literal("verification_request"), Type.Literal("repair")]),
 	text: Type.String({ minLength: 1, maxLength: POST_BYTES }), wait: Type.Optional(Type.Boolean()),
 	evidence: Type.Optional(Type.String({ minLength: 1, maxLength: POST_BYTES })),
+	counterexample: Type.Optional(Type.Object({ input: exampleValue, expected: exampleValue, actual: exampleValue },
+		{ additionalProperties: false, description: "Repair only. Give literal input, expected and observed values. Keep the same spelling for the same facts." })),
+	checkId: Type.Optional(Type.String({ ...requestIdSchema,
+		description: "Repair only. Instead of counterexample, reference your current failed verification requestId with unchanged inputs." })),
 	verification: Type.Optional(verificationSchema),
 }, { additionalProperties: false });
 const readParameters = Type.Object({ cursor: Type.Optional(Type.String({ maxLength: 36 })) }, { additionalProperties: false });
 const postTool: AgentTool<typeof postParameters> = {
-	name: "board_post", label: "Board", description: "Authors ready for review send a note to coordinator with wait:true, then end the turn. Notes inform without waking. Use work only for a new peer task. Send blockers to coordinator. If you clear your own blocked issue this turn, send resolved to coordinator explaining how in text before handoff. Notes cannot clear it. Verifiers: for a proven defect send one repair with text and evidence directly to the waiting author now. Use verification_request with verification to coordinator for missing evidence or final tests. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
+	name: "board_post", label: "Board", description: "Authors ready for review send a note to coordinator with wait:true, then end the turn. Notes inform without waking. Use work only for a new peer task. Send blockers to coordinator. If you clear your own blocked issue this turn, send resolved to coordinator explaining how in text before handoff. Notes cannot clear it. Verifiers: for a proven defect send one repair with text and evidence directly to the waiting author now. On recheck, add a new counterexample or checkId. Otherwise the coordinator decides. Use verification_request with verification to coordinator for missing evidence or final tests. End the turn immediately. Defer other findings until recheck. Do not retry or escalate REPAIR_BUSY.",
 	parameters: postParameters,
 	async execute(id, args) {
 		readyNoteCall = undefined;
 		// A provider can emit several calls at once. Pair every result, without changing an accepted handoff.
-		if (repairing) return { content: [{ type: "text", text: REPAIR_BUSY }], details: undefined, terminate: true };
-		const post: Post = { to: args.to, kind: args.kind, text: args.text, verification: args.verification, evidence: args.evidence };
+		if (repairing) return { content: [{ type: "text", text: repairing }], details: undefined, terminate: true };
+		const post: Post = { to: args.to, kind: args.kind, text: args.text, verification: args.verification,
+			evidence: args.evidence, counterexample: args.counterexample, checkId: args.checkId };
 		const response = await exchange({ op: "post", post });
 		if (response.content[0].text === STALLED_WORK) {
 			blocked = true;
 			return { ...response, terminate: true };
 		}
 		if (post.kind === "repair") {
-			repairing = waiting = true;
+			repairing = response.content[0].text === REPAIR_PAUSED ? REPAIR_PAUSED : REPAIR_BUSY;
+			if (repairing === REPAIR_PAUSED) blocked = true;
+			else waiting = true;
 			return { ...response, terminate: true };
 		}
 		if (post.kind === "resolved") blocked = false;
@@ -185,7 +194,8 @@ function finish(current: Agent): Result {
 			contextLimit: !waiting && !blocked ? true : undefined,
 			text: readyNote ?? "Context full before a final answer. Inspect the workspace and pending checks before continuing." };
 	}
-	if (repairing && last?.role === "toolResult" && last.toolName === "board_post") {
+	if (repairing && last?.role === "toolResult") {
+		if (repairing === REPAIR_PAUSED) return handoff(current, { status: "blocked", text: REPAIR_PAUSED });
 		return handoff(current, { status: "waiting", text: "Awaiting repair" });
 	}
 	if (blocked && last?.role === "toolResult" && last.toolName === "board_post" &&
@@ -227,7 +237,8 @@ async function submit(id: number, prompt: string) {
 	working = true;
 	interrupted = false;
 	readyNoteCall = readyNote = undefined;
-	waiting = blocked = repairing = false;
+	waiting = blocked = false;
+	repairing = undefined;
 	await current.prompt(prompt);
 	await current.waitForIdle();
 	working = false;
