@@ -2652,7 +2652,8 @@ export class AgentSession {
 	async stopSwarm(): Promise<void> {
 		if (!this._swarm) return;
 		if (!this.isIdle || this.agent.state.isStreaming) throw Error("Wait for the current turn before stopping Swarm");
-		const record = this._swarm.interactive?.size || this._swarm.interactive?.hasTrackedConditions;
+		// Drained members may have written files after the last progress reply.
+		const record = this._swarm.interactive?.hasRecoveryHistory;
 		if (this.swarmRecovery) this.swarmRecovery = undefined;
 		const manager = this.sessionManager;
 		await this._closeSwarm();

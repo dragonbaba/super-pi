@@ -188,7 +188,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	#criteria?: SwarmCriteria;
 	#deliveryHistory?: SwarmDeliveryHistory;
 	#hasTracked = false;
-	get hasTrackedConditions() { return this.#hasTracked; }
+	get hasRecoveryHistory() { return this.#hasTracked || this.#members.size > 0 || this.#board.archived > 0; }
 	get deliveryHistory() { return this.#deliveryHistory; }
 	get observations(): SwarmObservations {
 		if (!this.#observations) this.coordination.observation = this.#observations = new SwarmObservations(this);

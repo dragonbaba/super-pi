@@ -154,11 +154,17 @@ test("entry rebuilding forwards the compaction summary without its duplicated co
 	const ui = new TuiAltScreen(new FakeTerminal(), false, undefined, { mouse: false });
 	let calls = 0;
 	const options = { updateFooter: true };
+	const session = { swarmRecovery: { notice: "another branch" } };
 	const mode = Object.assign(Object.create(InteractiveMode.prototype), {
-		renderer: ui,
+		renderer: ui, runtimeHost: { session },
 		renderSessionItems(items: any[], actualOptions: unknown) { calls++; assert.equal(items.length, 1); assert.equal(items[0].role, "compactionSummary"); assert.equal(items[0].summary, "summary"); assert.equal(actualOptions, options); },
 	});
-	try { mode.renderSessionEntries([{ type: "compaction", summary: "summary", tokensBefore: 10, timestamp: "2026-11-18T00:00:00Z", retainedTail: [{ role: "user", content: "already archived" }] }], options); assert.equal(calls, 1); }
+	try {
+		mode.renderSessionEntries([{ type: "compaction", summary: "summary", tokensBefore: 10,
+			timestamp: "2026-11-18T00:00:00Z", retainedTail: [{ role: "user", content: "already archived" }] }], options);
+		assert.equal(calls, 1);
+		assert.equal(session.swarmRecovery, undefined);
+	}
 	finally { await ui.dispose(); }
 });
 

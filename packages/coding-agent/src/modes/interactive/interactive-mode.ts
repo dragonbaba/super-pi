@@ -112,7 +112,7 @@ import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
 import { SessionListCache } from "../../core/session-list-cache.ts";
 import { type SessionEntry, SessionManager, sessionEntryToContextMessages, treeNavigationLeafId } from "../../core/session-manager.ts";
-import { startedVerification, swarmRecoveryNotice, VERIFICATION_START } from "../../core/swarm/delivery-history.ts";
+import { startedVerification, swarmFileNotice, swarmRecoveryNotice, VERIFICATION_START } from "../../core/swarm/delivery-history.ts";
 import { formatToolResultBudgetStatus, parseToolResultBudgetCommand } from "../../core/tool-result-budget-status.ts";
 import { formatAutoCompactionStatus, parseAutoCompactionPercentage } from "../../core/auto-compaction-status.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
@@ -189,7 +189,7 @@ import {
 } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
-import { FILE_RESULT_ENTRY, parseFileResultEnvelope, parseFileResultPayload } from "../../core/files/file-result-protocol.ts";
+import { FILE_RESULT_ENTRY } from "../../core/files/file-result-protocol.ts";
 import { WorkerDock } from "./components/worker-dock.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
@@ -5817,12 +5817,12 @@ export class InteractiveMode {
 		const items: RenderSessionItem[] = [];
 		let assistant: Extract<SessionEntry, { type: "message" }> | undefined;
 		let controls: Map<object, "hide" | "redact"> | undefined;
-		let pendingSpawn: string | undefined;
+		let spawn: string | undefined;
+		let spawnIndex = -1, answered = -1, firstFile = -1, lastFile = -1;
 		let checkpoint: Extract<SessionEntry, { type: "message" }> | undefined;
 		let linked = false;
 		let verification: string | undefined;
 		let interrupted = false;
-		let pendingIndex = 0;
 		for (let index = 0; index < entries.length; index++) {
 			const entry = entries[index];
 			if (entry.type === "message") {
@@ -5838,17 +5838,20 @@ export class InteractiveMode {
 				}
 				if (entry.message.role === "assistant") {
 					assistant = entry;
-					if (pendingSpawn && entry.message.stopReason === "stop") {
+					if (spawn && (answered < spawnIndex || lastFile > answered) && entry.message.stopReason === "stop") {
 						for (const part of entry.message.content ?? []) {
-							if (part.type === "text" && part.text.trim()) { pendingSpawn = undefined; break; }
+							if (part.type === "text" && part.text.trim()) { answered = index; break; }
 						}
 					}
-				} else if (entry.message.role === "user") assistant = pendingSpawn = undefined;
+				} else if (entry.message.role === "user") {
+					assistant = undefined;
+					answered = index;
+				}
 				if (entry.swarmCallEntryId || entry.swarmRedaction) {
 					const match = archivedControlCall(assistant, entry, controls ??= new Map());
 					if (match === true) {
 						if (verification === entry.swarmVerificationId) verification = undefined;
-					} else if (match) { pendingSpawn = match; pendingIndex = index; }
+					} else if (match) { spawn = match; spawnIndex = index; }
 				}
 			} else if (entry.type === "custom" && entry.customType === VERIFICATION_START) {
 				// Verification holds the exclusive writer lease. A new batch cannot settle an earlier missing result.
@@ -5856,8 +5859,11 @@ export class InteractiveMode {
 				verification = startedVerification(entry.data, assistant?.id);
 				if (!verification) interrupted = true;
 				continue; // Recovery metadata never creates a transcript item or breaks a read group.
+			} else if (entry.type === "custom" && entry.customType === FILE_RESULT_ENTRY) {
+				if (firstFile <= spawnIndex) firstFile = index;
+				lastFile = index;
 			} else if (entry.type === "custom" && entry.customType === "swarm-stopped-v1") {
-				pendingSpawn = undefined;
+				spawn = undefined;
 				checkpoint = undefined;
 			}
 			if (entry.type === "compaction") {
@@ -5874,28 +5880,14 @@ export class InteractiveMode {
 		}
 		this.renderSessionItems(items, options, controls);
 		if (this.session.swarmRecovery) this.session.swarmRecovery = undefined;
-		if ((!checkpoint && !pendingSpawn && !interrupted && !verification) || this.session.interactiveSwarm) return;
+		if ((!checkpoint && !spawn && !interrupted && !verification) || this.session.interactiveSwarm) return;
 		let notice = interrupted || verification ? "团队验证记录中断，命令可能已运行，副作用待查。请勿直接重试。" : "";
 		if (checkpoint) notice += swarmRecoveryNotice(checkpoint, this.sessionManager, linked);
-		if (pendingSpawn) {
-			// Only inspect the unmatched tail of this branch. Never run a historical tool or infer success from usage.
-			const prefix = pendingSpawn + ":delegated:";
-			let changed = false;
-			for (let i = pendingIndex + 1; i < entries.length; i++) {
-				const entry = entries[i];
-				if (entry.type !== "custom" || entry.customType !== FILE_RESULT_ENTRY) continue;
-				try {
-					const envelope = parseFileResultEnvelope(entry.data);
-					if (!envelope.toolCallId.startsWith(prefix)) continue;
-					const record = parseFileResultPayload(envelope);
-					if (record.phase === "commit" && record.status === "succeeded" && record.stateChanged === true) {
-						changed = true;
-						break;
-					}
-				} catch { /* Damaged records cannot establish a write. */ }
-			}
-			notice += "上次团队派工后没有最终答复。" + (changed ? "已有文件变更记录。" : "");
+		if (spawn) {
+			if (answered < spawnIndex) notice += "上次团队派工后没有最终答复。";
+			if (lastFile > spawnIndex) notice += swarmFileNotice(entries, spawn, firstFile, lastFile, answered);
 		}
+		if (!notice) return;
 		const manager = this.sessionManager;
 		const leaf = entries.at(-1);
 		if (leaf && leaf === manager.getLeafEntry()) {
