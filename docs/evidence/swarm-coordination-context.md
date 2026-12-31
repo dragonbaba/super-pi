@@ -12,7 +12,7 @@
 
 ## 回归和发送边界
 
-Windows，Node 26.13.0，类型检查与离线构建通过。团队 182 项、宿主 9 项、交互 6 项、压缩 4 项、工具配对 1 项、热路径 141 项通过。
+Windows，Node 26.13.0，类型检查与离线构建通过。团队 182 项、宿主 9 项、交互 70 项、压缩 4 项、工具配对 1 项、热路径 141 项通过。
 
 - [压缩夹具](../../tests/provider-contract/openai-compaction-lifecycle.contract.test.ts)分别覆盖压缩时有无新交接。工具只执行一次，原始结果在压缩请求中只有一份。恢复请求中有一个压缩项，包含中间限制和第三项缺口，没有重放旧结果。下一次用户发言不会再追加旧提示。另以缓存 WebSocket 与 SSE 夹具核对续传、手动压缩和指令漂移拒绝。
 - 在模拟 HTTP 发送入口复用已有正文和压缩缓冲区计数。发生第二次交接的一轮，压缩、恢复、后续用户请求的正文依次为 63,603、64,386、64,709 B，对应 zstd 后为 15,661、15,506、15,636 B。未发生第二次交接时，恢复请求为 63,255 B，压缩后 15,545 B。压缩结果受动态标识影响。原缺失提醒的请求不参与性能对照。
@@ -37,7 +37,7 @@ npm run check
 npm run build:offline
 node --expose-gc --experimental-strip-types --test --test-concurrency=1 tests/swarm-team.test.ts
 node --experimental-strip-types --test --test-concurrency=1 --test-name-pattern="continuous RSS|background shell|Swarm foreground|CodeMode edit waits|native review coverage" tests/swarm-host.test.ts
-node --experimental-strip-types --test --test-concurrency=1 --test-name-pattern="round reminders|an idle escalation|one user request can delegate|Swarm TUI commands maintain|idle Swarm wake|interruption holds a coalesced wake|wake after tool result" tests/swarm-preview.test.ts
+node --experimental-strip-types --test --test-concurrency=1 tests/swarm-preview.test.ts
 node --experimental-strip-types --test --test-name-pattern="Astra resumes the Swarm|wake instructions" tests/provider-contract/openai-compaction-lifecycle.contract.test.ts
 node --experimental-strip-types --test --test-name-pattern="Swarm yields a paired result" tests/codex-request-body.test.ts
 npm run test:hot
