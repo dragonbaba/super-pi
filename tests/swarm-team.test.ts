@@ -1617,7 +1617,7 @@ const verification = { requestId: "build-1", inputs: ["src/a.ts"], expectedCheck
 const request = { op: "post", post: { to: "coordinator", text: "test", kind: "verification_request", verification } } as const;
 
 test("verification identities and outcomes cannot be supplied by workers", () => {
-	for (const key of ["taskId", "criterionId", "criterionVersion", "candidateId", "verificationId", "status", "stable"])
+	for (const key of ["taskId", "criterionId", "criterionVersion", "candidateId", "verificationId", "status", "stable", "mixed", "failureKind", "attribution"])
 		assert.throws(() => requestFor({ ...verification, [key]: "pass" }, "id", "team", 1), /Invalid/);
 });
 
@@ -2241,7 +2241,7 @@ test("an unacknowledged coordinator page exposes its tail and cannot hide a pend
 });
 
 for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero", "readonly", "prefix", "partial", "binary window", "unsupported file",
-	"incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"]) {
+	"startup", "policy", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"]) {
 	test("host verification preserves real observations without replay: " + scenario, async () => {
 		const { team, accept, finish } = fixture();
 		accept({ ...member("v"), capability: "verifier" });
@@ -2276,6 +2276,14 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 					calls++;
 					if (scenario === "drift") team.invalidate();
 					if (scenario === "denied") throw Error("denied");
+					if (scenario === "policy" || scenario === "startup") return {
+						role: "toolResult", toolName: name, toolCallId: name, timestamp: 1, isError: true,
+						executionStatus: "not_executed", content: [{ type: "text", text: scenario === "policy" ? "[POLICY_BLOCKED] denied" : "missing" }],
+						details: scenario === "policy" ? {} : { shellExecution: { version: 1, producer: "local-shell", started: false,
+							executionStatus: "start_failed", sideEffects: "none", retryGuidance: "fresh_request",
+							cwd: "fixture", exitCode: null, signal: null, termination: "not_started",
+							output: { complete: true, log: "not_needed", cleanup: "not_needed", tailTruncated: false } } },
+					};
 				}
 				return { role: "toolResult", toolName: name, toolCallId: name, timestamp: 1,
 					isError: !read && ["incomplete", "toolError", "observerError"].includes(scenario),
@@ -2284,7 +2292,7 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 					details: read ? readDetails :
 						{ sandbox: true, shellExecution: { version: 1, producer: ["agent", "custom-shell", "unknown"].includes(scenario) ? scenario : "local-shell", started: true,
 						executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
-						cwd: "fixture", exitCode: scenario === "nonzero" ? 3 : 0, signal: null, termination: "exit",
+						cwd: "fixture", exitCode: ["nonzero", "custom-shell", "unobserved"].includes(scenario) ? 3 : 0, signal: null, termination: "exit",
 						observationError: scenario === "observerError" ? "failed" : undefined,
 						output: { complete: scenario === "unobserved" ? "unknown" : scenario !== "incomplete", log: "not_needed",
 							cleanup: scenario === "cleanup" ? "failed" : "not_needed", tailTruncated: false } } } } as any;
@@ -2297,7 +2305,7 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 		const result = await run();
 		assert.deepEqual(team.pendingChecks(), []);
 		assert.equal(result.status, ["stable", "readonly", "prefix"].includes(scenario) ? "unverified" :
-			inputIssue || ["denied", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario) ? "blocked" :
+			inputIssue || ["policy", "startup", "denied", "incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario) ? "blocked" :
 			scenario === "nonzero" ? "failed" : "stale");
 		assert.equal(result.startEpoch, scenario === "late" ? 1 : 0);
 		const { evidence } = team.checkStatus("build-1");
@@ -2306,8 +2314,24 @@ for (const scenario of ["stable", "changed", "denied", "drift", "late", "nonzero
 		assert.equal(evidence.candidateId === null, !!inputIssue || scenario === "late");
 		assert.equal(result.taskId, team.summary().taskId);
 		if (scenario === "changed") assert.equal(evidence.applicability, "inputs_changed");
+		if (scenario === "startup" || scenario === "policy") {
+			assert.deepEqual(evidence.commands, ["blocked"]);
+			assert.equal(result.checks[0].sideEffects, "none");
+			assert.throws(() => team.classifyFailure("build-1", "implementation", "guess"), /nonzero/);
+		}
+		if (scenario === "denied") assert.equal(result.checks[0].sideEffects, "unknown");
+		assert.equal(result.failureKind, inputIssue ? "input_unavailable" :
+			scenario === "drift" ? "workspace_changed" :
+			scenario === "changed" ? "inputs_changed" : scenario === "policy" ? "policy_denied" :
+			scenario === "startup" ? "start_failed" : scenario === "nonzero" ? "command_failed" :
+			scenario === "cleanup" ? "cleanup_failed" : scenario === "observerError" ? "observation_failed" :
+			scenario === "incomplete" || scenario === "unobserved" ? "output_incomplete" : result.status === "blocked" ? "execution_unknown" : undefined);
 		if (inputIssue || scenario === "late") assert.deepEqual(evidence.commands, ["not_run"]);
-		if (["incomplete", "toolError", "observerError", "agent", "custom-shell", "unknown", "cleanup", "unobserved"].includes(scenario))
+		if (scenario === "custom-shell" || scenario === "unobserved") {
+			assert.deepEqual(evidence.commands, ["exit_nonzero"]);
+			assert.equal(team.summary().verificationHistory, undefined);
+		}
+		if (["incomplete", "toolError", "observerError", "agent", "unknown", "cleanup"].includes(scenario))
 			assert.deepEqual(evidence.commands, ["unconfirmed"]);
 		if (inputIssue) {
 			assert.ok(result.diagnostic!.includes(inputIssue + " before checks"));
@@ -3615,6 +3639,78 @@ test("repair progress comes from current observed inputs and exits, never a new 
 	}
 	assert.equal(team.repairStatus().rounds, 2);
 	assert.deepEqual(counts, { runs: 3, releases: 3 });
+});
+
+test("retests keep the original failure and success across receipt rollover without replay or task bleed", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("build tests");
+	accept(member("author", undefined, true), reviewer);
+	await tick();
+	finish("author", { status: "waiting", text: "ready" });
+	await tick();
+	const send = (checkId: string) => team.board("id-review", { ...repair, post: { ...repair.post, checkId } });
+	const counts = { runs: 0, releases: 0 };
+	const signal = new AbortController().signal;
+	let next: string | undefined;
+	async function run(exit: number, input = "same", command = "npm test") {
+		const requestId: string = next ?? "run-" + counts.runs;
+		const commands = [{ ...verification.commands[0], command }];
+		team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId, commands } } });
+		finish("review", { status: "blocked", text: "verify" });
+		await team.waitForIdle();
+		team.read(JSON.parse(team.read()).cursor);
+		const result = await team.verify(requestId, commands, async () => verificationChannel(counts, exit, input), signal);
+		assert.equal(await team.verify(requestId, commands, async () => assert.fail("replayed"), signal), result);
+		await tick();
+		const page = JSON.parse(team.board("id-review", { op: "read" }));
+		assert.deepEqual(page.messages[0].verification, result);
+		next = JSON.parse(team.board("id-review", { op: "read", cursor: page.cursor })).nextVerificationId;
+		return result;
+	}
+	const failure = await run(3);
+	assert.equal(failure.failureKind, "command_failed");
+	const diagnosis = team.classifyFailure(failure.requestId, "environment", "runtime missing");
+	assert.deepEqual(team.classifyFailure(failure.requestId, "environment", "runtime missing"), diagnosis);
+	assert.throws(() => team.classifyFailure(failure.requestId, "test", "changed"), /cannot be rewritten/);
+	assert.throws(() => send(failure.requestId), /VERIFICATION_CONFLICT/);
+	const duplicate = await run(3);
+	assert.throws(() => send(duplicate.requestId), /VERIFICATION_CONFLICT/);
+	team.classifyFailure(duplicate.requestId, "test", "missing fixture");
+	assert.equal(team.checkStatus(failure.requestId).history?.repairConflict?.requestId, duplicate.requestId);
+	assert.equal((await run(0, "changed")).mixed, undefined);
+	assert.equal((await run(0, "same", "npm run check")).mixed, undefined);
+	const success = await run(0);
+	const mixed = { failureId: failure.requestId, successId: success.requestId };
+	assert.deepEqual(success.mixed, mixed);
+	assert.equal(success.status, "unverified");
+	assert.throws(() => team.classifyFailure(success.requestId, "test", "wrong"), /nonzero/);
+	assert.equal(team.checkStatus(failure.requestId).history?.failure.exitCode, 3);
+	assert.equal(team.summary().verificationHistory?.mixedChecks, 1);
+	const reverse = await run(2, "changed");
+	assert.equal(reverse.mixed?.failureId, reverse.requestId);
+	assert.throws(() => send(reverse.requestId), /VERIFICATION_CONFLICT/);
+	assert.equal(team.repairStatus().rounds, 0);
+	assert.equal(team.summary().verificationHistory?.mixedChecks, 2);
+	for (let i = 0; i < VERIFICATION_RECEIPTS; i++) await run(0, "other-" + i);
+	assert.deepEqual((await run(0)).mixed, mixed);
+	await assert.rejects(team.verify(failure.requestId, verification.commands, async () => assert.fail("replayed"), signal), /expired/);
+	const archived = JSON.parse(team.readVerification(failure.requestId));
+	assert.equal(archived.state, "expired");
+	assert.equal(archived.history.failure.verificationId, failure.verificationId);
+	assert.equal(archived.history.success.requestId, success.requestId);
+	assert.equal(archived.result, undefined);
+	assert.deepEqual(archived.history.attribution, diagnosis.attribution);
+	team.classifyFailure(reverse.requestId, "intermittent", "inconsistent on same inputs");
+	assert.equal(JSON.parse(team.readVerification(reverse.requestId)).history.attribution.cause, "intermittent");
+	team.coordination.user("revise requirement #1 Accept another baseline");
+	const superseded = await run(0);
+	assert.equal(superseded.status, "stale");
+	assert.equal(superseded.mixed, undefined);
+	assert.deepEqual(counts, { runs: VERIFICATION_RECEIPTS + 7, releases: VERIFICATION_RECEIPTS + 7 });
+	team.selectTask("new task");
+	assert.equal(team.summary().verificationHistory, undefined);
+	assert.throws(() => team.readVerification(failure.requestId), /expired/);
 });
 
 test("rolling user sources keep the active restriction and never reuse an expired number", async t => {

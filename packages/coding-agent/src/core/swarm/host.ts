@@ -24,7 +24,7 @@ import { EMPTY_INBOX, type WorkAssignment } from "./board.ts";
 import { NEXT_ROUND } from "./coordination.ts";
 import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts";
 import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
-import { commandsSchema, requestIdSchema, sourceIdSchema } from "./verification-schema.ts";
+import { commandsSchema, failureCauseSchema, requestIdSchema, sourceIdSchema, type FailureCause } from "./verification-schema.ts";
 import type { VerificationResult } from "./verification.ts";
 import type { SwarmTeam } from "./team.ts";
 import type { Wake } from "./wake.ts";
@@ -55,8 +55,9 @@ const parameters = Type.Object({
 		Type.Literal("stop_command", { description: "Stop only the active member shell. Copy name and requestId from status.exclusiveCommand. Confirm a problem first. Waiting alone is normal." }),
 		Type.Literal("stop_request", { description: "Interrupt a confirmed stuck shared model request only. Use name and response.requestId from status.roster. Elapsed time alone is insufficient. Preserve the member for resume." }),
 		Type.Literal("recover", { description: "Name of a failed shared or revealed member and verified completion evidence in text." }),
+		Type.Literal("classify_failure", { description: "Record a coordinator diagnosis for a nonzero exit with requestId, cause and evidence. Does not start work or mark a check passed." }),
 		Type.Literal("record_review", { description: "After integration use an independent verifier with the same scope. Read its whole report, resolve all findings, then record coverage and resolutions in evidence. Use reviewId from status and reviewerId from the report's workerId." })]),
-	reviewId: Type.Optional(address), reviewerId: Type.Optional(address), evidence: Type.Optional(field),
+	reviewId: Type.Optional(address), reviewerId: Type.Optional(address), evidence: Type.Optional(field), cause: Type.Optional(failureCauseSchema),
 	blockerId: Type.Optional(Type.String({ minLength: 1, maxLength: 36,
 		description: "Use status.roster for resume or takeover. Both decline pending checks without execution." })),
 	scope: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS,
@@ -85,6 +86,7 @@ type Action = { action: "status" } | { action: "wait" } | { action: "read"; name
 	| { action: "post"; kind: "work"; requestId: string; postScope?: string; assignments: WorkAssignment[] }
 	| { action: "resume" | "takeover"; name: string; blockerId: string; text?: string; scope?: string }
 	| { action: "recover"; name: string; text: string }
+	| { action: "classify_failure"; requestId: string; cause: FailureCause; evidence: string }
 	| { action: "record_review"; reviewId: string; reviewerId: string; evidence: string }
 	| { action: "kill"; name: string } | { action: "stop_command" | "stop_request"; name: string; requestId: string }
 	| { action: "reveal"; blindGroup: string; offset?: number }
@@ -98,6 +100,7 @@ function invalidFields(action: unknown): never {
 		case "kill": throw Error("Use kill with name only.");
 		case "stop_command": throw Error("Use stop_command with name and requestId from status.exclusiveCommand.");
 		case "stop_request": throw Error("Use stop_request with name and response.requestId from status.roster.");
+		case "classify_failure": throw Error("Use classify_failure(requestId,cause,evidence) for a recorded nonzero exit.");
 		case "record_review": throw Error("Use record_review(reviewId,reviewerId,evidence) for a skipped review.");
 		case "recover": throw Error("Use recover with the failed member's name and completion evidence in text.");
 		case "post": throw Error("Use post with name, kind and text. For work include a unique requestId. For note it is optional. Only posts with requestId accept postScope. For parallel work replace name and text with assignments [{name,text}, ...].");
@@ -119,6 +122,10 @@ function control(input: Record<string, unknown>): Action {
 		case "kill": if (keys === 2 && input.name) return { action: "kill", name: input.name }; break;
 		case "stop_command": case "stop_request":
 			if (keys === 3 && input.name && input.requestId) return { action: input.action, name: input.name, requestId: input.requestId };
+			break;
+		case "classify_failure":
+			if (keys === 4 && input.requestId && input.cause && input.evidence)
+				return { action: "classify_failure", requestId: input.requestId, cause: input.cause, evidence: input.evidence };
 			break;
 		case "record_review":
 			if (keys === 4 && input.reviewId && input.reviewerId && input.evidence)
@@ -177,7 +184,7 @@ export interface WorkerGrant {
 }
 export interface SwarmScheduler {
 	readonly controls?: Pick<SwarmTeam, "remaining" | "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readReport" | "post" | "readReveal" | "kill" |
-		"checkStatus" | "isCheckPending" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost" |
+		"readVerification" | "classifyFailure" | "isCheckPending" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost" |
 		"postBatch" | "decide" | "recover" | "recordReview" | "coordination" | "coordinationContext" | "authorContext" | "stableReviewActive" | "canReplan" |
 		"commandSignal" | "exclusiveCommand" | "stopCommand" | "stopRequest">;
 	readonly queues?: boolean;
@@ -481,13 +488,15 @@ export class SwarmHost {
 				const reason = fresh ? team?.requestWait() : undefined;
 				terminate = reason === "waiting";
 				if (reply.status === "blocked") {
-					text = `Verification was blocked (${JSON.stringify(reply.requestId)}). ${reply.diagnostic ?? ""} ` +
+					text = `Verification was blocked (${JSON.stringify(reply.requestId)}). ${reply.failureKind ?? ""} ${reply.diagnostic ?? ""} ` +
 						(reply.checks.length ? "Inspect read(requestId) for recorded checks. " : "No commands ran. ") +
 						"Do not retry the same requestId." + (fresh ? " " + REVIEW_GUIDANCE : "");
 					return { content: [{ type: "text", text }], details: undefined, isError: true, terminate };
 				}
 				text = JSON.stringify(fresh ? { ...reply, waiting: terminate, reason,
-					guidance: reply.previousRequestId ? STABILITY_GAP + " " + REVIEW_GUIDANCE : REVIEW_GUIDANCE } : reply);
+					guidance: (reply.mixed ? "Both exits recorded. Inspect read(requestId).history and isolate differences before repair. Do not retry to get a pass. "
+						: reply.status === "failed" ? "Check the test, requirements and environment before attributing a defect. " : "") +
+						(reply.previousRequestId ? STABILITY_GAP + " " : "") + REVIEW_GUIDANCE } : reply);
 			}
 			if (grant.control.action === "resume" && team?.blocksParentReads) terminate = team.requestWait() === "waiting";
 			if (team && version === team.revision && watermark === team.wakeWatermark &&
@@ -578,7 +587,7 @@ export class SwarmHost {
 			}
 			case "read":
 				if (cmd.sourceId !== undefined) return team.coordination.revisions.read(cmd.sourceId, cmd.offset);
-				if (cmd.requestId) return JSON.stringify(team.checkStatus(cmd.requestId));
+				if (cmd.requestId) return team.readVerification(cmd.requestId);
 				if (cmd.name) return team.readReport(cmd.name, cmd.offset);
 				return team.read(cmd.cursor);
 			case "reveal": return team.readReveal(cmd.blindGroup, cmd.offset);
@@ -590,6 +599,7 @@ export class SwarmHost {
 				team.stopRequest(cmd.name, cmd.requestId);
 				return JSON.stringify({ stoppingRequest: cmd.requestId, name: cmd.name,
 					guidance: "Wait for handoff. New progress invalidates this request. Inspect partial work before resume or takeover. Reassign skipped reviews. Do not replay tools." });
+			case "classify_failure": return JSON.stringify(team.classifyFailure(cmd.requestId, cmd.cause, cmd.evidence));
 			case "record_review": return JSON.stringify(team.recordReview(cmd.reviewId, cmd.reviewerId, cmd.evidence));
 			case "recover": return JSON.stringify(team.recover(cmd.name, cmd.text));
 			case "resume": case "takeover": return JSON.stringify(team.decide(cmd.action, cmd.name, cmd.blockerId, cmd.text, cmd.scope));

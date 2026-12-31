@@ -142,6 +142,7 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 | --- | --- | --- |
 | Coordinator | `models / spawn / wait / status / read` | 授权路由、启动回执、交还回合、增量状态和可见证据。只读查询不唤醒、不记重复费用 |
 | Coordinator | `post / reveal / kill` | 定向消息、首次揭示或停止指定成员。盲组和生命周期约束优先 |
+| Coordinator | `classify_failure` | 对当前任务的非零退出登记原因和依据。保留原始观察，不派工、不重跑 |
 | Coordinator | `record_review` | 在原审查取消记录上登记同范围的独立复核依据。不会派工或执行命令 |
 | Coordinator | `switch_model / land` | 分别从 P1-B、P2-A 开放。必须满足安全边界和现有用户授权 |
 | Worker | `board_read / board_post` | 只访问本人有权读取的增量记录。可发布进展、问题、阻塞、验证请求和初判，不授予新能力 |
@@ -296,6 +297,13 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 - 用 `read(requestId)` 查看[验证事实与时效](evidence/swarm-verification-evidence.md)。`result` 按当前任务和代次判定，`evidence.recordedStatus` 与 `recordedDiagnostic` 保留回填时的判定和诊断。`evidence.commands` 按申请顺序区分确认成功退出、非零退出、受阻、取消、无法确认和未运行。退出码、信号、输出完整性与副作用仍在 `result.checks`。副作用未知不能当成无写入。
 - `evidence.criterionId` 依任务与 `expectedCheck` 派生，`criterionVersion` 再区分命令、输入清单与用途。两者用于追溯检查建议，不授予修改用户条件的权限。`candidateId` 只标识本任务中获准读取的声明输入，无法取得起始摘要时为空。`applicability` 解释任务变化、输入变化、工作区失效或稳定性缺口等原因。共享工作区的 `stable` 固定为假。
 - 同任务、相同输入的连续 `unverified` 回执中，后一次推进代次使前一次失效时，首份触发提示的回执带 `previousRequestId`。主控在首次回填时收到一次稳定性不足提示。保留已做的检查，不为刷新代次交替重跑。工作区有新变化或有新的验证路径时再评估是否需要新申请。
+
+**失败和复验。** 在 `read(requestId)` 核对 `result.failureKind` 与具体命令。区分未启动、需要批准、策略拒绝、输入或工作区变化、取消、清理失败和执行状态未知。`command_failed` 仅表明有可信的非零退出。副作用不明时先查现场和记录。
+
+- 协调器可用 `classify_failure(requestId,cause,evidence)` 登记有依据的判断。`cause` 可选 `implementation`、`test`、`environment`、`requirements`、`workspace`、`intermittent`。先核对规范、测试夹具和运行条件。影响交付的要求冲突交用户决定。相同参数重交只读，已登记的判断不能改写。登记不改变验收状态。
+- 在同一任务内，比对来源编号（未指定时按最近一次明确替换或撤回区分）、`expectedCheck`、有序命令和目录、依赖、输入路径及前后相等的摘要。用途描述或编号变化不单独构成新实验。失败与整批成功都出现后，后续匹配回执带 `mixed.failureId` 和 `mixed.successId`。用 `read(requestId).history` 对照两次观察。检查种子、环境、并发和未声明输入，不能据此断言偶发或稳定通过。
+- 同一方法与候选存在混合结果或已登记非实现原因时，不能用该回执的 `checkId` 直接派发返修。交协调器核实，提供新反例或能区分原因的实验。不会自动重试。
+- `status.verificationHistory` 给出保留的失败组数、混合组数和首条查询编号。每个任务分别保留最多 1,024 组有失败的摘要和 1,024 组仅成功的索引。失败组轮换数见 `omittedChecks`。完整回执过期后，仍在保留范围的首次失败和配对成功可按原编号读取 `state: "expired"` 和摘要，不能再次执行。切换任务或释放团队后清空历史。详见[失败归因和复验验证](evidence/swarm-verification-history.md)。
 
 若发放写租约前版本变化、验证者退出或被阻塞，宿主撤回该条未投递的返修，保留作者及其余消息，作者进入 `waiting(blocked)`。协调器核对原因后可用 `post(work)` 重新指派。已受理的返修仍计入轮次。回填失败同样交由协调器处理，不自动重做写入。`status.repairs` 提供累计接纳轮次与当前配对，轮次仅供观察。
 

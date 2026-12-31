@@ -2109,13 +2109,13 @@ for (const reason of ["wake_ready", "wake_unavailable"]) test("verify keeps the 
 	assert.equal(team.active(), 1);
 });
 
-test("verification reports one stability gap without replaying either command on verify or read", async t => {
-	const commands = [{ tool: "bash" as const, command: "echo checked >> executions.txt", cwd: "." }];
+test("verification reports one stability gap and mixed exits without replay on verify or read", async t => {
+	const commands = [{ tool: "bash" as const, command: "if [ -f executions.txt ]; then echo checked >> executions.txt; else echo failed >> executions.txt; exit 3; fi", cwd: "." }];
 	let runs = 0, turn = 0;
 	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 1 }, undefined, (_grant, info) => ({
 		async start() {}, async close() {}, cancel() {},
 		async submit() {
-			if (++runs === 4) return { status: "done", text: "done" } as const;
+			if (++runs === 5) return { status: "done", text: "done" } as const;
 			team.board(info.workerId, { op: "post", post: { kind: "verification_request", to: "coordinator", text: "check",
 				verification: { requestId: "run-" + runs, commands, inputs: ["a.txt"], expectedCheck: "exit", purpose: "check" } } });
 			return { status: "blocked", text: "" } as const;
@@ -2127,7 +2127,8 @@ test("verification reports one stability gap without replaying either command on
 	const note = { action: "post", name: spawn.members[0].name, kind: "note", requestId, text: "retain evidence" };
 	const second = { action: "verify", requestId: "run-2", commands };
 	const calls = [spawn, note, { ...second, requestId }, second, { ...second, requestId: "run-3" },
-		second, { action: "read", requestId }, note, spawn];
+		{ ...second, requestId: "run-4" }, { action: "classify_failure", requestId, cause: "test", evidence: "fixture missing on first run" },
+		{ action: "read", requestId }, second, { action: "read", requestId }, note, spawn];
 	const runtime = alphaModelRuntime(() => {
 		const index = turn++;
 		return index % 2 ? response("done") : call(index, calls[index / 2]);
@@ -2143,7 +2144,7 @@ test("verification reports one stability gap without replaying either command on
 	await f.session.startSwarm(team);
 	const post = t.mock.method(team, "post");
 	for (const [i, action] of calls.entries()) {
-		if (i === 5) team.selectTask("inspect recorded results");
+		if (i === 8) team.selectTask("inspect recorded results");
 		await f.session.prompt(action.action + " " + i);
 		await team.waitForIdle();
 		team.wake.acknowledge(team.wake.snapshot());
@@ -2157,25 +2158,32 @@ test("verification reports one stability gap without replaying either command on
 		replies.push(JSON.parse(part.text));
 	}
 	assert.equal(replies.length, calls.length);
-	const [original, posted, a, b, c, repeated, prior, postedAgain, retry] = replies;
+	const [original, posted, failure, a, b, c, diagnosis, observed, repeated, prior, postedAgain, retry] = replies;
+	assert.equal(failure.failureKind, "command_failed");
+	assert.deepEqual(a.mixed, { failureId: requestId, successId: second.requestId });
+	assert.match(a.guidance, /Both exits recorded/);
+	assert.equal(diagnosis.attribution.cause, "test");
+	assert.deepEqual(observed.attribution, diagnosis.attribution);
+	assert.equal(observed.history.failure.exitCode, 3);
+	assert.equal(observed.history.success.verificationId, a.verificationId);
 	assert.doesNotMatch(a.guidance, /insufficient stability/);
 	assert.match(b.guidance, /insufficient stability/);
-	assert.equal(b.previousRequestId, requestId);
+	assert.equal(b.previousRequestId, second.requestId);
 	assert.doesNotMatch(c.guidance, /insufficient stability/);
 	assert.equal(repeated.guidance, undefined);
-	assert.equal(repeated.verificationId, b.verificationId);
+	assert.equal(repeated.verificationId, a.verificationId);
 	assert.equal(repeated.status, "stale");
 	assert.equal(prior.result.status, "stale");
 	assert.equal(prior.evidence.applicability, "task_changed");
-	assert.equal(prior.evidence.recordedStatus, "unverified");
-	assert.deepEqual(prior.evidence.commands, ["exit_zero"]);
+	assert.equal(prior.evidence.recordedStatus, "failed");
+	assert.deepEqual(prior.evidence.commands, ["exit_nonzero"]);
 	assert.deepEqual(postedAgain, posted);
 	assert.equal(post.mock.callCount(), 1);
 	assert.equal(retry.reason, "already_accepted");
 	assert.deepEqual(retry.accepted, original.accepted);
-	assert.equal(runs, 4);
-	assert.equal(team.epoch, 3);
-	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim().split(/\r?\n/).length, 3);
+	assert.equal(runs, 5);
+	assert.equal(team.epoch, 4);
+	assert.equal(readFileSync(join(f.root, "executions.txt"), "utf8").trim().split(/\r?\n/).length, 4);
 });
 
 test("compiled verifier reads host-issued IDs across verification receipt turnover", { timeout: 30_000 }, async t => {

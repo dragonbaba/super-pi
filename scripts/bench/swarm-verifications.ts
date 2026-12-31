@@ -4,7 +4,7 @@ import { Session } from "node:inspector/promises";
 import { setImmediate as tick } from "node:timers/promises";
 import type { Member } from "../../packages/coding-agent/src/core/swarm/backend.ts";
 import type { WorkerGrant } from "../../packages/coding-agent/src/core/swarm/host.ts";
-import { Pending, VERIFICATION_RECEIPTS, type Result } from "../../packages/coding-agent/src/core/swarm/protocol.ts";
+import { BOARD_RECORDS, Pending, VERIFICATION_RECEIPTS, type Result } from "../../packages/coding-agent/src/core/swarm/protocol.ts";
 import { SwarmTeam } from "../../packages/coding-agent/src/core/swarm/team.ts";
 import type { VerificationChannel } from "../../packages/coding-agent/src/core/swarm/verification.ts";
 import { currentCommit } from "./benchmark.ts";
@@ -13,6 +13,7 @@ if (!globalThis.gc) throw Error("Use --expose-gc");
 const prefix = process.argv.includes("--prefix");
 const explain = process.argv.includes("--evidence");
 const distinct = process.argv.includes("--distinct");
+const mixed = process.argv.includes("--mixed");
 let gaps = 0, explanations = 0;
 const capacity = VERIFICATION_RECEIPTS;
 const signal = new AbortController().signal;
@@ -29,7 +30,7 @@ const channel: VerificationChannel = {
 			content: [{ type: "text", text: "fixture" }], details: name === "read" ? {} :
 				{ sandbox: true, shellExecution: { version: 1, producer: "local-shell", started: true,
 					executionStatus: "exited", sideEffects: "unknown", retryGuidance: "inspect_before_retry",
-					cwd: "fixture", exitCode: 0, signal: null, termination: "exit",
+					cwd: "fixture", exitCode: mixed && executions % 2 ? 3 : 0, signal: null, termination: "exit",
 					output: { complete: true, log: "not_needed", cleanup: "not_needed", tailTruncated: false } } } };
 	},
 	async dispose() { releases++; },
@@ -57,7 +58,8 @@ async function run(count: number) {
 	try {
 		for (let i = 0; i < count; i++) {
 			const requestId = nextId ?? "check-" + i;
-			const verification = { requestId, commands, inputs: [distinct ? i + ".ts" : "candidate.ts"], purpose: "verify", expectedCheck: "suite" };
+			const candidate = mixed ? i >> 1 : i;
+			const verification = { requestId, commands, inputs: [distinct ? candidate + ".ts" : "candidate.ts"], purpose: "verify", expectedCheck: "suite" };
 			team.board(workerId, { op: "post", post: { kind: "verification_request", to: "coordinator", text: "check", verification } });
 			job!.resolve({ status: "blocked", text: "verify" });
 			await team.waitForIdle();
@@ -65,13 +67,15 @@ async function run(count: number) {
 			assert.equal(request.messages[0].verification.requestId, requestId);
 			team.read(request.cursor);
 			const result = await team.verify(requestId, commands, open, signal);
-			assert.equal(result.status, "unverified");
-			assert.equal(result.checks[0].exitCode, 0);
+			const failed = mixed && i % 2 === 0;
+			assert.equal(result.status, failed ? "failed" : "unverified");
+			assert.equal(result.checks[0].exitCode, failed ? 3 : 0);
+			if (mixed) assert.equal(!!result.mixed, distinct ? !failed : i > 0);
 			if (result.previousRequestId) gaps++;
 			if (explain) {
 				const state = team.checkStatus(requestId);
-				assert.equal(state.evidence?.applicability, "stability_unproven");
-				assert.equal(state.evidence.commands[0], "exit_zero");
+				assert.equal(state.evidence?.applicability, failed ? "failed" : "stability_unproven");
+				assert.equal(state.evidence.commands[0], failed ? "exit_nonzero" : "exit_zero");
 				assert.equal(state.result, result);
 				explanations++;
 			}
@@ -91,6 +95,14 @@ async function run(count: number) {
 				assert.equal(refs.at(-1)!.deref(), undefined);
 				assert.equal(refs.at(-2)!.deref(), undefined);
 			}
+		}
+		if (mixed) {
+			const history = team.summary().verificationHistory!;
+			const pairs = distinct ? count / 2 : 1;
+			assert.equal(history.mixedChecks, Math.min(pairs, BOARD_RECORDS));
+			assert.equal(history.omittedChecks ?? 0, Math.max(0, pairs - BOARD_RECORDS));
+			assert.equal(JSON.parse(team.readVerification(history.failureId)).history.failure.exitCode, 3);
+			if (pairs > BOARD_RECORDS) assert.throws(() => team.readVerification("check-0"), /expired/);
 		}
 		assert.equal(team.epoch, count);
 		assert.equal(team.pendingChecks().length, 0);
@@ -112,7 +124,7 @@ async function measure() {
 	assert.equal(executions, receipts);
 	assert.equal(pages, receipts * 2);
 	assert.equal(releases, receipts);
-	assert.equal(gaps, distinct ? 0 : rounds);
+	assert.equal(gaps, distinct || mixed ? 0 : rounds);
 	assert.equal(explanations, explain ? receipts : 0);
 	assert.equal(turns, receipts + rounds);
 	const sites = new Map<string, number>();
@@ -124,7 +136,7 @@ async function measure() {
 		if (node.children) for (const child of node.children) visit(child);
 	}
 	visit(profile.head);
-	return { rounds, count, executions, receipts, pages, releases, turns, gaps, explanations, cpuMs: (cpu.user + cpu.system) / 1000,
+	return { rounds, count, mixed, distinct, executions, receipts, pages, releases, turns, gaps, explanations, cpuMs: (cpu.user + cpu.system) / 1000,
 		wallMs, sampledPerCheck: bytes / receipts, top: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5) };
 }
 inspector.connect();

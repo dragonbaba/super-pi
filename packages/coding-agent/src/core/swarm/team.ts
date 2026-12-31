@@ -15,6 +15,7 @@ import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
 import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, REPAIR_PAUSED, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result, type WorkerDiagnostic } from "./protocol.ts";
 import type { RepairDecision } from "./repair-history.ts";
+import type { FailureCause } from "./verification-schema.ts";
 import { verificationEvidence } from "./verification-evidence.ts";
 import { matchCommands, observation, previousTask, requestFor, runChecks, sameVerification, staleVerification, type OpenVerification, type VerificationChannel,
 	type VerificationResult } from "./verification.ts";
@@ -322,7 +323,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.clearArchivedTask();
 		this.coordination.reset(task);
 		this.#board.resetHandoffs();
-		this.#board.resetRepairs();
+		this.#board.resetTaskHistory();
 		this.#build = buildTask.test(task);
 		this.#ordered = !singlePhaseTask.test(task);
 		this.#boost = boostTask.test(task) ? { revealed: false } : undefined;
@@ -356,7 +357,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	summary() {
 		const sources = this.coordination.revisions;
-		return { taskId: this.#taskId, taskRevision: sources.revision, rootSourceId: sources.rootId, latestSourceId: sources.latest,
+		return { taskId: this.#taskId, taskRevision: sources.revision, verificationHistory: this.#board.history?.summary(),
+			rootSourceId: sources.rootId, latestSourceId: sources.latest,
 			sourceConflicts: sources.conflicts || undefined, incompleteSources: sources.incomplete || undefined,
 			epoch: this.#epoch, exclusiveCommand: this.exclusiveCommand, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
 			(!this.#running && !this.#draining && this.#pending.size && this.#hot === this.#limits.maxConcurrent ? "resident_limit" : undefined),
@@ -1438,6 +1440,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				result.status !== "failed" || result.endEpoch !== this.#epoch || !result.inputDigest ||
 				result.inputDigest !== result.endDigest)
 				throw Error("Use a current failed check of this verifier with unchanged observed inputs.");
+			if (result.mixed || check.attribution && check.attribution.cause !== "implementation" ||
+				check.comparisonKey && this.#board.history?.blocksRepair(check.comparisonKey))
+				throw new BoardRejection("verification_conflict");
 		}
 		const id = this.#board.repair(sender, author.member.workerId, post, this.#epoch, check);
 		if (typeof id !== "string") {
@@ -1775,12 +1780,39 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return checks;
 	}
 	isCheckPending(requestId: string): boolean { return this.#board.check(requestId)?.state === "pending"; }
+	/** An expired receipt may retain a counterexample, never the execution capability. */
+	readVerification(requestId: string): string {
+		if (!this.#board.check(requestId)) {
+			const archived = this.#board.history?.archived(requestId);
+			if (archived) return JSON.stringify(archived);
+		}
+		return JSON.stringify(this.checkStatus(requestId));
+	}
+	classifyFailure(requestId: string, cause: FailureCause, evidence: string) {
+		const item = this.#board.check(requestId);
+		const archived = !item ? this.#board.history?.archived(requestId)?.history : undefined;
+		if (this.#closed || (item ? item.request.taskId !== this.#taskId || item.result?.status !== "failed" ||
+			item.result.failureKind !== "command_failed" : archived?.failure.requestId !== requestId))
+			throw Error("Use a recorded nonzero exit from this task. Blocked or unknown execution cannot establish a defect.");
+		if (!evidence.trim() || evidence.length > MAX_FIELD_CHARS) throw Error("Include supporting evidence for the diagnosis.");
+		const prior = item?.attribution ?? archived?.attribution;
+		if (prior) {
+			if (prior.cause !== cause || prior.evidence !== evidence) throw Error("A recorded diagnosis cannot be rewritten.");
+			return { requestId, attribution: prior };
+		}
+		const attribution = Object.freeze({ cause, evidence });
+		if (item) item.attribution = attribution;
+		this.#board.history?.attribute(requestId, item?.comparisonKey, attribution);
+		this.#revision++;
+		return { requestId, attribution };
+	}
 	checkStatus(requestId: string) {
 		const item = this.#board.check(requestId);
 		if (!item) throw Error("Unknown or expired verification request. Inspect previous results before requesting new work.");
 		const issue = this.verificationIssue(item);
 		const result = item.result && this.currentResult(item.result, issue);
-		return { request: item.request, state: item.state, result, issue,
+		return { request: item.request, state: item.state, result, issue, attribution: item.attribution,
+			history: this.#board.history?.read(item.comparisonKey),
 			evidence: item.result && result && verificationEvidence(item.request, item.result, result, this.#taskId, issue) };
 	}
 	// Check only the declared ancestors, once each. Unknown workspace changes retain the global epoch fence.
@@ -1847,6 +1879,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				}, lease);
 			} catch {
 				result.status = "blocked";
+				result.failureKind = lease.aborted ? "cancelled" : this.#epoch !== request.targetEpoch ? "workspace_changed" :
+					!channel ? "channel_unavailable" : "execution_unknown";
 				result.diagnostic = lease.aborted ? "Verification cancelled." : !channel ? "Could not open the authorized verification channel."
 					: `Verification interrupted after ${result.checks.length} command attempts.`;
 			}
@@ -1876,7 +1910,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		revised?: Member) {
 		if (item.request.taskId === this.#taskId && item.request.taskRevision < this.coordination.revisions.lastChange)
 			item.assignmentChanged = true;
-		this.#board.reply(result, text, revised?.scope);
+		this.#board.reply(result, text, revised?.scope, this.coordination.revisions.lastChange);
 		if (revised) slot.assignment = revised;
 		this.wake.withdrawEscalation(item.id);
 		for (const entry of result.checks) Object.freeze(entry);

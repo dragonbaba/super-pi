@@ -3,7 +3,7 @@ import { isAbsolute, normalize, sep, win32 } from "node:path";
 import { Compile } from "typebox/compile";
 import type { SubagentExecution } from "../files/subagent-execution.ts";
 import type { ReadToolDetails } from "../tools/read.ts";
-import { hasSuccessfulShellExit, readShellExecution, shellExecutionSucceeded } from "../tools/shell-execution.ts";
+import { hasSuccessfulShellExit, readShellExecution, shellExecutionSucceeded, shellFailureCategory } from "../tools/shell-execution.ts";
 import { isHostPermissionMode, type SessionPermissionMode } from "../permission-mode.ts";
 import { BoardRejection, POST_BYTES } from "./protocol.ts";
 import { commandsSchema, verificationSchema, type CheckCommand, type VerificationSpec } from "./verification-schema.ts";
@@ -33,6 +33,9 @@ export interface VerificationResult {
 	taskId: string;
 	verificationId?: string;
 	previousRequestId?: string;
+	/** Host execution observations only. A failing command does not identify a product defect. */
+	failureKind?: string;
+	mixed?: Readonly<{ failureId: string; successId: string }>;
 	executor: "coordinator";
 	workerId: string;
 	targetEpoch: number;
@@ -93,8 +96,12 @@ function sameCommands(left: CheckCommand[], right: CheckCommand[]): boolean {
 
 // A retry always refers to the original task and epoch. Never rebind it to a new assignment.
 export function sameVerification(a: VerificationRequest, b: VerificationRequest): boolean {
-	if (a.requestId !== b.requestId || a.workerId !== b.workerId || a.scopeId !== b.scopeId ||
-		a.expectedCheck !== b.expectedCheck || a.purpose !== b.purpose || a.sourceId !== b.sourceId ||
+	return a.requestId === b.requestId && a.workerId === b.workerId && a.scopeId === b.scopeId &&
+		a.purpose === b.purpose && sameMethod(a, b);
+}
+
+export function sameMethod(a: VerificationRequest, b: VerificationRequest): boolean {
+	if (a.expectedCheck !== b.expectedCheck || a.sourceId !== b.sourceId ||
 		a.dependsOn?.length !== b.dependsOn?.length ||
 		a.inputs.length !== b.inputs.length || a.commands.length !== b.commands.length) return false;
 	for (let i = 0; i < a.inputs.length; i++) if (a.inputs[i] !== b.inputs[i]) return false;
@@ -112,6 +119,12 @@ const sha256 = /^[a-f0-9]{64}$/;
 export const staleVerification = "Workspace changed. Inspect read(requestId). Do not rerun checks solely to refresh an epoch. Only a new verification path needs a new requestId.";
 export const previousTask = "This request belongs to an earlier task. Do not apply its results to the current task or replay the commands.";
 
+function denial(message: string) {
+	if (message.startsWith("[APPROVAL_REQUIRED]")) return "approval_required";
+	if (message.startsWith("[POLICY_BLOCKED]") || message.startsWith("[AUTO_REVIEW_DENIED]")) return "policy_denied";
+	return undefined;
+}
+
 // Hash only through the authorized tool. Custom readers must provide a complete text view.
 async function digest(channel: VerificationChannel, paths: readonly string[], check: () => void,
 	observation: VerificationResult, stage: "before" | "after"): Promise<string | null> {
@@ -122,6 +135,7 @@ async function digest(channel: VerificationChannel, paths: readonly string[], ch
 		try { result = await channel.execute("read", { path }); }
 		catch {
 			check();
+			observation.failureKind ??= "input_unavailable";
 			observation.diagnostic = `Input read failed ${stage} checks: ${JSON.stringify(path)}.`;
 			return null;
 		}
@@ -132,8 +146,10 @@ async function digest(channel: VerificationChannel, paths: readonly string[], ch
 		if (result.isError) {
 			const first = result.content[0];
 			const message = first?.type === "text" ? first.text : "";
-			if (message.startsWith("[APPROVAL_REQUIRED]")) issue = "read needs approval";
-			else if (message.startsWith("[POLICY_BLOCKED]") || message.startsWith("[AUTO_REVIEW_DENIED]")) issue = "read denied by parent policy";
+			const denied = denial(message);
+			if (denied) observation.failureKind ??= denied;
+			if (denied === "approval_required") issue = "read needs approval";
+			else if (denied === "policy_denied") issue = "read denied by parent policy";
 			else issue = "read failed";
 		}
 		else if (details?.truncation?.truncated || details?.window?.cursor || details?.preview) issue = "incomplete read";
@@ -142,6 +158,7 @@ async function digest(channel: VerificationChannel, paths: readonly string[], ch
 		else if (native === "changed") issue = "input changed during read";
 		else if (native !== undefined && (typeof native !== "string" || !sha256.test(native))) issue = "invalid fingerprint";
 		if (issue) {
+			observation.failureKind ??= native === "changed" ? "inputs_changed" : "input_unavailable";
 			observation.diagnostic = `Input ${issue} ${stage} checks: ${JSON.stringify(path)}.`;
 			return null;
 		}
@@ -159,6 +176,7 @@ async function digest(channel: VerificationChannel, paths: readonly string[], ch
 			hash.update(block.text).update("\0");
 		}
 		if (!observed) {
+			observation.failureKind ??= "input_unavailable";
 			observation.diagnostic = `Missing or non-text input ${stage} checks: ${JSON.stringify(path)}.`;
 			return null;
 		}
@@ -199,9 +217,11 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 		if (facts?.executionStatus === "exited" && facts.started === true && facts.exitCode !== null) {
 			entry.status = "exited";
 			entry.exitCode = facts.exitCode;
-			if (facts.exitCode !== 0) failed = true;
 		} else if (signal.aborted || facts?.termination === "cancelled") entry.status = "cancelled";
-		else if (facts?.started === false || reply.executionStatus === "not_executed") entry.status = "blocked";
+		else if (facts?.started === false || !facts && reply.executionStatus === "not_executed") {
+			entry.status = "blocked";
+			entry.sideEffects = "none";
+		}
 		const limit = Math.floor(POST_BYTES / 8 / request.commands.length);
 		for (const block of reply.content) {
 			if (block.type !== "text") { entry.truncated = true; continue; }
@@ -214,6 +234,25 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 		if (!facts || reply.isError || facts.output.cleanup === "failed" || (native === undefined
 			? !shellExecutionSucceeded(facts)
 			: !native || facts.producer !== "agent" || !hasSuccessfulShellExit(facts))) {
+			// A printed error or a missing receipt does not establish either an exit or its cause.
+			const trusted = facts && (native === undefined ? facts.producer === "local-shell" : native && facts.producer === "agent");
+			if (entry.status === "blocked") {
+				const first = reply.content[0];
+				result.failureKind = (first?.type === "text" && denial(first.text)) ||
+					(facts?.executionStatus === "start_failed" ? "start_failed" : "not_executed");
+			} else if (entry.status === "cancelled") result.failureKind = "cancelled";
+			else if (!facts || !trusted) result.failureKind = "execution_unknown";
+			else if (facts.output.cleanup === "failed") result.failureKind = "cleanup_failed";
+			else if (facts.observationError !== undefined) result.failureKind = "observation_failed";
+			else {
+				result.failureKind = shellFailureCategory(facts);
+				if (result.failureKind === "command_failed") {
+					if (entry.status !== "exited" || !facts.cwd) result.failureKind = "execution_unknown";
+					else if (facts.output.log === "failed") result.failureKind = "output_log_failed";
+					else if (facts.output.complete !== true) result.failureKind = "output_incomplete";
+					else failed = true;
+				}
+			}
 			complete = false;
 			break;
 		}
@@ -222,6 +261,7 @@ export async function runChecks(request: VerificationRequest, result: Verificati
 	result.endDigest = await digest(channel, request.inputs, check, result, "after");
 	if (result.endDigest && result.endDigest !== result.inputDigest) {
 		result.status = "stale";
+		result.failureKind = "inputs_changed";
 		result.diagnostic = "Input content changed. " + staleVerification;
 	}
 	else if (failed) result.status = "failed";
