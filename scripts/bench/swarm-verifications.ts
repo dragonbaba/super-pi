@@ -14,7 +14,8 @@ const prefix = process.argv.includes("--prefix");
 const explain = process.argv.includes("--evidence");
 const distinct = process.argv.includes("--distinct");
 const mixed = process.argv.includes("--mixed");
-let gaps = 0, explanations = 0;
+const track = process.argv.includes("--criteria");
+let gaps = 0, explanations = 0, assessed = 0;
 const capacity = VERIFICATION_RECEIPTS;
 const signal = new AbortController().signal;
 const workerId = "id-review" as Member["workerId"];
@@ -48,6 +49,7 @@ async function run(count: number) {
 		async start() {}, async close() {}, cancel() { job.resolve({ status: "done", text: "stop" }); },
 		submit() { turns++; job = new Pending<Result>(); return job.promise; },
 	}));
+	if (track) team.selectTask("verify");
 	refs.push(new WeakRef(team));
 	const grant = { workerId, model: { api: "openai-completions", provider: "fixture", id: "fixture" }, signal,
 		maxConcurrent: 1, assertCurrent() { team.assertLease(workerId); } } as unknown as WorkerGrant;
@@ -60,6 +62,7 @@ async function run(count: number) {
 			const requestId = nextId ?? "check-" + i;
 			const candidate = mixed ? i >> 1 : i;
 			const verification = { requestId, commands, inputs: [distinct ? candidate + ".ts" : "candidate.ts"], purpose: "verify", expectedCheck: "suite" };
+			if (track) Object.assign(verification, { sourceId: 1 });
 			team.board(workerId, { op: "post", post: { kind: "verification_request", to: "coordinator", text: "check", verification } });
 			job!.resolve({ status: "blocked", text: "verify" });
 			await team.waitForIdle();
@@ -72,6 +75,14 @@ async function run(count: number) {
 			assert.equal(result.checks[0].exitCode, failed ? 3 : 0);
 			if (mixed) assert.equal(!!result.mixed, distinct ? !failed : i > 0);
 			if (result.previousRequestId) gaps++;
+			if (track) {
+				const condition = team.track({ name: "suite", kind: "exit_zero", sourceId: 1, evidenceId: requestId, version: i || undefined });
+				const summary = team.completion();
+				assert.equal(summary.total, 1);
+				assert.equal(summary.covered, mixed ? 0 : 1);
+				assert.equal(condition.version, i + 1);
+				assessed++;
+			}
 			if (explain) {
 				const state = team.checkStatus(requestId);
 				assert.equal(state.evidence?.applicability, failed ? "failed" : "stability_unproven");
@@ -113,7 +124,7 @@ async function run(count: number) {
 const inspector = new Session();
 async function measure() {
 	const rounds = prefix ? 32 : 1, count = prefix ? capacity : 10_000;
-	gaps = explanations = executions = releases = receipts = pages = turns = peakHeap = 0;
+	gaps = explanations = assessed = executions = releases = receipts = pages = turns = peakHeap = 0;
 	await inspector.post("HeapProfiler.startSampling", { samplingInterval: 4096,
 		includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
 	const start = performance.now(), before = process.cpuUsage();
@@ -126,6 +137,7 @@ async function measure() {
 	assert.equal(releases, receipts);
 	assert.equal(gaps, distinct || mixed ? 0 : rounds);
 	assert.equal(explanations, explain ? receipts : 0);
+	assert.equal(assessed, track ? receipts : 0);
 	assert.equal(turns, receipts + rounds);
 	const sites = new Map<string, number>();
 	let bytes = 0;
@@ -136,7 +148,7 @@ async function measure() {
 		if (node.children) for (const child of node.children) visit(child);
 	}
 	visit(profile.head);
-	return { rounds, count, mixed, distinct, executions, receipts, pages, releases, turns, gaps, explanations, cpuMs: (cpu.user + cpu.system) / 1000,
+	return { rounds, count, mixed, distinct, executions, receipts, pages, releases, turns, gaps, explanations, assessed, cpuMs: (cpu.user + cpu.system) / 1000,
 		wallMs, sampledPerCheck: bytes / receipts, top: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5) };
 }
 inspector.connect();

@@ -30,6 +30,7 @@ export class TaskRevisions {
 	#revision = 0;
 	#changed = 0;
 	#conflicts = 0;
+	#required = 0;
 	#incomplete = false;
 	#session?: Pick<SessionManager, "getEntry">;
 	get revision(): number { return this.#revision; }
@@ -44,10 +45,15 @@ export class TaskRevisions {
 	get latest(): number | undefined { return this.#revision ? this.#lastId : undefined; }
 	get incomplete(): boolean { return this.#incomplete; }
 	get conflicts(): number { return this.#conflicts; }
+	get required(): number { return this.#required; }
+	requiredSource(id: number): boolean {
+		const source = this.#find(id);
+		return !!source && !source.replacedBy && (source.kind === "instruction" || source.kind === "amend");
+	}
 
 	reset(task: string): void {
 		this.#sources.clear();
-		this.#revision = this.#changed = this.#conflicts = 0;
+		this.#revision = this.#changed = this.#conflicts = this.#required = 0;
 		this.#incomplete = false;
 		this.#session = undefined;
 		this.#root = undefined;
@@ -64,6 +70,7 @@ export class TaskRevisions {
 		const id = ++this.#lastId;
 		const row = { id, revision: ++this.#revision, kind, target, entryId, preview: excerpt(text, this.#revision === 1 ? 384 : 256) };
 		this.#sources.set(id, row);
+		if (kind === "instruction") this.#required++;
 		if (row.revision === 1 || target === this.#root?.id && target !== undefined) {
 			if (kind === "withdraw") this.#root = undefined;
 			else if (kind === "instruction" || kind === "amend") this.#root = row;
@@ -96,6 +103,8 @@ export class TaskRevisions {
 			this.#append(text, "clarify", entryId, target);
 		} else {
 			this.#append(text, remove ? "withdraw" : "amend", entryId, target);
+			if (prior.kind !== "conflict") this.#required--;
+			if (!remove) this.#required++;
 			prior.replacedBy = this.#lastId;
 			this.#changed = this.#revision;
 			// In a full window #append may already have retired this exact conflict.

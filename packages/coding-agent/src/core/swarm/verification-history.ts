@@ -113,6 +113,7 @@ export class VerificationHistory {
 		this.#anchors.set(result.requestId, entry);
 	}
 
+	mixed(key: string | undefined): boolean { return !!key && !!this.#failures.get(key)?.success; }
 	blocksRepair(key: string): boolean {
 		const entry = this.#failures.get(key);
 		return !!entry?.success || !!entry?.repairConflict || !!entry?.attribution && entry.attribution.cause !== "implementation";

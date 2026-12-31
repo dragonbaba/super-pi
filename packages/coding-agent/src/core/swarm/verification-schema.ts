@@ -19,6 +19,13 @@ export const commandsSchema = Type.Array(Type.Object({
 	description: "Group compatible checks on the same inputs in execution order. Later commands stay pending if a check fails." });
 export const sourceIdSchema = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
 	description: "Optional user source number from the coordinator. A reference cannot override any user restrictions." });
+export const criterionSchema = Type.Object({
+	sourceId: sourceIdSchema, name: requestIdSchema,
+	kind: Type.Union([Type.Literal("exit_zero"), Type.Literal("stable_candidate"), Type.Literal("rss_growth")]),
+	evidenceId: Type.Optional(Type.String({ ...requestIdSchema, description: "Matching source-bound requestId or, for RSS, observationId. Omit until available." })),
+	version: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: "Use the current version when linking new evidence." })),
+}, { additionalProperties: false });
+export type Criterion = Static<typeof criterionSchema>;
 export const verificationSchema = Type.Object({
 	requestId: requestIdSchema, commands: commandsSchema,
 	sourceId: Type.Optional(sourceIdSchema),

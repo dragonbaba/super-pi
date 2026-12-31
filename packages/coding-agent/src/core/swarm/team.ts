@@ -15,8 +15,9 @@ import type { SwarmBatch, SwarmScheduler, WorkerGrant } from "./host.ts";
 import { POST_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, Pending, BoardRejection, REPAIR_PAUSED, STALLED_WORK,
 	supportsWorkerApi, type BoardOperation, type Post, type Result, type WorkerDiagnostic } from "./protocol.ts";
 import type { RepairDecision } from "./repair-history.ts";
-import type { FailureCause } from "./verification-schema.ts";
-import { verificationEvidence } from "./verification-evidence.ts";
+import type { Criterion, FailureCause } from "./verification-schema.ts";
+import { verificationEvidence, verificationIdentity } from "./verification-evidence.ts";
+import { SwarmCriteria } from "./criteria.ts";
 import { matchCommands, observation, previousTask, requestFor, runChecks, sameVerification, staleVerification, type OpenVerification, type VerificationChannel,
 	type VerificationResult } from "./verification.ts";
 import { excerpt, reportPage, revealPage } from "./reports.ts";
@@ -183,6 +184,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #factory: Factory;
 	readonly wake: WakeGate;
 	#observations?: SwarmObservations;
+	#criteria?: SwarmCriteria;
 	get observations(): SwarmObservations {
 		if (!this.#observations) this.coordination.observation = this.#observations = new SwarmObservations(this);
 		return this.#observations;
@@ -326,6 +328,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	/** Explicit interactive submission starts a fresh task. Accepted batches keep their own fences. */
 	selectTask(task: string): void {
 		this.#observations?.reset("task_changed");
+		this.#criteria = undefined;
 		this.wake.resetShells();
 		this.#taskId = randomUUID();
 		this.#revision++;
@@ -365,9 +368,69 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		// Only the execution owner's finally block may release the workspace after process cleanup.
 		current.control.controller.abort();
 	}
+	track(input: Criterion) {
+		if (this.#closed) throw Error("Swarm team closed");
+		const criteria = this.#criteria ?? new SwarmCriteria();
+		const revision = criteria.revision;
+		const result = criteria.track(this, input);
+		this.#criteria = criteria;
+		if (criteria.revision !== revision) this.#revision++;
+		return result;
+	}
+	readCriteria(offset: number) { return this.#criteria?.page(this, offset) ?? { items: [] }; }
+	criterionMethod(input: Criterion, id: string): string {
+		if (input.kind === "rss_growth") {
+			if (!this.#observations) throw Error("Missing observation.");
+			return this.#observations.method(id, input.sourceId);
+		}
+		const check = this.#board.check(id);
+		if (!check || check.request.taskId !== this.#taskId || check.request.sourceId !== input.sourceId)
+			throw Error("Use a verification from the same task and source.");
+		return verificationIdentity(check).criterionVersion;
+	}
+	criterionState(row: Criterion): string {
+		const id = row.evidenceId;
+		if (!id) return "missing";
+		if (row.kind === "rss_growth") return this.#observations?.coverage(id) ?? "expired";
+		const check = this.#board.check(id);
+		if (!check) return "expired";
+		const issue = this.verificationIssue(check);
+		if (issue) return issue;
+		const result = check.result;
+		if (!result) return check.state;
+		if (this.evidence(result.endEpoch) === "stale") return "workspace_changed";
+		if (result.status !== "unverified") return result.failureKind ?? result.status;
+		if (result.mixed || this.#board.history?.mixed(check.comparisonKey)) return "mixed";
+		if (result.checks.length !== check.request.commands.length || !result.verificationId) return "incomplete";
+		for (const step of result.checks)
+			if (!step.successful || step.outputComplete !== true || step.exitCode !== 0) return "incomplete";
+		return row.kind === "stable_candidate" ? "stability_unproven" : "covered";
+	}
+	/** Re-evaluate references at the query or handoff boundary. Never called by the panel or a sample tick. */
+	completion() { return this.completionSummary(); }
+	private completionSummary(missingReviews?: number) {
+		const sources = this.coordination.revisions;
+		const facts = this.#criteria?.summary(this);
+		let reviews = missingReviews ?? this.#omittedReviews;
+		if (missingReviews === undefined && this.#reviews) for (const id of this.#reviews.keys())
+			if (this.reviewState(id) !== "reviewed") reviews++;
+		const active = this.activity.pending || this.#running || this.#draining || this.#pendingWork || this.#pending.size ||
+			this.activity.verifying || this.#writer || this.#authors || this.#coordinatorEdit || this.wake.hasActiveShells || this.#observations?.active;
+		const activity = this.#closed ? "stopped" : this.activity.paused ? "paused" : active ? "active" : "idle";
+		const blocker = this.#failure ? "cleanup" : sources.conflicts ? "source_conflict" : sources.incomplete ? "source_history" :
+			this.#repair ? "repair" : this.#board.hasUnrevealedGroup ? "blind_review" :
+			this.#issues.size || this.activity.checks || this.activity.counts.blocked || this.activity.counts.quota ? "decision" :
+			this.activity.counts.failed ? "failure" :
+			reviews ? "review" : this.wake.hasPending ? "pending_event" : undefined;
+		const acceptance = !facts?.total ? "not_assessed" :
+			activity !== "idle" || blocker || facts.unmappedSources || facts.firstGap ? "incomplete" : "declared_facts_only";
+		return { activity, acceptance, blocker, missingReviews: reviews || undefined,
+			total: facts?.total ?? 0, covered: facts?.covered ?? 0, unmappedSources: facts?.unmappedSources ?? sources.required,
+			firstGap: facts?.firstGap };
+	}
 	summary() {
 		const sources = this.coordination.revisions;
-		return { taskId: this.#taskId, taskRevision: sources.revision, verificationHistory: this.#board.history?.summary(),
+		return { taskId: this.#taskId, taskRevision: sources.revision, completion: this.completion(), verificationHistory: this.#board.history?.summary(),
 			observation: this.#observations?.latest(),
 			rootSourceId: sources.rootId, latestSourceId: sources.latest,
 			sourceConflicts: sources.conflicts || undefined, incompleteSources: sources.incomplete || undefined,
@@ -1706,7 +1769,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				available.push({ name: slot.member.name, role: slot.member.capability, scope, revisited: !pass || undefined });
 			}
 		}
-		return this.coordination.context(available, decisions, total, skippedReviews, omittedReviews, failures, omittedFailures);
+		return this.coordination.context(available, decisions, total, skippedReviews, omittedReviews, failures, omittedFailures,
+			this.#criteria && this.completionSummary(skippedReviews.length + omittedReviews));
 	}
 	/** One synchronous admission. All queues are populated before the pump can run. */
 	postBatch(work: readonly WorkAssignment[]): string {
@@ -1828,7 +1892,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const result = item.result && this.currentResult(item.result, issue);
 		return { request: item.request, state: item.state, result, issue, attribution: item.attribution,
 			history: this.#board.history?.read(item.comparisonKey),
-			evidence: item.result && result && verificationEvidence(item.request, item.result, result, this.#taskId, issue) };
+			evidence: item.result && result && verificationEvidence(item, item.result, result, this.#taskId, issue) };
 	}
 	// Check only the declared ancestors, once each. Unknown workspace changes retain the global epoch fence.
 	private verificationIssue(item: Check) {
@@ -2000,6 +2064,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#idleWorkers.clear();
 		this.#returns.clear();
 		this.#observations?.reset("stopped");
+		this.#criteria = undefined;
 		this.coordination.observation = undefined;
 		this.wake.revoke();
 		for (const slot of this.#members.values()) this.stop(slot);

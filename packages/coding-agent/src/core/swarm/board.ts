@@ -48,7 +48,8 @@ export interface WorkAssignment { name: string; text: string }
 export type MemberIdentity = Pick<Member, "workerId" | "name" | "route" | "capability" | "visibility" |
 	"charter" | "thinkingLevel" | "blindGroup" | "after">;
 export interface Check {
-	request: VerificationRequest;
+	readonly request: VerificationRequest;
+	identity?: { criterionId: string; criterionVersion: string };
 	id: string;
 	// One reference for the coordinator's request and one for the reserved or delivered reply.
 	unread: number;

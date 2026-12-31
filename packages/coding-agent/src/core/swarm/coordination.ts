@@ -150,8 +150,8 @@ export class SwarmCoordination {
 	}
 
 	context(available: readonly unknown[], decisions: readonly unknown[], total: number,
-		skippedReviews: readonly unknown[], omittedReviews: number, failures?: readonly unknown[], omittedFailures = 0): string {
-		return JSON.stringify({ user_input: false, goalExcerpt: this.revisions.goal, latestExcerpt: this.#latest || undefined,
+		skippedReviews: readonly unknown[], omittedReviews: number, failures?: readonly unknown[], omittedFailures = 0, completion?: unknown): string {
+		return JSON.stringify({ user_input: false, completion, goalExcerpt: this.revisions.goal, latestExcerpt: this.#latest || undefined,
 			taskRevision: this.revisions.revision, rootSourceId: this.revisions.rootId, latestSourceId: this.revisions.latest,
 			sourceConflicts: this.revisions.conflicts || undefined, incompleteSources: this.revisions.incomplete || undefined,
 			decisions: total ? decisions : undefined, moreDecisions: total > decisions.length ? total - decisions.length : undefined,
