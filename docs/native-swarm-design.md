@@ -144,6 +144,7 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 | Coordinator | `post / reveal / kill` | 定向消息、首次揭示或停止指定成员。盲组和生命周期约束优先 |
 | Coordinator | `classify_failure` | 对当前任务的非零退出登记原因和依据。保留原始观察，不派工、不重跑 |
 | Coordinator | `observe / stop_observation` | 交互团队采集主控进程的 RSS，按观测编号结束采样或查询原区间 |
+| Coordinator | `track` | 关联用户要求与原生证据，查询当前覆盖和缺项。没有执行权限，不触发取样、命令或额外唤醒 |
 | Coordinator | `record_review` | 在原审查取消记录上登记同范围的独立复核依据。不会派工或执行命令 |
 | Coordinator | `switch_model / land` | 分别从 P1-B、P2-A 开放。必须满足安全边界和现有用户授权 |
 | Worker | `board_read / board_post` | 只访问本人有权读取的增量记录。可发布进展、问题、阻塞、验证请求和初判，不授予新能力 |
@@ -351,6 +352,17 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 - `warmupMs` 可省略。首个有效样本到实际末样本的单调时间记入 `elapsedMs`。`maxGapMs` 至少覆盖采样周期，应按验收口径考虑计时器调度误差。超过允许间隔、时钟回拨、读取失败、候选失效或关联要求撤回时区间中断，保留部分事实。不能跨中断续算。检测依据是相邻读数和两种时钟，无法排除间隔内未被采到的瞬时变化。
 - `collected` 仅表示区间采满。仅当用户或项目有明确的峰值增量判据时才传 `sampling.maxGrowthBytes`，按峰值相对首样本的增量判断，首次超出即保留序号、时间与字节数。无判据时采满仍为 `review_required`。结合 `applicability`、`issue` 和实际负载判读。`stable: false` 表示未证明工作区稳定。观测结束或超过判据都不会终止团队。
 - `stop_observation(observationId)` 仅取消指定采样。暂停或显式换任务时结束区间，均不自动重启。相同编号和参数重交只读，参数冲突拒绝。团队内按接纳顺序保留最近 64 份摘要。切树、撤权、停止团队后不能继续读取。编号过期时核对原有证据，不得换号重放。
+
+**登记验收条件。** 需要按项核对时用 `track`，先由主控核实原文、范围和判据。按同一来源下的不同交付项取不同短名。普通问答无需登记。下面把用户原文 1 要求的命令执行，关联到验证者已在该来源下申请的 `unit-1`。
+
+```json
+{"action":"track","criterion":{"sourceId":1,"name":"单元测试命令","kind":"exit_zero","evidenceId":"unit-1"}}
+```
+
+- 首次登记可以省略 `evidenceId`，稍后关联或改用新回执时带回当前 `version`。同一来源和名称的条件不能降级，绑定后不能替换测试方法、输入声明、依赖编号或采样口径。相同绑定重交只查询。用户修订或撤回原要求后旧条件退出当前清单，修订后的工作需核对新来源。过期、缺失、冲突都须报告。
+- `exit_zero` 核对当前批次每条命令的执行事实。`stable_candidate` 还需要稳定性证明，现有共享工作区只报告 `stability_unproven`。`rss_growth` 使用同一来源的 `observationId`，只有有效采满且符合约定的增量判据才算覆盖。命令或观测本身都须在发起时标明相同 `sourceId`。其他项目如人工签收仍由主控交接。
+- `status.completion` 分列活动、已登记条件数、覆盖数、未关联的有效指令数、首个缺项和补审缺口。交接摘要复用当前判断。`read(criteriaOffset:0)` 按返回的 `nextOffset` 续读当前清单。任务、来源或清单改变后从头核对。通过 `read(sourceId)` 回看原文，通过 `read(requestId)` 或 `read(observationId)` 查原始证据。
+- 无登记项时为 `not_assessed`。存在相关在途工作、未处理事件、未决事项、来源缺失、未覆盖项或补审缺口时不能确认完整覆盖。`declared_facts_only` 只确认已登记的事实。主控仍须检查一条指令中遗漏的其他交付、限制、实际输出及人工决定。该结果不标记最终答复已交付。见[验证记录](evidence/swarm-criteria.md)。
 
 收到 `quiet` 后先读收件箱或相关成员结论，必要时查看一次状态。仍有在途工作时才用 `wait`。只剩待返修作者时可直接根据证据汇总。对于 `context_limit`，事件的 `id` 是交回未完成调查的成员名。协调器应先检查便笺和已有证据，接手剩余调查或明确发出新的 `work`。使用 `kill(name)` 会终止成员。
 

@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import type { VerificationRequest, VerificationResult } from "./verification.ts";
+import type { Check } from "./board.ts";
+import type { VerificationResult } from "./verification.ts";
 
-/** Only explicit read(requestId) needs the expanded explanation. No board, workspace or tool access. */
-export function verificationEvidence(request: VerificationRequest, recorded: VerificationResult,
-	current: VerificationResult, taskId: string, issue?: string) {
+/** Only computed when binding evidence or explicitly reading a verification. */
+export function verificationIdentity(item: Check) {
+	// Bound to the immutable request. Evicted together with the board receipt.
+	if (item.identity) return item.identity;
+	const request = item.request;
 	// One derived check per expectation within a task. A changed method has its own version.
 	// Validated commands and paths exclude NUL. Hash the exact strings in order, without copying the request.
 	const identity = createHash("sha256").update(request.taskId).update("\0");
@@ -21,6 +24,12 @@ export function verificationEvidence(request: VerificationRequest, recorded: Ver
 	}
 	for (const path of request.inputs) version.update(path, "utf16le").update("\0", "utf16le");
 	version.update(request.purpose, "utf16le");
+	return item.identity = { criterionId, criterionVersion: version.digest("hex") };
+}
+
+export function verificationEvidence(item: Check, recorded: VerificationResult,
+	current: VerificationResult, taskId: string, issue?: string) {
+	const request = item.request;
 	const commands = [];
 	for (let i = 0; i < request.commands.length; i++) {
 		const check = recorded.checks[i];
@@ -33,7 +42,7 @@ export function verificationEvidence(request: VerificationRequest, recorded: Ver
 		issue ? issue : current.status === "stale" ? "workspace_changed" :
 		recorded.status === "unverified" ? "stability_unproven" : recorded.status;
 	return {
-		criterionId, criterionVersion: version.digest("hex"),
+		...verificationIdentity(item),
 		// A fingerprint of only the declared inputs, scoped by the task. It never attests a stable snapshot.
 		candidateId: recorded.inputDigest === null ? null : request.taskId + "/" + recorded.inputDigest,
 		recordedStatus: recorded.status, recordedDiagnostic: recorded.diagnostic, commands,

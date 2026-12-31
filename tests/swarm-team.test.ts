@@ -3500,7 +3500,9 @@ test("interrupting a slow author keeps the recovered work separate from the skip
 	while (page.nextOffset) page = JSON.parse(team.readReport("second", page.nextOffset));
 	assert.deepEqual(JSON.parse(team.coordinationContext()).skippedReviews, skipped);
 	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.completion().missingReviews, 1);
 	const reviewed = record(page.workerId);
+	assert.equal(team.completion().missingReviews, undefined);
 	assert.equal(reviewed.state, "reviewed");
 	assert.equal(reviewed.proof?.seq, page.seq);
 	assert.equal(team.status("review").state, "killed");
@@ -3513,6 +3515,7 @@ test("interrupting a slow author keeps the recovered work separate from the skip
 	team.invalidate();
 	assert.equal(team.evidence(page.epoch), "stale");
 	assert.equal(record(page.workerId).state, "stale");
+	assert.equal(team.completion().missingReviews, 1);
 	assert.match(panel.render(120).join(""), /补审已过期/);
 	assert.equal(JSON.parse(team.coordinationContext()).skippedReviews[0].state, "stale");
 });
@@ -3804,7 +3807,7 @@ test("retests keep the original failure and success across receipt rollover with
 	async function run(exit: number, input = "same", command = "npm test") {
 		const requestId: string = next ?? "run-" + counts.runs;
 		const commands = [{ ...verification.commands[0], command }];
-		team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId, commands } } });
+		team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId, commands, sourceId: 1 } } });
 		finish("review", { status: "blocked", text: "verify" });
 		await team.waitForIdle();
 		team.read(JSON.parse(team.read()).cursor);
@@ -3830,6 +3833,11 @@ test("retests keep the original failure and success across receipt rollover with
 	assert.equal((await run(0, "same", "npm run check")).mixed, undefined);
 	const success = await run(0);
 	const mixed = { failureId: failure.requestId, successId: success.requestId };
+	const criterion = { sourceId: 1, name: "suite", kind: "exit_zero" as const, evidenceId: success.requestId };
+	assert.equal(team.track(criterion).state, "mixed");
+	const revision = team.revision;
+	assert.equal(team.track(criterion).version, 1);
+	assert.equal(team.revision, revision);
 	assert.deepEqual(success.mixed, mixed);
 	assert.equal(success.status, "unverified");
 	assert.throws(() => team.classifyFailure(success.requestId, "test", "wrong"), /nonzero/);
@@ -3842,6 +3850,7 @@ test("retests keep the original failure and success across receipt rollover with
 	assert.equal(team.summary().verificationHistory?.mixedChecks, 2);
 	for (let i = 0; i < VERIFICATION_RECEIPTS; i++) await run(0, "other-" + i);
 	assert.deepEqual((await run(0)).mixed, mixed);
+	assert.equal(team.completion().firstGap?.state, "expired");
 	await assert.rejects(team.verify(failure.requestId, verification.commands, async () => assert.fail("replayed"), signal), /expired/);
 	const archived = JSON.parse(team.readVerification(failure.requestId));
 	assert.equal(archived.state, "expired");
@@ -3887,6 +3896,52 @@ test("rolling user sources keep the active restriction and never reuse an expire
 	assert.equal(team.summary().sourceConflicts, undefined);
 });
 
+test("idle alone never proves declared coverage, and rechecking references never starts work", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.selectTask("run the unit suite");
+	accept(reviewer);
+	await tick();
+	team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, sourceId: 1 } } });
+	const criterion = { sourceId: 1, name: "suite", kind: "exit_zero" as const, evidenceId: verification.requestId };
+	assert.equal(team.track(criterion).state, "pending");
+	finish("review", { status: "blocked", text: "verify" });
+	await team.waitForIdle();
+	const counts = { runs: 0, releases: 0 };
+	await team.verify(verification.requestId, verification.commands, async () => verificationChannel(counts), new AbortController().signal);
+	await tick();
+	finish("review");
+	await team.waitForIdle();
+	assert.equal(team.completion().blocker, "pending_event");
+	team.wake.acknowledge(team.wake.snapshot());
+	assert.equal(team.completion().acceptance, "declared_facts_only");
+	const release = await team.acquireTool("read", {}, false, "coordinator");
+	const during = team.summary().completion;
+	release();
+	assert.equal(during.activity, "active");
+	assert.equal(during.acceptance, "incomplete");
+	assert.equal(team.completion().activity, "idle");
+	team.coordination.user("进度如何？");
+	assert.equal(team.summary().completion.acceptance, "declared_facts_only");
+	team.coordination.user("also test the CLI");
+	assert.equal(team.completion().unmappedSources, 1);
+	assert.equal(team.completion().acceptance, "incomplete");
+	const unlock = await team.acquireTool("bash", {}, true, "coordinator");
+	const queued = team.acquireTool("read", {}, false, "coordinator");
+	const waiting = team.completion();
+	unlock();
+	const next = await queued;
+	const reading = team.completion();
+	next();
+	assert.ok(queued instanceof Promise);
+	assert.equal(waiting.activity, "active");
+	assert.equal(reading.activity, "active");
+	assert.equal(team.completion().activity, "idle");
+	assert.equal(team.completion().firstGap?.state, "workspace_changed");
+	assert.equal(team.requestWait(), "no_active_work");
+	assert.deepEqual(counts, { runs: 1, releases: 1 });
+});
+
 test("verification dependencies invalidate only linked observations until the shared workspace changes", async t => {
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
@@ -3913,11 +3968,20 @@ test("verification dependencies invalidate only linked observations until the sh
 	assert.throws(() => submit("cycle", 1, ["cycle"]), /cycle.*cycle/);
 	assert.throws(() => submit("early", 1, ["missing"]), /Missing.*missing/);
 	assert.equal(team.activity.checks, 0);
+	const base = { sourceId: 1, name: "compatibility", kind: "exit_zero" as const };
+	assert.equal(team.track(base).state, "missing");
 	await run("base", 1);
+	assert.throws(() => team.track({ ...base, sourceId: 2, evidenceId: "base" }), /same task and source/);
+	assert.equal(team.track({ ...base, version: 1, evidenceId: "base" }).state, "covered");
+	assert.equal(team.completion().unmappedSources, 1);
 	await run("build", 2, ["base"]);
 	await run("test", 2, ["build"]);
 	await run("combined", 2, ["base", "test"]);
 	await run("docs", 2);
+	team.track({ sourceId: 2, name: "combined", kind: "exit_zero", evidenceId: "combined" });
+	assert.equal(team.completion().covered, 2);
+	assert.equal(team.completion().acceptance, "incomplete");
+	assert.equal(team.track({ sourceId: 2, name: "stable", kind: "stable_candidate", evidenceId: "docs" }).state, "stability_unproven");
 	assert.throws(() => submit("build", 2), /already in use/);
 	assert.throws(() => submit("base", 2), /already in use/);
 	team.coordination.user("澄清要求 #1 指现有协议");
@@ -3925,6 +3989,10 @@ test("verification dependencies invalidate only linked observations until the sh
 	assert.equal(team.checkStatus("combined").result?.status, "unverified");
 	team.coordination.user("修订要求 #1 同时检查两端");
 	assert.equal(team.checkStatus("base").issue, "source_changed");
+	const completion = JSON.parse(team.coordinationContext()).completion;
+	assert.equal(completion.total, 2);
+	assert.equal(completion.unmappedSources, 2);
+	assert.equal(completion.firstGap.state, "dependency_changed");
 	for (const id of ["build", "test", "combined"]) {
 		const state = team.checkStatus(id);
 		assert.equal(state.result?.status, "stale");
@@ -3942,6 +4010,10 @@ test("verification dependencies invalidate only linked observations until the sh
 	assert.equal(team.checkStatus("docs").evidence?.applicability, "workspace_changed");
 	team.coordination.user("撤回要求 #2");
 	assert.equal(team.checkStatus("docs").issue, "source_changed");
+	assert.equal(team.completion().acceptance, "not_assessed");
+	team.selectTask("other");
+	assert.deepEqual(team.readCriteria(0).items, []);
+	assert.throws(() => team.track(base), /active instruction/);
 });
 
 for (const scenario of ["run", "read-only follow-up", "batch"]) test("verification evidence across epochs and receipt turnover: " + scenario, async t => {

@@ -206,6 +206,24 @@ export class SwarmObservations {
 		if (this.#current?.observationId === id) this.interrupt("cancelled");
 		return this.read(id);
 	}
+	method(id: string, sourceId: number): string {
+		const row = this.#receipts.get(id);
+		if (!row || row.taskId !== this.#team.taskId || row.sourceId !== sourceId)
+			throw Error("Use an observation from the same task and source.");
+		const spec = row.window.sampling;
+		return [spec.source, spec.durationMs, spec.intervalMs, spec.maxGapMs, spec.warmupMs ?? 0, spec.maxGrowthBytes].join("/");
+	}
+	coverage(id: string) {
+		const row = this.#receipts.get(id);
+		if (!row) return "expired";
+		const issue = this.#issue(row);
+		if (issue) return issue;
+		const window = row.window;
+		if (window.running) return "in_progress";
+		if (window.firstViolation) return "exceeded";
+		if (window.state !== "collected") return window.reason ?? "insufficient_coverage";
+		return window.sampling.maxGrowthBytes === undefined ? "review_required" : "covered";
+	}
 	read(id: string) {
 		const row = this.#receipts.get(id);
 		if (!row) throw Error("Unknown or expired observation. Do not replay.");

@@ -24,7 +24,7 @@ import { EMPTY_INBOX, type WorkAssignment } from "./board.ts";
 import { NEXT_ROUND } from "./coordination.ts";
 import { CAPABILITIES, WORKER_LEVELS, bindPool, loadSwarmPool } from "./pool.ts";
 import { routeKey, type SwarmRoute, visibleModels } from "./routes.ts";
-import { commandsSchema, failureCauseSchema, requestIdSchema, sourceIdSchema, type FailureCause } from "./verification-schema.ts";
+import { commandsSchema, criterionSchema, failureCauseSchema, requestIdSchema, sourceIdSchema, type Criterion, type FailureCause } from "./verification-schema.ts";
 import type { VerificationResult } from "./verification.ts";
 import type { Sampling } from "./observations.ts";
 import type { SwarmTeam } from "./team.ts";
@@ -57,9 +57,12 @@ const parameters = Type.Object({
 		Type.Literal("stop_request", { description: "Interrupt a confirmed stuck shared model request only. Use name and response.requestId from status.roster. Elapsed time alone is insufficient. Preserve the member for resume." }),
 		Type.Literal("recover", { description: "Name of a failed shared or revealed member and verified completion evidence in text." }),
 		Type.Literal("observe", { description: "Start coordinator RSS sampling with nextObservationId from status as observationId. Use agreed duration, interval and gap. Wait for the terminal event. Read by observationId." }),
+		Type.Literal("track", { description: "Register a required criterion by sourceId, name and kind. Link evidence with the same source. Never weaken a requirement. Check status.completion and read(criteriaOffset:0) for gaps before reporting. Coverage only applies to declared facts." }),
 		Type.Literal("stop_observation", { description: "Stop only the sampler by observationId, retaining partial evidence." }),
 		Type.Literal("classify_failure", { description: "Record a coordinator diagnosis for a nonzero exit with requestId, cause and evidence. Does not start work or mark a check passed." }),
 		Type.Literal("record_review", { description: "After integration use an independent verifier with the same scope. Read its whole report, resolve all findings, then record coverage and resolutions in evidence. Use reviewId from status and reviewerId from the report's workerId." })]),
+	criterion: Type.Optional(criterionSchema),
+	criteriaOffset: Type.Optional(Type.Integer({ minimum: 0, maximum: BOARD_RECORDS })),
 	observationId: Type.Optional(address),
 	sampling: Type.Optional(Type.Object({
 		source: Type.Literal("coordinator_rss"),
@@ -93,7 +96,8 @@ const parameters = Type.Object({
 }, { additionalProperties: false });
 
 type PostReceipt = { key: string; id: string };
-type Action = { action: "status" } | { action: "wait" } | { action: "read"; name?: string; requestId?: string; cursor?: string; sourceId?: number; offset?: number; observationId?: string }
+type Action = { action: "status" } | { action: "wait" } | { action: "read"; name?: string; requestId?: string; cursor?: string; sourceId?: number; offset?: number; observationId?: string; criteriaOffset?: number }
+	| { action: "track"; criterion: Criterion }
 	| { action: "observe"; observationId: string; sampling: Sampling; sourceId?: number }
 	| { action: "stop_observation"; observationId: string }
 	| { action: "post"; name: string; text: string; kind: "note"; requestId?: undefined; postScope?: undefined }
@@ -110,11 +114,12 @@ type Action = { action: "status" } | { action: "wait" } | { action: "read"; name
 function invalidFields(action: unknown): never {
 	switch (action) {
 		case "status": case "models": case "wait": throw Error("Use action " + action + " alone.");
-		case "read": throw Error("Use read alone for inbox, or with exactly one of name, requestId, observationId, a returned cursor or sourceId. Only read(name) and read(sourceId) accept a returned offset.");
+		case "read": throw Error("Use read alone for inbox, or with exactly one of name, requestId, observationId, criteriaOffset, a returned cursor or sourceId. Only read(name) and read(sourceId) accept a returned offset.");
 		case "reveal": throw Error("Use reveal with blindGroup only, plus a returned offset for another page.");
 		case "kill": throw Error("Use kill with name only.");
 		case "stop_command": throw Error("Use stop_command with name and requestId from status.exclusiveCommand.");
 		case "stop_request": throw Error("Use stop_request with name and response.requestId from status.roster.");
+		case "track": throw Error("Use track with criterion containing sourceId, name, kind and optional evidenceId and version.");
 		case "observe": throw Error("Use observe with observationId, sampling and optional sourceId.");
 		case "stop_observation": throw Error("Use stop_observation with observationId.");
 		case "classify_failure": throw Error("Use classify_failure(requestId,cause,evidence) for a recorded nonzero exit.");
@@ -139,6 +144,9 @@ function control(input: Record<string, unknown>): Action {
 		case "kill": if (keys === 2 && input.name) return { action: "kill", name: input.name }; break;
 		case "stop_command": case "stop_request":
 			if (keys === 3 && input.name && input.requestId) return { action: input.action, name: input.name, requestId: input.requestId };
+			break;
+		case "track":
+			if (keys === 2 && input.criterion) return { action: "track", criterion: { ...input.criterion } };
 			break;
 		case "observe":
 			if (input.observationId && input.sampling && keys === (input.sourceId === undefined ? 3 : 4))
@@ -165,6 +173,7 @@ function control(input: Record<string, unknown>): Action {
 				return { action: "reveal", blindGroup: input.blindGroup, offset: input.offset };
 			break;
 		case "read":
+			if (keys === 2 && input.criteriaOffset !== undefined) return { action: "read", criteriaOffset: input.criteriaOffset };
 			if (keys === 2 && input.observationId) return { action: "read", observationId: input.observationId };
 			if (input.sourceId !== undefined && keys === (input.offset === undefined ? 2 : 3))
 				return { action: "read", sourceId: input.sourceId, offset: input.offset };
@@ -209,7 +218,7 @@ export interface WorkerGrant {
 }
 export interface SwarmScheduler {
 	readonly controls?: Pick<SwarmTeam, "remaining" | "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readReport" | "post" | "readReveal" | "kill" |
-		"observations" | "readVerification" | "classifyFailure" | "isCheckPending" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost" |
+		"track" | "readCriteria" | "observations" | "readVerification" | "classifyFailure" | "isCheckPending" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost" |
 		"postBatch" | "decide" | "recover" | "recordReview" | "coordination" | "coordinationContext" | "authorContext" | "stableReviewActive" | "canReplan" |
 		"commandSignal" | "exclusiveCommand" | "stopCommand" | "stopRequest">;
 	readonly queues?: boolean;
@@ -615,6 +624,7 @@ export class SwarmHost {
 					nextSpawnId: this.#nextSpawnId, postScope: this.#nextPostScope ?? this.#postScope, roster, pendingChecks: team.pendingChecks(),
 					repairs: team.repairStatus(), blindGroups: team.blindGroups(), usage: Array.from(this.#usage.values()) });
 			}
+			case "track": return JSON.stringify(team.track(cmd.criterion));
 			case "observe": {
 				const authority = this.#options.observationAuthority?.();
 				if (!authority) throw Error("Continuous observation requires an interactive Swarm.");
@@ -623,6 +633,7 @@ export class SwarmHost {
 			}
 			case "stop_observation": return JSON.stringify(team.observations.stop(cmd.observationId));
 			case "read":
+				if (cmd.criteriaOffset !== undefined) return JSON.stringify(team.readCriteria(cmd.criteriaOffset));
 				if (cmd.observationId) return JSON.stringify(team.observations.read(cmd.observationId));
 				if (cmd.sourceId !== undefined) return team.coordination.revisions.read(cmd.sourceId, cmd.offset);
 				if (cmd.requestId) return team.readVerification(cmd.requestId);
