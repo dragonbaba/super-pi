@@ -414,8 +414,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		let reviews = missingReviews ?? this.#omittedReviews;
 		if (missingReviews === undefined && this.#reviews) for (const id of this.#reviews.keys())
 			if (this.reviewState(id) !== "reviewed") reviews++;
+		// The workspace drain count includes queued tools, path resolution and active reads through release.
 		const active = this.activity.pending || this.#running || this.#draining || this.#pendingWork || this.#pending.size ||
-			this.activity.verifying || this.#writer || this.#authors || this.#coordinatorEdit || this.wake.hasActiveShells || this.#observations?.active;
+			this.activity.verifying || this.#writer || this.#readers || this.#coordinatorEdit || this.wake.hasActiveShells || this.#observations?.active;
 		const activity = this.#closed ? "stopped" : this.activity.paused ? "paused" : active ? "active" : "idle";
 		const blocker = this.#failure ? "cleanup" : sources.conflicts ? "source_conflict" : sources.incomplete ? "source_history" :
 			this.#repair ? "repair" : this.#board.hasUnrevealedGroup ? "blind_review" :
