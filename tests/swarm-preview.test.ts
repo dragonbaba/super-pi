@@ -372,7 +372,8 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 			assert.match(routes, /one initial spawn.*all shared implementers.*shared verifier.*review waits for all authors/i);
 			assert.match(routes, /board_post.*coordinator.*note.*wait:true/);
 		}
-		assert.match(handoff, /quiet.*read.*inbox.*status once.*wait only.*in flight.*quiet/i);
+		assert.match(handoff, /quiet.*read.*inbox.*wait only.*in flight.*quiet/i);
+		assert.doesNotMatch(handoff, /Inspect status once for escalation|current blockerId/);
 		assert.equal(team.status("provider").state, "waiting");
 		assert.match(JSON.stringify(requests[4].messages.at(-1)), /initial-row/);
 		const corrections = requests[9].messages;
@@ -634,7 +635,9 @@ test("an idle escalation keeps unrelated work in scope while the decision remain
 	await f.session.waitForIdle();
 	assert.equal(team.unfinished, true);
 	assert.match(prompts[0], /reconcile evidence.*ship weather and streets/);
-	assert.match(prompts[1], /Status alone assigns no work.*ship weather and streets/);
+	assert.match(prompts[0], /Inspect status once for escalation.*current blockerId/);
+	assert.match(prompts[1], /Status alone assigns no work.*rootSourceId/);
+	assert.doesNotMatch(prompts[1], /ship weather and streets/);
 	assert.ok(f.session.swarmDispatchReminder);
 });
 
@@ -1375,7 +1378,8 @@ test("Swarm rechecks local evidence, CodeMode owner overlap and nonzero exits be
 	assert.doesNotMatch(inputs[4], /Private Swarm coordination/);
 	assert.match(inputs[5], /different members.*revisited.*revisited.*revisited/);
 	assert.match(inputs[6], /nonzero exit/);
-	assert.match(inputs[7], /Status alone.*deliver the weather demo/);
+	assert.match(inputs[7], /Status alone.*taskRevision.*rootSourceId.*latestSourceId/);
+	assert.doesNotMatch(inputs[7], /deliver the weather demo/);
 	assert.match(inputs[8], /Private Swarm status/);
 	assert.match(inputs[10], /Conflicting post requestId/);
 	assert.equal(active.size, 3);

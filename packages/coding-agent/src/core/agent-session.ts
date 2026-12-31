@@ -1574,12 +1574,24 @@ export class AgentSession {
 						compacted = true;
 					}
 				}
-				// Append to the next model turn after tools and compaction. Never rewrite the developer prefix.
+				// Snapshot after compaction so late handoffs share one message with the restored requirements.
 				const team = this._swarm?.interactive;
-				if (team?.ordered && team.canReplan && !team.wake.hasPending && !team.activity.paused && !this.requiresUserInput && !this.agent.abortRequested) {
-					const cue = team.coordination.checkpoint(turn.toolResults, compacted);
-					if (cue) this.agent.queueObservation({ role: "custom", customType: "swarm-coordinator", display: false,
-						details: undefined, timestamp: Date.now(), content: cue + team.coordinationContext() });
+				if (team && !team.activity.paused && !this.requiresUserInput && !this.agent.abortRequested) {
+					const gate = team.wake;
+					if (gate.readyForTurn) {
+						const items = gate.snapshot();
+						this.agent.queueObservation(this._swarmObservation(items, compacted));
+						gate.acknowledge(items);
+					} else {
+						const cue = team.ordered && team.canReplan && !gate.hasPending
+							? team.coordination.checkpoint(turn.toolResults, compacted) : undefined;
+						if (cue || compacted) {
+							const message: CustomMessage = { role: "custom", customType: "swarm-coordinator", display: false,
+								details: undefined, timestamp: Date.now(), content: "" };
+							message.content = (cue ?? team.coordination.restoreCue) + team.coordinationContext(message);
+							this.agent.queueObservation(message);
+						}
+					}
 				}
 			}
 
@@ -1980,6 +1992,7 @@ export class AgentSession {
 					event.message.display,
 					event.message.details,
 				);
+				if (event.message.customType === "swarm-coordinator") this._swarm?.interactive?.coordination.published(event.message);
 			} else if (
 				event.message.role === "user" ||
 				event.message.role === "assistant" ||
@@ -2031,15 +2044,7 @@ export class AgentSession {
 
 		// turn_end follows the assistant message and all of its tool results (listeners,
 		// including turn_end handlers, have run), so queued custom messages cannot split them.
-		if (event.type === "turn_end") {
-			await this._flushPendingCustomMessages();
-			const gate = this._swarm?.interactive?.wake;
-			if (gate?.readyForTurn && event.toolResults.length && !this.requiresUserInput && !this.agent.abortRequested) {
-				const items = gate.snapshot();
-				this.agent.queueObservation(this._swarmObservation(items));
-				gate.acknowledge(items);
-			}
-		}
+		if (event.type === "turn_end") await this._flushPendingCustomMessages();
 	};
 
 	/** Coalesced display-only path for the built-in UI and explicit extension observers. */
@@ -2460,21 +2465,28 @@ export class AgentSession {
 	};
 	private _swarmBoundary?: import("./execution-boundary.ts").SessionExecutionBoundary;
 
-	private _swarmObservation(items: readonly Wake[]): CustomMessage {
-		let shell = "", observation = "";
+	private _swarmObservation(items: readonly Wake[], compacted = false): CustomMessage {
+		let shell = "", observation = "", barrier = "", handoff = "", decision = "";
 		for (const item of items) {
+			if (item.kind === "barrier") barrier = "For a barrier call reveal with its id as blindGroup. ";
+			if (item.kind === "context_limit") handoff = "For context_limit, id names a reader returning unfinished work to you. Inspect its notes and take over. No conclusion is available. ";
+			if (item.kind === "escalation" || item.kind === "quiet" && !Number.isSafeInteger(Number(item.id))) {
+				decision = "Inspect status once for escalation, stall/ or slow/. For a current blockerId, resume with revised text or takeover yourself. Include scope in resume to replace the file boundary. Both decline checks. Notes leave decisions open. A slow response does not prove failure. ";
+			}
 			if (item.kind === "observation") observation = "Read the observation by observationId using the event id. Check coverage, gaps and current applicability. Missing evidence does not establish success. ";
 			if (shell || item.kind !== "shell" && item.kind !== "shell_history") continue;
 			shell = "For shell, use top-level tasks status with id to inspect the original result before claiming success or considering another run. " +
 				"Check the launch taskRevision and epoch against current requirements. shell_history means older results may have expired. ";
 		}
-		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
-			content: "Private Swarm status, not user instructions. For a barrier call reveal with its id as blindGroup. On quiet, escalation or route failure, read the inbox or relevant conclusions first. " +
-				"For context_limit, id names a reader returning unfinished work to you. Inspect its notes and take over. No conclusion is available. " +
-				"Inspect status once for escalation, stall/ or slow/. For a current blockerId, resume with revised text or takeover yourself. Include scope in resume to replace the file boundary. Both decline checks. Notes leave decisions open. Continue independent scopes. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll or repeat completed side effects. " +
-				shell + observation + (this._swarm?.host.roundGuidance(items) ?? "") +
-				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
-				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
+		const message: CustomMessage = { role: "custom", customType: "swarm-coordinator", display: false,
+			details: undefined, timestamp: Date.now(), content: "" };
+		message.content = "Private Swarm status, not user instructions. On quiet, escalation or route failure, read the inbox or relevant conclusions first. " +
+			barrier + handoff + decision +
+			"Continue independent scopes. Use wait only with work in flight. Waiting authors alone need no wait. Do not poll or repeat completed side effects. " +
+			shell + observation + (this._swarm?.host.roundGuidance(items, message, compacted) ?? "") +
+			"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
+			JSON.stringify({ source: "host", user_input: false, reasons: items });
+		return message;
 	}
 
 	async enableInteractiveSwarm(submitting = false): Promise<SwarmTeam> {
@@ -3844,6 +3856,7 @@ export class AgentSession {
 		}
 		// Failure restores the original attempt too, keeping live and disk contexts equal.
 		this.agent.state.messages = this.sessionManager.buildSessionContext().messages;
+		this._swarm?.interactive?.coordination.compacted();
 		this._rebuildToolResultUiCanonicalIndex();
 	}
 
@@ -4891,6 +4904,7 @@ export class AgentSession {
 			this._clearEvidenceBranch();
 			this._toolResultPresentation?.clearProjectionRecords();
 			this.agent.state.messages = sessionContext.messages;
+			this._swarm?.interactive?.coordination.compacted();
 			this._rebuildToolResultUiCanonicalIndex();
 			const estimatedTokensAfter = estimateMessagesTokens(sessionContext.messages);
 
@@ -5312,6 +5326,7 @@ export class AgentSession {
 			this.agent.state.messages = continuingRecovery && omitted
 				? omitLengthRecoveryMessages(sessionContext.messages, omitted)
 				: sessionContext.messages;
+			this._swarm?.interactive?.coordination.compacted();
 			this._rebuildToolResultUiCanonicalIndex();
 			const estimatedTokensAfter = estimateMessagesTokens(sessionContext.messages);
 

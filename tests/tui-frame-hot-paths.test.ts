@@ -26,6 +26,8 @@ const HOT_METHODS: readonly MethodTarget[] = [
 	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "linkVerification" },
 	{ path: "packages/coding-agent/src/core/swarm/verification-history.ts", className: "VerificationHistory", methodName: "blocksRepair" },
 	{ path: "packages/coding-agent/src/core/swarm/coordination.ts", className: "SwarmCoordination", methodName: "accepted" },
+	{ path: "packages/coding-agent/src/core/swarm/coordination.ts", className: "SwarmCoordination", methodName: "published" },
+	{ path: "packages/coding-agent/src/core/swarm/coordination.ts", className: "SwarmCoordination", methodName: "compacted" },
 	{ path: "packages/coding-agent/src/core/swarm/revisions.ts", className: "TaskRevisions", methodName: "issue" },
 	{ path: "packages/coding-agent/src/core/swarm/observations.ts", className: "RssWindow", methodName: "sample" },
 	{ path: "packages/coding-agent/src/core/swarm/observations.ts", className: "SwarmObservations", methodName: "#sample" },

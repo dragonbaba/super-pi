@@ -3,7 +3,6 @@ import { isAbsolute } from "node:path";
 import { MAX_FIELD_CHARS } from "../tasks/assignment-limits.ts";
 import { readShellExecution } from "../tools/shell-execution.ts";
 import { BOARD_RECORDS } from "./protocol.ts";
-import { excerpt } from "./reports.ts";
 import { TaskRevisions } from "./revisions.ts";
 import type { SessionManager } from "../session-manager.ts";
 
@@ -27,7 +26,8 @@ export class SwarmCoordination {
 	observation?: { recheck(): void };
 	// Input identity survives the agent loop. A role label or matching text alone is not provenance.
 	#inputs = new WeakMap<object, string>();
-	#latest = "";
+	#published = 0;
+	#projections?: WeakMap<object, number>;
 	#afterHandoff = false;
 	#seen = 0;
 	#pending = 0;
@@ -41,9 +41,21 @@ export class SwarmCoordination {
 		this.revisions.reset(task);
 		this.#owners.clear();
 		this.participants.clear();
-		this.#latest = "";
+		this.compacted();
 		this.#afterHandoff = false;
 		this.#clearSignals();
+	}
+
+	/** An abandoned prompt must not consume the next source update. Never retain its message. */
+	published(message: object): void {
+		const revision = this.#projections?.get(message);
+		if (!revision) return;
+		this.#projections!.delete(message);
+		if (revision > this.#published) this.#published = revision;
+	}
+	compacted(): void {
+		this.#published = 0;
+		this.#projections = undefined;
 	}
 
 	trackInput(message: object, text: string): void { this.#inputs.set(message, text); }
@@ -59,7 +71,6 @@ export class SwarmCoordination {
 	user(text: string, entryId?: string, session?: SessionManager): void {
 		if (!this.revisions.user(text, entryId, session)) return;
 		this.observation?.recheck();
-		if (this.revisions.revision > 1) this.#latest = excerpt(text, 256);
 		this.#clearSignals();
 	}
 
@@ -124,6 +135,10 @@ export class SwarmCoordination {
 		if (this.#afterHandoff) this.#pending |= Signal.Status;
 	}
 
+	get restoreCue(): string {
+		return "Restore the plan after compaction. Keep active work and restrictions. Check status before assigning anything. ";
+	}
+
 	/** Coalesce after the complete tool pair. Only new work or changed evidence rearms a cue. */
 	checkpoint(results: readonly ToolResultMessage[], compacted: boolean): string | undefined {
 		if (!this.#afterHandoff || !results.length) return;
@@ -150,8 +165,11 @@ export class SwarmCoordination {
 	}
 
 	context(available: readonly unknown[], decisions: readonly unknown[], total: number,
-		skippedReviews: readonly unknown[], omittedReviews: number, failures?: readonly unknown[], omittedFailures = 0, completion?: unknown): string {
-		return JSON.stringify({ user_input: false, completion, goalExcerpt: this.revisions.goal, latestExcerpt: this.#latest || undefined,
+		skippedReviews: readonly unknown[], omittedReviews: number, failures?: readonly unknown[], omittedFailures = 0, completion?: unknown,
+		message?: object): string {
+		const sources = this.revisions.context(this.#published);
+		if (sources && message) (this.#projections ??= new WeakMap()).set(message, this.revisions.revision);
+		return JSON.stringify({ user_input: false, completion, ...sources,
 			taskRevision: this.revisions.revision, rootSourceId: this.revisions.rootId, latestSourceId: this.revisions.latest,
 			sourceConflicts: this.revisions.conflicts || undefined, incompleteSources: this.revisions.incomplete || undefined,
 			decisions: total ? decisions : undefined, moreDecisions: total > decisions.length ? total - decisions.length : undefined,

@@ -1,5 +1,5 @@
 import type { SessionManager } from "../session-manager.ts";
-import { BOARD_RECORDS, PAGE_BYTES } from "./protocol.ts";
+import { BOARD_RECORDS, PAGE_BYTES, POST_BYTES } from "./protocol.ts";
 import { excerpt } from "./reports.ts";
 import type { VerificationRequest } from "./verification.ts";
 
@@ -35,7 +35,25 @@ export class TaskRevisions {
 	#session?: Pick<SessionManager, "getEntry">;
 	get revision(): number { return this.#revision; }
 	get sequence(): number { return this.#lastId; }
-	get goal(): string | undefined { return this.#root?.preview; }
+	/** Only changed source previews cross an ordinary handoff. A checkpoint restores the active window. */
+	context(after: number) {
+		if (after >= this.#revision) return;
+		const root = this.#root, latest = this.#sources.get(this.#lastId);
+		let middle, omitted = 0, remaining = POST_BYTES;
+		const start = this.#lastId - Math.min(this.#sources.size, this.#revision - after) + 1;
+		for (let id = start; id < this.#lastId; id++) {
+			const row = this.#sources.get(id)!;
+			if (row === root || row.replacedBy || row.kind === "withdraw" && !after) continue;
+			if (row.kind === "clarify" && row.target && !this.requiredSource(row.target)) continue;
+			remaining -= Buffer.byteLength(row.preview) + 64;
+			if (remaining < 0) { omitted++; continue; }
+			(middle ??= []).push({ sourceId: id, kind: row.kind, target: row.target, excerpt: row.preview });
+		}
+		return { goalExcerpt: root && root.revision > after ? root.preview : undefined,
+			otherSources: middle, latestExcerpt: latest !== root ? latest?.preview : undefined,
+			omittedSources: omitted || undefined,
+			sourceGuidance: omitted ? "Read earlier instructions with read(sourceId), following previousSourceId before drawing conclusions." : undefined };
+	}
 	get rootId(): number | undefined { return this.#root?.id; }
 	// A rolling window cannot evict the active task's original constraints.
 	#find(id: number): Source | undefined {
