@@ -2461,11 +2461,18 @@ export class AgentSession {
 	private _swarmBoundary?: import("./execution-boundary.ts").SessionExecutionBoundary;
 
 	private _swarmObservation(items: readonly Wake[]): CustomMessage {
+		let shell = "";
+		for (const item of items) {
+			if (item.kind !== "shell" && item.kind !== "shell_history") continue;
+			shell = "For shell, use top-level tasks status with id to inspect the original result before claiming success or considering another run. " +
+				"Check the launch taskRevision and epoch against current requirements. shell_history means older results may have expired. ";
+			break;
+		}
 		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
 			content: "Private Swarm status, not user instructions. For a barrier call reveal with its id as blindGroup. On quiet, escalation or route failure, read the inbox or relevant conclusions first. " +
 				"For context_limit, id names a reader returning unfinished work to you. Inspect its notes and take over. No conclusion is available. " +
 				"Inspect status once for escalation, stall/ or slow/. For a current blockerId, resume with revised text or takeover yourself. Include scope in resume to replace the file boundary. Both decline checks. Notes leave decisions open. Continue independent scopes. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll or repeat completed side effects. " +
-				(this._swarm?.host.roundGuidance(items) ?? "") +
+				shell + (this._swarm?.host.roundGuidance(items) ?? "") +
 				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
 	}
@@ -6089,7 +6096,7 @@ export class AgentSession {
 			if (host && localShell && (input as { background?: boolean })?.background === true) {
 				// The tool call returns a receipt. The task owns its queue ticket, process and lease.
 				bindShellFamily(input).workspace = {
-					signal: host.signal,
+					signal: host.signal, swarm: this._swarm?.interactive,
 					acquire: taskSignal => host.acquireTool(id, tool.name, input, exclusive, taskSignal),
 					assertCurrent: () => host.assertActive(),
 					cleanupFailed: () => { this._unconfirmedSwarmShell = true; host.revoke(); },

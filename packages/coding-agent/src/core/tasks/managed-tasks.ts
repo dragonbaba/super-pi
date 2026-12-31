@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "../extensio
 import type { AgentToolResult } from "@super-pi/agent-core";
 import { Type } from "typebox";
 import type { BackgroundOutcome, ManagedSubagentTask, SubagentTasks } from "./tasks.ts";
+import type { ShellOrigin } from "../swarm/wake.ts";
 import type { TaskObservation } from "./task-history.ts";
 import type { UsageRecord } from "../session-manager.ts";
 export type { UsageRecord } from "../session-manager.ts";
@@ -57,6 +58,12 @@ const SUBAGENT_COMPLETION = "subagent-completion";
 
 export function isTaskCompletion(customType: string): boolean {
 	return customType === SHELL_COMPLETION || customType === SUBAGENT_COMPLETION;
+}
+
+/** The launch owner is exclusive. A paused, expired or rejected team notification never falls back to triggerTurn. */
+export function sendShellCompletion(pi: Pick<TaskHost, "sendMessage">, task: TaskObservation, callId: string, origin?: ShellOrigin): void {
+	if (origin) origin.gate.shellCompleted(origin, task, completionText(callId, 128));
+	else sendTaskCompletion(pi, "shell", [task], callId);
 }
 
 /** Wake an idle parent or join its next request after the current tool results. */

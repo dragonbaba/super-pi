@@ -1,10 +1,34 @@
-import { BOARD_RECORDS } from "./protocol.ts";
+import { HARD_MAX_TASKS } from "../tasks/assignment-limits.ts";
+import type { TaskObservation } from "../tasks/task-history.ts";
+import { BOARD_RECORDS, Pending } from "./protocol.ts";
 
 export type WakeKind = "context_limit" | "barrier" | "escalation" | "quiet" | "route";
-export interface Wake { readonly kind: WakeKind; readonly id: string; readonly version: number }
+/** Captured at task admission. Session and branch lifetime are owned by the shell manager and host signal. */
+export interface ShellOrigin {
+	readonly gate: WakeGate;
+	readonly authority: AbortSignal;
+	readonly taskId: string;
+	readonly taskRevision: number;
+	readonly epoch: number;
+}
+interface ShellWake {
+	readonly kind: "shell";
+	readonly id: string;
+	readonly version: number;
+	readonly callId: string;
+	readonly branchId?: string | null;
+	readonly taskId: string;
+	readonly taskRevision: number;
+	readonly epoch: number;
+	readonly state: TaskObservation["state"];
+	readonly exitCode?: number | null;
+	readonly outputComplete?: boolean | "unknown";
+	readonly cleanup?: string;
+}
+export type Wake = ShellWake | { readonly kind: WakeKind | "shell_history"; readonly id: string; readonly version: number };
 export type Deliver = (items: readonly Wake[], signal: AbortSignal) => Promise<boolean>;
 
-function wakeKey(kind: WakeKind, id: string): string {
+function wakeKey(kind: Wake["kind"], id: string): string {
 	if (kind !== "quiet") return kind + "/" + id;
 	// A recovered request must not withdraw another slow member or a real quiet handoff.
 	return id.startsWith("slow/") || id.startsWith("interrupted/") ? id : kind;
@@ -25,6 +49,15 @@ export class WakeGate {
 	private delivered = 0;
 	private escalations = 0;
 	private reserved = 0;
+	private shellTask?: string;
+	private shellAuthority?: AbortSignal;
+	private readonly revokeShells = () => this.resetShells();
+	private runningShells = 0;
+	// Switching tasks retires notifications, but stop must still join the previous task's cleanup.
+	private outstandingShells = 0;
+	private shellsDrained?: Pending<void>;
+	private deliveringShell = false;
+	private shellKeys?: Set<string>;
 	constructor(deliver?: Deliver, onHandoff?: (name: string) => void) {
 		this.deliver = deliver;
 		this.onHandoff = onHandoff;
@@ -38,6 +71,61 @@ export class WakeGate {
 	withdrawInterruption(id: string): void { this.pending.delete("interrupted/" + id); }
 	withdrawEscalation(id: string): void {
 		if (this.pending.delete("escalation/" + id)) this.escalations--;
+	}
+	get hasActiveShells(): boolean { return this.runningShells > 0; }
+	beginShell(authority: AbortSignal, taskId: string, taskRevision: number, epoch: number): ShellOrigin {
+		// The manager rotates authority on tree, session and permission changes, including
+		// after a command has settled but its private notification is still queued.
+		if (!this.stopped && !authority.aborted) {
+			if (authority !== this.shellAuthority) {
+				this.resetShells();
+				this.shellAuthority = authority;
+				authority.addEventListener("abort", this.revokeShells);
+			}
+			this.shellTask = taskId;
+			this.runningShells++;
+		}
+		this.outstandingShells++;
+		return { gate: this, authority, taskId, taskRevision, epoch };
+	}
+	endShell(origin: ShellOrigin): void {
+		if (origin.authority === this.shellAuthority && origin.taskId === this.shellTask) this.runningShells--;
+		if (--this.outstandingShells === 0) {
+			this.shellsDrained?.resolve();
+			this.shellsDrained = undefined;
+		}
+	}
+	/** Store only terminal identity and status. The task manager retains the actual report. */
+	shellCompleted(origin: ShellOrigin, task: TaskObservation, callId: string): void {
+		if (this.stopped || origin.authority !== this.shellAuthority || origin.taskId !== this.shellTask) return;
+		const key = wakeKey("shell", task.id);
+		if (this.pending.has(key)) return;
+		const keys = this.shellKeys ??= new Set<string>();
+		// The task manager cannot retain more than HARD_MAX_TASKS completed shell records.
+		// Keep the newest IDs and signal turnover if a paused coordinator outlives the history.
+		if (keys.size >= HARD_MAX_TASKS) {
+			const oldest = keys.values().next().value!;
+			keys.delete(oldest);
+			this.pending.delete(oldest);
+			this.pending.set("shell_history/expired", Object.freeze({ kind: "shell_history", id: "expired", version: ++this.seq }));
+		}
+		keys.add(key);
+		this.pending.set(key, Object.freeze({ kind: "shell", id: task.id, version: ++this.seq,
+			callId, branchId: task.branchId, taskId: origin.taskId, taskRevision: origin.taskRevision,
+			epoch: origin.epoch, state: task.state, exitCode: task.shellExecution?.exitCode,
+			outputComplete: task.shellExecution?.output.complete, cleanup: task.shellExecution?.output.cleanup }));
+		this.schedule();
+	}
+	resetShells(): void {
+		this.shellAuthority?.removeEventListener("abort", this.revokeShells);
+		this.shellAuthority = undefined;
+		this.shellTask = undefined;
+		this.runningShells = 0;
+		if (!this.shellKeys) return;
+		if (this.deliveringShell) this.current?.abort();
+		for (const key of this.shellKeys) this.pending.delete(key);
+		this.pending.delete("shell_history/expired");
+		this.shellKeys = undefined;
 	}
 	get watermark(): number { return this.delivered; }
 	get hasPending(): boolean { return this.pending.size > 0; }
@@ -79,10 +167,13 @@ export class WakeGate {
 			try {
 				if (controller.signal.aborted || this.busy || !this.pending.size) return;
 				const items = this.snapshot();
+				this.deliveringShell = !!this.shellKeys?.size;
 				accepted = await this.deliver!(items, controller.signal);
-				if (accepted && !controller.signal.aborted) this.acknowledge(items);
+				// A pause after synchronous admission cannot undo it. Keep only unaccepted or newer events.
+				if (accepted) this.acknowledge(items);
 			} catch { /* Keep items for an explicit retry. */ }
 			finally {
+				this.deliveringShell = false;
 				this.inFlight = undefined;
 				this.current = undefined;
 				if (accepted || controller.signal.aborted) this.schedule();
@@ -95,6 +186,7 @@ export class WakeGate {
 			const key = wakeKey(item.kind, item.id);
 			if (this.pending.get(key) !== item) continue;
 			this.pending.delete(key);
+			if (item.kind === "shell") this.shellKeys?.delete(key);
 			if (item.kind === "escalation") this.escalations--;
 			this.delivered = Math.max(this.delivered, item.version);
 			if (item.kind === "context_limit") this.onHandoff?.(item.id);
@@ -103,10 +195,14 @@ export class WakeGate {
 	revoke(): void {
 		this.stopped = true;
 		this.pause();
+		this.resetShells();
 		this.pending.clear();
 		this.onHandoff = undefined;
 		this.escalations = 0;
 		this.reserved = 0;
 	}
-	async drain(): Promise<void> { await this.inFlight; }
+	async drain(): Promise<void> {
+		if (this.stopped && this.outstandingShells) await (this.shellsDrained ??= new Pending<void>()).promise;
+		await this.inFlight;
+	}
 }

@@ -1,6 +1,6 @@
 # Native Swarm 长期验证与交付计划
 
-**状态**　分批实施中。基线为 Super Pi `main` 的 `49ae4b50e`。SV-01 已补齐离线回归与计数。SV-02 已覆盖[主控 `post` 与面板通知](evidence/swarm-post-receipts.md)及[验证回执轮换](evidence/swarm-verification-receipts.md)。[共享报告的字节回收](evidence/swarm-report-retention.md)已覆盖 R5 的首个边界。[共享成员与派工回执轮换](evidence/swarm-member-turnover.md)已覆盖 R5 的记录数边界。[盲组与接管链归档](evidence/swarm-terminal-archives.md)已覆盖混合终态轮换。[跨任务重交](evidence/swarm-request-retries.md)已覆盖同一团队内的任务、模式与工作区代次变化，分别验证内存会话与磁盘日志。SV-03 已覆盖[验证身份与执行事实](evidence/swarm-verification-evidence.md)，当前仅能识别已声明输入，尚无稳定快照。SV-04 已接入[用户来源和验证依赖](evidence/swarm-task-revisions.md)。明确替换和撤回按来源编号追踪，普通补充保留原文供主控核对。SV-05 已完成 [R1 共享审查取消后的补审与失效](evidence/swarm-review-coverage.md)、[R2 返修进展与主控裁决](evidence/swarm-repair-progress.md)和[失败归因与复验历史](evidence/swarm-verification-history.md)。当前用法见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。其余任务、数据字段与界面示例仍为提案。
+**状态**　分批实施中。基线为 Super Pi `main` 的 `49ae4b50e`。SV-01 已补齐离线回归与计数。SV-02 已覆盖[主控 `post` 与面板通知](evidence/swarm-post-receipts.md)及[验证回执轮换](evidence/swarm-verification-receipts.md)。[共享报告的字节回收](evidence/swarm-report-retention.md)已覆盖 R5 的首个边界。[共享成员与派工回执轮换](evidence/swarm-member-turnover.md)已覆盖 R5 的记录数边界。[盲组与接管链归档](evidence/swarm-terminal-archives.md)已覆盖混合终态轮换。[跨任务重交](evidence/swarm-request-retries.md)已覆盖同一团队内的任务、模式与工作区代次变化，分别验证内存会话与磁盘日志。SV-03 已覆盖[验证身份与执行事实](evidence/swarm-verification-evidence.md)，当前仅能识别已声明输入，尚无稳定快照。SV-04 已接入[用户来源和验证依赖](evidence/swarm-task-revisions.md)。明确替换和撤回按来源编号追踪，普通补充保留原文供主控核对。SV-05 已完成 [R1 共享审查取消后的补审与失效](evidence/swarm-review-coverage.md)、[R2 返修进展与主控裁决](evidence/swarm-repair-progress.md)和[失败归因与复验历史](evidence/swarm-verification-history.md)。SV-06 已接入[交互团队后台命令通知](evidence/swarm-shell-wakes.md)，持续观测和完成判定仍待实施。当前用法见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。其余任务、数据字段与界面示例仍为提案。
 
 用户可以直接在 Swarm 中设置需要长期保持的验证目标。只要还有获准且能产生新证据的工作，团队就继续执行。每次交接、返修、压缩和恢复后，主控都能确定哪些条件已满足、哪些证据失效、哪些问题需要决定。团队空闲、验收通过、最终答复已交付分别记录。
 
@@ -82,7 +82,7 @@
 
 在原始基线中，R3、R5、R6 分属三个所有者。`SwarmTeam.#checks` 完成后仍计入 [BOARD_BYTES / PAGE_BYTES](../packages/coding-agent/src/core/swarm/protocol.ts)，`Board.finish` 保留终态成员与报告，`SwarmHost.#posts` 持续计入 [HARD_MAX_TASKS](../packages/coding-agent/src/core/tasks/assignment-limits.ts)。切换任务不会销毁团队。另需量测 `#spawns` 重试记录、委派关联和路由用量随历史增长的保留情况，不能由容器类型直接推断内存泄漏。
 
-**通知边界与待验证的竞争场景。** [后台命令完成](../packages/coding-agent/src/core/tasks/background-shell.ts)经 [sendTaskCompletion](../packages/coding-agent/src/core/tasks/managed-tasks.ts) 请求启动回合，成员交接经 [WakeGate](../packages/coding-agent/src/core/swarm/wake.ts) 进入[主会话](../packages/coding-agent/src/core/agent-session.ts)。已确认两处入口。在单独的 `WakeGate` 离线实验中，第一份快照含 `quiet/1`、`barrier/review`，确认前又收到 `quiet/2`、`route/worker`。后两项进入第二份快照，最终待办为空。这里只测了通知器，没有测后台命令与主控的联合推理次数。两条入口同时抵达是否会重复请求，仍须用同一会话的入队、接纳与真实请求计数验证。
+**通知边界与待验证的竞争场景。** [后台命令完成](../packages/coding-agent/src/core/tasks/background-shell.ts)经 [sendTaskCompletion](../packages/coding-agent/src/core/tasks/managed-tasks.ts) 请求启动回合，成员交接经 [WakeGate](../packages/coding-agent/src/core/swarm/wake.ts) 进入[主会话](../packages/coding-agent/src/core/agent-session.ts)。已确认两处入口。在单独的 `WakeGate` 离线实验中，第一份快照含 `quiet/1`、`barrier/review`，确认前又收到 `quiet/2`、`route/worker`。后两项进入第二份快照，最终待办为空。这里只测了通知器，没有测后台命令与主控的联合推理次数。上述为历史基线。后续在同一会话中用真实本地命令复现了暂停后的额外请求，并核对了合并后的请求次数。模型由离线夹具提供，详见[通知归属验证](evidence/swarm-shell-wakes.md)。
 
 ### 3.2 历史真实运行给出的约束
 
@@ -332,7 +332,7 @@ SV-03 先建立身份和判定，SV-11 再提供可证明的稳定快照。保�
 | [ ] SV-12 | SV-11 | 先单名隔离作者，再验证多工作区并行、B/W/M 三方核对、授权内整合和失败保留。 | 脏基线无损、构建产物互不污染、冲突不覆盖用户成果、整合后重新验证。隔离无法证明时安全退回。 |
 | [ ] SV-13 | SV-12 | 在 Boost 和评测工具中单独验证可选多方案竞争。 | 选择理由、淘汰依据、不可比、全失败和复核推翻初选均可复查。默认单候选路径不变。 |
 
-**首个实施单元。** SV-01 的 R1 至 R7 通过[团队测试](../tests/swarm-team.test.ts)、[原生宿主](../tests/swarm-host.test.ts)和[后台工具](../tests/background-shell-tasks.test.ts)固化。SV-02 已覆盖 R6、R3 和 R5 的共享、盲组及接管成员。单队按 1 字节和 4 KiB、同名与不同名分组，各完成 10,000 次交接和等量重试。另以盲组成功、失败、共享接管和本地恢复完成 10,000 次混合交接。未读正文、揭示续页、未处理失败和接管中的必要记录仍受保护。同一团队中，派工、发帖和验证按各自的接纳范围核对原编号。内存会话验证并发重交与轮换，持久会话验证跨代重交和停止后的历史读取。进程中断后的恢复由 SV-08 验收。SV-05 的 R1 已支持登记同一任务中交接后完成、范围完全相同的独立复核。主控核对具体条件及发现处置，候选或要求变更、原文失效后恢复缺项提示。R2 已按验证者和作者关联复查。具体反例或有变化的已执行检查可以继续，缺少进展依据的复查交主控核实。同一方法和声明输入的首次失败与整批成功会关联保留，主控另行记录原因和依据。该历史限于当前任务，完整回执轮换后只保留摘要，未证明工作区稳定。下一项为 SV-06 团队通知归属。每项沿用[热路径分配契约](performance/hot-path-allocation-contract.md)，对照相同有效负载的 CPU、分配、保留内存及释放情况。面板同时检查稳定读取、成员切换、时间线与不可见消息。性能结论须附工作量、输出与已知波动。
+**首个实施单元。** SV-01 的 R1 至 R7 通过[团队测试](../tests/swarm-team.test.ts)、[原生宿主](../tests/swarm-host.test.ts)和[后台工具](../tests/background-shell-tasks.test.ts)固化。SV-02 已覆盖 R6、R3 和 R5 的共享、盲组及接管成员。单队按 1 字节和 4 KiB、同名与不同名分组，各完成 10,000 次交接和等量重试。另以盲组成功、失败、共享接管和本地恢复完成 10,000 次混合交接。未读正文、揭示续页、未处理失败和接管中的必要记录仍受保护。同一团队中，派工、发帖和验证按各自的接纳范围核对原编号。内存会话验证并发重交与轮换，持久会话验证跨代重交和停止后的历史读取。进程中断后的恢复由 SV-08 验收。SV-05 的 R1 已支持登记同一任务中交接后完成、范围完全相同的独立复核。主控核对具体条件及发现处置，候选或要求变更、原文失效后恢复缺项提示。R2 已按验证者和作者关联复查。具体反例或有变化的已执行检查可以继续，缺少进展依据的复查交主控核实。同一方法和声明输入的首次失败与整批成功会关联保留，主控另行记录原因和依据。该历史限于当前任务，完整回执轮换后只保留摘要，未证明工作区稳定。SV-06 第一批覆盖团队后台 Shell 的启动归属、合并投递、暂停及停止清理。普通后台任务仍走原通知。下一项为 SV-06 观测来源、连续性与缺项提示。每项沿用[热路径分配契约](performance/hot-path-allocation-contract.md)，对照相同有效负载的 CPU、分配、保留内存及释放情况。面板同时检查稳定读取、成员切换、时间线与不可见消息。性能结论须附工作量、输出与已知波动。
 
 **第一批 SV-01 至 SV-10** 在共享工作区交付长期任务跟踪、证据治理与恢复。SV-02 与 SV-03 可分别设计，但同一调度器的修改应串行集成。每项先跑自身最小回归，SV-10 负责综合验证，不替代前面各项的回归。
 

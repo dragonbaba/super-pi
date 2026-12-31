@@ -1151,13 +1151,42 @@ test("Swarm coordinator accepts a CodeMode background shell and tracks the termi
 		await f.session.prompt("start background shell");
 		assert.match(receipt, /Background command accepted:/);
 		assert.equal(team.epoch, 0);
+		assert.equal(team.requestWait(), "waiting");
+		assert.equal(team.unfinished, true);
+		team.wake.pause();
+		team.wake.raise("quiet", "1");
 	} finally { release(); }
 	const id = /Background command accepted: ([\w-]+)/.exec(receipt)![1];
+	const tasks = f.session.resourceLoader.getExtensions().runtime.nativeTasks!.shell.tasks;
+	await tasks.wait(id, 10000);
+	await nextTask();
 	await f.session.waitForIdle();
+	assert.equal(step, 2, "a paused team must not start a model request on shell exit");
 	const result = await f.session.agent.dispatchHostTool({ type: "toolCall", name: "tasks", id: "bg-wait",
 		arguments: { action: "wait", id, timeoutMs: 10000 } });
 	assert.match(JSON.stringify(result.content), /74321/);
 	assert.equal((result.details as any).result.shellExecution.exitCode, 0);
+	const reasons = team.wake.snapshot();
+	assert.deepEqual(reasons.map(item => item.kind), ["quiet", "shell"]);
+	const reason = reasons[1];
+	assert.ok(reason.kind === "shell");
+	assert.equal(reason.id, id);
+	assert.equal(reason.taskId, team.summary().taskId);
+	assert.equal(reason.branchId, tasks.get(id).branchId);
+	assert.equal(reason.epoch, 0);
+	assert.equal(reason.exitCode, 0);
+	assert.equal(team.wake.hasActiveShells, false);
+	team.wake.resume();
+	await nextTask();
+	await team.wake.drain();
+	await f.session.waitForIdle();
+	assert.equal(step, 3, "one request for the handoff and completion");
+	assert.equal(team.wake.hasPending, false);
+	const notes = f.sessionManager.getBranch().filter(e => e.type === "custom_message" &&
+		(e.customType === "swarm-coordinator" || e.customType === "shell-task-completion"));
+	assert.equal(notes.length, 1);
+	assert.equal(notes[0].type === "custom_message" && notes[0].customType, "swarm-coordinator");
+	assert.ok(JSON.stringify(notes[0]).includes(id));
 	assert.equal(team.epoch, 1);
 	team.enterParent("read", {})();
 	await f.session.stopSwarm();
@@ -1204,6 +1233,7 @@ for (const changed of [false, true]) test("CodeMode edit waits for the coordinat
 		assert.match(replies[1], /Background command accepted:/);
 		assert.equal(team.active(), 0);
 		assert.equal(team.activity.toolWaitName, "edit", replies[2]);
+		team.wake.raise("quiet", "1");
 		assert.equal(readFileSync(path, "utf8"), "before");
 	} finally {
 		writeFileSync(join(f.root, "release.flag"), "go");
@@ -1215,6 +1245,20 @@ for (const changed of [false, true]) test("CodeMode edit waits for the coordinat
 	assert.equal(readFileSync(path, "utf8"), changed ? "before with new changes" : "after");
 	assert.equal(team.activity.toolWaitCount, 0);
 	assert.equal(team.epoch, 2);
+	assert.equal(step, 4, "completion joins the next request after the edit result");
+	assert.equal(team.wake.hasPending, false);
+	const branch = f.sessionManager.getBranch();
+	// A separate coordination reminder can accompany a handoff in the same request.
+	const notices = branch.filter(e => e.type === "custom_message" && (e.customType === "shell-task-completion" ||
+		e.customType === "swarm-coordinator" && typeof e.content === "string" && e.content.includes('"reasons":')));
+	assert.equal(notices.length, 1);
+	const index = branch.indexOf(notices[0]);
+	const prior = branch[index - 1];
+	assert.ok(prior.type === "message" && prior.message.role === "toolResult" && prior.message.toolCallId === "edit-step-3");
+	const note = notices[0];
+	assert.ok(note.type === "custom_message" && note.customType === "swarm-coordinator" && typeof note.content === "string");
+	assert.match(note.content, /"kind":"quiet"/);
+	assert.match(note.content, /"kind":"shell"/);
 });
 
 test("Swarm background shell owns its lease past admission, cancels waiters and drains before stop", { timeout: 20000 }, async t => {
