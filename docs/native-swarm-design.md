@@ -326,7 +326,9 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 
 ### 5.3 Coordinator 唤醒与合并（P0-C 内核，P0-D 接入父会话）
 
-交还回合遵循同一套规则。
+主控在工具调用与结果配对后、下一次请求前取待办快照。期间若触发自动压缩，先提交压缩记录，再把已经到达的新事件和仍有效的要求合并为一条私有消息。屏障、接管和阻塞的操作提示按事件提供。交接后继续执行仍须遵守当前工作区和用户限制。
+
+[主控上下文](evidence/swarm-coordination-context.md)在首次交接和压缩恢复时列出有效的原始任务、中间补充和最近要求的摘要。平时只补充上次写入会话后新增的来源，保留当前版本和查询编号。内容可能截短。`omittedSources` 表示本次未展开的条数，从 `latestSourceId` 开始调用 `read(sourceId)` 并按 `previousSourceId` 回看原文。遇到 `incompleteSources` 或原文已不可查时，先核实缺失的限制。已撤回或替换的旧要求不能继续作为有效依据。
 
 主控只剩[团队后台命令](background-tasks.md)在排队或运行时，也能用 `wait` 交还回合。收到 `shell` 后，用事件的 `id` 调用顶层 `tasks` 的 `status` 查询原始结果。`taskId`、`taskRevision` 和 `epoch` 对应启动时的团队任务、要求版本与工作区代次。后续要求变化时重新核对适用范围。通知只带执行摘要，完成不能证明验收通过。原结果事件带完整工具调用 ID，投递的 `callId` 预览沿用 128 字符上限。
 

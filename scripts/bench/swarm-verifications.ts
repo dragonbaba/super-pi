@@ -15,7 +15,9 @@ const explain = process.argv.includes("--evidence");
 const distinct = process.argv.includes("--distinct");
 const mixed = process.argv.includes("--mixed");
 const track = process.argv.includes("--criteria");
-let gaps = 0, explanations = 0, assessed = 0;
+const contexts = process.argv.includes("--context");
+const longHistory = process.argv.includes("--history");
+let gaps = 0, explanations = 0, assessed = 0, contextBytes = 0, projections = 0;
 const capacity = VERIFICATION_RECEIPTS;
 const signal = new AbortController().signal;
 const workerId = "id-review" as Member["workerId"];
@@ -49,7 +51,14 @@ async function run(count: number) {
 		async start() {}, async close() {}, cancel() { job.resolve({ status: "done", text: "stop" }); },
 		submit() { turns++; job = new Pending<Result>(); return job.promise; },
 	}));
-	if (track) team.selectTask("verify");
+	if (contexts) {
+		team.selectTask("verify " + "x".repeat(320));
+		if (longHistory) for (let i = 0; i < 500; i++) {
+			team.coordination.user("obsolete " + i);
+			team.coordination.user("withdraw requirement #" + team.coordination.revisions.latest);
+		}
+		team.coordination.user("preserve " + "y".repeat(216));
+	} else if (track) team.selectTask("verify");
 	refs.push(new WeakRef(team));
 	const grant = { workerId, model: { api: "openai-completions", provider: "fixture", id: "fixture" }, signal,
 		maxConcurrent: 1, assertCurrent() { team.assertLease(workerId); } } as unknown as WorkerGrant;
@@ -82,6 +91,19 @@ async function run(count: number) {
 				assert.equal(summary.covered, mixed ? 0 : 1);
 				assert.equal(condition.version, i + 1);
 				assessed++;
+			}
+			if (contexts) {
+				if (i && i % 1000 === 0) team.coordination.compacted();
+				const message = {};
+				const summary = team.coordinationContext(message);
+				if (!i) refs.push(new WeakRef(message));
+				if (summary.includes('"goalExcerpt"')) projections++;
+				assert.equal(summary.includes('"goalExcerpt"'), i % 1000 === 0);
+				assert.equal(summary.includes('"latestExcerpt"'), i % 1000 === 0);
+				assert.equal(summary.includes('"taskRevision"'), true);
+				assert.equal(summary.includes("obsolete"), false);
+				contextBytes += Buffer.byteLength(summary);
+				team.coordination.published(message);
 			}
 			if (explain) {
 				const state = team.checkStatus(requestId);
@@ -124,7 +146,7 @@ async function run(count: number) {
 const inspector = new Session();
 async function measure() {
 	const rounds = prefix ? 32 : 1, count = prefix ? capacity : 10_000;
-	gaps = explanations = assessed = executions = releases = receipts = pages = turns = peakHeap = 0;
+	contextBytes = projections = gaps = explanations = assessed = executions = releases = receipts = pages = turns = peakHeap = 0;
 	await inspector.post("HeapProfiler.startSampling", { samplingInterval: 4096,
 		includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
 	const start = performance.now(), before = process.cpuUsage();
@@ -148,7 +170,7 @@ async function measure() {
 		if (node.children) for (const child of node.children) visit(child);
 	}
 	visit(profile.head);
-	return { rounds, count, mixed, distinct, executions, receipts, pages, releases, turns, gaps, explanations, assessed, cpuMs: (cpu.user + cpu.system) / 1000,
+	return { rounds, count, mixed, distinct, executions, receipts, pages, releases, turns, gaps, explanations, assessed, contextBytes, projections, cpuMs: (cpu.user + cpu.system) / 1000,
 		wallMs, sampledPerCheck: bytes / receipts, top: [...sites].sort((a, b) => b[1] - a[1]).slice(0, 5) };
 }
 inspector.connect();

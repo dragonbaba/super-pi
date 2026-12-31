@@ -2777,7 +2777,7 @@ test("Astra keeps wake instructions through tools, threshold compaction and chec
   }
 });
 
-test("Astra resumes the Swarm goal after automatic compaction without replaying the finished tool", async () => {
+for (const during of [false, true]) test("Astra resumes the Swarm goal after automatic compaction without replaying the finished tool, late wake=" + during, async () => {
   let executed = 0;
   const f = await fixture(true, undefined, "gpt-6.3-astra", { swarm: true, tool: async () => { executed++; } });
   try {
@@ -2785,6 +2785,13 @@ test("Astra resumes the Swarm goal after automatic compaction without replaying 
     const team = await f.session.enableInteractiveSwarm();
     team.selectTask("ship the weather demo");
     await f.session.prompt("/swarm ship the weather demo");
+    await f.session.prompt("Keep the timeline read-only");
+    await f.session.prompt("Check dusk too");
+    assert.equal(team.coordination.revisions.revision, 3);
+    team.track({ sourceId: 3, name: "dusk", kind: "stable_candidate" });
+    const unsubscribe = f.session.subscribe(event => {
+      if (during && event.type === "compaction_start") team.wake.raise("quiet", "2");
+    });
     f.settings.setCompactionEnabled(true);
     f.requestTool(55000);
     team.wake.raise("quiet", "1");
@@ -2796,7 +2803,16 @@ test("Astra resumes the Swarm goal after automatic compaction without replaying 
     const first = f.requests[0].payload.input[0];
     const next = f.requests.at(-1)!.payload.input;
     assert.deepEqual(next[0], first);
-    assert.match(JSON.stringify(next.at(-1)), /Restore the plan after compaction.*ship the weather demo/);
+    unsubscribe();
+    const restored = JSON.stringify(next.at(-1));
+    assert.match(restored, /Restore the plan after compaction.*ship the weather demo/);
+    assert.match(restored, /Keep the timeline read-only/);
+    assert.match(restored, /Check dusk too/);
+    assert.match(restored, /firstGap.*dusk/);
+    assert.equal(restored.includes("Private Swarm status"), during);
+    assert.equal(restored.split("Keep the timeline read-only").length, 2);
+    assert.equal(team.wake.hasPending, false);
+    assert.equal(f.requests.length, 6);
     const compact = f.requests.at(-2)!.payload.input;
     assert.equal(compact.filter((item: any) => item.type === "function_call_output" && item.call_id === "call_note").length, 1);
     assert.equal(next.filter((item: any) => item.type === "compaction").length, 1);

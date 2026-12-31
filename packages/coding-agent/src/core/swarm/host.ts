@@ -579,10 +579,11 @@ export class SwarmHost {
 		return text;
 	}
 
-	roundGuidance(items: readonly Wake[]): string {
+	roundGuidance(items: readonly Wake[], message: object, compacted: boolean): string {
 		const team = this.#options.scheduler.controls;
 		const review = team?.stableReviewActive ? ACTIVE_REVIEW : "";
-		if (!this.#routePrompt || !team?.ordered) return review;
+		const restore = compacted && team ? team.coordination.restoreCue : "";
+		if (!this.#routePrompt || !team?.ordered) return compacted && team ? review + restore + team.coordinationContext(message) + " " : review;
 		// Pending decisions can replace a quiet notice. Live escalations and slow/stall alerts are not handoffs.
 		let route = false, slow = false, interrupted = false, handoff = false;
 		for (const item of items) {
@@ -601,7 +602,7 @@ export class SwarmHost {
 		if (interrupted) guidance += "Inspect status and partial work. Resume or take over the interrupted task with its blockerId. Reassign skipped reviews. ";
 		if (slow) guidance += "Check status.roster once. Reassess the goal and dispatch independent work now if available. Keep active scopes and review dependencies intact. " +
 			"Awaiting means no output yet, stalled means output paused. Never interrupt on time alone. For a confirmed stuck request use stop_request(name,response.requestId). ";
-		return guidance ? review + guidance + team.coordinationContext() + " " : review;
+		return guidance || restore ? review + restore + guidance + team.coordinationContext(message) + " " : review;
 	}
 
 	get dispatchReminder(): string | undefined {

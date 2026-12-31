@@ -634,7 +634,8 @@ test("an idle escalation keeps unrelated work in scope while the decision remain
 	await f.session.waitForIdle();
 	assert.equal(team.unfinished, true);
 	assert.match(prompts[0], /reconcile evidence.*ship weather and streets/);
-	assert.match(prompts[1], /Status alone assigns no work.*ship weather and streets/);
+	assert.match(prompts[1], /Status alone assigns no work.*rootSourceId/);
+	assert.doesNotMatch(prompts[1], /ship weather and streets/);
 	assert.ok(f.session.swarmDispatchReminder);
 });
 

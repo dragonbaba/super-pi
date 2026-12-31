@@ -1722,7 +1722,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		}
 		return JSON.stringify(scopes);
 	}
-	coordinationContext(): string {
+	coordinationContext(message?: object): string {
 		const available = [];
 		const decisions = [];
 		const skippedReviews = [];
@@ -1771,7 +1771,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			}
 		}
 		return this.coordination.context(available, decisions, total, skippedReviews, omittedReviews, failures, omittedFailures,
-			this.#criteria && this.completionSummary(skippedReviews.length + omittedReviews));
+			this.#criteria && this.completionSummary(skippedReviews.length + omittedReviews), message);
 	}
 	/** One synchronous admission. All queues are populated before the pump can run. */
 	postBatch(work: readonly WorkAssignment[]): string {

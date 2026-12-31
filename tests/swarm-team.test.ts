@@ -196,7 +196,6 @@ test("coordination keeps the goal through compaction and isolates fresh tasks, p
 	for (const path of ["a", "b", "c"]) plan.visit(join(process.cwd(), path));
 	assert.equal(plan.checkpoint(results, false), undefined);
 	assert.match(plan.checkpoint(results, true)!, /compaction/);
-	assert.match(team.coordinationContext(), /deliver package.*also check daylight/);
 	plan.mutation("two", file("b"));
 	plan.mutation(undefined, file("b"));
 	assert.match(plan.checkpoint(results, false)!, /different members/);
@@ -206,6 +205,19 @@ test("coordination keeps the goal through compaction and isolates fresh tasks, p
 	assert.equal(plan.checkpoint(results, false), undefined);
 	plan.mutation(undefined, file("b"));
 	assert.match(plan.checkpoint(results, false)!, /visual/);
+	const abandoned = {}, accepted = {};
+	assert.match(team.coordinationContext(abandoned), /deliver package.*also check daylight/);
+	assert.match(team.coordinationContext(accepted), /deliver package.*also check daylight/);
+	plan.user("Keep the old filenames");
+	plan.published(accepted);
+	assert.match(team.coordinationContext(), /Keep the old filenames/);
+	assert.doesNotMatch(team.coordinationContext(), /deliver package|also check daylight/);
+	plan.compacted();
+	plan.published(abandoned);
+	assert.match(team.coordinationContext(), /deliver package.*also check daylight.*Keep the old filenames/);
+	plan.user("withdraw requirement #2");
+	plan.user("Check the final report");
+	assert.doesNotMatch(team.coordinationContext(), /also check daylight/);
 	plan.user("撤回要求 #1");
 	assert.equal(JSON.parse(team.coordinationContext()).goalExcerpt, undefined);
 	const oldSource = team.summary().latestSourceId!;
@@ -3879,6 +3891,11 @@ test("rolling user sources keep the active restriction and never reuse an expire
 	for (let i = 0; i < BOARD_RECORDS - 1; i++) plan.user("check " + i);
 	assert.equal(team.summary().incompleteSources, true);
 	assert.equal(JSON.parse(plan.revisions.read(1)).text, "Do not publish");
+	const projected = JSON.parse(team.coordinationContext());
+	assert.equal(projected.goalExcerpt, "Do not publish");
+	assert.equal(projected.otherSources.length + projected.omittedSources, BOARD_RECORDS - 1);
+	assert.ok(projected.omittedSources > 0);
+	assert.match(projected.sourceGuidance, /previousSourceId/);
 	assert.equal(team.summary().sourceConflicts, 1);
 	// Resolving the oldest conflict and evicting it are the same removal.
 	plan.user("withdraw requirement #2");
