@@ -8,7 +8,7 @@ import { getModel } from "@super-pi/ai/compat";
 import { Type } from "typebox";
 import { SessionExecutionBoundary } from "../packages/coding-agent/src/core/execution-boundary.ts";
 import type { ToolDefinition } from "../packages/coding-agent/src/core/extensions/types.ts";
-import { SwarmAdmission, type SwarmHostView } from "../packages/coding-agent/src/core/swarm/admission.ts";
+import { SwarmAdmission, type SpawnTicket, type SwarmHostView } from "../packages/coding-agent/src/core/swarm/admission.ts";
 import { MAX_ADDRESS_CHARS, MAX_TASK_CHARS } from "../packages/coding-agent/src/core/tasks/assignment-limits.ts";
 import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 
@@ -41,7 +41,12 @@ function fixture(t: TestContext) {
 	let current = view;
 	const gate = new SwarmAdmission(boundary, definition, () => current);
 	const prepare = (...members: unknown[]) => gate.prepare(definition, "call", { action: "spawn", members }, call.signal);
-	return { gate, call, boundary, definition, view, model, route, available, prepare,
+	async function consume(ticket: SpawnTicket) {
+		const batch = await gate.consume(definition, "call", ticket);
+		assert.ok(batch, "expected a new dispatch, not a recorded receipt");
+		return batch;
+	}
+	return { gate, call, boundary, definition, view, model, route, available, prepare, consume,
 		change(next: Partial<SwarmHostView>) { current = { ...current, ...next }; } };
 }
 
@@ -52,7 +57,7 @@ test("only a live host registration can prepare or consume the exact immutable b
 	const ticket = await f.prepare(raw);
 	raw.capability = "implementer";
 	await assert.rejects(f.gate.consume(f.definition, "call", { ...ticket }), /invalid|expired/);
-	const batch = await f.gate.consume(f.definition, "call", ticket);
+	const batch = await f.consume(ticket);
 	assert.deepEqual(batch.members[0].tools, ["read", "grep", "bash", "powershell"]);
 	assert.equal(batch.members[0].name, "tui-auditor");
 	assert.ok(Object.isFrozen(batch.members[0].tools) && Object.isFrozen(batch.members[0]) && Object.isFrozen(batch.members));
@@ -89,12 +94,12 @@ test("per-call cancellation, same-object endpoint changes and replacement policy
 test("only an authorized writer can be offered file_result and only once", async t => {
 	const f = fixture(t);
 	const writer = member("owner", "implementer");
-	const original = await f.gate.consume(f.definition, "call", await f.prepare(writer));
+	const original = await f.consume(await f.prepare(writer));
 	assert.ok(!original.members[0].tools.includes("file_result"));
 	f.change({ tools: [...f.view.tools, "file_result", "file_result"] });
-	const enabled = await f.gate.consume(f.definition, "call", await f.prepare(writer));
+	const enabled = await f.consume(await f.prepare(writer));
 	assert.equal(enabled.members[0].tools.filter(name => name === "file_result").length, 1);
-	const reader = await f.gate.consume(f.definition, "call", await f.prepare(member()));
+	const reader = await f.consume(await f.prepare(member()));
 	assert.ok(!reader.members[0].tools.includes("file_result"));
 });
 
@@ -107,16 +112,20 @@ test("spawn request IDs are optional, bounded and never a substitute for an admi
 	await assert.rejects(prepare({ ...input, continueTurn: "true" }), /boolean/);
 	await assert.rejects(prepare({ ...input, commands: [] }), /spawn.*members/);
 	await assert.rejects(prepare({ action: "spawn" }), /members array/);
-	const prior = await f.gate.prepare(f.definition, "call", input, f.call.signal, new Map([["s", true]]));
+	const pending = await prepare(input);
+	f.change({ lookupSpawn: id => id === "s" ? pending.retry : undefined });
+	const prior = await prepare(input);
 	await assert.rejects(f.gate.consume(f.definition, "call", prior), /invalid or expired/);
-	const batch = await f.gate.consume(f.definition, "call", await prepare(input));
+	assert.equal(await f.gate.consume(f.definition, "call", pending), undefined);
+	f.change({ lookupSpawn: undefined });
+	const batch = await f.consume(await prepare(input));
 	assert.equal(batch.members.length, 1);
 	assert.equal("requestId" in batch.members[0], false);
 });
 
 test("full-width names normalize on their own and collide only after normalization", async t => {
 	const f = fixture(t);
-	const normalized = await f.gate.consume(f.definition, "call", await f.prepare(member("ＴＵＩ-auditor")));
+	const normalized = await f.consume(await f.prepare(member("ＴＵＩ-auditor")));
 	assert.equal(normalized.members[0].name, "TUI-auditor");
 	await assert.rejects(f.prepare(member(), member("ＴＵＩ-auditor")), /duplicate/);
 });
@@ -137,7 +146,7 @@ test("worker routes exclude parent modes even on Astra and distinguish authorize
 test("compact members normalize before admission and never infer authority or blind membership", async t => {
 	const f = fixture(t);
 	const compact = { name: "reader", route: "primary", capability: "observer", scope: "parser.ts", brief: "Check empty fields" };
-	const { members } = await f.gate.consume(f.definition, "call", await f.prepare(compact));
+	const { members } = await f.consume(await f.prepare(compact));
 	assert.equal(members[0].visibility, "shared");
 	assert.equal(members[0].charter, compact.name);
 	assert.match(members[0].deliverable, /evidence/);
@@ -158,7 +167,7 @@ test("compact members normalize before admission and never infer authority or bl
 test("addresses, descriptions and group keys are bounded before and after normalization", async t => {
 	const f = fixture(t);
 	const blind = { ...member(), visibility: "blind", blindGroup: "Ｆirst" };
-	const batch = await f.gate.consume(f.definition, "call", await f.prepare(blind));
+	const batch = await f.consume(await f.prepare(blind));
 	assert.equal(batch.members[0].blindGroup, "first");
 	for (const name of ["ALL", "Host", "ＳＹＳＴＥＭ", "a" + "\u0301".repeat(MAX_ADDRESS_CHARS), "ﬃ".repeat(MAX_ADDRESS_CHARS / 2)])
 		await assert.rejects(f.prepare(member(name)));
@@ -171,7 +180,7 @@ test("multiline assignments preserve whitespace without relaxing addresses or ot
 	const body = "范围\r\n\t第一项\n第二项\r完成";
 	const fields = ["charter", "scope", "brief", "deliverable", "stopCondition"] as const;
 	const input = { ...member(), ...Object.fromEntries(fields.map(key => [key, body])) };
-	const batch = await f.gate.consume(f.definition, "call", await f.prepare(input));
+	const batch = await f.consume(await f.prepare(input));
 	for (const key of fields) {
 		assert.equal(batch.members[0][key], body);
 		for (const bad of ["\r\n\t", "a\0b", "a\vb", "a\fb", "a\x1bb", "a\x7fb", "a\x85b", "a\ud800", "a\u202eb"])
@@ -186,7 +195,7 @@ test("completed shared names reserve a fresh address without stealing batch name
 	f.change({ build: true, queues: true, names: ["Build", "old"], completedShared: name => name === "build" });
 	const prepared = await f.prepare(member("build", "implementer"), { ...member("build-2"), after: "BUILD" },
 		member("audit", "verifier"));
-	const batch = await f.gate.consume(f.definition, "call", prepared);
+	const batch = await f.consume(prepared);
 	assert.deepEqual(batch.members.map(m => m.name), ["build-3", "build-2", "audit"]);
 	assert.equal(batch.members[0].requestedName, "build");
 	assert.equal(batch.members[1].after, "build-3");
@@ -212,14 +221,14 @@ test("rotation rejects earlier tickets, rewrites dependencies and keeps blind la
 	await assert.rejects(f.prepare(member("busy")), /duplicate/);
 	await assert.rejects(f.prepare(member("x~old")), /name/);
 	const mixed = await f.prepare(member("shared"), { ...member("private"), visibility: "blind", blindGroup: "group" });
-	const rows = (await f.gate.consume(f.definition, "call", mixed)).members;
+	const rows = (await f.consume(mixed)).members;
 	assert.match(rows[0].addressChanges!, /shared -> shared~/);
 	assert.doesNotMatch(rows[0].addressChanges!, /private/);
 	assert.equal(rows[1].addressChanges, undefined);
 	f.change({ build: true, queues: true });
 	const name = "字".repeat(MAX_ADDRESS_CHARS);
 	const ordered = await f.prepare(member(name, "implementer"), { ...member("second"), after: name });
-	const batch = await f.gate.consume(f.definition, "call", ordered);
+	const batch = await f.consume(ordered);
 	assert.ok(batch.members[0].name.length <= MAX_ADDRESS_CHARS);
 	assert.equal(batch.members[1].after, batch.members[0].name);
 	assert.equal(batch.members[1].requestedName, "second");
@@ -247,7 +256,7 @@ test("mixed spawn keeps six assignments and their capabilities when readers prec
 	const members = [member("shell", "observer-shell"), member("left"), member("right"),
 		member("one", "implementer"), member("two", "implementer"), member("review", "verifier")];
 	const first = await f.gate.prepare(f.definition, "call", { action: "spawn", requestId: "mixed", members }, f.call.signal);
-	const batch = await f.gate.consume(f.definition, "call", first);
+	const batch = await f.consume(first);
 	assert.deepEqual(batch.members.map(m => m.name), ["one", "two", "shell", "left", "right", "review"]);
 	assert.equal(members[0].name, "shell");
 	for (const m of batch.members) assert.equal(m.tools.includes("write"), m.capability === "implementer");
@@ -263,10 +272,10 @@ test("only an ordered queue accepts mixed roles and validates dependencies again
 	await assert.rejects(f.prepare({ ...a, build: true }, b), /Unknown/);
 	f.change({ queues: true, build: true });
 	const mixed = await f.prepare({ ...v, after: "first,second" }, a, { ...b, after: "first" });
-	const batch = await f.gate.consume(f.definition, "call", mixed);
+	const batch = await f.consume(mixed);
 	assert.deepEqual(batch.members.map(m => [m.name, m.after]), [["first", undefined], ["second", "first"], ["check", undefined]]);
 	const reader = await f.prepare({ ...member("observe"), after: "second" }, a, b);
-	assert.equal((await f.gate.consume(f.definition, "call", reader)).members[2].after, "second");
+	assert.equal((await f.consume(reader)).members[2].after, "second");
 	await assert.rejects(f.prepare(a, { ...v, after: "first" }, b), /all authors/);
 	await assert.rejects(f.prepare({ ...member("reader"), visibility: "blind", blindGroup: "x" }, a), /shared/);
 	await assert.rejects(f.prepare(a, { ...v, visibility: "blind", blindGroup: "x" }), /shared/);
@@ -278,11 +287,11 @@ test("only an ordered queue accepts mixed roles and validates dependencies again
 	await assert.rejects(f.prepare(member("reader"), { ...v, after: "reader" }), /all authors/);
 	await assert.rejects(f.prepare(member("reader"), { ...member("other"), after: "reader" }), /earlier author/);
 	const redundant = await f.prepare(a, b, { ...v, after: "second, FIRST" });
-	assert.equal((await f.gate.consume(f.definition, "call", redundant)).members[2].after, undefined);
+	assert.equal((await f.consume(redundant)).members[2].after, undefined);
 	const single = await f.prepare(a, { ...v, after: "first" });
-	assert.equal((await f.gate.consume(f.definition, "call", single)).members[1].after, undefined);
+	assert.equal((await f.consume(single)).members[1].after, undefined);
 	const gated = await f.prepare(a, { ...b, after: "FIRST" }, v);
-	assert.equal((await f.gate.consume(f.definition, "call", gated)).members[1].after, "first");
+	assert.equal((await f.consume(gated)).members[1].after, "first");
 	const plan = await f.prepare(a, b, v);
 	f.change({ build: false });
 	await assert.rejects(f.gate.consume(f.definition, "call", plan), /policy changed/);
@@ -300,19 +309,19 @@ test("investigation-only routes keep search and CodeMode without inheriting writ
 	for (const mode of ["host-restricted", "host-auto", "host-write", "sandbox-write"] as const) {
 		f.change({ mode, tools: [...f.view.tools, "codemode", "file_result"] });
 		const prepared = await f.prepare(member(), member("legacy", "observer-shell"), member("judge", "verifier"));
-		const { members } = await f.gate.consume(f.definition, "call", prepared);
+		const { members } = await f.consume(prepared);
 		for (const m of members) assert.deepEqual(m.tools, ["read", "grep", "codemode"]);
 		assert.equal(members[2].commands, "parent-request");
 	}
 	f.change({ mode: "read-only" });
-	const guest = await f.gate.consume(f.definition, "call", await f.prepare(member()));
+	const guest = await f.consume(await f.prepare(member()));
 	assert.deepEqual(guest.members[0].tools, ["read", "grep", "powershell", "codemode"]);
 });
 
 test("investigators share parent shells and search tools without a file writer lease", async t => {
 	const f = fixture(t);
 	const ticket = await f.prepare(member("worker", "observer-shell"), member("judge", "verifier"));
-	const { members } = await f.gate.consume(f.definition, "call", ticket);
+	const { members } = await f.consume(ticket);
 	for (const m of members) assert.deepEqual(m.tools, ["read", "grep", "bash", "powershell"]);
 	assert.equal(members[1].commands, "parent-policy");
 	assert.notEqual(members[0].workerId, members[1].workerId);
@@ -321,15 +330,15 @@ test("investigators share parent shells and search tools without a file writer l
 	f.change({ mode: "read-only" });
 	await assert.rejects(f.gate.consume(f.definition, "call", write), /write|changed/);
 	await assert.rejects(f.prepare(member("owner", "implementer")), /write/);
-	const readers = await f.gate.consume(f.definition, "call", await f.prepare(member()));
+	const readers = await f.consume(await f.prepare(member()));
 	assert.deepEqual(readers.members[0].tools, ["read", "grep", "powershell"]);
 	f.change({ mode: "sandbox-write" });
-	const batch = await f.gate.consume(f.definition, "call", await f.prepare(member("owner", "implementer")));
+	const batch = await f.consume(await f.prepare(member("owner", "implementer")));
 	assert.deepEqual(batch.members[0].tools, ["read", "grep", "write", "powershell"]);
 	const ticket2 = await f.prepare(member());
 	f.change({ tools: [...f.view.tools, "find"] });
 	await assert.rejects(f.gate.consume(f.definition, "call", ticket2), /tools changed/);
-	const next = await f.gate.consume(f.definition, "call", await f.prepare(member()));
+	const next = await f.consume(await f.prepare(member()));
 	assert.deepEqual(next.members[0].tools, ["read", "grep", "powershell", "find"]);
 });
 
@@ -364,7 +373,7 @@ test("two approved routes admit fresh blind members once and never expose privat
 	const blind = { visibility: "blind", blindGroup: "first" };
 	const ticket = await f.prepare({ ...member("视口"), ...blind },
 		{ ...member("帧率", "verifier"), ...blind, route: "review" });
-	const pending = f.gate.consume(f.definition, "call", ticket);
+	const pending = f.consume(ticket);
 	await assert.rejects(f.gate.consume(f.definition, "call", ticket), /invalid|expired/);
 	const batch = await pending;
 	assert.equal(batch.members[1].route, "review");

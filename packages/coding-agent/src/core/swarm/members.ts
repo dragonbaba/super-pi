@@ -202,7 +202,7 @@ function member(input: unknown) {
 }
 
 /** Copy only task data before any asynchronous lookup. Never accept an authority or model from the prompt. */
-export function parseSpawn(input: unknown, build = false) {
+export function parseSpawn(input: unknown) {
 	const request = record(input);
 	if (!Object.hasOwn(request, "action") || request.action !== "spawn" ||
 		!Object.hasOwn(request, "members") || !Array.isArray(request.members))
@@ -225,8 +225,6 @@ export function parseSpawn(input: unknown, build = false) {
 	for (const raw of request.members) members.push(member(raw));
 	for (const spec of members) {
 		if (spec.capability === "implementer") {
-			if (!build && request.members.length !== 1)
-				throw Error("Use one exclusive implementer in this mode. Review in the next phase.");
 			// Preserve author order so a forward edge or cycle cannot become valid by sorting.
 			if (spec.after) spec.after = dependency(spec.name, spec.after, spec.capability, authors, members);
 			authors.push(spec);

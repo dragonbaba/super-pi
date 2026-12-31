@@ -69,7 +69,7 @@ const parameters = Type.Object({
 	offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
 	name: Type.Optional(address), blindGroup: Type.Optional(address),
 	cursor: Type.Optional(Type.String({ maxLength: 36, description: "Confirm a read page. Ordinary blockers return to you once the worker yields. Handle them via resume or takeover. This never approves checks." })), requestId: Type.Optional(Type.String({ ...requestIdSchema,
-		description: "For a new keyed spawn use nextSpawnId when returned by spawn or status. Preserve the original requestId for retries. Never re-key expired work." })),
+		description: "For new keyed spawns use nextSpawnId when issued. In the same team retry with the original requestId and batch even after a task change. Never re-key expired work." })),
 	postScope: Type.Optional(Type.String({ minLength: 36, maxLength: 36,
 		description: "Post with requestId only. For new posts copy status.postScope when present. Retries must keep the original scope, including omission. Never re-key expired work." })),
 	kind: Type.Optional(Type.Union([Type.Literal("work"), Type.Literal("note")], { description: "Work needs a fresh requestId. Notes only inform. For a pending decision use resume or takeover." })),
@@ -154,7 +154,7 @@ function control(input: Record<string, unknown>): Action {
 	invalidFields(input.action);
 }
 
-export type SwarmBatch = Awaited<ReturnType<SwarmAdmission["consume"]>>;
+export type SwarmBatch = NonNullable<Awaited<ReturnType<SwarmAdmission["consume"]>>>;
 export interface WorkerGrant {
 	readonly workerId: string;
 	readonly mode: SessionPermissionMode;
@@ -322,7 +322,7 @@ export class SwarmHost {
 			const addresses = options.scheduler.controls && options.scheduler.addresses;
 			const names = addresses ? noNames : options.scheduler.names();
 			return { definition: this.definition, policy: this, teamId: this.#team, cwd: options.cwd, mode: options.mode, queues: options.scheduler.queues,
-				build: options.scheduler.controls?.ordered, completedShared: options.scheduler.completedShared,
+				build: options.scheduler.controls?.ordered, completedShared: options.scheduler.completedShared, lookupSpawn: this.#lookupSpawn,
 				signal: this.#controller.signal, runtime: options.runtime, names, addresses, remaining: options.scheduler.controls?.remaining ??
 					(options.limits.maxTasks === undefined ? HARD_MAX_TASKS : options.limits.maxTasks - names.length), tools: options.tools(),
 				routes: this.#routes.map(route => ({ ...route, active: options.scheduler.active(route.id) })) };
@@ -350,7 +350,7 @@ export class SwarmHost {
 		this.assertActive();
 		let ticket: SpawnTicket | undefined;
 		let command: Action | undefined;
-		if (args.action === "spawn") ticket = await this.#admission.prepare(this.definition, id, args, signal, this.#spawns);
+		if (args.action === "spawn") ticket = await this.#admission.prepare(this.definition, id, args, signal);
 		else if (args.action !== "models" || Object.keys(args).length !== 1) command = control(args);
 		check();
 		const key = Object.freeze({});
@@ -358,10 +358,12 @@ export class SwarmHost {
 		return key;
 	}
 
-	#checkSpawnId(id: string): void {
-		if (this.#nextSpawnId && id !== this.#nextSpawnId)
-			throw Error("Unknown or expired spawn requestId. Nothing started. Check status. Only for new work use status.nextSpawnId.");
-	}
+	readonly #lookupSpawn = (id: string) => {
+		const previous = this.#spawns.get(id);
+		if (!previous && this.#nextSpawnId && id !== this.#nextSpawnId)
+			throw Error("Unknown or expired spawn requestId. This call started nothing. Inspect status and prior results. Only for new work use status.nextSpawnId.");
+		return previous;
+	};
 
 	readonly #execute: ToolDefinition["execute"] = async (id, key, signal) => {
 		if (!key || typeof key !== "object") throw Error("Missing Swarm invocation authority");
@@ -378,22 +380,22 @@ export class SwarmHost {
 		const lastPoll = this.#pollRevision;
 		this.#pollRevision = -1;
 		const retry = grant.ticket?.retry;
-		const previousSpawn = retry && this.#spawns.get(retry.requestId);
+		let previousSpawn = retry && this.#lookupSpawn(retry.requestId);
+		let batch: SwarmBatch | undefined;
+		if (grant.ticket && !previousSpawn) {
+			batch = await this.#admission.consume(this.definition, id, grant.ticket);
+			grant.check();
+			grant.signal.throwIfAborted();
+			signal?.throwIfAborted();
+			this.assertActive();
+			if (retry) previousSpawn = this.#lookupSpawn(retry.requestId);
+		}
 		if (retry && previousSpawn) {
 			if (previousSpawn.digest !== retry.digest) throw Error("Conflicting spawn requestId. Check the accepted team before assigning new work.");
 			text = JSON.stringify({ accepted: previousSpawn.accepted, nextSpawnId: this.#nextSpawnId, waiting: false, reason: "already_accepted",
 				guidance: "Already accepted. No additional workers started. Use status for the current outcome." });
 		} else if (grant.ticket) {
-			if (retry) this.#checkSpawnId(retry.requestId);
-			const batch = await this.#admission.consume(this.definition, id, grant.ticket);
-			grant.check();
-			grant.signal.throwIfAborted();
-			signal?.throwIfAborted();
-			this.assertActive();
-			if (retry) {
-				if (this.#spawns.has(retry.requestId)) throw Error("Spawn already accepted during admission. Check status.");
-				this.#checkSpawnId(retry.requestId);
-			}
+			if (!batch) throw Error("Swarm ticket expired. Nothing started.");
 			const { scheduler, limits } = this.#options;
 			if (!scheduler.queues && scheduler.active() + batch.members.length > limits.maxConcurrent) throw Error("Swarm concurrency exceeded");
 			const grants = [];

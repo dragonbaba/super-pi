@@ -71,10 +71,12 @@ test("member turnover preserves the original spawn receipt until eviction and ne
 	const signal = new AbortController().signal;
 	function check() {}
 	function unexpected(): never { throw Error("unexpected delegation"); }
+	let invocation = 0;
 	async function call(args: Record<string, unknown>) {
-		const key = await host.authorize("call", args, signal, check, unexpected);
+		const id = "call-" + ++invocation;
+		const key = await host.authorize(id, args, signal, check, unexpected);
 		try {
-			const result = await host.definition.execute("call", key, signal, undefined, undefined!);
+			const result = await host.definition.execute(id, key, signal, undefined, undefined!);
 			const part = result.content[0];
 			assert.ok(!result.isError && part.type === "text");
 			return JSON.parse(part.text);
@@ -82,7 +84,10 @@ test("member turnover preserves the original spawn receipt until eviction and ne
 	}
 	const shared = { name: "reader", capability: "observer", visibility: "shared", route: "primary", brief: "inspect", scope: "file" };
 	const first = { action: "spawn", requestId: "first", members: [shared] };
-	const original = await call(first);
+	const pair = await Promise.all([call(first), call(first)]);
+	const [original, duplicate] = pair[0].reason === "already_accepted" ? [pair[1], pair[0]] : pair;
+	assert.equal(duplicate.reason, "already_accepted");
+	assert.deepEqual(duplicate.accepted, original.accepted);
 	await team.waitForIdle();
 	const address = original.accepted[0];
 	assert.equal((await call({ action: "read", name: address.name })).workerId, address.workerId);
@@ -106,7 +111,7 @@ test("member turnover preserves the original spawn receipt until eviction and ne
 	assert.equal((await call({ action: "status" })).nextSpawnId, nextSpawnId);
 	assert.deepEqual((await call(first)).accepted, original.accepted);
 	await assert.rejects(call({ ...first, members: [{ ...shared, brief: "conflict" }] }), /Conflicting/);
-	await assert.rejects(call({ ...first, requestId: "unissued" }), /expired spawn/);
+	await assert.rejects(call({ ...first, requestId: "unissued", members: [blind] }), /expired spawn/);
 	await assert.rejects(call({ ...first, requestId: nextSpawnId, members: [{ ...shared, replaces: "unknown" }] }));
 	assert.deepEqual((await call(first)).accepted, original.accepted);
 	const late = await host.authorize("later", first, signal, check, unexpected);
@@ -280,42 +285,63 @@ test("native admission reuses a released slot while keeping the previous address
 	await f.session.stopSwarm();
 });
 
-test("a completed verifier keeps its report while a later spawn receives a fresh name and stable retry receipt", async t => {
+test("a persisted Build retry keeps both original addresses across a new task, epoch and dispatch mode", async t => {
+	const root = mkdtempSync(join(tmpdir(), "swarm-retry-"));
+	const sessions = join(root, "sessions");
+	const manager = SessionManager.create(root, sessions);
 	const verifier = { ...member, name: "perfverify", visibility: "shared", capability: "verifier", blindGroup: undefined };
 	const first = { action: "spawn", members: [verifier], continueTurn: true };
-	const next = { ...first, requestId: "second", members: [{ ...verifier, brief: "check the second revision" }] };
+	const second = { ...first, requestId: "second", members: [{ ...verifier, brief: "check the second revision" },
+		{ ...verifier, name: "author", capability: "implementer", brief: "make the change" }] };
+	const inputs = [first, second, second, { ...second, members: [...second.members].reverse() }, { ...second, requestId: "fresh" }];
 	let turn = 0;
-	const receipts: any[] = [];
-	const runtime = alphaModelRuntime((_model, context) => {
-		if (turn++ % 2) {
-			const last = context.messages.at(-1);
-			assert.ok(last?.role === "toolResult" && last.content[0]?.type === "text");
-			receipts.push(JSON.parse(last.content[0].text));
-			return finalStream(alphaMessage([{ type: "text", text: "finished" }]));
-		}
-		const message = alphaMessage([{ type: "toolCall", id: "spawn-" + turn, name: "swarm", arguments: turn === 1 ? first : next }]);
+	const runtime = alphaModelRuntime(() => {
+		if (turn++ % 2) return finalStream(alphaMessage([{ type: "text", text: "finished" }]));
+		const message = alphaMessage([{ type: "toolCall", id: "spawn-" + turn, name: "swarm", arguments: inputs[(turn - 1) / 2] }]);
 		message.stopReason = "toolUse";
 		return finalStream(message);
 	});
-	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime });
-	t.after(() => f.release());
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true, runtime, fixtureRoot: root, sessionManager: manager });
+	t.after(async () => { await f.release(); rmSync(root, { recursive: true, force: true }); });
 	await f.mode.init();
+	let starts = 0;
 	const team = new SwarmTeam({ maxConcurrent: 1, maxTasks: 2 }, undefined, (_grant, info) => ({
-		async start() {}, async submit() { return { status: "done", text: info.brief }; }, cancel() {}, async close() {},
+		async start() { starts++; }, async submit() { return { status: "done", text: info.brief }; }, cancel() {}, async close() {},
 	}));
 	await f.session.startSwarm(team);
-	for (const task of ["first", "second", "retry"]) {
+	team.selectTask("build a change");
+	for (const task of ["first", "second", "retry", "conflict", "fresh"]) {
+		if (task === "retry") {
+			team.invalidate();
+			team.selectTask("explore findings");
+		}
 		await f.session.prompt(task);
 		await team.waitForIdle();
 	}
 	assert.equal(team.outcome("perfverify")?.text, verifier.brief);
-	assert.equal(team.outcome("perfverify-2")?.text, next.members[0].brief);
-	assert.equal(receipts[1].accepted[0].requestedName, "perfverify");
-	assert.equal(receipts[1].accepted[0].name, "perfverify-2");
-	assert.equal(receipts[2].reason, "already_accepted");
-	assert.deepEqual(receipts[2].accepted, receipts[1].accepted);
-	assert.equal(team.summary().done, 2);
+	assert.equal(team.outcome("perfverify-2")?.text, second.members[0].brief);
+	assert.equal(team.summary().done, 3);
 	await f.session.stopSwarm();
+	const history = SessionManager.open(manager.getSessionFile()!, sessions).getBranch();
+	const replies = [];
+	for (const entry of history) {
+		if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.toolName !== "swarm") continue;
+		const part = entry.message.content[0];
+		assert.ok(part.type === "text");
+		assert.equal(!!entry.swarmCallEntryId, !entry.message.isError);
+		replies.push(part.text);
+	}
+	assert.equal(replies.length, inputs.length);
+	const original = JSON.parse(replies[1]);
+	assert.equal(original.accepted[1].requestedName, "perfverify");
+	assert.equal(original.accepted[1].name, "perfverify-2");
+	assert.match(replies[2], /already_accepted/);
+	const retry = JSON.parse(replies[2]);
+	assert.deepEqual(retry.accepted, original.accepted);
+	assert.equal(retry.waiting, false);
+	assert.match(replies[3], /Conflicting spawn requestId/);
+	assert.match(replies[4], /exclusive implementer/);
+	assert.equal(starts, 3);
 });
 
 test("native stop_request targets one current shared model call and cannot control a blind member", async t => {
