@@ -2032,6 +2032,8 @@ test("Swarm panel observes without acknowledging, hides blind evidence and retai
 	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
+	team.selectTask("review the workspace");
+	team.track({ sourceId: 1, name: "private-condition", kind: "exit_zero" });
 	accept(reviewer, member("blind", "first"));
 	await tick();
 	const before = new SwarmPanel(team, { terminal: { rows: 24 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
@@ -2056,7 +2058,8 @@ test("Swarm panel observes without acknowledging, hides blind evidence and retai
 		const output = stripTerminalSequences(frame.join("\n"));
 		assert.match(output, /file.ts:3/);
 		assert.match(output, /verification_request.*unit suite/);
-		assert.doesNotMatch(output, /secret-finding|npm test|\u202e/);
+		assert.match(output, /上次覆盖 0\/1.*验收待确认/);
+		assert.doesNotMatch(output, /secret-finding|private-condition|npm test|\u202e/);
 		assert.doesNotMatch(frame.join(""), /\x1b\[2J/);
 		refs.push(new WeakRef(panel), new WeakRef(frame));
 		panel.dispose();
@@ -2170,6 +2173,12 @@ test("Swarm panel keeps invisible notes off the render path and shows them on na
 	assert.match(history, /timeline-visible/);
 	assert.ok(history.indexOf("timeline-latest") < history.indexOf("timeline-visible"));
 	assert.match(history, /最近 64 条/);
+	const narrow = panel.render(22);
+	assert.match(narrow[2], /timeline-latest/);
+	panel.handleInput("\x1b[B");
+	assert.match(panel.render(22)[2], /timeline-visible/);
+	panel.handleInput("\x1b[A");
+	assert.deepEqual(panel.render(22), narrow);
 	panel.dispose();
 });
 
@@ -3917,11 +3926,16 @@ test("idle alone never proves declared coverage, and rechecking references never
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
 	team.selectTask("run the unit suite");
+	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
+	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
+	const panel = new SwarmPanel(team, { terminal: { rows: 24 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
+	assert.doesNotMatch(panel.render(100).join(""), /覆盖|验收/);
 	accept(reviewer);
 	await tick();
 	team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, sourceId: 1 } } });
 	const criterion = { sourceId: 1, name: "suite", kind: "exit_zero" as const, evidenceId: verification.requestId };
 	assert.equal(team.track(criterion).state, "pending");
+	assert.match(panel.render(22).join(""), /条件待核对/);
 	finish("review", { status: "blocked", text: "verify" });
 	await team.waitForIdle();
 	const counts = { runs: 0, releases: 0 };
@@ -3932,6 +3946,9 @@ test("idle alone never proves declared coverage, and rechecking references never
 	assert.equal(team.completion().blocker, "pending_event");
 	team.wake.acknowledge(team.wake.snapshot());
 	assert.equal(team.completion().acceptance, "declared_facts_only");
+	const frame = panel.render(100);
+	assert.match(frame.join(""), /上次覆盖 1\/1.*验收待确认/);
+	assert.match(panel.render(22).join(""), /上次覆盖 1\/1/);
 	const release = await team.acquireTool("read", {}, false, "coordinator");
 	const during = team.summary().completion;
 	release();
@@ -3941,8 +3958,12 @@ test("idle alone never proves declared coverage, and rechecking references never
 	team.coordination.user("进度如何？");
 	assert.equal(team.summary().completion.acceptance, "declared_facts_only");
 	team.coordination.user("also test the CLI");
+	assert.match(panel.render(100).join(""), /条件待核对/);
 	assert.equal(team.completion().unmappedSources, 1);
+	const updated = panel.render(100);
+	assert.match(updated.join(""), /上次覆盖 1\/1.*未关联要求 1/);
 	assert.equal(team.completion().acceptance, "incomplete");
+	assert.equal(panel.render(100), updated);
 	const unlock = await team.acquireTool("bash", {}, true, "coordinator");
 	const queued = team.acquireTool("read", {}, false, "coordinator");
 	const waiting = team.completion();
@@ -3955,7 +3976,10 @@ test("idle alone never proves declared coverage, and rechecking references never
 	assert.equal(reading.activity, "active");
 	assert.equal(team.completion().activity, "idle");
 	assert.equal(team.completion().firstGap?.state, "workspace_changed");
+	assert.match(panel.render(100).join(""), /上次覆盖 0\/1/);
 	assert.equal(team.requestWait(), "no_active_work");
+	team.selectTask("ordinary investigation");
+	assert.doesNotMatch(panel.render(100).join(""), /上次覆盖|验收/);
 	assert.deepEqual(counts, { runs: 1, releases: 1 });
 });
 

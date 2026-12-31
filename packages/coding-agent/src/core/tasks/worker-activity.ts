@@ -39,6 +39,14 @@ function terminal(phase: WorkerPhase): boolean {
 	return phase === "done" || phase === "failed" || phase === "reassigned" || phase === "recovered" || phase === "stopped";
 }
 
+/** Counts only. No condition names, evidence bodies or references back to the team. */
+export class WorkerCoverage {
+	total?: number;
+	covered = 0;
+	unmapped = 0;
+	reviews = 0;
+}
+
 /** One bounded set per overlapping group. Updates occur at transitions, never on model deltas. */
 export class WorkerActivity {
 	readonly rows = new Map<string, WorkerRow>();
@@ -47,6 +55,7 @@ export class WorkerActivity {
 		blocked: 0, quota: 0, stopping: 0, done: 0, failed: 0, reassigned: 0, recovered: 0, stopped: 0,
 	};
 	changed?: () => void;
+	declare coverage?: WorkerCoverage;
 	started = 0;
 	updated = 0;
 	revision = 0;
@@ -77,6 +86,20 @@ export class WorkerActivity {
 		this.revision++;
 		try { this.changed?.(); } catch { this.changed = undefined; }
 	}
+	/** Undefined total means a tracked task needs another check. An untracked task has no projection. */
+	setCoverage(total?: number, covered = 0, unmapped = 0, reviews = 0): boolean {
+		if (this.closed) return false;
+		let facts = this.coverage;
+		if (!facts) this.coverage = facts = new WorkerCoverage();
+		else if (facts.total === total && facts.covered === covered && facts.unmapped === unmapped && facts.reviews === reviews)
+			return false;
+		facts.total = total;
+		facts.covered = covered;
+		facts.unmapped = unmapped;
+		facts.reviews = reviews;
+		this.notify(performance.now());
+		return true;
+	}
 	private remove(id: string, row: WorkerRow): void {
 		this.counts[row.phase]--;
 		if (row.slow) this.slow--;
@@ -97,6 +120,7 @@ export class WorkerActivity {
 			if (terminal(row.phase) || row.phase === "waiting" || row.phase === "sleeping") this.remove(id, row);
 		}
 		this.started = now;
+		if (this.coverage) this.coverage = undefined;
 		this.paused = false;
 		this.notify(now);
 	}
@@ -160,6 +184,7 @@ export class WorkerActivity {
 	close(): void {
 		if (this.closed) return;
 		this.closed = true;
+		if (this.coverage) this.coverage = undefined;
 		for (const [id, row] of this.rows) this.remove(id, row);
 		this.verifying = this.paused = false;
 		this.checks = this.resident = 0;

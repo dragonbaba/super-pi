@@ -1,6 +1,15 @@
 import { stripTerminalSequences, truncatePanelText, visibleWidth, type TUI } from "@super-pi/tui";
-import { executing, WORKER_REFRESH_MS as normalMs, type QueueReason, type ToolWait, type WorkerActivity, type WorkerBlocker, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
+import { executing, WORKER_REFRESH_MS as normalMs, type QueueReason, type ToolWait, type WorkerActivity, type WorkerBlocker, type WorkerCoverage, type WorkerPhase, type WorkerRow } from "../../../core/tasks/worker-activity.ts";
 import { theme } from "../theme/theme.ts";
+
+/** A past coverage check describes registered facts only, never acceptance or delivery. */
+export function coverageLabel(facts: WorkerCoverage): string {
+	if (facts.total === undefined) return "条件待核对";
+	let text = facts.total ? "上次覆盖 " + facts.covered + "/" + facts.total : "暂无有效条件";
+	if (facts.unmapped) text += " · 未关联要求 " + facts.unmapped;
+	if (facts.reviews) text += " · 待补审 " + facts.reviews;
+	return text + " · 验收待确认";
+}
 
 const phases: Record<WorkerPhase, string> = {
 	queued: "排队", starting: "启动", working: "工作", review: "审查", repair: "返修", waiting: "待命",
@@ -170,6 +179,7 @@ export class WorkerDock {
 		else if (a.checks) text += " · 待验证 " + a.checks;
 		else if (!text && c.repair) text = " · 返修中";
 		else if (!text && c.review) text = " · 审查中";
+		const idle = !this.work && !text && !a.toolWait && !c.stopping;
 		if (this.team && (a.resident || this.work)) text += " · 驻留 " + a.resident;
 		if (c.starting) text += " · 启动 " + c.starting;
 		if (a.toolWait) {
@@ -191,6 +201,13 @@ export class WorkerDock {
 		if (this.work && c.done) text += (this.team ? " · 累计完成 " : " · 完成 ") + c.done;
 		if (this.work && c.recovered) text += " · 已恢复 " + c.recovered;
 		if (c.stopping || this.work && c.stopped) text += " · 停止 " + (c.stopped + c.stopping);
+		if (this.team && a.coverage) {
+			const coverage = coverageLabel(a.coverage);
+			if (idle) {
+				this.prefix = this.label + " · " + coverage + text;
+				text = "";
+			} else text += " · " + coverage;
+		}
 		this.suffix = text;
 		this.revision = a.revision;
 	}
@@ -212,7 +229,7 @@ export class WorkerDock {
 			return this.frame;
 		this.width = width;
 		this.tall = tall;
-		if (!live && this.team && a.rows.size && !a.unfinished && !a.counts.failed && !a.counts.reassigned && !a.paused) {
+		if (!live && this.team && a.rows.size && !a.coverage && !a.unfinished && !a.counts.failed && !a.counts.reassigned && !a.paused) {
 			this.stopTimer();
 			this.first = this.second = undefined;
 			this.firstText = this.secondText = this.prefix = this.suffix = "";
@@ -231,7 +248,8 @@ export class WorkerDock {
 		const available = width - visibleWidth(time);
 		if (visibleWidth(title) > available) {
 			if (this.work) title = icon + this.label + " " + a.running + "/" + this.work + this.suffix;
-			title = truncatePanelText(title, Math.max(1, available));
+			else if (this.team && a.coverage && !this.suffix) title = icon + coverageLabel(a.coverage);
+			title = truncatePanelText(title, Math.max(1, available), a.coverage ? "…" : undefined);
 		}
 		const lines = [theme.fg(color, available < 9 ? truncatePanelText(icon + this.label, width) : title + time)];
 		if (tall && this.first) {

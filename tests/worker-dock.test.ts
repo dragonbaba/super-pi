@@ -5,6 +5,7 @@ import { stripVTControlCharacters } from "node:util";
 import subagent from "../packages/extensions/subagent/index.ts";
 import { alphaSession } from "./helpers/alpha-session.ts";
 import { visibleWidth, type TUI } from "@super-pi/tui";
+import { BOARD_RECORDS } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WorkerActivity } from "../packages/coding-agent/src/core/tasks/worker-activity.ts";
 import { WorkerDock } from "../packages/coding-agent/src/modes/interactive/components/worker-dock.ts";
 import { initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
@@ -148,7 +149,19 @@ test("finished workers collapse the dock and a new assignment brings it back", t
 	assert.equal(dock.timed, false);
 	assert.equal(dock.render(120), idle);
 	assert.equal(dock.render(16), idle);
+	a.setCoverage(2, 2, 0, 1);
+	const facts = dock.render(120);
+	assert.match(facts[0], /上次覆盖 2\/2.*待补审 1.*验收待确认/);
+	assert.equal(a.setCoverage(2, 2, 0, 1), false);
+	assert.equal(dock.render(120), facts);
+	assert.equal(dock.timed, false);
+	a.setResident(1);
+	a.setCoverage(BOARD_RECORDS, BOARD_RECORDS, 1);
+	assert.ok(dock.render(22)[0].includes(`上次覆盖 ${BOARD_RECORDS}/${BOARD_RECORDS}`));
+	assert.match(dock.render(120)[0], /验收待确认.*驻留 1/);
+	a.setResident(0);
 	a.begin();
+	assert.equal(a.coverage, undefined);
 	assert.match(dock.render(120)[0], /团队 · 已开启/);
 });
 

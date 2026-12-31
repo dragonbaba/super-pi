@@ -16,6 +16,11 @@ const team = new SwarmTeam({ maxConcurrent: 4, maxTasks: 4 }, undefined, () => (
 	async start() {}, async close() {}, cancel() {},
 	async submit() { return { status: "waiting", text: "ready" }; },
 }));
+const tracked = process.argv.includes("--criteria");
+if (tracked) {
+	team.selectTask("inspect the project");
+	for (let i = 0; i < 128; i++) team.track({ sourceId: 1, name: "condition-" + i, kind: "exit_zero" });
+}
 const signal = new AbortController().signal;
 const members: Member[] = [], grants: WorkerGrant[] = [];
 for (let i = 0; i < 4; i++) {
@@ -33,6 +38,10 @@ for (let i = 0; i < 80; i++) team.post({ kind: "note", to: "reader-" + i % 4, te
 let requests = 0;
 const tui = { terminal: { columns: 120, rows: 40 }, requestRender() { requests++; } } as unknown as TUI;
 const panel = new SwarmPanel(team, tui, () => {});
+if (tracked) {
+	assert.match(panel.render(120).join(""), /上次覆盖 0\/128/);
+	team.criterionState = () => { throw Error("render must not recheck evidence"); };
+}
 const inspector = new Session();
 inspector.connect();
 let prior: string[] | undefined, replacements = 0;
@@ -77,7 +86,7 @@ async function measure(frames: number, changing: boolean) {
 try {
 	const stable = await measure(20_000, false);
 	const selection = await measure(5_000, true);
-	console.log(JSON.stringify({ base: currentCommit(), node: process.version, stable, selection }));
+	console.log(JSON.stringify({ base: currentCommit(), node: process.version, tracked, stable, selection }));
 } finally {
 	inspector.disconnect();
 	prior = undefined;

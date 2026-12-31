@@ -191,7 +191,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	get hasRecoveryHistory() { return this.#hasTracked || this.#members.size > 0 || this.#board.archived > 0; }
 	get deliveryHistory() { return this.#deliveryHistory; }
 	get observations(): SwarmObservations {
-		if (!this.#observations) this.coordination.observation = this.#observations = new SwarmObservations(this);
+		if (!this.#observations) {
+			this.coordination.evidence = this;
+			this.#observations = new SwarmObservations(this);
+		}
 		return this.#observations;
 	}
 	get taskId(): string { return this.#taskId; }
@@ -271,6 +274,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	get controls() { return this; }
 	attach(view: TeamView): void {
 		if (this.#closed || this.#view) throw Error("Swarm panel unavailable");
+		// Explicit open only. Rendering and navigation never walk the conditions.
+		if (this.#criteria) this.completion();
 		// A failed renderer must never turn an accepted message into a failed tool or interrupt drain.
 		const close = () => {
 			this.detach(view);
@@ -334,10 +339,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	selectTask(task: string): void {
 		this.#observations?.reset("task_changed");
 		this.#criteria = this.#deliveryHistory = undefined;
+		if (!this.#observations) this.coordination.evidence = undefined;
 		this.wake.resetShells();
 		this.#taskId = randomUUID();
 		this.#revision++;
+		const hadCoverage = this.activity.coverage !== undefined;
 		this.activity.begin();
+		if (hadCoverage) this.#view?.changed();
 		this.clearArchivedTask();
 		this.coordination.reset(task);
 		this.#board.resetHandoffs();
@@ -381,7 +389,11 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#criteria = criteria;
 		this.#deliveryHistory ??= new SwarmDeliveryHistory(this, criteria);
 		this.#hasTracked = true;
-		if (criteria.revision !== revision) this.#revision++;
+		if (criteria.revision !== revision) {
+			this.#revision++;
+			this.coordination.evidence = this;
+			if (this.activity.setCoverage()) this.#view?.changed();
+		}
 		return result;
 	}
 	readCriteria(offset: number) { return this.#criteria?.page(this, offset) ?? { items: [] }; }
@@ -413,7 +425,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (!step.successful || step.outputComplete !== true || step.exitCode !== 0) return "incomplete";
 		return row.kind === "stable_candidate" ? "stability_unproven" : "covered";
 	}
-	/** Re-evaluate references at the query or handoff boundary. Never called by the panel or a sample tick. */
+	/** Re-evaluate references on a query, explicit panel open, handoff or terminal reply. */
 	completion() { return this.completionSummary(); }
 	private completionSummary(missingReviews?: number) {
 		const sources = this.coordination.revisions;
@@ -432,6 +444,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			reviews ? "review" : this.wake.hasPending ? "pending_event" : undefined;
 		const acceptance = !facts?.total ? "not_assessed" :
 			activity !== "idle" || blocker || facts.unmappedSources || facts.firstGap ? "incomplete" : "declared_facts_only";
+		if (facts && this.activity.setCoverage(facts.total, facts.covered, facts.unmappedSources, reviews)) this.#view?.changed();
 		return { activity, acceptance, blocker, missingReviews: reviews || undefined,
 			total: facts?.total ?? 0, covered: facts?.covered ?? 0, unmappedSources: facts?.unmappedSources ?? sources.required,
 			firstGap: facts?.firstGap };
@@ -673,7 +686,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	evidence(epoch: number): "stale" | "unverified" {
 		return this.#dirty || this.#authors || this.#coordinatorEdit || epoch !== this.#epoch ? "stale" : "unverified";
 	}
-	invalidate(): void { this.#epoch++; this.#observations?.recheck(); this.#revision++; this.#view?.changed(); }
+	recheckEvidence(): void {
+		this.#observations?.recheck();
+		if (this.#criteria) this.activity.setCoverage();
+		this.#view?.changed();
+	}
+	invalidate(): void { this.#epoch++; this.#revision++; this.recheckEvidence(); }
 	reviewProof(reviewId: string) { return this.#reviews?.get(reviewId)?.proof; }
 	/** Re-evaluate only the selected record. Neither a handoff nor a report is itself acceptance. */
 	reviewState(reviewId: string) {
@@ -1130,8 +1148,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private readonly releaseRead = (): void => { this.#readers--; this.schedule(); };
 	private readonly releaseWrite = (): void => {
-		if (this.#dirty) { this.#epoch++; this.#observations?.recheck(); }
+		const dirty = this.#dirty;
+		if (dirty) { this.#epoch++; this.#observations?.recheck(); }
 		this.#dirty = this.#writer = false;
+		if (dirty && this.#criteria) this.activity.setCoverage();
 		this.#view?.changed();
 		this.schedule();
 	};
@@ -2073,7 +2093,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#returns.clear();
 		this.#observations?.reset("stopped");
 		this.#criteria = this.#deliveryHistory = undefined;
-		this.coordination.observation = undefined;
+		this.coordination.evidence = undefined;
 		this.wake.revoke();
 		for (const slot of this.#members.values()) this.stop(slot);
 		this.schedule();
