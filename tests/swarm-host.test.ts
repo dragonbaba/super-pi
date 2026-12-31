@@ -74,6 +74,54 @@ function nativeControl(host: SwarmHost) {
 	return { call, signal, check, unexpected };
 }
 
+test("continuous RSS observation wakes once on coverage and survives an identical retry without restarting", { timeout: 10000 }, async t => {
+	let requests = 0;
+	const delivered = new Pending<void>();
+	const runtime = alphaModelRuntime((_model, context) => {
+		requests++;
+		assert.match(JSON.stringify(context.messages.at(-1)), /observation/);
+		delivered.resolve();
+		return finalStream(alphaMessage([{ type: "text", text: "done" }]));
+	});
+	const f = await alphaSession({ settings, runtime, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = await f.session.enableInteractiveSwarm();
+	team.selectTask("sample this coordinator");
+	const { call } = nativeControl((f.session as unknown as { _swarm: { host: SwarmHost } })._swarm.host);
+	const status = () => call({ action: "status" });
+	const observationId = (await status()).nextObservationId;
+	assert.ok(observationId);
+	const sampling = { source: "coordinator_rss", durationMs: 60, intervalMs: 10, maxGapMs: 3000, warmupMs: 20 };
+	const start = { action: "observe", observationId, sampling };
+	await assert.rejects(call({ ...start, sampling: { ...sampling, samples: 1000 } }), /observe/);
+	await assert.rejects(call({ ...start, sampling: { ...sampling, maxGapMs: 5 } }), /gap/i);
+	const accepted = await call(start);
+	assert.equal(accepted.state, "warming");
+	assert.equal(accepted.samples, 0);
+	assert.equal(team.unfinished, true);
+	assert.equal(team.requestWait(), "waiting");
+	assert.equal(requests, 0);
+	await delivered.promise;
+	await f.session.waitForIdle();
+	assert.equal(requests, 1);
+	const report = (await status()).observation;
+	assert.equal(report.state, "collected");
+	assert.equal(report.processId, process.pid);
+	assert.ok(report.samples >= 2 && report.elapsedMs >= sampling.durationMs && report.peakBytes >= report.firstBytes);
+	assert.equal(report.assessment, "review_required");
+	assert.deepEqual(await call(start), report);
+	await assert.rejects(call({ ...start, sampling: { ...sampling, durationMs: 65 } }), /conflict/i);
+	assert.equal(team.requestWait(), "no_active_work");
+	const next = (await status()).nextObservationId;
+	await call({ ...start, observationId: next, sampling: { ...sampling, durationMs: 7200001 } });
+	assert.equal((await call({ action: "stop_observation", observationId: next })).state, "cancelled");
+	assert.deepEqual(await call({ action: "read", observationId }), report);
+	assert.equal(team.wake.hasPending, false);
+	assert.equal(requests, 1);
+	await f.session.stopSwarm();
+});
+
 test("native review coverage binds a cancelled check to a later independent report on this task", async t => {
 	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
 	t.after(() => f.release());

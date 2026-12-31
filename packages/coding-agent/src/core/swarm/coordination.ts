@@ -24,6 +24,7 @@ interface Receipt { mutationReceiptVersion?: number; preview?: boolean; items?: 
 /** Task-local hints only. Never grant access, schedule a model call or infer a defect from tool output text. */
 export class SwarmCoordination {
 	readonly revisions = new TaskRevisions();
+	observation?: { recheck(): void };
 	// Input identity survives the agent loop. A role label or matching text alone is not provenance.
 	#inputs = new WeakMap<object, string>();
 	#latest = "";
@@ -57,6 +58,7 @@ export class SwarmCoordination {
 
 	user(text: string, entryId?: string, session?: SessionManager): void {
 		if (!this.revisions.user(text, entryId, session)) return;
+		this.observation?.recheck();
 		if (this.revisions.revision > 1) this.#latest = excerpt(text, 256);
 		this.#clearSignals();
 	}

@@ -105,7 +105,7 @@ export class TaskRevisions {
 	}
 
 	/** A declared link can narrow relevance, never the authority of user restrictions. */
-	issue(request: VerificationRequest): "source_changed" | "source_unavailable" | undefined {
+	issue(request: Pick<VerificationRequest, "sourceId" | "taskRevision">): "source_changed" | "source_unavailable" | undefined {
 		if (request.sourceId === undefined)
 			return request.taskRevision < this.#changed ? "source_changed" : undefined;
 		const item = this.#find(request.sourceId);

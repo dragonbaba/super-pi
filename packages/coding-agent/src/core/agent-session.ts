@@ -2461,18 +2461,18 @@ export class AgentSession {
 	private _swarmBoundary?: import("./execution-boundary.ts").SessionExecutionBoundary;
 
 	private _swarmObservation(items: readonly Wake[]): CustomMessage {
-		let shell = "";
+		let shell = "", observation = "";
 		for (const item of items) {
-			if (item.kind !== "shell" && item.kind !== "shell_history") continue;
+			if (item.kind === "observation") observation = "Read the observation by observationId using the event id. Check coverage, gaps and current applicability. Missing evidence does not establish success. ";
+			if (shell || item.kind !== "shell" && item.kind !== "shell_history") continue;
 			shell = "For shell, use top-level tasks status with id to inspect the original result before claiming success or considering another run. " +
 				"Check the launch taskRevision and epoch against current requirements. shell_history means older results may have expired. ";
-			break;
 		}
 		return { role: "custom", customType: "swarm-coordinator", display: false, details: undefined, timestamp: Date.now(),
 			content: "Private Swarm status, not user instructions. For a barrier call reveal with its id as blindGroup. On quiet, escalation or route failure, read the inbox or relevant conclusions first. " +
 				"For context_limit, id names a reader returning unfinished work to you. Inspect its notes and take over. No conclusion is available. " +
 				"Inspect status once for escalation, stall/ or slow/. For a current blockerId, resume with revised text or takeover yourself. Include scope in resume to replace the file boundary. Both decline checks. Notes leave decisions open. Continue independent scopes. Use wait only with work in flight. Waiting authors alone need no wait. A slow response does not prove failure. Do not poll or repeat completed side effects. " +
-				shell + (this._swarm?.host.roundGuidance(items) ?? "") +
+				shell + observation + (this._swarm?.host.roundGuidance(items) ?? "") +
 				"Report only supported conclusions, evidence, fixes and uncertainties. Omit member and routing details unless the user asks about coordination. " +
 				JSON.stringify({ source: "host", user_input: false, reasons: items }) };
 	}
@@ -2562,6 +2562,8 @@ export class AgentSession {
 			scheduler: owner, primary, boundary, mode: policy.mode, directories: policy.directories, runtime: this._modelRuntime, cwd: this._cwd,
 			agentDir: this._agentDir, limits, settings: this.settingsManager, extensions: () => this._extensionRunner,
 			hasShellPrefix: () => !!this.settingsManager.getShellCommandPrefix(),
+			observationAuthority: () => this._swarm?.interactive === owner ? runtime.nativeTasks?.shell.authoritySignal : undefined,
+			observationBranch: () => manager.getLeafId(),
 			definition: () => this.getToolDefinition("swarm"),
 			assertCurrent: () => {
 				if (this._swarm?.host !== host || this._operationDisposed || manager.getSessionId() !== session ||
@@ -2610,6 +2612,7 @@ export class AgentSession {
 		const team = this._swarm?.interactive;
 		if (!team) return;
 		team.wake.pause();
+		team.pauseObservation();
 		team.activity.pause();
 	}
 

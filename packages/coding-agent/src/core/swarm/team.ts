@@ -21,6 +21,7 @@ import { matchCommands, observation, previousTask, requestFor, runChecks, sameVe
 	type VerificationResult } from "./verification.ts";
 import { excerpt, reportPage, revealPage } from "./reports.ts";
 import { SwarmCoordination } from "./coordination.ts";
+import { SwarmObservations } from "./observations.ts";
 import { WakeGate, type Deliver } from "./wake.ts";
 import { WorkerActivity, WorkerClock, type QueueReason, type ToolWait, type WorkerBlocker, type WorkerPhase } from "../tasks/worker-activity.ts";
 import { addressKey, reviseScope, type MemberAddresses } from "./members.ts";
@@ -181,6 +182,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #limits: SubagentLimits;
 	readonly #factory: Factory;
 	readonly wake: WakeGate;
+	#observations?: SwarmObservations;
+	get observations(): SwarmObservations {
+		if (!this.#observations) this.coordination.observation = this.#observations = new SwarmObservations(this);
+		return this.#observations;
+	}
+	get taskId(): string { return this.#taskId; }
+	pauseObservation(): void { this.#observations?.interrupt("paused"); }
 	readonly activity: WorkerActivity;
 	#team?: string;
 	#build = false;
@@ -317,6 +325,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	/** Explicit interactive submission starts a fresh task. Accepted batches keep their own fences. */
 	selectTask(task: string): void {
+		this.#observations?.reset("task_changed");
 		this.wake.resetShells();
 		this.#taskId = randomUUID();
 		this.#revision++;
@@ -359,6 +368,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	summary() {
 		const sources = this.coordination.revisions;
 		return { taskId: this.#taskId, taskRevision: sources.revision, verificationHistory: this.#board.history?.summary(),
+			observation: this.#observations?.latest(),
 			rootSourceId: sources.rootId, latestSourceId: sources.latest,
 			sourceConflicts: sources.conflicts || undefined, incompleteSources: sources.incomplete || undefined,
 			epoch: this.#epoch, exclusiveCommand: this.exclusiveCommand, boost: this.#boost && { ...this.#boost }, stall: this.#board.stall ??
@@ -377,17 +387,17 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			active: item && { author: item.author.member.name, reviewer: item.reviewer.member.name, epoch: item.epoch } };
 	}
 	get unfinished(): boolean {
-		return !this.#closed && !!(this.activity.unfinished || this.#issues.size || this.#draining || this.#pendingWork || this.wake.hasActiveShells || this.wake.hasPending);
+		return !this.#closed && !!(this.activity.unfinished || this.#issues.size || this.#draining || this.#pendingWork || this.wake.hasActiveShells || this.#observations?.active || this.wake.hasPending);
 	}
 	/** Keep lifecycle ownership of open decisions without suppressing unrelated follow-ups. */
 	get canReplan(): boolean {
-		return !this.#closed && !this.#failure && !this.#draining && !this.#pendingWork && !this.wake.hasActiveShells && !this.activity.pending &&
+		return !this.#closed && !this.#failure && !this.#draining && !this.#pendingWork && !this.wake.hasActiveShells && !this.#observations?.active && !this.activity.pending &&
 			!this.activity.verifying && !this.#repair && !this.#board.hasUnrevealedGroup;
 	}
 	get queued(): number { return this.#pending.size; }
 	/** Includes backend cleanup. A queued verifier behind authors has no lease yet. */
 	get stableReviewActive(): boolean { return this.#stableReaders > 0; }
-	get revision(): number { return this.#revision + this.coordination.revisions.sequence; }
+	get revision(): number { return this.#revision + this.coordination.revisions.sequence + (this.#observations?.version ?? 0); }
 	get wakeWatermark(): number { return this.wake.watermark; }
 	beginShell(authority: AbortSignal) { return this.wake.beginShell(authority, this.#taskId, this.coordination.revisions.revision, this.#epoch); }
 	/** A handoff, never a blocking wait. A queue stalled behind resident waiters has no future event. */
@@ -395,7 +405,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		if (this.wake.hasPending) return "wake_ready";
 		if (!this.#running && !this.#draining) {
 			if (!this.#pending.size) {
-				if (!this.wake.hasActiveShells) return "no_active_work";
+				if (!this.wake.hasActiveShells && !this.#observations?.active) return "no_active_work";
 				return this.wake.canWake ? "waiting" : "wake_unavailable";
 			}
 			if (!this.#scheduled && !this.#readers && !this.#writer) return "queue_blocked";
@@ -592,7 +602,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	evidence(epoch: number): "stale" | "unverified" {
 		return this.#dirty || this.#authors || this.#coordinatorEdit || epoch !== this.#epoch ? "stale" : "unverified";
 	}
-	invalidate(): void { this.#epoch++; this.#revision++; this.#view?.changed(); }
+	invalidate(): void { this.#epoch++; this.#observations?.recheck(); this.#revision++; this.#view?.changed(); }
 	reviewProof(reviewId: string) { return this.#reviews?.get(reviewId)?.proof; }
 	/** Re-evaluate only the selected record. Neither a handoff nor a report is itself acceptance. */
 	reviewState(reviewId: string) {
@@ -1049,7 +1059,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private readonly releaseRead = (): void => { this.#readers--; this.schedule(); };
 	private readonly releaseWrite = (): void => {
-		if (this.#dirty) this.#epoch++;
+		if (this.#dirty) { this.#epoch++; this.#observations?.recheck(); }
 		this.#dirty = this.#writer = false;
 		this.#view?.changed();
 		this.schedule();
@@ -1989,6 +1999,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#deadline = undefined;
 		this.#idleWorkers.clear();
 		this.#returns.clear();
+		this.#observations?.reset("stopped");
+		this.coordination.observation = undefined;
 		this.wake.revoke();
 		for (const slot of this.#members.values()) this.stop(slot);
 		this.schedule();

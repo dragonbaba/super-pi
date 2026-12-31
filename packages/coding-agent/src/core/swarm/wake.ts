@@ -2,7 +2,7 @@ import { HARD_MAX_TASKS } from "../tasks/assignment-limits.ts";
 import type { TaskObservation } from "../tasks/task-history.ts";
 import { BOARD_RECORDS, Pending } from "./protocol.ts";
 
-export type WakeKind = "context_limit" | "barrier" | "escalation" | "quiet" | "route";
+export type WakeKind = "context_limit" | "barrier" | "escalation" | "quiet" | "route" | "observation";
 /** Captured at task admission. Session and branch lifetime are owned by the shell manager and host signal. */
 export interface ShellOrigin {
 	readonly gate: WakeGate;
@@ -57,6 +57,7 @@ export class WakeGate {
 	private outstandingShells = 0;
 	private shellsDrained?: Pending<void>;
 	private deliveringShell = false;
+	private deliveringThrough = 0;
 	private shellKeys?: Set<string>;
 	constructor(deliver?: Deliver, onHandoff?: (name: string) => void) {
 		this.deliver = deliver;
@@ -65,6 +66,13 @@ export class WakeGate {
 	retireMember(id: string, group?: string): void {
 		this.pending.delete("route/" + id);
 		if (group) this.pending.delete("barrier/" + group);
+	}
+	withdrawObservation(id: string): void {
+		const key = wakeKey("observation", id);
+		const item = this.pending.get(key);
+		if (!item) return;
+		this.pending.delete(key);
+		if (item.version <= this.deliveringThrough) this.current?.abort();
 	}
 	withdrawHandoff(name: string): void { this.pending.delete("context_limit/" + name); }
 	withdrawSlow(id: string): void { this.pending.delete("slow/" + id); }
@@ -167,12 +175,14 @@ export class WakeGate {
 			try {
 				if (controller.signal.aborted || this.busy || !this.pending.size) return;
 				const items = this.snapshot();
+				this.deliveringThrough = this.seq;
 				this.deliveringShell = !!this.shellKeys?.size;
 				accepted = await this.deliver!(items, controller.signal);
 				// A pause after synchronous admission cannot undo it. Keep only unaccepted or newer events.
 				if (accepted) this.acknowledge(items);
 			} catch { /* Keep items for an explicit retry. */ }
 			finally {
+				this.deliveringThrough = 0;
 				this.deliveringShell = false;
 				this.inFlight = undefined;
 				this.current = undefined;

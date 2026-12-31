@@ -13,6 +13,7 @@ import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.t
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import { HARD_MAX_TASKS } from "../packages/coding-agent/src/core/tasks/assignment-limits.ts";
 import { sendShellCompletion } from "../packages/coding-agent/src/core/tasks/managed-tasks.ts";
+import { RssWindow } from "../packages/coding-agent/src/core/swarm/observations.ts";
 import { observation, requestFor, type VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
 import { BOARD_BYTES, BOARD_RECORDS, IDLE_WORKER_MS, PAGE_BYTES, Pending, POST_BYTES, REPAIR_PAUSED, STALLED_WORK, VERIFICATION_RECEIPTS,
 	BoardRejection, boardRejectionCode, boardRejectionMessage, type Result } from "../packages/coding-agent/src/core/swarm/protocol.ts";
@@ -3194,6 +3195,82 @@ test("a replacement for the same key during delivery survives acknowledgement of
 	assert.equal(gate.hasPending, false);
 	gate.revoke();
 	await gate.drain();
+});
+
+test("RSS coverage uses contiguous post-warmup samples and retains the first peak violation", () => {
+	const hour = 3_600_000;
+	const spec = { source: "coordinator_rss" as const, durationMs: 25 * hour, intervalMs: hour, maxGapMs: hour, maxGrowthBytes: 20 };
+	const window = new RssWindow({ ...spec, warmupMs: hour }, 0, 0);
+	window.sample(0, 0, 999);
+	for (let i = 1; i <= 25; i++) window.sample(i * hour, i * hour, i === 3 ? 121 : 100);
+	assert.equal(window.state, "sampling");
+	window.sample(26 * hour, 26 * hour, 120);
+	assert.equal(window.state, "collected");
+	assert.equal(window.samples, 26);
+	assert.equal(window.elapsedMs, spec.durationMs);
+	assert.equal(window.peakBytes, 121);
+	assert.equal(window.firstViolation, 3);
+	assert.equal(window.firstViolationAt, 3 * hour);
+	assert.equal(window.firstViolationBytes, 121);
+	assert.equal(window.report().assessment, "exceeded");
+
+	for (const [now, wall, rss, reason] of [
+		[hour, 2 * hour, 100, "sample_gap"], [2 * hour, hour, 100, "sample_gap"],
+		[hour, -1, 100, "clock_rollback"], [-1, hour, 100, "clock_rollback"], [hour, hour, 0, "source_unavailable"],
+	] as const) {
+		const gap = new RssWindow({ ...spec, durationMs: hour }, 0, 0);
+		gap.sample(0, 0, 100);
+		gap.sample(now, wall, rss);
+		gap.sample(hour, hour, 100);
+		assert.equal(gap.reason, reason);
+		assert.equal(gap.elapsedMs, 0);
+		assert.equal(gap.samples, 1);
+		assert.equal(gap.report().assessment, "insufficient");
+	}
+});
+
+test("observation identity, interruptions, expiry and revocation stay local to the issuing team", async t => {
+	const team = new SwarmTeam({ maxConcurrent: 1 }, async () => assert.fail("unexpected idle wake"));
+	t.after(() => team.drain());
+	team.wake.setBusy(true);
+	team.selectTask("sample");
+	const obs = team.observations, owner = new AbortController();
+	const spec = { source: "coordinator_rss" as const, intervalMs: 60_000, durationMs: 7_200_000, maxGapMs: 70_000 };
+	const start = (id = obs.nextId(owner.signal)!, sourceId?: number) => obs.start(id, spec, sourceId, owner.signal, null);
+	const first = start(undefined, 1);
+	assert.equal(obs.nextId(owner.signal), undefined);
+	team.coordination.user("revise requirement #1 use a new candidate");
+	assert.equal(start(first.observationId, 1).reason, "source_changed");
+	assert.equal(obs.active, false);
+	const second = start();
+	team.invalidate();
+	assert.equal(obs.read(second.observationId).reason, "workspace_changed");
+	assert.deepEqual(team.wake.snapshot().map(item => item.id), [first.observationId, second.observationId]);
+	const paused = start();
+	team.pauseObservation();
+	assert.equal(obs.read(paused.observationId).reason, "paused");
+	const old = start();
+	team.selectTask("other task");
+	assert.equal(start(old.observationId).reason, "task_changed");
+	assert.equal(team.wake.hasPending, false);
+	let last = old.observationId;
+	for (let i = 0; i < VERIFICATION_RECEIPTS; i++) {
+		last = start().observationId;
+		obs.stop(last);
+	}
+	assert.throws(() => start(old.observationId), /expired/);
+	const unused = obs.nextId(owner.signal)!;
+	assert.equal(obs.read(last).state, "cancelled");
+	owner.abort();
+	assert.throws(() => obs.read(last), /expired/);
+	const replacement = new AbortController();
+	const current = obs.nextId(replacement.signal)!;
+	assert.throws(() => obs.start(unused, spec, undefined, replacement.signal, null), /expired/);
+	obs.start(current, spec, undefined, replacement.signal, null);
+	replacement.abort();
+	assert.equal(obs.active, false);
+	assert.throws(() => obs.read(current), /expired/);
+	assert.equal(team.wake.hasPending, false);
 });
 
 test("shell completions follow the launch task through acknowledgement, revision, pause and turnover", async t => {
