@@ -18,6 +18,7 @@ import type { RepairDecision } from "./repair-history.ts";
 import type { Criterion, FailureCause } from "./verification-schema.ts";
 import { verificationEvidence, verificationIdentity } from "./verification-evidence.ts";
 import { SwarmCriteria } from "./criteria.ts";
+import { SwarmDeliveryHistory } from "./delivery-history.ts";
 import { matchCommands, observation, previousTask, requestFor, runChecks, sameVerification, staleVerification, type OpenVerification, type VerificationChannel,
 	type VerificationResult } from "./verification.ts";
 import { excerpt, reportPage, revealPage } from "./reports.ts";
@@ -185,6 +186,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly wake: WakeGate;
 	#observations?: SwarmObservations;
 	#criteria?: SwarmCriteria;
+	#deliveryHistory?: SwarmDeliveryHistory;
+	#hasTracked = false;
+	get hasTrackedConditions() { return this.#hasTracked; }
+	get deliveryHistory() { return this.#deliveryHistory; }
 	get observations(): SwarmObservations {
 		if (!this.#observations) this.coordination.observation = this.#observations = new SwarmObservations(this);
 		return this.#observations;
@@ -328,7 +333,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	/** Explicit interactive submission starts a fresh task. Accepted batches keep their own fences. */
 	selectTask(task: string): void {
 		this.#observations?.reset("task_changed");
-		this.#criteria = undefined;
+		this.#criteria = this.#deliveryHistory = undefined;
 		this.wake.resetShells();
 		this.#taskId = randomUUID();
 		this.#revision++;
@@ -374,6 +379,8 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		const revision = criteria.revision;
 		const result = criteria.track(this, input);
 		this.#criteria = criteria;
+		this.#deliveryHistory ??= new SwarmDeliveryHistory(this, criteria);
+		this.#hasTracked = true;
 		if (criteria.revision !== revision) this.#revision++;
 		return result;
 	}
@@ -2065,7 +2072,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#idleWorkers.clear();
 		this.#returns.clear();
 		this.#observations?.reset("stopped");
-		this.#criteria = undefined;
+		this.#criteria = this.#deliveryHistory = undefined;
 		this.coordination.observation = undefined;
 		this.wake.revoke();
 		for (const slot of this.#members.values()) this.stop(slot);

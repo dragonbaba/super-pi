@@ -450,6 +450,84 @@ test("only an unmatched archived spawn on the current branch shows the recovery 
 	assert.equal(notices.length, 1);
 });
 
+test("tracked Swarm replies and missing facts recover on their own branch without reissuing work", async t => {
+	const root = mkdtempSync(join(tmpdir(), "swarm-recovery-"));
+	const manager = SessionManager.create(root, join(root, "sessions"));
+	let calls = 0;
+	const runtime = alphaModelRuntime((_model, context) => {
+		assert.doesNotMatch(JSON.stringify(context.messages), /swarmCheckpoint/);
+		return ++calls === 1 ? call(1, { action: "track", criterion: { name: "private-check", sourceId: 1, kind: "exit_zero" } }) :
+			response("ordinary answer");
+	});
+	const f = await alphaSession({ settings, runtime, mediaReader: true, permissionMode: "read-only",
+		fixtureRoot: root, sessionManager: manager });
+	t.after(async () => { await f.release(); rmSync(root, { recursive: true, force: true }); });
+	await f.mode.init();
+	await startTeam(f.internal);
+	await f.session.prompt("check private-source");
+	await f.session.prompt("进度如何？");
+	await f.session.prompt("修订要求 #1 检查新候选");
+	const team = f.session.interactiveSwarm!;
+	assert.equal(team.coordination.revisions.revision, 2);
+	await f.session.stopSwarm();
+	assert.equal(team.deliveryHistory, undefined);
+	const disk = SessionManager.open(manager.getSessionFile()!);
+	const entries = disk.getBranch();
+	const marked = entries.filter(e => e.type === "message").filter(e => e.swarmCheckpoint !== undefined);
+	assert.deepEqual(marked.map(e => e.swarmCheckpoint?.phase), ["pending", "reply", "revised", "reply"]);
+	assert.doesNotMatch(JSON.stringify(marked.map(e => e.swarmCheckpoint)), /private-|ordinary answer|检查新候选/);
+	const notices: string[] = [];
+	t.mock.method(f.internal, "showWarning", (s: string) => notices.push(s));
+	const show = (index: number) => {
+		disk.branch(marked[index].id);
+		f.internal.renderSessionEntries(disk.getBranch());
+		return notices.pop()!;
+	};
+	f.internal.renderSessionEntries(entries);
+	assert.equal(notices.length, 0);
+	assert.match(show(0), /第 1 版.*验收待核对.*未记录对应答复/);
+	assert.match(show(1), /覆盖 0\/1.*验收尚未确认.*已保存答复.*交付待核对/);
+	assert.match(show(2), /第 2 版.*要求已更新.*未记录对应答复/);
+	assert.match(show(3), /第 2 版.*未关联要求 1 条.*已保存答复.*未自动续跑/);
+	const reply = marked[1];
+	f.internal.renderSessionEntries(disk.getBranch(reply.id).map(e => e === reply ?
+		{ ...reply, swarmCheckpoint: { ...reply.swarmCheckpoint, scope: "other" } } : e));
+	assert.match(notices.pop()!, /记录不完整或会话、工作区已变化/);
+	f.internal.renderSessionEntries(disk.getBranch(reply.id).filter(e => e !== marked[0]));
+	assert.match(notices.pop()!, /记录不完整或会话、工作区已变化/);
+	assert.equal(calls, 4);
+	assert.equal(f.session.interactiveSwarm, undefined);
+});
+
+test("failed Swarm appends keep the last saved mark and a changed candidate cannot confirm the reply", t => {
+	const manager = SessionManager.inMemory();
+	const team = new SwarmTeam({ maxTasks: 1, maxConcurrent: 1 });
+	t.after(() => team.revoke());
+	team.selectTask("verify");
+	assert.equal(team.deliveryHistory, undefined);
+	team.track({ sourceId: 1, kind: "exit_zero", name: "check" });
+	const history = team.deliveryHistory!;
+	const save = () => manager.appendMessage(alphaMessage([{ type: "text", text: "answer" }]),
+		undefined, undefined, true, false, history);
+	history.beginReply();
+	const first = save();
+	history.beginReply();
+	const fail = t.mock.method(manager, "_persist", () => { throw Error("disk full"); });
+	assert.throws(save, /disk full/);
+	fail.mock.restore();
+	assert.equal(manager.getLeafId(), first);
+	history.beginReply();
+	team.invalidate();
+	save();
+	const changed = manager.getLeafEntry();
+	assert.ok(changed?.type === "message" && changed.swarmCheckpoint);
+	assert.equal(changed.swarmCheckpoint.phase, "interrupted");
+	assert.equal(changed.swarmCheckpoint.previous, first);
+	assert.equal(changed.swarmCheckpoint.epoch, team.epoch);
+	team.selectTask("replacement");
+	assert.equal(team.deliveryHistory, undefined);
+});
+
 test("Swarm thinking folds before the first delta and survives stop and disk replay without editing messages", async t => {
 	const root = mkdtempSync(join(tmpdir(), "swarm-thinking-"));
 	const manager = SessionManager.create(root, join(root, "sessions"));

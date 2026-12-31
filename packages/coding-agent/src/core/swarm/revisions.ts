@@ -16,11 +16,16 @@ interface Source {
 
 // Only whole, unambiguous user messages can retire an earlier requirement.
 // Plain prose remains available to the coordinator. Never infer permission from it.
-const progress = /^(?:进度|进展|进度如何|现在进度如何|进度怎么样了?|目前进度|怎么样了|继续|继续执行|status|progress|any updates?|continue)[?？!！。.]?$/i;
+const progress = /^(?:进度|进展|进度如何|现在进度如何|进度怎么样了?|目前进度|怎么样了|status|progress|any updates?)[?？!！。.]?$/i;
+const continuation = /^(?:继续|继续执行|continue)[?？!！。.]?$/i;
 const amendment = /^(修订要求|修改要求|澄清要求|revise requirement|clarify requirement)\s*#([1-9]\d*)[\s:：]+(\S[\s\S]*)$/i;
 const clarification = /^(?:澄清|clarify)/i;
 const withdrawal = /^(?:撤回要求|withdraw requirement)\s*#([1-9]\d*)[。.]?$/i;
 const unresolved = /^(?:撤回要求|修订要求|修改要求|澄清要求|(?:revise|withdraw|clarify) requirement)\s*#/i;
+
+export function inputKind(value: string): "revision" | "progress" | "continue" {
+	return !value || progress.test(value) ? "progress" : continuation.test(value) ? "continue" : "revision";
+}
 
 /** Source numbers never repeat in a team. Keep only a bounded index into existing session messages. */
 export class TaskRevisions {
@@ -106,7 +111,7 @@ export class TaskRevisions {
 
 	user(text: string, entryId?: string, session?: Pick<SessionManager, "getEntry">): boolean {
 		const value = text.trim();
-		if (!value || progress.test(value)) return false;
+		if (inputKind(value) !== "revision") return false;
 		if (session) this.#session = session;
 		const remove = withdrawal.exec(value);
 		const edit = remove ? null : amendment.exec(value);

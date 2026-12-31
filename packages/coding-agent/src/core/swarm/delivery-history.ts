@@ -1,0 +1,120 @@
+import { createHash } from "node:crypto";
+import type { SessionManager, SessionMessageEntry } from "../session-manager.ts";
+import type { SwarmCriteria } from "./criteria.ts";
+import type { SwarmTeam } from "./team.ts";
+
+// Presentation only. No source excerpts, commands, model output or replay authority.
+export interface SwarmCheckpoint {
+	v: 1;
+	scope: string;
+	taskId: string;
+	previous?: string;
+	revision: number;
+	criteria: number;
+	epoch: number;
+	phase: "pending" | "revised" | "interrupted" | "reply";
+	facts?: { covered: number; total: number; unmapped: number; reviews: number; complete: boolean };
+}
+
+function scope(session: SessionManager): string {
+	return createHash("sha256").update(session.getSessionId()).update("\0").update(session.getCwd()).digest("hex");
+}
+
+function hasReply(entry: SessionMessageEntry): boolean {
+	const message = entry.message;
+	if (message.role !== "assistant" || message.stopReason !== "stop" || !Array.isArray(message.content)) return false;
+	let text = false;
+	for (const part of message.content) {
+		if (part?.type === "toolCall") return false;
+		if (part?.type === "text" && typeof part.text === "string" && part.text.trim()) text = true;
+	}
+	return text;
+}
+
+/** Lives only from the first accepted condition to task replacement or team drain. */
+export class SwarmDeliveryHistory {
+	readonly #team: SwarmTeam;
+	readonly #criteria: SwarmCriteria;
+	#last?: SwarmCheckpoint;
+	#previous?: string;
+	#started = -1;
+	#progress = false;
+
+	constructor(team: SwarmTeam, criteria: SwarmCriteria) {
+		this.#team = team;
+		this.#criteria = criteria;
+	}
+
+	beginReply(): void { this.#started = this.#team.revision; }
+
+	/** Called on the existing append, never on a delta or a render. Only terminal replies scan conditions. */
+	prepare(entry: SessionMessageEntry, session: SessionManager): SwarmCheckpoint | undefined {
+		const { message } = entry;
+		const team = this.#team, last = this.#last, criteria = this.#criteria.revision;
+		let revision = team.coordination.revisions.revision;
+		const changed = last?.criteria !== criteria || last.epoch !== team.epoch || last.revision !== revision;
+		let phase: SwarmCheckpoint["phase"];
+		if (message.role === "user") {
+			if (team.coordination.pendingInput(message) !== "revision") return;
+			// accepted() applies this input only after the same append succeeds.
+			revision++;
+			phase = "revised";
+		} else if (message.role === "toolResult") {
+			if (!changed) return;
+			phase = "pending";
+		} else if (message.role === "assistant" && entry.swarmThinking && message.stopReason !== "toolUse") {
+			if (this.#progress && !changed) return;
+			phase = this.#started === team.revision && hasReply(entry) ? "reply" : "interrupted";
+		} else return;
+
+		const mark: SwarmCheckpoint = { v: 1, scope: last?.scope ?? scope(session), taskId: team.taskId,
+			previous: this.#previous, revision, criteria, epoch: team.epoch, phase };
+		if (phase === "reply" || phase === "interrupted") {
+			const result = team.completion();
+			mark.facts = { covered: result.covered, total: result.total, unmapped: result.unmappedSources,
+				reviews: result.missingReviews ?? 0, complete: result.acceptance === "declared_facts_only" };
+		}
+		return mark;
+	}
+
+	saved(entry: SessionMessageEntry): void {
+		if (entry.swarmCheckpoint) {
+			this.#last = entry.swarmCheckpoint;
+			this.#previous = entry.id;
+			this.#progress = false;
+		} else if (entry.message.role === "user") {
+			this.#progress = this.#team.coordination.pendingInput(entry.message) !== "continue";
+		}
+		if (entry.message.role === "assistant") {
+			this.#started = -1;
+			if (entry.message.stopReason === "stop") this.#progress = false;
+		}
+	}
+}
+
+function count(value: number): boolean { return Number.isSafeInteger(value) && value >= 0; }
+
+const taskId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function swarmRecoveryNotice(entry: SessionMessageEntry, session: SessionManager, linked: boolean): string {
+	const mark = entry.swarmCheckpoint;
+	const uncertain = "上次团队验证记录不完整或会话、工作区已变化。验收与交付待核对。";
+	if (!linked || !mark || mark.v !== 1 || mark.scope !== scope(session) || typeof mark.taskId !== "string" ||
+		!taskId.test(mark.taskId) || !count(mark.revision) || !mark.revision || !count(mark.criteria) || !mark.criteria ||
+		!count(mark.epoch)) return uncertain;
+	const { phase, facts } = mark;
+	const prefix = "上次登记验证的团队任务第 " + mark.revision + " 版。";
+	if (phase === "revised" && entry.message.role === "user" && !facts)
+		return prefix + "要求已更新，验收需重新核对。本分支未记录对应答复。";
+	if (phase === "pending" && entry.message.role === "toolResult" && !facts)
+		return prefix + "验收待核对。本分支未记录对应答复。";
+	if ((phase !== "reply" && phase !== "interrupted") || entry.swarmThinking !== true || entry.message.role !== "assistant" ||
+		phase === "reply" && !hasReply(entry) || !facts || !count(facts.covered) || !count(facts.total) ||
+		facts.covered > facts.total || facts.total > mark.criteria || !count(facts.unmapped) || !count(facts.reviews) || typeof facts.complete !== "boolean" ||
+		facts.complete && (!facts.total || facts.covered !== facts.total || facts.unmapped || facts.reviews)) return uncertain;
+	return prefix + "当时已覆盖 " + facts.covered + "/" + facts.total + " 项。" +
+		(facts.unmapped ? "未关联要求 " + facts.unmapped + " 条。" : "") +
+		(facts.reviews ? "待补审 " + facts.reviews + " 项。" : "") +
+		(facts.complete ? "仅确认已登记事实，验收待核对。" : "验收尚未确认。") +
+		(phase === "reply" ? "本分支已保存答复，最终交付待核对。" : "答复中断或状态变化，交付待核对。");
+}

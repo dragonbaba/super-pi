@@ -1,9 +1,9 @@
-import type { ToolResultMessage } from "@super-pi/ai";
+import type { ToolResultMessage, UserMessage } from "@super-pi/ai";
 import { isAbsolute } from "node:path";
 import { MAX_FIELD_CHARS } from "../tasks/assignment-limits.ts";
 import { readShellExecution } from "../tools/shell-execution.ts";
 import { BOARD_RECORDS } from "./protocol.ts";
-import { TaskRevisions } from "./revisions.ts";
+import { inputKind, TaskRevisions } from "./revisions.ts";
 import type { SessionManager } from "../session-manager.ts";
 
 export const NEXT_ROUND = "After each handoff or new finding, reconcile evidence with the core goal and active work. " +
@@ -59,6 +59,12 @@ export class SwarmCoordination {
 	}
 
 	trackInput(message: object, text: string): void { this.#inputs.set(message, text); }
+
+	pendingInput(message: UserMessage) {
+		const body = message.content;
+		const text = typeof body === "string" ? body : body[0]?.type === "text" ? body[0].text : undefined;
+		if (text && this.#inputs.get(message) === text && !text.startsWith("/swarm ")) return inputKind(text.trim());
+	}
 
 	accepted(message: object, text: string, entryId: string, session: SessionManager): void {
 		const original = this.#inputs.get(message);

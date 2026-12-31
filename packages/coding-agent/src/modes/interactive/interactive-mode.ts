@@ -112,6 +112,7 @@ import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
 import { SessionListCache } from "../../core/session-list-cache.ts";
 import { type SessionEntry, SessionManager, sessionEntryToContextMessages, treeNavigationLeafId } from "../../core/session-manager.ts";
+import { swarmRecoveryNotice } from "../../core/swarm/delivery-history.ts";
 import { formatToolResultBudgetStatus, parseToolResultBudgetCommand } from "../../core/tool-result-budget-status.ts";
 import { formatAutoCompactionStatus, parseAutoCompactionPercentage } from "../../core/auto-compaction-status.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
@@ -5817,10 +5818,18 @@ export class InteractiveMode {
 		let assistant: Extract<SessionEntry, { type: "message" }> | undefined;
 		let controls: Map<object, "hide" | "redact"> | undefined;
 		let pendingSpawn: string | undefined;
+		let checkpoint: Extract<SessionEntry, { type: "message" }> | undefined;
+		let linked = false;
 		let pendingIndex = 0;
 		for (let index = 0; index < entries.length; index++) {
 			const entry = entries[index];
 			if (entry.type === "message") {
+				if (entry.swarmCheckpoint !== undefined) {
+					const mark = entry.swarmCheckpoint;
+					linked = mark?.previous === undefined ? entries[0].parentId === null :
+						linked && checkpoint?.id === mark.previous && checkpoint.swarmCheckpoint?.taskId === mark.taskId;
+					checkpoint = entry;
+				}
 				if (entry.message.role === "assistant") {
 					assistant = entry;
 					if (pendingSpawn && entry.message.stopReason === "stop") {
@@ -5833,7 +5842,10 @@ export class InteractiveMode {
 					const id = archivedControlCall(assistant, entry, controls ??= new Map());
 					if (id) { pendingSpawn = id; pendingIndex = index; }
 				}
-			} else if (entry.type === "custom" && entry.customType === "swarm-stopped-v1") pendingSpawn = undefined;
+			} else if (entry.type === "custom" && entry.customType === "swarm-stopped-v1") {
+				pendingSpawn = undefined;
+				checkpoint = undefined;
+			}
 			if (entry.type === "compaction") {
 				// The archived calls/results are already present on this branch. A retained
 				// tail belongs to model context and must not duplicate them in the transcript.
@@ -5847,7 +5859,9 @@ export class InteractiveMode {
 			}
 		}
 		this.renderSessionItems(items, options, controls);
-		if (pendingSpawn && !this.session.interactiveSwarm) {
+		if ((!checkpoint && !pendingSpawn) || this.session.interactiveSwarm) return;
+		let notice = checkpoint ? swarmRecoveryNotice(checkpoint, this.sessionManager, linked) : "";
+		if (pendingSpawn) {
 			// Only inspect the unmatched tail of this branch. Never run a historical tool or infer success from usage.
 			const prefix = pendingSpawn + ":delegated:";
 			let changed = false;
@@ -5864,9 +5878,9 @@ export class InteractiveMode {
 					}
 				} catch { /* Damaged records cannot establish a write. */ }
 			}
-			this.showWarning("上次团队派工后没有最终答复。" + (changed ? "已有文件变更记录。" : "") +
-				"未自动续跑。请先核对工作区，再用 /swarm 说明剩余任务。");
+			notice += "上次团队派工后没有最终答复。" + (changed ? "已有文件变更记录。" : "");
 		}
+		this.showWarning(notice + "未自动续跑。请先核对工作区，再用 /swarm 说明剩余任务。");
 	}
 
 	/**

@@ -1816,8 +1816,11 @@ export class AgentSession {
 		this._codemode.finalizeStore(toolCallId, isError || this._operationDisposed || this.requiresUserInput);
 	};
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
-		if (event.type === "message_start" && event.message.role === "assistant") this._swarmAssistant = !!this.interactiveSwarm;
-		else if (event.type === "agent_end") this._swarmAssistant = false;
+		if (event.type === "message_start" && event.message.role === "assistant") {
+			const team = this.interactiveSwarm;
+			this._swarmAssistant = !!team;
+			team?.deliveryHistory?.beginReply();
+		} else if (event.type === "agent_end") this._swarmAssistant = false;
 		if (this._swarm && (event.type === "turn_end" || event.type === "agent_end")) this._swarm.host.endTurn(event.type === "agent_end");
 		// Final provider completion (including error/abort) releases its image guard
 		// before extension callbacks or compaction can issue unrelated requests.
@@ -1947,7 +1950,8 @@ export class AgentSession {
 					// This is the complete post-listener message_end tail for tool results.
 					if (!this._hostOperation) this.sessionManager.appendMessage(event.message.role === "toolResult" && evidenceBlock
 						? durableEvidenceMessage(event.message, toolResultSourceContent, evidenceBlock, evidenceText) : event.message,
-						this._swarm && event.message.role === "toolResult" ? this._archivedControlOwner(event.message) : undefined);
+						this._swarm && event.message.role === "toolResult" ? this._archivedControlOwner(event.message) : undefined,
+						undefined, false, false, this._swarm?.interactive?.deliveryHistory);
 					if (this._evidenceLedger) this._admitCompletedReadEvidence(event.message, evidenceGeneration);
 					return;
 				}
@@ -2006,7 +2010,7 @@ export class AgentSession {
 						this._swarm && event.message.role === "assistant" &&
 							(event.message.stopReason === "error" || event.message.stopReason === "aborted") &&
 							this.isSwarmControl(this._swarm.host.definition.name) ? this._swarm.host.definition.name : undefined,
-						this._swarmAssistant, this._retryAttempt > 0);
+						this._swarmAssistant, this._retryAttempt > 0, this._swarm?.interactive?.deliveryHistory);
 					if (this._swarm && event.message.role === "assistant") this._swarm.host.observeAssistant(entryId, event.message);
 					else if (this._swarm?.interactive && event.message.role === "user") {
 						const body = event.message.content;
@@ -2631,7 +2635,7 @@ export class AgentSession {
 	async stopSwarm(): Promise<void> {
 		if (!this._swarm) return;
 		if (!this.isIdle || this.agent.state.isStreaming) throw Error("Wait for the current turn before stopping Swarm");
-		const record = this._swarm.interactive?.size;
+		const record = this._swarm.interactive?.size || this._swarm.interactive?.hasTrackedConditions;
 		const manager = this.sessionManager;
 		await this._closeSwarm();
 		if (record && manager === this.sessionManager && !this._operationDisposed)

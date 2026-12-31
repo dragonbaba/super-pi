@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@super-pi/agent-core";
+import type { SwarmCheckpoint, SwarmDeliveryHistory } from "./swarm/delivery-history.ts";
 import { type ImageContent, type Message, type TextContent, type Usage, uuidv7, compactAudioMessage, withHistoricalContextUsage } from "@super-pi/ai";
 import { randomUUID } from "crypto";
 import {
@@ -89,6 +90,8 @@ export interface SessionMessageEntry extends SessionEntryBase {
 	swarmCallEntryId?: string;
 	/** Fold only this assistant's thinking in the transcript, including after restart. */
 	swarmThinking?: true;
+	/** Read-only recovery facts, outside the message sent to the provider. */
+	swarmCheckpoint?: SwarmCheckpoint;
 	/** Presentation only. Only a dispatched retry can supersede an adjacent failed response. */
 	retryOf?: string;
 	/** Keep the error visible. Interrupted assistants can have several calls and no result. */
@@ -1239,7 +1242,7 @@ export class SessionManager {
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
 	appendMessage(message: Message | CustomMessage | BashExecutionMessage, swarmCallEntryId?: string,
-		undispatchedControl?: string, swarmThinking = false, retry = false): string {
+		undispatchedControl?: string, swarmThinking = false, retry = false, delivery?: SwarmDeliveryHistory): string {
 		const entry: SessionMessageEntry = {
 			type: "message",
 			id: generateId(this.byId),
@@ -1267,7 +1270,10 @@ export class SessionManager {
 				mark.callIds.push(part.id);
 			}
 		}
+		const mark = delivery?.prepare(entry, this);
+		if (mark) entry.swarmCheckpoint = mark;
 		this._appendEntry(entry);
+		delivery?.saved(entry);
 		return entry.id;
 	}
 
