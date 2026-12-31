@@ -260,6 +260,17 @@ test("interactive four-member batch overlaps two compiled authors and a research
 	assert.doesNotMatch(notices.join(""), /melon|service|first-output|second-output/);
 	f.internal.renderSessionEntries(f.sessionManager.getBranch());
 	assert.equal(notices.length, 2);
+	// A later dispatch and reply do not settle an older author's write.
+	f.sessionManager.branch(history[intent].id);
+	appendArchivedSpawn(f.sessionManager);
+	f.sessionManager.appendMessage(alphaMessage([{ type: "text", text: "progress" }]));
+	f.internal.rebuildChatFromMessages();
+	assert.match(notices[2], /文件.*副作用待查/);
+	assert.doesNotMatch(notices[2], /没有最终答复/);
+	f.sessionManager.branch(history.at(-1)!.id);
+	appendArchivedSpawn(f.sessionManager);
+	f.internal.rebuildChatFromMessages();
+	assert.match(notices[3], /没有最终答复.*已有文件变更记录/);
 });
 
 for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"]) test("compiled shared workers hand off under " + strategy, { timeout: 30_000 }, async t => {
@@ -450,16 +461,20 @@ for (const strategy of ["shared", "automatic", "build", "relay", "hibernation"])
 	assert.equal(team.resident, 0);
 });
 
-test("only an unmatched archived spawn on the current branch shows the recovery notice", async t => {
-	const f = await alphaSession({ settings, mediaReader: true });
-	t.after(() => f.release());
-	await f.mode.init();
-	const manager = f.sessionManager;
+function appendArchivedSpawn(manager: SessionManager) {
 	const msg = alphaMessage([{ type: "toolCall", id: "job", name: "swarm", arguments: { action: "spawn" } }]);
 	msg.stopReason = "toolUse";
 	const owner = manager.appendMessage(msg);
 	manager.appendMessage({ role: "toolResult", toolCallId: "job", toolName: "swarm",
 		content: [{ type: "text", text: '{"accepted":[]}' }], timestamp: 1, isError: false }, owner);
+}
+
+test("only an unmatched archived spawn on the current branch shows the recovery notice", async t => {
+	const f = await alphaSession({ settings, mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const manager = f.sessionManager;
+	appendArchivedSpawn(manager);
 	const original = manager.getBranch();
 	const notices: string[] = [];
 	t.mock.method(f.internal, "showWarning", (s: string) => notices.push(s));

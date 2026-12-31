@@ -6,9 +6,17 @@ import { FILE_RESULT_PAGE_BYTES, FILE_RESULT_PAGE_RECORDS, FILE_RESULT_PAYLOAD_B
 export const FILE_RESULT_ENTRY = "file-mutation-progress-v3";
 export const FILE_MUTATION_CALL_ENTRY = "file-mutation-call-v3";
 
+const DELEGATED_SEPARATOR = ":delegated:";
+
 /** Shared by delegated execution and branch recovery. Long IDs must leave room for the nested call suffix. */
 export function delegatedCallPrefix(parentId: string): string {
-  return (parentId.length <= 128 ? parentId : createHash("sha256").update(parentId).digest("hex")) + ":delegated:";
+  return (parentId.length <= 128 ? parentId : createHash("sha256").update(parentId).digest("hex")) + DELEGATED_SEPARATOR;
+}
+
+/** A provider ID can itself contain the separator. The native UUID and nested counters cannot. */
+export function delegatedPrefixEnd(id: string): number {
+  const index = id.lastIndexOf(DELEGATED_SEPARATOR);
+  return index < 0 ? 0 : index + DELEGATED_SEPARATOR.length;
 }
 
 export { FILE_RESULT_PAGE_BYTES, FILE_RESULT_PAGE_RECORDS, FILE_RESULT_PAYLOAD_BYTES };
