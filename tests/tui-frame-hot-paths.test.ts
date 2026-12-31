@@ -25,6 +25,8 @@ const HOT_METHODS: readonly MethodTarget[] = [
 	{ path: "packages/coding-agent/src/core/swarm/coordination.ts", className: "SwarmCoordination", methodName: "accepted" },
 	{ path: "packages/coding-agent/src/core/swarm/revisions.ts", className: "TaskRevisions", methodName: "issue" },
 	{ path: "packages/coding-agent/src/core/swarm/team.ts", className: "SwarmTeam", methodName: "verificationIssue" },
+	{ path: "packages/coding-agent/src/core/swarm/team.ts", className: "SwarmTeam", methodName: "reviewState" },
+	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "readSubmission" },
 	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "commit" },
 	{ path: "packages/coding-agent/src/core/swarm/board.ts", className: "Board", methodName: "read" },
 	{ path: "packages/coding-agent/src/modes/interactive/components/swarm-panel.ts", className: "SwarmPanel", methodName: "notice" },

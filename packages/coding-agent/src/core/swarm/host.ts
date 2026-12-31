@@ -54,7 +54,9 @@ const parameters = Type.Object({
 		Type.Literal("post"), Type.Literal("reveal"), Type.Literal("kill"), Type.Literal("verify"), Type.Literal("resume"), Type.Literal("takeover"),
 		Type.Literal("stop_command", { description: "Stop only the active member shell. Copy name and requestId from status.exclusiveCommand. Confirm a problem first. Waiting alone is normal." }),
 		Type.Literal("stop_request", { description: "Interrupt a confirmed stuck shared model request only. Use name and response.requestId from status.roster. Elapsed time alone is insufficient. Preserve the member for resume." }),
-		Type.Literal("recover", { description: "Name of a failed shared or revealed member and verified completion evidence in text." })]),
+		Type.Literal("recover", { description: "Name of a failed shared or revealed member and verified completion evidence in text." }),
+		Type.Literal("record_review", { description: "After integration use an independent verifier with the same scope. Read its whole report, resolve all findings, then record coverage and resolutions in evidence. Use reviewId from status and reviewerId from the report's workerId." })]),
+	reviewId: Type.Optional(address), reviewerId: Type.Optional(address), evidence: Type.Optional(field),
 	blockerId: Type.Optional(Type.String({ minLength: 1, maxLength: 36,
 		description: "Use status.roster for resume or takeover. Both decline pending checks without execution." })),
 	scope: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_FIELD_CHARS,
@@ -83,6 +85,7 @@ type Action = { action: "status" } | { action: "wait" } | { action: "read"; name
 	| { action: "post"; kind: "work"; requestId: string; postScope?: string; assignments: WorkAssignment[] }
 	| { action: "resume" | "takeover"; name: string; blockerId: string; text?: string; scope?: string }
 	| { action: "recover"; name: string; text: string }
+	| { action: "record_review"; reviewId: string; reviewerId: string; evidence: string }
 	| { action: "kill"; name: string } | { action: "stop_command" | "stop_request"; name: string; requestId: string }
 	| { action: "reveal"; blindGroup: string; offset?: number }
 	| { action: "verify"; requestId: string; commands: unknown };
@@ -95,6 +98,7 @@ function invalidFields(action: unknown): never {
 		case "kill": throw Error("Use kill with name only.");
 		case "stop_command": throw Error("Use stop_command with name and requestId from status.exclusiveCommand.");
 		case "stop_request": throw Error("Use stop_request with name and response.requestId from status.roster.");
+		case "record_review": throw Error("Use record_review(reviewId,reviewerId,evidence) for a skipped review.");
 		case "recover": throw Error("Use recover with the failed member's name and completion evidence in text.");
 		case "post": throw Error("Use post with name, kind and text. For work include a unique requestId. For note it is optional. Only posts with requestId accept postScope. For parallel work replace name and text with assignments [{name,text}, ...].");
 		case "verify": throw Error("Use verify with exactly requestId and commands.");
@@ -115,6 +119,10 @@ function control(input: Record<string, unknown>): Action {
 		case "kill": if (keys === 2 && input.name) return { action: "kill", name: input.name }; break;
 		case "stop_command": case "stop_request":
 			if (keys === 3 && input.name && input.requestId) return { action: input.action, name: input.name, requestId: input.requestId };
+			break;
+		case "record_review":
+			if (keys === 4 && input.reviewId && input.reviewerId && input.evidence)
+				return { action: "record_review", reviewId: input.reviewId, reviewerId: input.reviewerId, evidence: input.evidence };
 			break;
 		case "recover": if (keys === 3 && input.name && input.text) return { action: "recover", name: input.name, text: input.text }; break;
 		case "resume": case "takeover":
@@ -170,7 +178,7 @@ export interface WorkerGrant {
 export interface SwarmScheduler {
 	readonly controls?: Pick<SwarmTeam, "remaining" | "summary" | "status" | "repairStatus" | "blindGroups" | "read" | "readReport" | "post" | "readReveal" | "kill" |
 		"checkStatus" | "isCheckPending" | "pendingChecks" | "verify" | "root" | "requestWait" | "blocksParentReads" | "revision" | "wakeWatermark" | "build" | "ordered" | "boost" |
-		"postBatch" | "decide" | "recover" | "coordination" | "coordinationContext" | "authorContext" | "stableReviewActive" | "canReplan" |
+		"postBatch" | "decide" | "recover" | "recordReview" | "coordination" | "coordinationContext" | "authorContext" | "stableReviewActive" | "canReplan" |
 		"commandSignal" | "exclusiveCommand" | "stopCommand" | "stopRequest">;
 	readonly queues?: boolean;
 	assertLease?(workerId: string): void;
@@ -582,6 +590,7 @@ export class SwarmHost {
 				team.stopRequest(cmd.name, cmd.requestId);
 				return JSON.stringify({ stoppingRequest: cmd.requestId, name: cmd.name,
 					guidance: "Wait for handoff. New progress invalidates this request. Inspect partial work before resume or takeover. Reassign skipped reviews. Do not replay tools." });
+			case "record_review": return JSON.stringify(team.recordReview(cmd.reviewId, cmd.reviewerId, cmd.evidence));
 			case "recover": return JSON.stringify(team.recover(cmd.name, cmd.text));
 			case "resume": case "takeover": return JSON.stringify(team.decide(cmd.action, cmd.name, cmd.blockerId, cmd.text, cmd.scope));
 			case "verify": {

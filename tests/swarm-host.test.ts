@@ -56,18 +56,7 @@ function provider(input: Record<string, unknown>) {
 	});
 }
 
-test("member turnover preserves the original spawn receipt until eviction and never routes to a reused address", async t => {
-	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
-	t.after(() => f.release());
-	await f.mode.init();
-	let starts = 0;
-	const team = new SwarmTeam({ maxConcurrent: 4, maxTasks: HARD_MAX_TASKS }, undefined, (_grant, info) => ({
-		async start() { starts++; }, async close() {}, cancel() {},
-		async submit() { return { status: "done", text: info.name }; },
-	}));
-	team.selectTask("investigate");
-	await f.session.startSwarm(team);
-	const host = (f.session as unknown as { _swarm: { host: SwarmHost } })._swarm.host;
+function nativeControl(host: SwarmHost) {
 	const signal = new AbortController().signal;
 	function check() {}
 	function unexpected(): never { throw Error("unexpected delegation"); }
@@ -82,6 +71,54 @@ test("member turnover preserves the original spawn receipt until eviction and ne
 			return JSON.parse(part.text);
 		} finally { host.endTurn(); }
 	}
+	return { call, signal, check, unexpected };
+}
+
+test("native review coverage binds a cancelled check to a later independent report on this task", async t => {
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	const team = new SwarmTeam({ maxConcurrent: 2, maxTasks: 2 }, undefined, (_grant, info) => ({
+		async start() {}, async close() {}, cancel() {},
+		async submit() { return info.name === "author" ? { status: "failed" } : { status: "done", text: "No findings in TUI" }; },
+	}));
+	await f.session.startSwarm(team);
+	team.selectTask("build a change");
+	const { call } = nativeControl((f.session as unknown as { _swarm: { host: SwarmHost } })._swarm.host);
+	const verifier = { ...member, name: "review", visibility: "shared", capability: "verifier", blindGroup: undefined };
+	const author = { ...verifier, name: "author", capability: "implementer" };
+	await call({ action: "spawn", members: [author, verifier] });
+	await team.waitForIdle();
+	const gap = (await call({ action: "status" })).roster[1].review;
+	assert.equal(gap.state, "pending");
+	await call({ action: "recover", name: "author", text: "Integrated locally" });
+	await call({ action: "spawn", members: [{ ...verifier, name: "audit" }] });
+	await team.waitForIdle();
+	const report = await call({ action: "read", name: "audit" });
+	const record = { action: "record_review", reviewId: gap.reviewId, reviewerId: report.workerId, evidence: "TUI checked. No findings." };
+	await assert.rejects(call({ ...record, epoch: report.epoch }), /record_review/);
+	assert.equal((await call(record)).state, "reviewed");
+	assert.equal((await call({ action: "status" })).roster[1].review.proof.reviewerId, report.workerId);
+	team.coordination.user("revise requirement #1 Check repaint too");
+	assert.equal((await call(record)).state, "stale");
+	team.selectTask("another build");
+	await assert.rejects(call(record), /current task/);
+	await f.session.stopSwarm();
+});
+
+test("member turnover preserves the original spawn receipt until eviction and never routes to a reused address", async t => {
+	const f = await alphaSession({ settings, permissionMode: "host-write", mediaReader: true });
+	t.after(() => f.release());
+	await f.mode.init();
+	let starts = 0;
+	const team = new SwarmTeam({ maxConcurrent: 4, maxTasks: HARD_MAX_TASKS }, undefined, (_grant, info) => ({
+		async start() { starts++; }, async close() {}, cancel() {},
+		async submit() { return { status: "done", text: info.name }; },
+	}));
+	team.selectTask("investigate");
+	await f.session.startSwarm(team);
+	const host = (f.session as unknown as { _swarm: { host: SwarmHost } })._swarm.host;
+	const { call, signal, check, unexpected } = nativeControl(host);
 	const shared = { name: "reader", capability: "observer", visibility: "shared", route: "primary", brief: "inspect", scope: "file" };
 	const first = { action: "spawn", requestId: "first", members: [shared] };
 	const pair = await Promise.all([call(first), call(first)]);

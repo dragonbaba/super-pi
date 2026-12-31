@@ -7,6 +7,7 @@ import type { ProviderFailure } from "@super-pi/ai";
 import { isFileMutationOperation } from "../files/file-mutation-input.ts";
 import type { NativeMutationScope } from "../files/session-files.ts";
 import { canShareShellReadLease, findNonReadOnlyShellSegment } from "../shell-policy/readonly-command.ts";
+import { MAX_FIELD_CHARS } from "../tasks/assignment-limits.ts";
 import type { SubagentLimits } from "../tasks/limits.ts";
 import { Board, coordinator, PeerWorkStalled, type BoardView, type Check, type Exit, type Submission, type MemberIdentity, type WorkAssignment } from "./board.ts";
 import { SubprocessWorker, type Member, type WorkerBackend, type WorkerEvents } from "./backend.ts";
@@ -65,6 +66,15 @@ interface Recovery {
 	replacement?: string;
 	evidence?: string;
 }
+interface MissedReview {
+	reviewId: string;
+	name: string;
+	authorId: string;
+	author: string;
+	scope: string;
+	handoff: { after: number };
+	proof?: Readonly<{ reviewerId: string; reviewer: string; seq: number; epoch: number; taskRevision: number; evidence: string }>;
+}
 interface Slot {
 	taskId: string;
 	taskRevision: number;
@@ -100,6 +110,9 @@ interface Slot {
 	blockedThrough?: number;
 	skippedReview?: string;
 	skippedFor?: string;
+	reviewHandoff?: MissedReview["handoff"];
+	reviewStart?: number;
+	reviewScope?: string;
 	replaces?: string;
 	recovery?: Recovery;
 	failureHint?: string;
@@ -134,14 +147,17 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	readonly #pending = new Set<Slot>();
 	readonly #routes = new Map<string, number>();
 	#archivedRecovered = 0;
-	#archivedReviews: { name: string; author: string }[] = [];
+	// One per retained cancelled verifier plus the existing bounded archive, all owned by this task.
+	#reviews?: Map<string, MissedReview>;
+	#archivedReviews = 0;
 	#omittedReviews = 0;
 	readonly #board = new Board(member => {
-		const slot = this.#members.get(member.workerId)!;
-		if (slot.skippedFor && this.coordination.participants.has(member.workerId)) {
-			if (this.#archivedReviews.length < BOARD_RECORDS)
-				this.#archivedReviews.push({ name: member.name, author: slot.skippedFor });
-			else this.#omittedReviews++;
+		if (this.#reviews?.has(member.workerId)) {
+			if (this.#archivedReviews < BOARD_RECORDS) this.#archivedReviews++;
+			else {
+				this.#reviews.delete(member.workerId);
+				this.#omittedReviews++;
+			}
 		}
 		if (this.activity.rows.get(member.workerId)?.phase === "recovered") this.#archivedRecovered++;
 		this.#members.delete(member.workerId);
@@ -269,6 +285,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return { name, capability, charter, visibility, thinkingLevel, model: slot.model,
 			state: this.stateOf(slot), reason: slot.reason, queueReason: slot.queueReason, blocker: slot.blocker,
 			issue: slot.blockSummary, skippedReview: slot.skippedReview, skippedFor: slot.skippedFor, epoch: slot.epoch, slow: slot.slow,
+			reviewId: slot.skippedFor ? workerId : undefined,
 			response: visibility === "shared" ? slot.backend?.response?.phase : undefined,
 			failure: slot.quotaFailure ?? submission?.failure ?? (slot.disconnect ? "transient" as const : undefined),
 			diagnostic: slot.quotaDiagnostic ?? submission?.diagnostic ?? slot.disconnect,
@@ -343,7 +360,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			members: this.size, remaining: this.remaining, working: this.#running - this.#verifying,
 			verifying: this.#verifying, queued: this.#pending.size, waiting: this.#waiting, done: this.#done,
 			...(this.#board.archived ? { archived: this.#board.archived } : {}),
-			...(this.#archivedReviews.length ? { archivedSkippedReviews: this.#archivedReviews, omittedSkippedReviews: this.#omittedReviews || undefined } : {}),
+			...(this.#archivedReviews ? { archivedSkippedReviews: this.archivedReviews(), omittedSkippedReviews: this.#omittedReviews || undefined } : {}),
 			failed: this.#failed, stopped: this.#stopped, resident: this.#hot, pending: this.wake.snapshot(),
 			...(this.#failed ? { unhandledFailures: this.activity.counts.failed, reassigned: this.activity.counts.reassigned,
 				recovered: this.#archivedRecovered + this.activity.counts.recovered } : {}) };
@@ -405,6 +422,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	status(name: string) {
 		const slot = this.lookup(name);
+		const review = slot.skippedFor && this.#reviews?.get(slot.member.workerId);
 		const response = slot.state === "working" && slot.member.visibility === "shared" && !slot.killed && !slot.lost
 			? slot.backend?.response : undefined;
 		const outcome = slot.state === "failed" || slot.state === "completed" ? this.#board.outcome(slot.member.workerId) : undefined;
@@ -416,7 +434,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			...(slot.queueReason ? { queueReason: slot.queueReason } : {}),
 			...(slot.blocker && slot.reason !== "handed_off" ? { blocker: slot.blocker } : {}),
 			...(slot.skippedReview ? { skippedReview: slot.skippedReview } : {}),
-			...(slot.skippedFor ? { skippedFor: slot.skippedFor } : {}),
+			...(slot.skippedFor ? { skippedFor: slot.skippedFor, review: review ? this.reviewDetail(review) : undefined } : {}),
 			...(slot.replaces ? { replaces: slot.replaces } : {}),
 			...(slot.recovery ? { recovery: slot.recovery.state, replacedBy: slot.recovery.replacement,
 				recoveryEvidence: slot.recovery.evidence } : {}),
@@ -562,6 +580,58 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return this.#dirty || this.#authors || this.#coordinatorEdit || epoch !== this.#epoch ? "stale" : "unverified";
 	}
 	invalidate(): void { this.#epoch++; this.#revision++; this.#view?.changed(); }
+	reviewProof(reviewId: string) { return this.#reviews?.get(reviewId)?.proof; }
+	/** Re-evaluate only the selected record. Neither a handoff nor a report is itself acceptance. */
+	reviewState(reviewId: string) {
+		const review = this.#reviews?.get(reviewId);
+		if (!review) return;
+		const proof = review.proof;
+		if (!proof) return "pending" as const;
+		if (proof.taskRevision < this.coordination.revisions.lastChange || this.evidence(proof.epoch) === "stale")
+			return "stale" as const;
+		const item = this.#board.outcome(proof.reviewerId);
+		return !item || item.expired || item.seq !== proof.seq ? "unavailable" as const : "reviewed" as const;
+	}
+	private reviewDetail(review: MissedReview) {
+		const { reviewId, name, author, scope, proof } = review;
+		return { reviewId, name, author, scope, state: this.reviewState(reviewId), proof };
+	}
+	private archivedReviews() {
+		const records = [];
+		for (const review of this.#reviews!.values())
+			if (!this.#members.has(review.reviewId)) records.push(this.reviewDetail(review));
+		return records;
+	}
+	recordReview(reviewId: string, reviewerId: string, evidence: string) {
+		const review = this.#reviews?.get(reviewId);
+		if (!review || this.#closed) throw Error("Use a skipped reviewId from current task status.");
+		if (!evidence.trim() || evidence.length > MAX_FIELD_CHARS) throw Error("Include coverage and resolution evidence.");
+		if (review.proof?.reviewerId === reviewerId) {
+			if (review.proof.evidence !== evidence) throw Error("The recorded review evidence cannot be rewritten.");
+			return this.reviewDetail(review);
+		}
+		if (review.proof && this.reviewState(reviewId) === "reviewed") throw Error("This review is already covered.");
+		const author = this.#members.get(review.authorId);
+		if (author && author.state !== "completed" && author.state !== "killed" &&
+			author.recovery?.state !== "recovered" && !(author.state === "waiting" && !author.blockId &&
+				(author.reason === "normal" || author.reason === "handed_off")))
+			throw Error("Resolve the author's handoff before arranging a review.");
+		const slot = this.#members.get(reviewerId);
+		if (!slot || slot.member.capability !== "verifier" || slot.state !== "completed" ||
+			slot.taskId !== this.#taskId || slot.reviewStart === undefined || slot.reviewStart < review.handoff.after ||
+			slot.reviewScope !== review.scope || reviewerId === reviewId || reviewerId === review.authorId)
+			throw Error("Use an independent verifier assigned the same scope after handoff.");
+		const item = this.#board.readSubmission(reviewerId);
+		if (!item || item.originalBytes !== undefined || !item.text.trim())
+			throw Error("Reveal if needed and read the complete verifier report. Truncated or expired reports cannot cover a review.");
+		if (slot.taskRevision < this.coordination.revisions.lastChange || this.evidence(item.epoch) === "stale")
+			throw Error("Stale review. Check the latest requirements and candidate before reassigning.");
+		review.proof = Object.freeze({ reviewerId, reviewer: item.name, seq: item.seq, epoch: item.epoch,
+			taskRevision: slot.taskRevision, evidence });
+		this.#revision++;
+		if (this.#members.has(reviewId)) this.#view?.changed(review.name);
+		return this.reviewDetail(review);
+	}
 	private failedMember(name: string): Slot {
 		const slot = this.lookup(name);
 		if (this.#closed || slot.state !== "failed" || slot.recovery?.state === "recovered")
@@ -574,7 +644,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#revision++;
 		for (const id of chain.failures) {
 			const failed = this.#members.get(id)!;
-			if (chain.state === "recovered") this.#board.recovered(id);
+			if (chain.state === "recovered") {
+				if (failed.reviewHandoff) failed.reviewHandoff.after = this.#revision;
+				this.#board.recovered(id);
+			}
 			this.progress(failed, chain.state);
 			this.#view?.changed(failed.member.name);
 		}
@@ -991,6 +1064,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 					if (!build.interruptedBy.blindGroup) {
 						slot.skippedFor = build.interruptedBy.name;
 						const author = this.#members.get(build.interruptedBy.workerId);
+						if (slot.taskId === this.#taskId) {
+							const { workerId, name } = slot.member;
+							// Share only the cutoff, so a later takeover advances all affected reviews in O(1).
+							const handoff = author?.reviewHandoff ?? { after: 0 };
+							handoff.after = ++this.#revision;
+							if (author) author.reviewHandoff = handoff;
+							(this.#reviews ??= new Map()).set(workerId, { reviewId: workerId, name, authorId: build.interruptedBy.workerId,
+								author: slot.skippedFor, scope: slot.assignment!.scope, handoff });
+						}
 						if (author && (author.state === "waiting" || author.state === "failed")) {
 							author.skippedReview ??= slot.member.name;
 							this.#view?.changed(author.member.name);
@@ -1046,6 +1128,10 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			}
 			slot.held = true;
 			slot.epoch = this.#epoch;
+			if (review && this.#reviews) {
+				slot.reviewStart = this.#revision;
+				slot.reviewScope = slot.assignment!.scope;
+			}
 			this.#running++;
 			if (slot.member.capability === "verifier") this.#verifying++;
 			this.#routes.set(slot.member.route, count + 1);
@@ -1469,6 +1555,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			this.progress(slot, slot.resume ? "sleeping" : "waiting");
 		}
 		this.#revision++;
+		if (slot.reviewHandoff) slot.reviewHandoff.after = this.#revision;
 		this.#view?.changed(slot.member.name);
 	}
 	decide(action: "resume" | "takeover", name: string, blockerId: string, text?: string, scope?: string) {
@@ -1539,15 +1626,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				if (remaining < 0) omittedFailures++;
 				else (failures ??= []).push({ name, role: slot.member.capability, replacedBy });
 			}
-			if (!slot?.skippedFor) continue;
-			remaining -= slot.member.name.length + slot.skippedFor.length + 32;
-			if (remaining < 0) omittedReviews++;
-			else skippedReviews.push({ name: slot.member.name, author: slot.skippedFor });
 		}
-		for (const review of this.#archivedReviews) {
-			remaining -= review.name.length + review.author.length + 32;
+		if (this.#reviews) for (const review of this.#reviews.values()) {
+			const state = this.reviewState(review.reviewId);
+			if (state === "reviewed") continue;
+			remaining -= review.name.length + review.author.length + 64;
 			if (remaining < 0) omittedReviews++;
-			else skippedReviews.push(review);
+			else skippedReviews.push({ name: review.name, author: review.author, state });
 		}
 		// Prefer actual file owners when a long-lived team exceeds the prompt excerpt budget.
 		let budget = SCOPE_LIST_BUDGET;
@@ -1799,7 +1884,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 	}
 	private clearArchivedTask(): void {
 		this.#archivedRecovered = this.#omittedReviews = 0;
-		if (this.#archivedReviews.length) this.#archivedReviews = [];
+		this.#archivedReviews = 0;
+		if (!this.#reviews) return;
+		this.#reviews = undefined;
+		for (const slot of this.#members.values()) {
+			slot.reviewScope = undefined;
+			slot.reviewStart = undefined;
+			slot.reviewHandoff = undefined;
+		}
+		this.#view?.changed();
 	}
 	revoke(): void {
 		if (this.#closed) return;
