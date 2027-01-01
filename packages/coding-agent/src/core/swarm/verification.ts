@@ -62,7 +62,7 @@ function relative(value: string): boolean {
 }
 
 export function requestFor(spec: unknown, workerId: string, scopeId: string, targetEpoch: number, mode?: SessionPermissionMode,
-	taskId = scopeId, taskRevision = 0): VerificationRequest {
+	taskId = scopeId, taskRevision = 0, defaultSourceId?: number): VerificationRequest {
 	if (!(requestSchema ??= Compile(verificationSchema)).Check(spec) || !spec.requestId.trim() || spec.requestId.includes("\0") ||
 		Buffer.byteLength(JSON.stringify(spec)) > POST_BYTES) throw Error("Invalid or oversized verification request");
 	const commands: CheckCommand[] = [];
@@ -82,7 +82,8 @@ export function requestFor(spec: unknown, workerId: string, scopeId: string, tar
 	if (dependsOn) Object.freeze(dependsOn);
 	const request: VerificationRequest = { requestId: spec.requestId, workerId, scopeId, taskId, taskRevision, targetEpoch,
 		commands, inputs, expectedCheck: spec.expectedCheck, purpose: spec.purpose };
-	if (spec.sourceId !== undefined) request.sourceId = spec.sourceId;
+	const sourceId = spec.sourceId ?? defaultSourceId;
+	if (sourceId !== undefined) request.sourceId = sourceId;
 	if (dependsOn) request.dependsOn = dependsOn;
 	return Object.freeze(request);
 }

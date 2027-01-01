@@ -2582,6 +2582,9 @@ for (const scenario of ["stable", "external", "denied input", "changed", "binary
 			if (build) {
 				assert.equal(readFileSync(join(f.root, "probe.py"), "utf8"), "before");
 				assert.equal(team.checkStatus(spec.requestId).result?.status, "unverified");
+				const sourceId = team.summary().rootSourceId!;
+				assert.equal(JSON.parse(team.readVerification(spec.requestId)).request.sourceId, sourceId);
+				assert.equal(team.track({ sourceId, name: "suite", kind: "exit_zero", evidenceId: spec.requestId }).state, "covered");
 			}
 		} finally { handoff.resolve(); }
 	}
@@ -2594,6 +2597,7 @@ for (const scenario of ["stable", "external", "denied input", "changed", "binary
 		assert.equal(team.status("writer").reason, "normal");
 		assert.equal(team.status(member.name).state, "completed");
 		assert.equal(readFileSync(join(f.root, "probe.py"), "utf8"), "after");
+		assert.equal(team.completion().firstGap?.state, "workspace_changed");
 	}
 	assert.equal(turn, 9);
 	const history = f.sessionManager.getBranch();
@@ -2676,11 +2680,14 @@ for (const scenario of ["stable", "external", "denied input", "changed", "binary
 	assert.match(JSON.stringify(requests.at(-1).messages.at(-1)), /proof-from-parent/);
 	assert.equal(team.outcome(member.name)?.text, "private-conclusion");
 	assert.equal(f.internal.footerDataProvider.getExtensionStatuses().get("swarm"), undefined);
-	assert.deepEqual(f.internal.workerDock.render(120), []);
+	const dock = f.internal.workerDock.render(120);
+	if (build) assert.match(dock.join(""), /上次覆盖 0\/1.*验收待确认/);
+	else assert.deepEqual(dock, []);
 	const rows = f.internal.chatContainer.render(150).join("\n");
 	assert.doesNotMatch(rows, /private-conclusion|proof-from-parent|unit-check|Private Swarm|workerId|fact-check/);
 	assert.match(rows, /final report/);
 	await submit("/swarm stop");
+	assert.equal(f.internal.workerDock.render(120).join(""), "");
 	f.internal.chatContainer.clear();
 	f.internal.renderSessionEntries(history);
 	assert.doesNotMatch(f.internal.chatContainer.render(150).join("\n"), /private-conclusion|proof-from-parent|unit-check|Private Swarm|workerId|fact-check/);

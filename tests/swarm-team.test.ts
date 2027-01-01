@@ -3746,6 +3746,17 @@ for (const scenario of ["failure", "task before", "task during", "task after", "
 	team.board("id-review", { ...request, post: { ...request.post, verification: next } });
 	assert.equal(team.checkStatus(next.requestId).request.taskId, team.summary().taskId);
 	assert.equal(team.checkStatus(next.requestId).request.taskRevision, team.summary().taskRevision);
+	const sourceId = team.summary().rootSourceId!;
+	const criterion = { sourceId, name: "suite", kind: "exit_zero" as const, evidenceId: next.requestId };
+	if (revision) {
+		assert.equal(team.checkStatus(next.requestId).request.sourceId, undefined);
+		assert.throws(() => team.track(criterion), /no sourceId/i);
+		assert.throws(() => team.track({ ...criterion, sourceId: 2 }), /no sourceId/i);
+	} else {
+		assert.equal(team.track(criterion).state, "pending");
+		if (scenario.startsWith("task ")) assert.throws(() =>
+			team.track({ ...criterion, name: "old", evidenceId: verification.requestId }), /current task/);
+	}
 	assert.equal(team.checkStatus(next.requestId).issue, undefined);
 	assert.equal(opens, scenario === "task before" ? 0 : 1);
 	assert.equal(released, opens);
@@ -3828,7 +3839,9 @@ test("retests keep the original failure and success across receipt rollover with
 	async function run(exit: number, input = "same", command = "npm test") {
 		const requestId: string = next ?? "run-" + counts.runs;
 		const commands = [{ ...verification.commands[0], command }];
-		team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId, commands, sourceId: 1 } } });
+		// The initial implicit source must share failure history with an explicit retest.
+		team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, requestId, commands,
+			...(counts.runs && { sourceId: 1 }) } } });
 		finish("review", { status: "blocked", text: "verify" });
 		await team.waitForIdle();
 		team.read(JSON.parse(team.read()).cursor);
@@ -3925,16 +3938,20 @@ test("rolling user sources keep the active restriction and never reuse an expire
 test("idle alone never proves declared coverage, and rechecking references never starts work", async t => {
 	const { team, accept, finish } = fixture();
 	t.after(() => team.drain());
+	team.selectTask("earlier task");
 	team.selectTask("run the unit suite");
+	const sourceId = team.summary().rootSourceId!;
+	assert.equal(sourceId, 2);
 	const { SwarmPanel } = await import("../packages/coding-agent/src/modes/interactive/components/swarm-panel.ts");
 	(await import("../packages/coding-agent/src/modes/interactive/theme/theme.ts")).initTheme("dark", false);
 	const panel = new SwarmPanel(team, { terminal: { rows: 24 }, requestRender() {} } as unknown as import("@super-pi/tui").TUI, () => {});
 	assert.doesNotMatch(panel.render(100).join(""), /覆盖|验收/);
 	accept(reviewer);
 	await tick();
-	team.board("id-review", { ...request, post: { ...request.post, verification: { ...verification, sourceId: 1 } } });
-	const criterion = { sourceId: 1, name: "suite", kind: "exit_zero" as const, evidenceId: verification.requestId };
-	assert.equal(team.track(criterion).state, "pending");
+	// The verifier may ask before the coordinator has registered the first condition.
+	team.board("id-review", request);
+	const criterion = { sourceId, name: "suite", kind: "exit_zero" as const };
+	assert.equal(team.track(criterion).state, "missing");
 	assert.match(panel.render(22).join(""), /条件待核对/);
 	finish("review", { status: "blocked", text: "verify" });
 	await team.waitForIdle();
@@ -3943,6 +3960,10 @@ test("idle alone never proves declared coverage, and rechecking references never
 	await tick();
 	finish("review");
 	await team.waitForIdle();
+	const link = { ...criterion, evidenceId: verification.requestId, version: 1 };
+	assert.equal(team.track(link).state, "covered");
+	assert.equal(team.track(link).version, 2);
+	assert.equal(team.checkStatus(verification.requestId).request.sourceId, sourceId);
 	assert.equal(team.completion().blocker, "pending_event");
 	team.wake.acknowledge(team.wake.snapshot());
 	assert.equal(team.completion().acceptance, "declared_facts_only");
@@ -3960,6 +3981,7 @@ test("idle alone never proves declared coverage, and rechecking references never
 	team.coordination.user("also test the CLI");
 	assert.match(panel.render(100).join(""), /条件待核对/);
 	assert.equal(team.completion().unmappedSources, 1);
+	assert.throws(() => team.track({ ...link, sourceId: sourceId + 1, version: undefined }), /same task and source/);
 	const updated = panel.render(100);
 	assert.match(updated.join(""), /上次覆盖 1\/1.*未关联要求 1/);
 	assert.equal(team.completion().acceptance, "incomplete");

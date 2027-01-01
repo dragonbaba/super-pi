@@ -49,6 +49,8 @@ export type MemberIdentity = Pick<Member, "workerId" | "name" | "route" | "capab
 	"charter" | "thinkingLevel" | "blindGroup" | "after">;
 export interface Check {
 	readonly request: VerificationRequest;
+	// Omitted source on a retry must resolve exactly as on the original submission.
+	readonly defaultSourceId?: number;
 	identity?: { criterionId: string; criterionVersion: string };
 	id: string;
 	// One reference for the coordinator's request and one for the reserved or delivered reply.
@@ -483,7 +485,7 @@ export class Board {
 		}
 		return ids;
 	}
-	request(request: VerificationRequest): Check {
+	request(request: VerificationRequest, defaultSourceId?: number): Check {
 		const from = this.shared(request.workerId);
 		if (from.member?.capability !== "verifier" || from.reserved) throw Error("Unavailable verification inbox");
 		if (this.#checks.has(request.requestId)) throw Error("Verification request ID already in use");
@@ -507,7 +509,7 @@ export class Board {
 			const input = oldest.result?.inputDigest;
 			if (input && this.#latestByInput.get(input) === oldest) this.#latestByInput.delete(input);
 		}
-		const check: Check = { id, request, state: "pending", unread: 2, upstream };
+		const check: Check = { id, request, defaultSourceId, state: "pending", unread: 2, upstream };
 		this.#checks.set(request.requestId, check);
 		from.nextVerificationId = undefined;
 		from.reserved = check;
