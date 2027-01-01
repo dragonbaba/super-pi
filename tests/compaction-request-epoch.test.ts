@@ -1,10 +1,43 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { estimateContextTokens, withHistoricalContextUsage } from "../packages/ai/src/utils/estimate.ts";
-import { SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
+import { buildSessionContext, SessionManager } from "../packages/coding-agent/src/core/session-manager.ts";
 import { convertToLlm, convertToLlmWithUsageEpoch } from "../packages/coding-agent/src/core/messages.ts";
 import { compactionEpochFixture, epochAssistant } from "./helpers/compaction-epoch-fixture.ts";
 import { assertResponsesSuffix, selectResponsesSuffix } from "../packages/coding-agent/src/core/responses-history.ts";
+
+test("checkpoint restoration reads just the retained path while full context recovers branch settings", () => {
+	const manager = SessionManager.inMemory();
+	manager.appendThinkingLevelChange("high");
+	const fork = manager.appendModelChange("first", "one");
+	manager.appendModelChange("other", "two");
+	manager.branch(fork);
+	const archived = manager.appendMessage({ role: "user", content: "archived", timestamp: 1 });
+	const retained = epochAssistant(512, 2);
+	const kept = manager.appendMessage(retained);
+	const checkpoint = manager.appendCompaction("summary", kept, 500);
+	manager.appendMessage({ role: "user", content: "after", timestamp: 3 });
+	const history = manager.getEntries();
+	const expected = buildSessionContext(history);
+	assert.equal(expected.thinkingLevel, "high");
+	assert.equal(expected.model?.modelId, retained.model);
+	assert.equal(expected.messages.length, 3);
+	manager.getEntries = () => assert.fail("restoring a checkpoint must not copy the complete journal");
+	assert.deepEqual(manager.buildSessionContext(), expected);
+	const byId = (manager as any).byId as Map<string, unknown>;
+	const get = byId.get.bind(byId);
+	byId.get = id => { assert.notEqual(id, archived); return get(id); };
+	assert.deepEqual(manager.buildContextMessages(), expected.messages);
+	assert.equal(manager.buildContextEntries()[0].id, checkpoint);
+	manager.appendCompaction("next", archived, 500, undefined, false, undefined, []);
+	assert.equal(manager.buildContextMessages().length, 1);
+	byId.get = get;
+	manager.branch(fork);
+	assert.deepEqual(manager.buildSessionContext().model, { provider: "first", modelId: "one" });
+	manager.resetLeaf();
+	assert.deepEqual(manager.buildSessionContext(), { messages: [], thinkingLevel: "off", model: null });
+	assert.deepEqual(buildSessionContext(history, "missing"), expected);
+});
 
 for (const legacy of [false, true]) test(`Responses suffix stops at the active checkpoint and its retained range, legacy=${legacy}`, () => {
 	const manager = SessionManager.inMemory();
