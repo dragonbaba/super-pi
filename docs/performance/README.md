@@ -303,11 +303,14 @@ npm run --silent -- bench:stream -- --paced-16ms
 
 The cold model-runtime benchmark launches one independent child process per sample, including module loading and production offline runtime construction without credential refresh. The warm fixture constructs another runtime in the already-loaded benchmark process. Both verify `modelCount === profiledModelCount` and record provider/model counts. Use matching Phase 2 and Phase 3 worktrees on the same machine to enforce the Phase 3 cold and warm startup p95 regression budget of at most 5%.
 
-Save baseline and candidate JSON outside the source tree (or under ignored `.artifacts/`) and compare them with:
+Save baseline and candidate JSON in the current task directory under `.task-tmp/`. Run the first command for an intersection report. The second example checks a stream fixture on a pinned machine.
 
 ```text
 npm run --silent -- bench:compare -- baseline.json candidate.json
+npm run --silent -- bench:compare -- baseline.json candidate.json --gate --same updates --same snapshots --max-increase p95Ms=10
 ```
+
+`--gate` requires a nonempty baseline, measured runs and every baseline metric in the candidate. Each repeatable `--same name` requires an unchanged value. Each `--max-increase name=percent` checks a nonnegative cost, with zero baselines requiring zero. Either rule enables the gate and requires the named metric on both sides. A violation exits nonzero. Keep deterministic output and allocation checks in the normal PR tests. Calibrate timing rules from repeated samples on a fixed runner. The example threshold is illustrative.
 
 Comparison is rejected unless benchmark/fixture, Node version, platform, architecture, warm-up and measured run counts, CPU identity/core count, total memory, terminal dimensions/type, Kitty mode, and exposed-GC mode match. Commit and measurement timestamp are expected to differ and are not comparability keys.
 

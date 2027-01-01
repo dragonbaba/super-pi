@@ -41,7 +41,7 @@ const paths: Record<string, readonly string[]> = {
 	"packages/tui/src/components/settings-list.ts": ["renderMainList", "applyFilter", "getSettingLabel"],
 	"packages/tui/src/components/markdown.ts": ["renderToken", "renderInlineTokens", "renderList", "renderTable", "trimPartialClosingFences", "appendLines"],
 	"packages/ai/src/utils/fifo-queue.ts": ["enqueue", "dequeue", "clear"],
-	"packages/ai/src/utils/event-stream.ts": ["push", "end", "finishWaitingConsumers"],
+	"packages/ai/src/utils/event-stream.ts": ["push", "end", "finishWaitingConsumers", "[Symbol.asyncIterator]"],
 	"packages/dynamic-instructions/src/index.ts": ["restoreHashes", "messageHashes", "visibleEntryHashes"],
 	"packages/tui/src/layout.ts": ["getScrollViewBox", "findScrollViewBox", "getScrollViewsAt", "collectScrollViews"],
 	"packages/tui/src/tui-alt-screen.ts": ["prepareKittyScreen"],
