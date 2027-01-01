@@ -25,22 +25,35 @@ test("data reads use the complete capture rather than decorated display, and det
 		const content = attachCapturedOutput([{ type: "text", text: "tail [Showing lines / Full output]" }], source);
 		const captured = await owner.capture(result(content), "test");
 		assert.equal(captured.outputs[0].complete, true);
-		const page = await read(owner, captured.outputs[0].ref, { format: "json", path: ["results"], offset: 2, limit: 4 });
-		assert.deepEqual(page.data.map((item: any) => item.id), [2, 3, 4, 5]); assert.equal(page.nextOffset, 6);
-		assert.equal(page.complete, false); assert.equal(page.sourceComplete, true);
+		const ref = captured.outputs[0].ref;
+		const options = { format: "json", path: ["results"], offset: 2, limit: 4 };
 		const original = JSON.parse;
 		let parses = 0;
 		t.mock.method(JSON, "parse", (text: string) => {
 			if (text === json) parses++;
 			return original(text);
 		});
-		const options = { format: "json", paths: [["results", 343, "id"], ["status"], ["results", 0, "id"], ["status"]] };
-		const fields = await read(owner, captured.outputs[0].ref, options);
+		const page = await read(owner, ref, options);
+		assert.deepEqual(page.data.map((item: any) => item.id), [2, 3, 4, 5]); assert.equal(page.nextOffset, 6);
+		assert.equal(page.complete, false); assert.equal(page.sourceComplete, true);
+		page.data[0].id = 42;
+		const next = await read(owner, ref, { ...options, offset: page.nextOffset });
+		assert.equal(next.data[0].id, 6);
+		assert.equal(next.nextOffset, 10);
+		const paths = { format: "json", paths: [["results", 343, "id"], ["status"], ["results", 0, "id"], ["status"]] };
+		const fields = await read(owner, ref, paths);
 		assert.deepEqual(fields, { data: [343, "completed", 0, "completed"], complete: true, nextOffset: null });
 		assert.equal(parses, 1);
+		assert.equal((owner as any).pageCache, undefined);
+		assert.equal((await read(owner, ref, options)).data[0].id, 2);
+		await assert.rejects(owner.read(ref, options, AbortSignal.abort()), /abort/i);
+		assert.equal((owner as any).pageCache, undefined);
+		await read(owner, ref, options);
+		assert.equal(parses, 3);
 		if (source.kind !== "file") return;
 		writeFileSync(source.path, json.replace('"completed"', '"corrupted"'));
-		await assert.rejects(owner.read(captured.outputs[0].ref, options), /OUTPUT_CHANGED/);
+		await assert.rejects(owner.read(ref, options), /OUTPUT_CHANGED/);
+		assert.equal((owner as any).pageCache, undefined);
 	} finally { owner.clear(); await output.discardTempFile(); }
 });
 
@@ -92,6 +105,8 @@ test("unknown/incomplete output, invalid JSON, missing fields and malformed sele
 	const valid = await owner.capture(result(attachCapturedOutput([{ type: "text", text: "display" }], { kind: "text", text: '{"a":[1,2]}' })), "valid");
 	const ref = valid.outputs[0].ref;
 	await assert.rejects(owner.read(ref, { format: "json", path: ["toString"] }), /OUTPUT_PATH_MISSING/);
+	await assert.rejects(owner.read(ref, { limit: 0 }), /positive/);
+	assert.equal((await read(owner, ref, { offset: Number.MAX_SAFE_INTEGER, limit: 1 })).nextOffset, null);
 	for (const options of [null, [], { offset: -1 }, { path: [null] }, { format: "xml" }]) await assert.rejects(owner.read(ref, options));
 	for (const bad of [{ paths: "a" }, { paths: [[null]] }, { paths: [], path: [] }, { paths: [], limit: 1 }])
 		await assert.rejects(owner.read(ref, { format: "json", ...bad }), TypeError);

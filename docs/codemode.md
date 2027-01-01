@@ -161,7 +161,7 @@ const page = await readOutput(result.outputs[0].ref, {
 text(page); // { data, complete, nextOffset, sourceComplete }
 ```
 
-处理连续行时，用一次 `offset/limit` 读取装得下的一页。读取多个分散的 JSON 字段时，可用一次 `paths` 调用。宿主校验并解析文件一次，按请求顺序返回 `data` 数组。所有选中值共享本次返回预算，任一字段缺失会使本次读取失败。下一次调用会重新校验文件。
+处理连续行时，用一次 `offset/limit` 读取装得下的一页。读取多个分散的 JSON 字段时，可用一次 `paths` 调用。宿主校验并解析文件一次，按请求顺序返回 `data` 数组。所有选中值共享本次返回预算，任一字段缺失会使本次读取失败。下一次调用会重新校验文件。连续读取同一文件的 JSON 页时，每个活动分支最多复用一个已解析文档和一个校验缓冲区。仅缓存不超过 4 MiB 且逗号与左括号（`[`、`{`）合计不超过 65,536 的文档，超出时照常读取。末页、失败、切换引用、驱逐和分支重置会释放缓存。
 
 ```js
 const { data: [firstId, lastId, status] } = await readOutput(result.outputs[0].ref, {
@@ -182,7 +182,7 @@ ConvertTo-Json -InputObject $rows -Compress
 
 `path` 是精确字段名或数组下标；`offset/limit` 对选中的数组或字符串分页。不传选择参数返回完整的小值，超出既有桥接预算时选择更小的字段或页。MCP 数据默认 JSON；shell 默认 text，只有输出确为一个 JSON 文档时才选择 JSON，因为 stdout/stderr 合并捕获。JSON 要求 `complete: true`，被截断的保存文件、不确定的捕获和无效 JSON 会明确报数据错误，原始执行状态保持不变。后台 shell 的日志随任务结束清理，不签发这种引用。
 
-分页以 `nextOffset === null` 为结束条件。仍有下一页时 `complete` 为 `false`，到末页才反映源捕获状态。分页另附 `sourceComplete`，对应 `outputs[i].complete`。即使原始捕获完整，第一页也可能只含部分数据。请使用正数 `limit` 让游标前进。
+分页以 `nextOffset === null` 为结束条件。仍有下一页时 `complete` 为 `false`，到末页才反映源捕获状态。分页另附 `sourceComplete`，对应 `outputs[i].complete`。即使原始捕获完整，第一页也可能只含部分数据。`offset` 必须是非负安全整数，`limit` 必须是正安全整数。传入零长度会报错。
 
 **从已有输出看图**　有文件就直接 `read` 图片。若已完成的前台命令只输出一张完整的单行 Base64 图片，可在当前脚本或后续脚本中使用下面的写法。先检查命令状态，使用已返回的原始输出引用。不要打印编码文本、发送第一页残图或重跑命令。
 

@@ -3,13 +3,28 @@ import { BoundedJson } from "@super-pi/codemode/bounded-json";
 import { MAX_VALUE_CHARS } from "@super-pi/codemode/limits";
 import { MAX_CODEMODE_RETAINED_CHARS, MAX_CODEMODE_RETAINED_RESULTS } from "./codemode-constants.ts";
 import { MCP_SOURCE_BYTES, serializeMcpStructured, verifiedMcpSource, type McpTypedSource } from "./tool-result-source.ts";
-import { capturedOutput, readCapturedOutput, type CapturedOutput } from "./tools/captured-output.ts";
+import { capturedOutput, readCapturedOutput, readVerifiedFile, type CapturedOutput } from "./tools/captured-output.ts";
 import { OutputAccumulator } from "./tools/output-accumulator.ts";
 import { readShellExecution } from "./tools/shell-execution.ts";
 
 export interface OutputReference { ref: string; format: "text" | "json"; complete: boolean | "unknown"; }
 type FieldPath = (string | number)[];
 interface OutputRecord { source: CapturedOutput; reference: OutputReference; chars: number; }
+interface JsonPageCache { record: OutputRecord; root: unknown; scratch?: Buffer; }
+const MAX_PAGE_CACHE_BYTES = 4 * 1024 * 1024;
+const MAX_PAGE_CACHE_ENTRIES = 64 * 1024;
+
+// For valid JSON, commas and opening delimiters bound element, key and
+// container counts. Punctuation inside strings can only turn a hit into a miss.
+function fitsPageCache(text: string): boolean {
+	let entries = 0;
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if ((code === 44 || code === 91 || code === 123) && ++entries > MAX_PAGE_CACHE_ENTRIES) return false;
+	}
+	return true;
+}
+
 const OUTPUT_CHUNK_CHARS = 16 * 1024;
 const STRUCTURED_CAPTURE_OPTIONS = Object.freeze({ maxBytes: 1, maxLines: 1, maxSpillBytes: MCP_SOURCE_BYTES, captureData: true });
 
@@ -25,8 +40,9 @@ export class CodemodeOutputs {
 	private closed = false;
 	/** One disk/JSON buffer at a time, even when scripts request parallel data pages. */
 	private reading: Promise<void> | undefined;
+	private pageCache?: JsonPageCache;
 
-	clear(): void { this.generation++; this.records.clear(); this.chars = 0; }
+	clear(): void { this.generation++; this.pageCache = undefined; this.records.clear(); this.chars = 0; }
 	close(): void { this.closed = true; this.clear(); }
 
 	async capture(result: ToolResultMessage, ref: string): Promise<{ outputs: OutputReference[]; structured: Map<McpTypedSource, string> }> {
@@ -60,10 +76,13 @@ export class CodemodeOutputs {
 	}
 
 	private keep(ref: string, source: CapturedOutput, format: OutputReference["format"], complete: OutputReference["complete"]): OutputReference {
+		if (this.pageCache?.record.reference.ref === ref) this.pageCache = undefined;
 		const chars = source.kind === "text" ? source.text.length : 0;
 		while (this.records.size && (this.records.size >= MAX_CODEMODE_RETAINED_RESULTS || this.chars + chars > MAX_CODEMODE_RETAINED_CHARS)) {
 			const key = this.records.keys().next().value!;
-			this.chars -= this.records.get(key)!.chars; this.records.delete(key);
+			const evicted = this.records.get(key)!;
+			if (this.pageCache?.record === evicted) this.pageCache = undefined;
+			this.chars -= evicted.chars; this.records.delete(key);
 		}
 		const reference = { ref, format, complete: source.kind === "file" && source.capped ? false : complete };
 		this.records.set(ref, { source, reference, chars }); this.chars += chars;
@@ -79,11 +98,13 @@ export class CodemodeOutputs {
 		// One deferred for this explicit data operation, never per output chunk/progress.
 		let release!: () => void;
 		this.reading = new Promise<void>(resolve => { release = resolve; });
-		try { return await this.readInner(ref, input, signal); }
+		const previous = this.pageCache;
+		this.pageCache = undefined;
+		try { return await this.readInner(ref, input, signal, previous); }
 		finally { this.reading = undefined; release(); }
 	}
 
-	private async readInner(ref: unknown, input: unknown, signal?: AbortSignal): Promise<object> {
+	private async readInner(ref: unknown, input: unknown, signal: AbortSignal | undefined, previous?: JsonPageCache): Promise<object> {
 		if (typeof ref !== "string" || !this.records.has(ref)) throw new Error("[OUTPUT_REF_UNAVAILABLE] Unknown output reference. Pass an entry from result.outputs as readOutput(entry.ref); show(result.ref) displays the result. For expired or missing output refs, use the recorded Output path if available. Do not rerun completed tools.");
 		if (input !== undefined && (!input || typeof input !== "object" || Array.isArray(input))) throw new TypeError("readOutput options must be an object");
 		const options = (input ?? {}) as { format?: string; path?: FieldPath; paths?: FieldPath[]; offset?: number; limit?: number };
@@ -97,12 +118,26 @@ export class CodemodeOutputs {
 			if (!Array.isArray(options.paths)) throw new TypeError("readOutput paths must be an array of field paths");
 			for (const path of options.paths) validateFieldPath(path);
 		} else if (options.path !== undefined) validateFieldPath(options.path);
-		for (const value of [options.offset, options.limit]) if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new RangeError("readOutput offset/limit must be nonnegative safe integers");
-		const text = await readCapturedOutput(record.source, signal);
+		if (options.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0))
+			throw new RangeError("readOutput offset must be a nonnegative safe integer");
+		if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit <= 0))
+			throw new RangeError("readOutput limit must be a positive safe integer");
+
+		const cache = format === "json" && previous?.record === record ? previous : undefined;
+		const source = record.source;
+		let text = "";
+		if (cache && source.kind === "file") {
+			cache.scratch ??= Buffer.allocUnsafe(source.bytes + 1);
+			await readVerifiedFile(source, signal, cache.scratch);
+		} else {
+			text = await readCapturedOutput(source, signal);
+		}
+		signal?.throwIfAborted();
 		if (generation !== this.generation || this.records.get(ref) !== record) throw new Error("[OUTPUT_EXPIRED] Output owner changed during read");
-		let value: unknown;
-		try { value = format === "json" ? JSON.parse(text) : text; }
+		let root: unknown;
+		try { root = cache ? cache.root : format === "json" ? JSON.parse(text) : text; }
 		catch { throw new Error("[OUTPUT_INVALID_JSON] The original complete output is not JSON. Execution status is unchanged; do not rerun completed commands."); }
+		let value = root;
 		if (options.paths) {
 			// Only references to the selected fields are staged. The existing encoder
 			// bounds the entire reply, including repeated selections of a large value.
@@ -120,7 +155,14 @@ export class CodemodeOutputs {
 		const sourceComplete = record.reference.complete;
 		try {
 			const complete = nextOffset === null ? sourceComplete : false;
-			return this.serializer.encode({ data: value, complete, nextOffset, sourceComplete: paged ? sourceComplete : undefined }, MAX_VALUE_CHARS);
+			const reply = this.serializer.encode({ data: value, complete, nextOffset, sourceComplete: paged ? sourceComplete : undefined }, MAX_VALUE_CHARS);
+			// Only encoded data leaves this owner. Terminal pages and errors drop both
+			// the parsed document and verification buffer instead of pinning results.
+			if (nextOffset !== null && format === "json" && source.kind === "file" && source.bytes <= MAX_PAGE_CACHE_BYTES) {
+				if (cache) this.pageCache = cache;
+				else if (fitsPageCache(text)) this.pageCache = { record, root };
+			}
+			return reply;
 		} catch (error) {
 			if (!(error instanceof RangeError)) throw error;
 			// A large string trips the normal encoder's lower bound before emission.
