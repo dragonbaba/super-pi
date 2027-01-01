@@ -3870,7 +3870,8 @@ export class AgentSession {
 		const pending = this._pendingLengthRecovery;
 		this._pendingLengthRecovery = undefined;
 		if (!pending || pending.sessionId !== this.sessionId) return;
-		const checkpoint = getLatestCompactionEntry(this.sessionManager.getBranch());
+		const history = this._compactionHistory();
+		const checkpoint = Array.isArray(history) ? getLatestCompactionEntry(history) : history.checkpoint;
 		if (checkpoint?.id !== pending.compactionId) return;
 		const messages = this.agent.state.messages;
 		if (success && messages[0]?.role === "compactionSummary" && messages[0].summary === checkpoint.summary) {
@@ -3888,7 +3889,7 @@ export class AgentSession {
 			);
 		}
 		// Failure restores the original attempt too, keeping live and disk contexts equal.
-		this.agent.state.messages = this.sessionManager.buildSessionContext().messages;
+		this.agent.state.messages = this.sessionManager.buildContextMessages();
 		this._swarm?.interactive?.coordination.compacted();
 		this._rebuildToolResultUiCanonicalIndex();
 	}
@@ -4932,21 +4933,17 @@ export class AgentSession {
 				summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage, retainedTail,
 			);
 			this._autoCompactionRequestBlock = undefined;
-			const newEntries = this.sessionManager.getEntries();
-			const sessionContext = this.sessionManager.buildSessionContext();
+			const restoredMessages = this.sessionManager.buildContextMessages();
 			this._clearEvidenceBranch();
 			this._toolResultPresentation?.clearProjectionRecords();
-			this.agent.state.messages = sessionContext.messages;
+			this.agent.state.messages = restoredMessages;
 			this._swarm?.interactive?.coordination.compacted();
 			this._rebuildToolResultUiCanonicalIndex();
-			const estimatedTokensAfter = estimateMessagesTokens(sessionContext.messages);
+			const estimatedTokensAfter = estimateMessagesTokens(restoredMessages);
 
 			// Get the saved compaction entry for the extension event
-			const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.id === savedCompactionId) as
-				| CompactionEntry
-				| undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
+			const savedCompactionEntry = this.sessionManager.getEntry(savedCompactionId);
+			if (this._extensionRunner && savedCompactionEntry?.type === "compaction") {
 				await this._extensionRunner.emit({
 					type: "session_compact",
 					compactionEntry: savedCompactionEntry,
@@ -5359,25 +5356,21 @@ export class AgentSession {
 					abandonedEntryId: pathEntries[abandonedLengthIndex].id,
 				};
 			}
-			const newEntries = this.sessionManager.getEntries();
-			const sessionContext = this.sessionManager.buildSessionContext();
+			const restoredMessages = this.sessionManager.buildContextMessages();
 			this._clearEvidenceBranch();
 			this._toolResultPresentation?.clearProjectionRecords();
 			// A running continuation must retain its projection even if a post-save hook
 			// times out. Final success/failure still settles the newest durable fallback.
 			this.agent.state.messages = continuingRecovery && omitted
-				? omitLengthRecoveryMessages(sessionContext.messages, omitted)
-				: sessionContext.messages;
+				? omitLengthRecoveryMessages(restoredMessages, omitted)
+				: restoredMessages;
 			this._swarm?.interactive?.coordination.compacted();
 			this._rebuildToolResultUiCanonicalIndex();
-			const estimatedTokensAfter = estimateMessagesTokens(sessionContext.messages);
+			const estimatedTokensAfter = estimateMessagesTokens(restoredMessages);
 
 			// Get the saved compaction entry for the extension event
-			const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.id === savedCompactionId) as
-				| CompactionEntry
-				| undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
+			const savedCompactionEntry = this.sessionManager.getEntry(savedCompactionId);
+			if (this._extensionRunner && savedCompactionEntry?.type === "compaction") {
 				await this._extensionRunner.emit({
 					type: "session_compact",
 					compactionEntry: savedCompactionEntry,

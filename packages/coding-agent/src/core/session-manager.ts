@@ -395,49 +395,63 @@ function buildEntryIndex(entries: SessionEntry[], byId?: Map<string, SessionEntr
 	return index;
 }
 
-function buildSessionPath(
-	entries: SessionEntry[],
-	leafId?: string | null,
-	byId?: Map<string, SessionEntry>,
-): SessionEntry[] {
-	const index = buildEntryIndex(entries, byId);
-	let leaf: SessionEntry | undefined;
-	if (leafId === null) {
-		return [];
-	}
-	if (leafId) {
-		leaf = index.get(leafId);
-	}
-	leaf ??= entries[entries.length - 1];
-	if (!leaf) {
-		return [];
-	}
-
-	const path: SessionEntry[] = [];
-	let current: SessionEntry | undefined = leaf;
-	while (current) {
-		path.push(current);
-		current = current.parentId ? index.get(current.parentId) : undefined;
-	}
-	path.reverse();
-	return path;
+interface ContextPath {
+	entries: SessionEntry[];
+	legacyRetainedCount: number;
+	model: SessionContext["model"];
+	thinkingLevel: string;
 }
 
-function getSessionContextSettings(path: SessionEntry[]): Pick<SessionContext, "thinkingLevel" | "model"> {
-	let thinkingLevel = "off";
-	let model: { provider: string; modelId: string } | null = null;
-
-	for (const entry of path) {
-		if (entry.type === "thinking_level_change") {
-			thinkingLevel = entry.thinkingLevel;
-		} else if (entry.type === "model_change") {
-			model = { provider: entry.provider, modelId: entry.modelId };
-		} else if (entry.type === "message" && entry.message.role === "assistant") {
-			model = { provider: entry.message.provider, modelId: entry.message.model };
+// Walk backwards once. Settings can predate the latest checkpoint, whereas
+// restoring only the messages after a compaction can stop at its retained range.
+function collectContextPath(
+	index: Map<string, SessionEntry>, leaf: SessionEntry | undefined, restoreSettings: boolean,
+): ContextPath {
+	const entries: SessionEntry[] = [];
+	let checkpoint: CompactionEntry | undefined;
+	let afterCheckpoint = 0;
+	let collectingTail = false;
+	let model: SessionContext["model"] = null;
+	let thinkingLevel: string | undefined;
+	let current = leaf;
+	while (current) {
+		if (restoreSettings) {
+			if (current.type === "thinking_level_change") thinkingLevel ??= current.thinkingLevel;
+			else if (!model && current.type === "model_change") model = { provider: current.provider, modelId: current.modelId };
+			else if (!model && current.type === "message" && current.message.role === "assistant")
+				model = { provider: current.message.provider, modelId: current.message.model };
 		}
+		if (!checkpoint) {
+			if (current.type === "compaction") {
+				checkpoint = current;
+				afterCheckpoint = entries.length;
+				collectingTail = !checkpoint.retainedTail;
+			} else entries.push(current);
+		} else if (collectingTail) {
+			entries.push(current);
+			if (current.id === checkpoint.firstKeptEntryId) collectingTail = false;
+		}
+		if (checkpoint && !collectingTail && (!restoreSettings || (model && thinkingLevel !== undefined))) break;
+		current = current.parentId ? index.get(current.parentId) : undefined;
 	}
+	let legacyRetainedCount = 0;
+	if (checkpoint) {
+		// A missing legacy anchor retains none of the earlier branch.
+		if (collectingTail) entries.length = afterCheckpoint;
+		legacyRetainedCount = entries.length - afterCheckpoint;
+		entries.push(checkpoint);
+	}
+	entries.reverse();
+	for (let i = 1; i <= legacyRetainedCount; i++) entries[i] = legacyRetainedEntry(entries[i]);
+	return { entries, legacyRetainedCount, thinkingLevel: thinkingLevel ?? "off", model };
+}
 
-	return { thinkingLevel, model };
+function contextFromEntries(
+	entries: SessionEntry[], leafId: string | null | undefined, byId: Map<string, SessionEntry> | undefined, restoreSettings: boolean,
+): ContextPath {
+	const index = buildEntryIndex(entries, byId);
+	const leaf = leafId === null ? undefined : (leafId ? index.get(leafId) : undefined) ?? entries[entries.length - 1];
+	return collectContextPath(index, leaf, restoreSettings);
 }
 
 /**
@@ -499,25 +513,7 @@ export function buildContextEntries(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionEntry[] {
-	const path = buildSessionPath(entries, leafId, byId);
-	let compactionIdx = path.length - 1;
-	while (compactionIdx >= 0 && path[compactionIdx].type !== "compaction") compactionIdx--;
-	if (compactionIdx < 0) {
-		return path;
-	}
-
-	const compaction = path[compactionIdx] as CompactionEntry;
-	const contextEntries: SessionEntry[] = [compaction];
-	if (!compaction.retainedTail) {
-		let foundFirstKept = false;
-		for (let i = 0; i < compactionIdx; i++) {
-			const entry = path[i];
-			if (entry.id === compaction.firstKeptEntryId) foundFirstKept = true;
-			if (foundFirstKept) contextEntries.push(legacyRetainedEntry(entry));
-		}
-	}
-	for (let i = compactionIdx + 1; i < path.length; i++) contextEntries.push(path[i]);
-	return contextEntries;
+	return contextFromEntries(entries, leafId, byId, false).entries;
 }
 
 /**
@@ -530,12 +526,15 @@ export function buildSessionContext(
 	leafId?: string | null,
 	byId?: Map<string, SessionEntry>,
 ): SessionContext {
-	const path = buildSessionPath(entries, leafId, byId);
-	const { thinkingLevel, model } = getSessionContextSettings(path);
-	const contextEntries = buildContextEntries(entries, leafId, byId);
-	const first = contextEntries[0];
-	const legacyRetainedCount = first?.type === "compaction" && !first.retainedTail
-		? contextEntries.length - (path.length - path.indexOf(first)) : 0;
+	return materializeContext(contextFromEntries(entries, leafId, byId, true));
+}
+
+function materializeContext(path: ContextPath): SessionContext {
+	return { messages: materializeContextMessages(path), thinkingLevel: path.thinkingLevel, model: path.model };
+}
+
+function materializeContextMessages(path: ContextPath): AgentMessage[] {
+	const { entries: contextEntries, legacyRetainedCount } = path;
 	const messages: AgentMessage[] = [];
 	for (let index = 0; index < contextEntries.length; index++) {
 		const entry = contextEntries[index];
@@ -544,7 +543,7 @@ export function buildSessionContext(
 			messages.push(index > 0 && index <= legacyRetainedCount && message.role === "assistant" ? withHistoricalContextUsage(message) : message);
 		}
 	}
-	return { messages, thinkingLevel, model };
+	return messages;
 }
 
 /**
@@ -1520,7 +1519,17 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildContextEntries(): SessionEntry[] {
-		return buildContextEntries(this.getEntries(), this.leafId, this.byId);
+		return this.currentContextPath(false).entries;
+	}
+
+	private currentContextPath(restoreSettings: boolean): ContextPath {
+		const leaf = this.leafId === null ? undefined : this.getLeafEntry() ?? this.getEntries().at(-1);
+		return collectContextPath(this.byId, leaf, restoreSettings);
+	}
+
+	/** A live session keeps its current model and thinking level through compaction. */
+	buildContextMessages(): AgentMessage[] {
+		return materializeContextMessages(this.currentContextPath(false));
 	}
 
 	/**
@@ -1528,7 +1537,7 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildSessionContext(): SessionContext {
-		return buildSessionContext(this.getEntries(), this.leafId, this.byId);
+		return materializeContext(this.currentContextPath(true));
 	}
 
 	/**
