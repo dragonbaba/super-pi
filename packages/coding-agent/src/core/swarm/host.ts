@@ -90,8 +90,10 @@ const parameters = Type.Object({
 	continueTurn: Type.Optional(Type.Boolean({ description: "Spawn only. Continue independent work alongside readers. Active verifiers and blind members require a read-only workspace until handoff." })),
 	sourceId: Type.Optional(Type.Integer({ ...sourceIdSchema, description: "Read the original user requirement. Start at status.latestSourceId, follow previousSourceId. Only users may revise or withdraw it." })),
 	offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
+		description: "read(name) only. UTF-16 units, preserving pairs. If clipped, reduce limit at the same offset, then follow nextOffset." })),
 	name: Type.Optional(address), blindGroup: Type.Optional(address),
-	cursor: Type.Optional(Type.String({ maxLength: 36, description: "Confirm a read page. Ordinary blockers return to you once the worker yields. Handle them via resume or takeover. This never approves checks." })), requestId: Type.Optional(Type.String({ ...requestIdSchema,
+	cursor: Type.Optional(Type.String({ maxLength: 36, description: "Only the UUID from inbox read(). Never SDK or file cursors. Handle returned blockers via resume or takeover once the worker yields. This never approves checks." })), requestId: Type.Optional(Type.String({ ...requestIdSchema,
 		description: "For new keyed spawns use nextSpawnId when issued. In the same team retry with the original requestId and batch even after a task change. Never re-key expired work." })),
 	postScope: Type.Optional(Type.String({ minLength: 36, maxLength: 36,
 		description: "Post with requestId only. For new posts copy status.postScope when present. Retries must keep the original scope, including omission. Never re-key expired work." })),
@@ -100,7 +102,7 @@ const parameters = Type.Object({
 }, { additionalProperties: false });
 
 type PostReceipt = { key: string; id: string };
-type Action = { action: "status" } | { action: "wait" } | { action: "read"; name?: string; requestId?: string; cursor?: string; sourceId?: number; offset?: number; observationId?: string; criteriaOffset?: number }
+type Action = { action: "status" } | { action: "wait" } | { action: "read"; name?: string; requestId?: string; cursor?: string; sourceId?: number; offset?: number; limit?: number; observationId?: string; criteriaOffset?: number }
 	| { action: "track"; criterion: Criterion }
 	| { action: "observe"; observationId: string; sampling: Sampling; sourceId?: number }
 	| { action: "stop_observation"; observationId: string }
@@ -118,7 +120,7 @@ type Action = { action: "status" } | { action: "wait" } | { action: "read"; name
 function invalidFields(action: unknown): never {
 	switch (action) {
 		case "status": case "models": case "wait": throw Error("Use action " + action + " alone.");
-		case "read": throw Error("Use read alone for inbox, or with exactly one of name, requestId, observationId, criteriaOffset, a returned cursor or sourceId. Only read(name) and read(sourceId) accept a returned offset.");
+		case "read": throw Error("Use read alone for inbox, or with exactly one of name, requestId, observationId, criteriaOffset, a returned cursor or sourceId. Only read(name) and read(sourceId) accept offset. Only read(name) accepts limit.");
 		case "reveal": throw Error("Use reveal with blindGroup only, plus a returned offset for another page.");
 		case "kill": throw Error("Use kill with name only.");
 		case "stop_command": throw Error("Use stop_command with name and requestId from status.exclusiveCommand.");
@@ -181,9 +183,11 @@ function control(input: Record<string, unknown>): Action {
 			if (keys === 2 && input.observationId) return { action: "read", observationId: input.observationId };
 			if (input.sourceId !== undefined && keys === (input.offset === undefined ? 2 : 3))
 				return { action: "read", sourceId: input.sourceId, offset: input.offset };
-			if (keys === 3 && input.name && input.offset !== undefined && input.offset <= REPORT_BYTES) return { action: "read", name: input.name, offset: input.offset };
-			if (keys === 1 || keys === 2 && (input.name || input.requestId || input.cursor))
-				return { action: "read", name: input.name, requestId: input.requestId, cursor: input.cursor };
+			if (input.name && keys === 2 + Number(input.offset !== undefined) + Number(input.limit !== undefined) &&
+				(input.offset === undefined || input.offset <= REPORT_BYTES))
+				return { action: "read", name: input.name, offset: input.offset, limit: input.limit };
+			if (keys === 1 || keys === 2 && (input.requestId || input.cursor))
+				return { action: "read", requestId: input.requestId, cursor: input.cursor };
 			break;
 		case "post": {
 			const postScope = input.postScope;
@@ -305,11 +309,11 @@ const COORDINATOR_GUIDANCE = DIRECT_CALL +
 	"Handle wake_ready now. Wait for active work. Never poll. " +
 	"For confirmed stuck shells use stop_command(name,requestId) from status.exclusiveCommand. " +
 	"Batch follow-ups via post(kind:work,requestId,assignments:[{name,text},...]). " +
-	"Use read alone for inbox, pass each cursor even at remaining=0. Check status.pendingChecks, read(requestId), verify(requestId,commands) only as approved. " +
+	"Inbox: read() then pass only its cursor even at remaining=0. Check status.pendingChecks, read(requestId), verify(requestId,commands) only as approved. " +
 	"Call verify alone. It resumes the verifier. Stay read-only until handoff. " +
 	"Use resume(name,blockerId,text) or takeover(name,blockerId) from status. Only resume can revise scope. Notes only inform. " +
 	"Reveal blind failures first. Check partial work. Use replaces or recover(name,text) after verification. " +
-	"Use read(name), nextOffset as offset. Save evidence. Fully read reports may expire. Fresh work requestId except identical retries. Unless the user asks, omit launches, member names, route- IDs, workerId and blindGroup.";
+	"Reports: read(name), follow nextOffset. Save evidence before expiry. Fresh work requestId except identical retries. Unless the user asks, omit launches, member names, route- IDs, workerId and blindGroup.";
 
 const BOOST_GUIDANCE = "Boost: open with one fresh blind group in a single spawn. Give only facts, scope and criteria. Prefer different families and independent methods. " +
 	"Reveal that group before the next stage. Challenge competing explanations with a counterexample or minimal experiment. Decide by evidence, never by vote. " +
@@ -681,7 +685,7 @@ export class SwarmHost {
 				if (cmd.observationId) return JSON.stringify(team.observations.read(cmd.observationId));
 				if (cmd.sourceId !== undefined) return team.coordination.revisions.read(cmd.sourceId, cmd.offset);
 				if (cmd.requestId) return team.readVerification(cmd.requestId);
-				if (cmd.name) return team.readReport(cmd.name, cmd.offset);
+				if (cmd.name) return team.readReport(cmd.name, cmd.offset, cmd.limit);
 				return team.read(cmd.cursor);
 			case "reveal": return team.readReveal(cmd.blindGroup, cmd.offset);
 			case "kill": team.kill(cmd.name); return JSON.stringify({ stopping: cmd.name });

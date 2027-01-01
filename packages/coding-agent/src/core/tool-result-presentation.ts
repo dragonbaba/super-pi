@@ -29,6 +29,11 @@ const ARTIFACT_PREFIX = "tra1.";
 const SOURCE_IDENTITY_PREFIX = "tool-result-source-v1\0";
 const NOTICE_PREFIX = "[Tool result truncated. Continue with cursor ";
 const NOTICE_SUFFIX = ".]";
+// The SDK continuation stays on the presentation. The model can only page reports
+// through Swarm itself. In particular a continuation must never acknowledge mail.
+const SWARM_NOTICE: Readonly<TextContent> = Object.freeze({
+	type: "text", text: "[Swarm clipped. For reports retry read(name,offset,limit) with smaller limit. Inbox cursors only.]",
+});
 const READ_NOTICE_SUFFIX = ". Source lines omitted; the recorded snapshot range is not full model visibility. For edits needing omitted lines, read with offset/limit and use that read's paired snapshot and anchors. Continuation/artifact are historical, not a fresh read.]";
 const READ_OMITTED_SUFFIX = ". Read output omitted: budget cannot fit complete source lines and paired snapshot metadata. This view supplies neither source lines nor snapshot anchors. Read a smaller range with offset/limit, or increase the tool-result budget. Continuation/artifact are historical, not a fresh read.]";
 const READ_LAYOUT_ERROR = "Read projection requires each source-line block to be followed by paired metadata before the next read. Restore the read hook layout before retrying; the canonical result is unchanged.";
@@ -246,6 +251,7 @@ interface CursorState {
 }
 
 interface SourceScan {
+	swarm: boolean;
 	readGroupCount: number;
 	readLinesBlock: number;
 	readMetadataBlock: number;
@@ -284,6 +290,7 @@ interface ProjectionBuild {
 
 interface SourceMessageLike {
 	role: "toolResult";
+	toolName?: string;
 	toolCallId: string;
 	content: readonly ToolResultPresentationContent[];
 }
@@ -328,6 +335,11 @@ interface ProjectionRecord {
 }
 
 type ProjectionRecordAdmission = "write" | "provider" | "continuation";
+
+function matchesProjectionSource(record: ProjectionRecord | undefined, message: ToolResultMessage): record is ProjectionRecord {
+	return record !== undefined && record.toolCallId === message.toolCallId && record.sourceContent === message.content &&
+		record.sourceScan.swarm === (message.toolName === "swarm");
+}
 
 export function createToolResultPresentationCounters(): ToolResultPresentationCounters {
 	return {
@@ -506,7 +518,8 @@ function isToolResultPresentationV2(value: unknown): value is ToolResultPresenta
 				truncation.originalTextCodeUnits >= truncation.retainedTextCodeUnits &&
 				truncation.omittedTextCodeUnits === truncation.originalTextCodeUnits - truncation.retainedTextCodeUnits &&
 				notice?.type === "text" &&
-				(notice.text === NOTICE_PREFIX + cursor + NOTICE_SUFFIX || notice.text === NOTICE_PREFIX + cursor + READ_NOTICE_SUFFIX || notice.text === NOTICE_PREFIX + cursor + READ_OMITTED_SUFFIX)
+				(notice.text === SWARM_NOTICE.text || notice.text === NOTICE_PREFIX + cursor + NOTICE_SUFFIX ||
+					notice.text === NOTICE_PREFIX + cursor + READ_NOTICE_SUFFIX || notice.text === NOTICE_PREFIX + cursor + READ_OMITTED_SUFFIX)
 			);
 		}
 		return false;
@@ -885,6 +898,7 @@ function validateArtifactIdentity(
 function scanSource(
 	content: readonly ToolResultPresentationContent[],
 	counters: ToolResultPresentationCounters,
+	swarm: boolean,
 ): SourceScan {
 	counters.fullSourceEstimatorScans++;
 	const estimate = estimateToolOutputTokens(content);
@@ -981,6 +995,7 @@ function scanSource(
 	counters.sourceDigestConstructions++;
 	const sha256 = digest.digest("hex");
 	return {
+		swarm,
 		mcpInput,
 		readGroupCount,
 		readLinesBlock,
@@ -1092,7 +1107,8 @@ function buildProjection(
 	const projected: ToolResultPresentationContent[] = [];
 	appendPrefix(projected, content, start, counters);
 	const noticeBlockIndex = projected.length;
-	projected.push({ type: "text", text: NOTICE_PREFIX + cursor + (sourceScan.readLinesBlock >= 0 ? READ_NOTICE_SUFFIX : NOTICE_SUFFIX) });
+	projected.push(sourceScan.swarm ? SWARM_NOTICE :
+		{ type: "text", text: NOTICE_PREFIX + cursor + (sourceScan.readLinesBlock >= 0 ? READ_NOTICE_SUFFIX : NOTICE_SUFFIX) });
 	appendSuffix(projected, content, end, counters);
 	counters.modelProjectionArraysCreated++;
 	return {
@@ -1147,7 +1163,7 @@ function buildFullOmissionProjection(
 		sourceScan.estimate.estimatedTokens,
 		counters,
 	);
-	const projected: ToolResultPresentationContent[] = [{
+	const projected: ToolResultPresentationContent[] = [sourceScan.swarm ? SWARM_NOTICE : {
 		type: "text",
 		text: NOTICE_PREFIX + cursor + (sourceScan.readLinesBlock >= 0 ? READ_OMITTED_SUFFIX : NOTICE_SUFFIX),
 	}];
@@ -1618,9 +1634,10 @@ export class ToolResultPresentationOwner {
 	private createArtifactResolutionRecord(
 		content: readonly ToolResultPresentationContent[],
 		toolCallId: string,
+		toolName?: string,
 	): ProjectionRecord {
 		this.counters.projectionRecordMisses++;
-		const sourceScan = scanSource(content, this.counters);
+		const sourceScan = scanSource(content, this.counters, toolName === "swarm");
 		const sourceKey = createSourceKey(this.sessionId, toolCallId, this.counters);
 		return {
 			contextualNext: undefined,
@@ -1654,10 +1671,12 @@ export class ToolResultPresentationOwner {
 		content: readonly ToolResultPresentationContent[],
 		toolCallId: string,
 		admission: ProjectionRecordAdmission = "write",
+		toolName?: string,
 	): ProjectionRecord {
 		const records = this.projectionRecords;
 		const existing = records?.get(toolCallId);
-		if (existing?.sourceContent === content) {
+		const swarm = toolName === "swarm";
+		if (existing?.sourceContent === content && existing.sourceScan.swarm === swarm) {
 			const staleArtifactOnlyRecord =
 				existing.projection === undefined &&
 				existing.artifact !== undefined &&
@@ -1675,10 +1694,11 @@ export class ToolResultPresentationOwner {
 				return existing;
 			}
 		}
-		const sourceScan = scanSource(content, this.counters);
+		const sourceScan = scanSource(content, this.counters, swarm);
 		if (
 			existing &&
 			admission === "provider" &&
+			existing.sourceScan.swarm === swarm &&
 			existing.sourceScan.sha256 === sourceScan.sha256 &&
 			existing.sourceContent.length === content.length &&
 			existing.sourceScan.estimate.rawUtf8Bytes === sourceScan.estimate.rawUtf8Bytes &&
@@ -1839,7 +1859,7 @@ export class ToolResultPresentationOwner {
 				throw new ToolResultContinuationError("stale-cursor", "Continuation cursor is ambiguous.");
 			}
 			matchedSourceIdentity = true;
-			const record = this.getOrCreateProjectionRecord(candidate.content, candidate.toolCallId, "continuation");
+			const record = this.getOrCreateProjectionRecord(candidate.content, candidate.toolCallId, "continuation", candidate.toolName);
 			if (record.sourceDigest !== state.sourceDigest) continue;
 			resolved = record;
 			resolvedIndex = index;
@@ -1893,7 +1913,7 @@ export class ToolResultPresentationOwner {
 				throw new ToolResultArtifactError("stale-artifact", "Tool-result artifact identity is ambiguous.");
 			}
 			matchedSourceIdentity = true;
-			const record = this.createArtifactResolutionRecord(candidate.content, candidate.toolCallId);
+			const record = this.createArtifactResolutionRecord(candidate.content, candidate.toolCallId, candidate.toolName);
 			if (record.sourceScan.sha256 !== state.sha256) continue;
 			resolved = record;
 			resolvedIndex = index;
@@ -2022,8 +2042,8 @@ export class ToolResultPresentationOwner {
 	}
 
 	create(legacyContent: readonly ToolResultPresentationContent[]): ToolResultPresentationV1 | undefined;
-	create(legacyContent: readonly ToolResultPresentationContent[], toolCallId: string, projectedSource?: ToolResultProjectedUiSource): ToolResultPresentation | undefined;
-	create(legacyContent: readonly ToolResultPresentationContent[], toolCallId?: string, projectedSource?: ToolResultProjectedUiSource): ToolResultPresentation | undefined {
+	create(legacyContent: readonly ToolResultPresentationContent[], toolCallId: string, projectedSource?: ToolResultProjectedUiSource, toolName?: string): ToolResultPresentation | undefined;
+	create(legacyContent: readonly ToolResultPresentationContent[], toolCallId?: string, projectedSource?: ToolResultProjectedUiSource, toolName?: string): ToolResultPresentation | undefined {
 		if (!this.accepting) return undefined;
 		const projectedBudgetTokens = projectedSource?.budgetTokens;
 		if (projectedSource && (projectedSource.toolCallId !== toolCallId || !projectedSource.projection || !Number.isSafeInteger(projectedBudgetTokens) || projectedBudgetTokens! <= 0 || this.budgetTokens === undefined || projectedBudgetTokens! > this.budgetTokens)) throw new RangeError("Invalid projected UI source");
@@ -2044,7 +2064,7 @@ export class ToolResultPresentationOwner {
 		let presentation: ToolResultPresentation;
 		if (this.budgetTokens !== undefined) {
 			if (!toolCallId) throw new TypeError("A toolCallId is required for budgeted tool-result presentation");
-			const record = this.getOrCreateProjectionRecord(legacyContent, toolCallId);
+			const record = this.getOrCreateProjectionRecord(legacyContent, toolCallId, "write", toolName);
 			const budgetTokens = projectedBudgetTokens ?? this.budgetTokens;
 			const projection = projectedSource?.projection ?? record.projection;
 			if (projection && projectedBudgetTokens !== undefined) this.ensureArtifactDescriptor(record);
@@ -2258,9 +2278,9 @@ export class ToolResultPresentationOwner {
 		observer?: ToolResultProjectionObserver,
 	): ToolResultMessage {
 		const resident = this.projectionRecords?.get(message.toolCallId);
-		if (resident?.sourceContent === message.content) this.counters.residentReadHits++;
+		if (matchesProjectionSource(resident, message)) this.counters.residentReadHits++;
 		else this.counters.providerReadMisses++;
-		const record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider");
+		const record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider", message.toolName);
 		let projection = record.projection;
 		let projectionObserved = false;
 		const capture: ToolResultProjectedUiSource | undefined = sources && (projection || imagePolicy) ? { toolCallId: message.toolCallId, budgetTokens: this.budgetTokens!, projection, retainedCodeUnits: 0 } : undefined;
@@ -2313,9 +2333,9 @@ export class ToolResultPresentationOwner {
 	): ToolResultMessage {
 		let candidateBudget = Math.min(toolBudgetTokens, contextBudgetTokens);
 		const resident = this.projectionRecords?.get(message.toolCallId);
-		if (resident?.sourceContent === message.content) this.counters.residentReadHits++;
+		if (matchesProjectionSource(resident, message)) this.counters.residentReadHits++;
 		else this.counters.providerReadMisses++;
-		const record = preparedRecord ?? this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider");
+		const record = preparedRecord ?? this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider", message.toolName);
 		candidateBudget = Math.max(candidateBudget, record.contextualMinimumToolTokens);
 		if (keepFull || record.contextualMinimumIsSource && candidateBudget >= record.contextualMinimumToolTokens && contextBudgetTokens >= record.contextualMinimumContextTokens) {
 			this.counters.contextualProjectionPasses++;
@@ -2607,7 +2627,7 @@ export class ToolResultPresentationOwner {
 				const message = messages[index]!;
 				if (message.role !== "toolResult") continue;
 				try {
-					const record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider");
+					const record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider", message.toolName);
 					this.measureContextualMinimum(message, record, imagePolicy, toolCalling);
 					minimumToolTokens += record.contextualMinimumToolTokens;
 					minimumContextTokens += record.contextualMinimumContextTokens;
@@ -2643,11 +2663,11 @@ export class ToolResultPresentationOwner {
 				const message = messages[index]!;
 				if (message.role !== "toolResult") continue;
 				let record: ProjectionRecord;
-				if (alternative?.toolCallId === message.toolCallId && alternative.sourceContent === message.content) {
+				if (matchesProjectionSource(alternative, message)) {
 					record = alternative;
 					alternative = alternative.contextualNext;
 				} else {
-					record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider");
+					record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider", message.toolName);
 					this.measureContextualMinimum(message, record, imagePolicy, toolCalling);
 				}
 				if (this.preferFullContextualSource(record, minimumToolTokens, minimumContextTokens, remainingToolTokens, remainingContextTokens)) {
@@ -2666,11 +2686,11 @@ export class ToolResultPresentationOwner {
 					const message = messages[index]!;
 					if (message.role !== "toolResult") continue;
 					let record: ProjectionRecord;
-					if (alternative?.toolCallId === message.toolCallId && alternative.sourceContent === message.content) {
+					if (matchesProjectionSource(alternative, message)) {
 						record = alternative;
 						alternative = alternative.contextualNext;
 					} else {
-						record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider");
+						record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider", message.toolName);
 						this.measureContextualMinimum(message, record, imagePolicy, toolCalling);
 					}
 					exactSelection.set(choiceIndex++, record.contextualMinimumToolTokens, record.contextualMinimumContextTokens,
@@ -2698,11 +2718,11 @@ export class ToolResultPresentationOwner {
 				if (message.role !== "toolResult") continue;
 				if (index <= assistantIndex) continue;
 				let record: ProjectionRecord;
-				if (prepared?.toolCallId === message.toolCallId && prepared.sourceContent === message.content) {
+				if (matchesProjectionSource(prepared, message)) {
 					record = prepared;
 					prepared = prepared.contextualNext;
 				} else {
-					record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider");
+					record = this.getOrCreateProjectionRecord(message.content, message.toolCallId, "provider", message.toolName);
 					this.measureContextualMinimum(message, record, imagePolicy, toolCalling);
 				}
 				// Replay scalar choices rather than retaining an unbounded selection

@@ -4316,7 +4316,7 @@ test("member pages and reveal pages independently protect bodies, including on p
 	assert.equal(board.availableSubmissions, 0);
 	assert.equal(board.outcome("id-blind"), undefined);
 	const blind = board.reveal("secret")[0];
-	function page(item: typeof first, offset = 0) { return JSON.parse(reportPage(item, offset, board)); }
+	function page(item: typeof first, offset = 0, limit?: number) { return JSON.parse(reportPage(item, offset, board, limit)); }
 	assert.equal(page(blind, page(blind).nextOffset).nextOffset, undefined);
 	assert.equal(board.availableSubmissions, 0);
 	assert.equal(page(first, escaped.length - 1).text.length, 1);
@@ -4336,7 +4336,20 @@ test("member pages and reveal pages independently protect bodies, including on p
 	assert.equal(board.outcome("id-other")?.expired, true);
 	assert.equal(board.outcome("id-first"), first);
 	assert.equal(board.outcome("id-blind"), blind);
-	assert.equal(page(first, next).text, escaped.slice(next));
+	// A gap cannot finish the report. Retrying a clipped noninitial page may
+	// cross the old boundary without ever starting a page there.
+	assert.equal(page(first, next + 1).nextOffset, undefined);
+	assert.equal(board.availableSubmissions, 0);
+	assert.equal(page(first, next, 256).nextOffset, next + 256);
+	const retry = page(first, next, 100);
+	assert.equal(retry.nextOffset, next + 100);
+	assert.equal(board.availableSubmissions, 0);
+	assert.equal(retry.text + page(first, retry.nextOffset).text, escaped.slice(next));
+	assert.equal(board.availableSubmissions, 1);
+	// If it was the final page that got clipped, rereading pins it until the new tail.
+	const partial = page(first, next, 150);
+	assert.equal(board.availableSubmissions, 0);
+	assert.equal(page(first, partial.nextOffset).nextOffset, undefined);
 	board.reserve([member("again")]);
 	assert.equal(board.outcome("id-first")!.expired, true);
 	assert.equal(board.availableSubmissions, 0);

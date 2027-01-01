@@ -200,6 +200,7 @@
 - [Swarm 验证回执轮换](evidence/swarm-verification-receipts.md)记录持续验证、两端收件确认、取消清理和旧编号防重放。
 - [Swarm 验证身份与执行事实](evidence/swarm-verification-evidence.md)记录任务切换、部分执行、回执过期、重复失效提示及收件页开销。
 - [Swarm 用户修订与依赖](evidence/swarm-task-revisions.md)记录用户来源、条件替换、依赖失效、跨任务隔离和定向回归。
+- [Swarm 报告分页与收件确认](evidence/swarm-report-pagination.md)记录真实会话游标报错、按正文位置续读和投影开销。
 - [Swarm 共享报告保留](evidence/swarm-report-retention.md)记录字节回收、连续翻页、旧地址查询、盲组保护和面板刷新。
 - [Swarm 成员轮换与派工重试](evidence/swarm-member-turnover.md)记录连续交接、同名重用、旧地址保护、收件依赖和派工开销。
 - [Swarm 盲组与接管链归档](evidence/swarm-terminal-archives.md)记录揭示续页、预览正文、失败恢复、补审关系以及混合交接和渲染开销。

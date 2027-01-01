@@ -35,13 +35,17 @@ export function conclusion(parts: readonly { type: string; text?: string }[]) {
 	return bytes > REPORT_BYTES ? { text: excerpt(text, REPORT_BYTES), originalBytes: bytes } : { text };
 }
 
+function splitsSurrogate(text: string, offset: number): boolean {
+	return (text.charCodeAt(offset) & 0xfc00) === 0xdc00 && (text.charCodeAt(offset - 1) & 0xfc00) === 0xd800;
+}
+
 // Paging here is independent of inbox acknowledgement. Only sealed, visible submissions reach these functions.
-export function reportPage(item: Submission, offset = 0, board?: Board): string {
+export function reportPage(item: Submission, offset = 0, board?: Board, limit?: number): string {
 	if (item.expired) return JSON.stringify(item);
 	const text = item.text;
-	if (offset > 0 && (offset >= text.length || (text.charCodeAt(offset) & 0xfc00) === 0xdc00))
+	if (offset > 0 && (offset >= text.length || splitsSurrogate(text, offset)))
 		throw Error("Use the returned report offset");
-	if (!offset && text.length < PAGE_BYTES) {
+	if (!offset && text.length < PAGE_BYTES && (limit === undefined || text.length <= limit)) {
 		const full = JSON.stringify(item);
 		if (Buffer.byteLength(full) <= PAGE_BYTES) {
 			board?.reported(item, 0, text.length);
@@ -49,8 +53,10 @@ export function reportPage(item: Submission, offset = 0, board?: Board): string 
 		}
 	}
 	// JSON can escape one UTF-16 unit as six ASCII bytes. Keep space for the envelope.
-	let end = Math.min(text.length, offset + Math.floor(PAGE_BYTES / 8));
-	if ((text.charCodeAt(end) & 0xfc00) === 0xdc00) end--;
+	const span = Math.min(limit ?? PAGE_BYTES, Math.floor(PAGE_BYTES / 8));
+	let end = Math.min(text.length, offset + span);
+	// A one-unit request must still return a whole supplementary character and make progress.
+	if (splitsSurrogate(text, end)) end += span === 1 ? 1 : -1;
 	const page = JSON.stringify({ ...item, text: text.slice(offset, end), offset, nextOffset: end < text.length ? end : undefined });
 	board?.reported(item, offset, end);
 	return page;

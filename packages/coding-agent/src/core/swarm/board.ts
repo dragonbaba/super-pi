@@ -171,10 +171,14 @@ export class Board {
 	reported(item: Submission, offset: number, end: number): void {
 		const inbox = this.#inboxes.get(item.workerId);
 		if (!inbox || inbox.final !== item || item.expired) return;
-		if (offset !== 0 && offset !== inbox.nextOffset) {
-			if (end === item.text.length || inbox.nextOffset !== item.text.length) return;
-			inbox.nextOffset = undefined;
-		} else inbox.nextOffset = end;
+		if (offset !== 0) {
+			const next = inbox.nextOffset;
+			if (next === undefined || offset > next) return;
+			// Smaller retries can overlap a contiguous prefix. Keep its furthest end
+			// unless a partial reread of a completed report must pin it again.
+			if (end <= next && (next !== item.text.length || end === next)) return;
+		}
+		inbox.nextOffset = end;
 		this.refresh(inbox);
 	}
 	/** An open reveal owns its entire snapshot, even rows already read by name. */
