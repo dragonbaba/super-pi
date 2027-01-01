@@ -17,7 +17,7 @@ import {
 	type EventDeliveryStats,
 	type EventSubscriptionOptions,
 } from "./event-delivery.ts";
-import { type AgentTurnRecovery, createDelegatedToolDispatch, runAgentLoop, runAgentLoopContinue, runHostToolDispatch } from "./agent-loop.ts";
+import { type AgentEventSink, type AgentTurnRecovery, createDelegatedToolDispatch, runAgentLoop, runAgentLoopContinue, runHostToolDispatch } from "./agent-loop.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import { isModelToolSelection, selectModelTools } from "./tool-exposure.ts";
 import type {
@@ -230,6 +230,8 @@ type ActiveRun = {
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
+	failedBatch: boolean;
+	ending: boolean;
 };
 
 type MessageUpdateEvent = Extract<AgentEvent, { type: "message_update" }>;
@@ -627,7 +629,7 @@ export class Agent {
 				this.withUserObservation(messages, queuedAtStart),
 				this.createContextSnapshot(),
 				this.createLoopConfig(options),
-				(event) => this.processEvents(event),
+				this.createRunSink(),
 				signal,
 				this.streamFunction,
 				recovery,
@@ -640,12 +642,28 @@ export class Agent {
 			await runAgentLoopContinue(
 				this.createContextSnapshot(),
 				this.createLoopConfig(),
-				(event) => this.processEvents(event),
+				this.createRunSink(),
 				signal,
 				this.streamFunction,
 				recovery,
 			);
 		});
+	}
+
+	private readonly cancelFailedBatch = (signal: AbortSignal | undefined): void => {
+		const run = this.activeRun;
+		if (!run || run.abortController.signal !== signal || signal.aborted) return;
+		run.failedBatch = true;
+		abortRun(run.abortController);
+	};
+
+	private createRunSink(): AgentEventSink {
+		const run = this.activeRun!;
+		const emit: AgentEventSink = event => {
+			if (this.activeRun === run && !run.ending) return this.processEvents(event);
+		};
+		emit.onParallelFailure = this.cancelFailedBatch;
+		return emit;
 	}
 
 	private createContextSnapshot(): AgentContext {
@@ -741,7 +759,7 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		this.activeRun = { promise, resolve: resolvePromise, abortController };
+		this.activeRun = { promise, resolve: resolvePromise, abortController, failedBatch: false, ending: false };
 		this._abortRequested = false;
 
 		this._state.isStreaming = true;
@@ -752,10 +770,10 @@ export class Agent {
 			onAccepted?.();
 			await executor(abortController.signal);
 		} catch (error) {
-			const aborted = abortController.signal.aborted;
+			const aborted = abortController.signal.aborted && !this.activeRun.failedBatch;
 			// A failed consumer can abandon a still-running provider producer.
 			abortRun(abortController);
-			if (hostOnly) throw error;
+			if (hostOnly || this.activeRun.ending) throw error;
 			await this.handleRunFailure(error, aborted);
 		} finally {
 			this.finishRun();
@@ -832,6 +850,7 @@ export class Agent {
 				break;
 
 			case "agent_end":
+				if (this.activeRun) this.activeRun.ending = true;
 				this._state.streamingMessage = undefined;
 				break;
 		}
@@ -853,7 +872,7 @@ export class Agent {
 				}
 				return;
 			}
-			await this.eventDelivery.publishCritical(event);
+			await this.eventDelivery.publishCritical(event, event.type === "agent_end");
 			if (this.activeRun?.abortController.signal.aborted) this.revokeToolObservation(event);
 			if (event.type === "message_end" && event.message.role === "toolResult") this.onToolResultObserved?.(event.message.toolCallId, event.message.isError);
 		} catch (error) {

@@ -127,6 +127,80 @@ class MutableAssistantFixtureStream implements AsyncIterable<AssistantMessageEve
 	}
 }
 
+test("parallel listener failure cancels siblings and joins the run before reusing a call ID", async () => {
+	let release!: () => void;
+	const siblingGate = new Promise<void>((resolve) => { release = resolve; });
+	let markAborted!: () => void;
+	const aborted = new Promise<void>((resolve) => { markAborted = resolve; });
+	const signals: AbortSignal[] = [];
+	const ends: AbortSignal[] = [];
+	let turn = 0;
+	const agent = new Agent({
+		initialState: { tools: [{
+			name: "probe", label: "probe", description: "fixture", parameters: { type: "object", properties: {} } as never,
+			async execute(id, _args, signal) {
+				if (id === "shared") {
+					signals.push(signal!);
+					if (signals.length === 1) {
+						signal!.addEventListener("abort", markAborted, { once: true });
+						await siblingGate;
+					}
+				}
+				return { content: [{ type: "text", text: "ok" }], details: {} };
+			},
+		}] },
+		streamFn: () => {
+			const ids = ++turn === 1 ? ["fast", "shared"] : turn === 2 ? ["shared"] : [];
+			return {
+				async *[Symbol.asyncIterator]() { yield { type: "done" }; },
+				result: () => ({ role: "assistant", stopReason: ids.length ? "toolUse" : "stop",
+					content: ids.map(id => ({ type: "toolCall", id, name: "probe", arguments: {} })) }),
+			} as never;
+		},
+	});
+	agent.subscribe((event, signal) => {
+		if (event.type !== "tool_execution_end") return;
+		if (event.toolCallId === "fast") throw new Error("critical failure");
+		ends.push(signal);
+	});
+	const running = agent.prompt("first");
+	await aborted;
+	await new Promise<void>(resolve => setImmediate(resolve));
+	try {
+		assert.equal(agent.state.isStreaming, true);
+		assert.ok(agent.state.pendingToolCalls.has("shared"));
+		await assert.rejects(agent.prompt("overlap"), /processing|streaming/i);
+	} finally {
+		release();
+		await running;
+	}
+	assert.equal(agent.state.messages.at(-1)?.role, "assistant");
+	assert.equal((agent.state.messages.at(-1) as AssistantMessage).stopReason, "error");
+	await agent.prompt("next");
+	assert.equal(ends.length, 2);
+	assert.equal(ends[0], signals[0]);
+	assert.equal(ends[1], signals[1]);
+	assert.notEqual(signals[0], signals[1]);
+	assert.equal(agent.state.pendingToolCalls.size, 0);
+});
+
+test("a rejecting terminal subscriber does not replay agent_end or append a failure turn", async () => {
+	const agent = new Agent({ streamFn: () => new AssistantFixtureStream(1) as never });
+	const events: string[] = [];
+	agent.subscribe(event => { if (event.type === "agent_end") events.push("first"); });
+	agent.subscribe(async event => {
+		if (event.type === "agent_end" && events.length === 1) throw Error("terminal failure");
+	});
+	agent.subscribe(event => { if (event.type === "agent_end") events.push("last"); });
+	await assert.rejects(agent.prompt("first"), /terminal failure/);
+	assert.deepEqual(events, ["first", "last"]);
+	assert.equal(agent.state.messages.length, 2);
+	assert.equal(agent.state.isStreaming, false);
+	await agent.prompt("next");
+	assert.deepEqual(events, ["first", "last", "first", "last"]);
+	assert.equal(agent.state.messages.length, 4);
+});
+
 test("observer delivery coalesces repeated assistant updates and preserves the final boundary", async () => {
 	// One pending slot must be overwritten repeatedly; throughput is measured by bench:stream.
 	let snapshots = 0;

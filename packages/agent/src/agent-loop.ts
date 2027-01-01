@@ -39,7 +39,10 @@ import type {
 	StreamFn,
 } from "./types.ts";
 
-export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
+export type AgentEventSink = ((event: AgentEvent) => Promise<void> | void) & {
+	/** Run owner cancels siblings on a failed parallel batch, before joining them. */
+	onParallelFailure?: (signal: AbortSignal | undefined) => void;
+};
 
 /** One prompt's retry handoff. Never attach routing state to a journal message. */
 export interface AgentTurnRecovery {
@@ -787,11 +790,22 @@ async function executeToolCallsParallel(
 		}
 	}
 
+	// Complete any unstarted tail before creating promises. A rejecting cancellation
+	// listener must not strand a started batch without a rejection handler.
+	const canceled = await finalizeUnexecutedToolCalls(toolCalls, nextIndex, emit);
 	const pendingFinalizedCalls: Array<Promise<FinalizedToolCallOutcome>> = [];
 	for (const entry of finalizedCalls)
 		pendingFinalizedCalls.push(typeof entry === "function" ? entry() : Promise.resolve(entry));
-	const canceled = await finalizeUnexecutedToolCalls(toolCalls, nextIndex, emit);
-	const orderedFinalizedCalls = await Promise.all(pendingFinalizedCalls);
+	let orderedFinalizedCalls: FinalizedToolCallOutcome[];
+	try {
+		orderedFinalizedCalls = await Promise.all(pendingFinalizedCalls);
+	} catch (error) {
+		try { emit.onParallelFailure?.(signal); } catch { /* Preserve the first failure. */ }
+		// Fatal path only. Keep authorizations and event ownership until every
+		// started tool, result hook and awaited subscriber has settled.
+		await Promise.allSettled(pendingFinalizedCalls);
+		throw error;
+	}
 	orderedFinalizedCalls.push(...canceled);
 	const messages: ToolResultMessage[] = [];
 	await emitFinalizedToolResults(orderedFinalizedCalls, emit, messages);

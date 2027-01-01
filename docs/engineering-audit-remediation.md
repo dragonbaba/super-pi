@@ -27,4 +27,6 @@
 
 各批的验证记录随对应实现一同更新。
 
+2 · Agent 并行失败与终态投递已通过离线验证。`tests/agent-stream-coalescing.test.ts` 中两个反例从失败转为通过，同 ID 新请求获得独立信号，终态拒绝后下一轮成功。定向 160 项、热路径 141 项、类型检查和离线构建通过。用 `node --expose-gc --experimental-strip-types scripts/bench/stream-events.ts --updates 20000` 复测，快照均为 1，合并 20,001 次，P95 6.38→6.35 ms，峰值堆 40.0→45.7 MB，末值 32.4→31.1 MB。换用 `tui-session-event-allocations.ts --updates 20000 --warmup 2000`，消息和工具的内建监听 Promise 均为 0，采样（含探针 post 和 wrappedFn）1.43→1.11、0.52→0.58 B/次，CPU P95 29→21、37→46 ns，受控回收后堆增量分别为 −31,448 和 +11,312 B。单次采样存在波动，未据此判定提速。取消后仍需等待不响应信号的工具返回。
+
 1 · [Swarm 通知与历史驱逐](evidence/swarm-notification-expiry.md)已完成离线验证。
