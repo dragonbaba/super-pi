@@ -403,8 +403,12 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			return this.#observations.method(id, input.sourceId);
 		}
 		const check = this.#board.check(id);
-		if (!check || check.request.taskId !== this.#taskId || check.request.sourceId !== input.sourceId)
-			throw Error("Use a verification from the same task and source.");
+		if (!check) throw Error("Unknown or expired evidenceId. Use the verification requestId from read(requestId).");
+		if (check.request.taskId !== this.#taskId) throw Error("Use a verification from the current task.");
+		if (check.request.sourceId === undefined)
+			throw Error("This verification has no sourceId. Report the gap. Give the verifier the required sourceId for future checks. Do not replay completed commands.");
+		if (check.request.sourceId !== input.sourceId)
+			throw Error("Use a verification from the same task and source. Check read(requestId).request.sourceId.");
 		return verificationIdentity(check).criterionVersion;
 	}
 	criterionState(row: Criterion): string {
@@ -1628,9 +1632,15 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			const requester = source;
 			if (!requester || target !== coordinator || requester.member.blindGroup || requester.member.capability !== "verifier")
 				throw Error("Only shared verifiers can request checks");
+			const previous = post.verification && this.#board.check(post.verification.requestId);
+			const sources = this.coordination.revisions;
+			// Only the initial assignment and an unchanged single instruction are unambiguous.
+			// Never infer from the latest prompt or relabel an existing receipt after reassignment.
+			let defaultSourceId = previous?.defaultSourceId;
+			if (!previous && post.verification?.sourceId === undefined && requester.taskId === this.#taskId &&
+				requester.taskRevision === 1 && sources.revision === 1) defaultSourceId = sources.rootId;
 			const request = requestFor(post.verification, sender, this.#team!, requester.epoch, requester.grant?.mode,
-				requester.taskId, requester.taskRevision);
-			const previous = this.#board.check(request.requestId);
+				requester.taskId, requester.taskRevision, defaultSourceId);
 			if (previous) {
 				if (!sameVerification(previous.request, request))
 					throw Error("Verification request ID already in use");
@@ -1639,7 +1649,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (requester.blocker) throw new BoardRejection("no_block");
 			if (requester.check) throw new BoardRejection("verification_busy");
 			this.wake.reserveEscalation();
-			try { requester.check = this.#board.request(request); }
+			try { requester.check = this.#board.request(request, defaultSourceId); }
 			catch (error) { this.wake.releaseEscalation(); throw error; }
 			this.activity.check(1, this.activity.verifying);
 			return requester.check.id;

@@ -18,7 +18,7 @@ export const commandsSchema = Type.Array(Type.Object({
 }, { additionalProperties: false }), { minItems: 1, maxItems: MAX_CHECKS,
 	description: "Group compatible checks on the same inputs in execution order. Later commands stay pending if a check fails." });
 export const sourceIdSchema = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER,
-	description: "Optional user source number from the coordinator. A reference cannot override any user restrictions." });
+	description: "User instruction number from the coordinator. Never overrides user restrictions." });
 export const criterionSchema = Type.Object({
 	sourceId: sourceIdSchema, name: requestIdSchema,
 	kind: Type.Union([Type.Literal("exit_zero"), Type.Literal("stable_candidate"), Type.Literal("rss_growth")]),
@@ -28,7 +28,7 @@ export const criterionSchema = Type.Object({
 export type Criterion = Static<typeof criterionSchema>;
 export const verificationSchema = Type.Object({
 	requestId: requestIdSchema, commands: commandsSchema,
-	sourceId: Type.Optional(sourceIdSchema),
+	sourceId: Type.Optional(Type.Integer({ ...sourceIdSchema, description: "Use the sourceId given by the coordinator. Only an unchanged initial instruction defaults automatically. Never guess a number." })),
 	dependsOn: Type.Optional(Type.Array(requestIdSchema, { minItems: 1,
 		description: "Earlier completed verification request IDs used as evidence. Include only actual dependencies." })),
 	inputs: Type.Array(field, { minItems: 1, maxItems: 16,

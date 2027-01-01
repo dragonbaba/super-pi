@@ -183,6 +183,7 @@
 - [Swarm 后台命令通知归属](evidence/swarm-shell-wakes.md)记录暂停时的额外请求、交接合并、任务切换和通知队列的性能。
 - [Swarm 主控进程连续观测](evidence/swarm-continuous-observation.md)记录 RSS 取样、断流与失效判断、计时器清理和性能验证。
 - [Swarm 验收条件与缺项](evidence/swarm-criteria.md)记录来源关联、执行事实与候选稳定性的区分、过期证据和性能对照。
+- [Swarm 首次验证的来源关联](evidence/swarm-initial-source.md)记录真实模型首轮遗漏来源、宿主补全、跨任务重交和编译成员复验。
 - [Swarm 主控上下文与压缩](evidence/swarm-coordination-context.md)记录要求增量、压缩期间的交接、工具配对及发送边界测量。
 - [Swarm 答复与验收记录](evidence/swarm-delivery-history.md)说明分支回放、写入失败、条件覆盖及进度追问的处理。
 - [Swarm 验证命令中断恢复](evidence/swarm-verification-recovery.md)记录首次执行前的写入、原始回执配对以及缺失终态的处理。

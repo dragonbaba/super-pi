@@ -367,7 +367,8 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 ```
 
 - 首次登记可以省略 `evidenceId`，稍后关联或改用新回执时带回当前 `version`。同一来源和名称的条件不能降级，绑定后不能替换测试方法、输入声明、依赖编号或采样口径。相同绑定重交只查询。用户修订或撤回原要求后旧条件退出当前清单，修订后的工作需核对新来源。过期、缺失、冲突都须报告。
-- `exit_zero` 核对当前批次每条命令的执行事实。`stable_candidate` 还需要稳定性证明，现有共享工作区只报告 `stability_unproven`。`rss_growth` 使用同一来源的 `observationId`，只有有效采满且符合约定的增量判据才算覆盖。命令或观测本身都须在发起时标明相同 `sourceId`。其他项目如人工签收仍由主控交接。
+- `exit_zero` 核对当前批次每条命令的执行事实。`stable_candidate` 还需要稳定性证明，现有共享工作区只报告 `stability_unproven`。`rss_growth` 使用同一来源的 `observationId`，只有有效采满且符合约定的增量判据才算覆盖。观测申请须显式标明同一 `sourceId`。其他项目如人工签收仍由主控交接。
+- 主控在派工时告知验证者准确的 `sourceId`。验证者省略该字段时，仅当派工与申请仍属同一任务的初始版本，宿主才在接纳申请时补全唯一的根来源。追加或修订后需显式指定。核对 `read(requestId).request.sourceId`，使用 `requestId` 关联。旧回执不补写，不能为补齐编号重复执行已完成的命令。详见[首次验证的来源关联](evidence/swarm-initial-source.md)。
 - `status.completion` 分列活动、已登记条件数、覆盖数、未关联的有效指令数、首个缺项和补审缺口。交接摘要复用当前判断。`read(criteriaOffset:0)` 按返回的 `nextOffset` 续读当前清单。任务、来源或清单改变后从头核对。通过 `read(sourceId)` 回看原文，通过 `read(requestId)` 或 `read(observationId)` 查原始证据。
 - 无登记项时为 `not_assessed`。存在相关在途工作、未处理事件、未决事项、来源缺失、未覆盖项或补审缺口时不能确认完整覆盖。`declared_facts_only` 只确认已登记的事实。主控仍须检查一条指令中遗漏的其他交付、限制、实际输出及人工决定。该结果不标记最终答复已交付。见[验证记录](evidence/swarm-criteria.md)。
 - 登记条件后，输入区和 `/swarm ui` 成员页、时间线显示最近一次核对的覆盖数、未关联要求与待补审数量。`上次覆盖 2/2 · 验收待确认` 只说明当时两项登记事实都有依据。改变要求、条件绑定或工作区后显示“条件待核对”。打开面板时核对一次，滚动、切换成员和稳定帧不重复查证。界面不显示条件名或证据正文。见[覆盖摘要与性能验证](evidence/swarm-coverage-display.md)。
