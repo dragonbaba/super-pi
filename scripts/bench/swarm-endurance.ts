@@ -18,6 +18,12 @@ const soak = process.argv.includes("--two-hours");
 const sampling = { source: "coordinator_rss", durationMs: soak ? 7_200_000 : 15_000,
 	intervalMs: soak ? 1000 : 100, maxGapMs: 3000, warmupMs: soak ? 15_000 : 500 };
 const done = new Pending<void>();
+// Completion can precede the last callbacks during drain. A settled promise cannot record a late error.
+let failure: Error | undefined;
+function fail(error: unknown) {
+	failure ??= error instanceof Error ? error : Error(String(error));
+	done.reject(failure);
+}
 let calls = 0, reads = 0, handoffs = 0, notices = 0, compactions = 0, restores = 0;
 let batch = 0, invocation = 0, observationId = "", started = 0;
 const checkpoints: object[] = [];
@@ -45,12 +51,13 @@ const server = createServer(async (request, response) => {
 		response.writeHead(200, { "content-type": "text/event-stream" });
 		response.end("data: " + JSON.stringify({ id: "step-" + id, choices: [{ index: 0, delta,
 			finish_reason: initial ? "tool_calls" : "stop" }] }) + "\n\ndata: [DONE]\n\n");
-	} catch (e) { response.destroy(); done.reject(e instanceof Error ? e : Error(String(e))); }
+	} catch (e) { response.destroy(); fail(e); }
 });
 
 type Action = Record<string, unknown>;
 type Reply = { rootSourceId: number; nextObservationId: string; nextSpawnId?: string; workerId: string;
 	reason: string; exit: string; text: string; accepted: { workerId: string; name: string }[] };
+let firstAccepted: Reply["accepted"] | undefined;
 function* scenario(): Generator<Action, void, Reply> {
 	const initial = yield { action: "status" };
 	observationId = initial.nextObservationId;
@@ -65,11 +72,12 @@ function* scenario(): Generator<Action, void, Reply> {
 			visibility: "shared", brief: "Read proof.txt", scope: "proof.txt", charter: "inspect",
 			deliverable: "report", stopCondition: "done" }));
 		const spawn = { action: "spawn", requestId: next ?? "batch-" + batch, members };
-		yield spawn; // A successful initial dispatch hands off until quiet.
-		// The retry returns the original assigned addresses, which may differ after rotation.
+		// The first tool result goes to session history before quiet and may be compacted away.
+		yield spawn;
 		const retry = yield spawn;
 		assert.equal(retry.reason, "already_accepted");
 		assert.equal(retry.accepted.length, members.length);
+		assert.deepEqual(retry.accepted, firstAccepted, "Retry changed the original member identities");
 		for (const address of retry.accepted) {
 			const report = yield { action: "read", name: address.name };
 			assert.equal(report.workerId, address.workerId);
@@ -136,8 +144,9 @@ const runtime = alphaModelRuntime((_, context) => {
 			return reply();
 		}
 		waiting = step.value.action === "spawn" && handoffs < batch;
+		if (waiting) firstAccepted = undefined;
 		return reply(step.value);
-	} catch (e) { done.reject(e instanceof Error ? e : Error(String(e))); return reply(); }
+	} catch (e) { fail(e); return reply(); }
 });
 
 async function run() {
@@ -150,7 +159,7 @@ async function run() {
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	const f = await alphaSession({ runtime, permissionMode: "host-write", mediaReader: true,
 		settings: { compaction: { enabled: true, keepRecentTokens: 512 }, retry: { enabled: false } } });
-	const timer = setTimeout(() => done.reject(Error("Missing handoff at batch " + batch)), sampling.durationMs + 180_000);
+	const timer = setTimeout(() => fail(Error("Missing handoff at batch " + batch)), sampling.durationMs + 180_000);
 	try {
 		writeFileSync(join(f.root, "proof.txt"), proof);
 		saveSwarmPool(join(f.root, "agent"), [{ id: "local", identity: modelIdentity(model), allowedUses: ["observer"],
@@ -159,10 +168,20 @@ async function run() {
 		const team = await f.session.enableInteractiveSwarm();
 		retired.push(new WeakRef(team), new WeakRef(team.observations));
 		f.session.subscribe(event => {
+			if (waiting && event.type === "message_end" && event.message.role === "toolResult" &&
+				event.message.toolCallId === "control-" + invocation) {
+				try {
+					const part = event.message.content[0];
+					assert.ok(!event.message.isError && part?.type === "text");
+					assert.equal(firstAccepted, undefined);
+					firstAccepted = JSON.parse(part.text).accepted;
+					assert.ok(Array.isArray(firstAccepted));
+				} catch (e) { fail(e); }
+			}
 			if (event.type === "compaction_end" && event.result) compactions++;
 			if (event.type === "agent_end") {
 				const last = event.messages.at(-1);
-				if (last?.role === "assistant" && last.stopReason === "error") done.reject(Error(last.errorMessage));
+				if (last?.role === "assistant" && last.stopReason === "error") fail(Error(last.errorMessage));
 			}
 		});
 		await Promise.all([f.session.prompt("read evidence"), done.promise]);
@@ -205,6 +224,8 @@ async function run() {
 try {
 	const report = await run();
 	for (let i = 0; i < 4; i++) { await delay(0); globalThis.gc(); }
+	if (failure) throw failure;
+	assert.equal(notices, 1);
 	for (const ref of retired) assert.ok(!ref.deref(), "Stopped team retained");
 	console.log("\n" + JSON.stringify({ ...report, heapAfterRelease: process.memoryUsage().heapUsed }));
 } finally { server.close(); server.closeAllConnections(); }
