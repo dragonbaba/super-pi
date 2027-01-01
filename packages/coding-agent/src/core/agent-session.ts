@@ -6323,16 +6323,15 @@ export class AgentSession {
 		const requiresUserInput = this.requiresUserInput;
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
+		// Reject incompatible settings while the current execution boundary is still live.
+		await this.settingsManager.reload({ expectedSandbox: Boolean(this._workspaceSandbox) });
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		oldRunner.invalidate();
-		await this.settingsManager.reload();
-		if ((this.settingsManager.getExecutionEnvironment() === "sandbox") !== Boolean(this._workspaceSandbox))
-			throw new Error("Execution environment changes require a new session runtime");
 		await initializePowerShellPersistence(this.settingsManager);
 		hydratePowerShellToolState(this.settingsManager, this._powerShellToolState);
 		this.syncQueueModesFromSettings();
 		resetApiProviders();
-		await this._resourceLoader.reload();
+		await this._resourceLoader.reload({ sessionSettings: this.settingsManager });
 		this._workspaceSandbox = this._createWorkspaceSandbox?.();
 		this._buildRuntime({
 			activeToolNames: this.getActiveToolNames(),

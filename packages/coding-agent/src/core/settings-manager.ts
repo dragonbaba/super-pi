@@ -594,7 +594,11 @@ export class SettingsManager {
 		this.executionEnvironmentOverride = isHostPermissionMode(mode) ? "trusted-host" : "sandbox";
 	}
 	getExecutionEnvironment(): "sandbox" | "trusted-host" | undefined {
-		const value = this.executionEnvironmentOverride ?? this.globalSettings.executionEnvironment;
+		return this.executionEnvironmentFor(this.globalSettings);
+	}
+
+	private executionEnvironmentFor(settings: Settings): "sandbox" | "trusted-host" | undefined {
+		const value = this.executionEnvironmentOverride ?? settings.executionEnvironment;
 		if (value !== undefined && value !== "sandbox" && value !== "trusted-host") throw new Error("Invalid global executionEnvironment; expected sandbox or trusted-host");
 		return value;
 	}
@@ -643,12 +647,21 @@ export class SettingsManager {
 		this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
 	}
 
-	async reload(): Promise<void> {
-		await this.writeQueue;
-		// Do not swallow identity failure as a recoverable JSON parse error: callers
-		// must stop before trusted packages or extensions are reloaded.
+	assertProjectIdentity(): void {
+		// Identity failure must stop the reload before loading trusted packages.
 		if (this.projectTrusted) this.storage.assertProjectIdentity?.();
+	}
+
+	async reload(options?: { expectedSandbox: boolean }): Promise<void> {
+		await this.writeQueue;
+		this.assertProjectIdentity();
 		const globalLoad = SettingsManager.tryLoadFromStorage(this.storage, "global");
+		if (options) {
+			// Validate the same candidate we will install, including session overrides.
+			const candidate = globalLoad.error ? this.globalSettings : globalLoad.settings;
+			if ((this.executionEnvironmentFor(candidate) === "sandbox") !== options.expectedSandbox)
+				throw new Error("Execution environment changes require a new session runtime");
+		}
 		if (!globalLoad.error) {
 			this.globalSettings = globalLoad.settings;
 			this.globalSettingsLoadError = null;

@@ -27,6 +27,8 @@
 
 各批的验证记录随对应实现一同更新。
 
+3 · `tests/alpha-session-replacement.test.ts` 和 `tests/stream-hot-paths.test.ts` 的两个反例先失败后通过。不兼容候选在旧会话关闭前拒绝，旧执行信号和配置仍有效，随后请求、合法重载及再请求均成功。默认加载器复用同一配置并复查项目身份。关闭开始后发生的任意扩展故障无通用回滚。模拟 Anthropic SSE 在异常和取消时各取消 1 次，正常 EOF 0 次，锁和监听均释放。定向 45 项、热路径 142 项、类型检查和离线构建通过。`node --expose-gc --experimental-strip-types scripts/bench/provider-tool-args.ts` 三档 Promise 数不变，解析器残留均为 0。65,550 B / 128 字符分片采样 36.61→36.55 B/B（主要为 decodeSseLine），CPU 1,875→1,875 µs，峰值与 GC 后堆 31.03→30.94、21.84→21.73 MB。32 字符分片采样 136.72→139.27 B/B，小样本 CPU 出现计时精度下的零值。未测云端长连接。
+
 2 · Agent 并行失败与终态投递已通过离线验证。`tests/agent-stream-coalescing.test.ts` 中两个反例从失败转为通过，同 ID 新请求获得独立信号，终态拒绝后下一轮成功。定向 160 项、热路径 141 项、类型检查和离线构建通过。用 `node --expose-gc --experimental-strip-types scripts/bench/stream-events.ts --updates 20000` 复测，快照均为 1，合并 20,001 次，P95 6.38→6.35 ms，峰值堆 40.0→45.7 MB，末值 32.4→31.1 MB。换用 `tui-session-event-allocations.ts --updates 20000 --warmup 2000`，消息和工具的内建监听 Promise 均为 0，采样（含探针 post 和 wrappedFn）1.43→1.11、0.52→0.58 B/次，CPU P95 29→21、37→46 ns，受控回收后堆增量分别为 −31,448 和 +11,312 B。单次采样存在波动，未据此判定提速。取消后仍需等待不响应信号的工具返回。
 
 1 · [Swarm 通知与历史驱逐](evidence/swarm-notification-expiry.md)已完成离线验证。
