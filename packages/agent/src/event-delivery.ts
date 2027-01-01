@@ -213,15 +213,32 @@ export class EventDeliveryDispatcher<E, K> {
 		this.scheduleFlush();
 	}
 
-	async publishCritical(event: E): Promise<void> {
+	async publishCritical(event: E, terminal = false): Promise<void> {
 		if (this.disposed) return;
 		await this.flushAllLatest();
-		await this.publishAwaited(event);
+		if (this.disposed) return;
+		let failed = false;
+		let firstError: unknown;
+		if (terminal) {
+			// A terminal notification cannot be replayed. Finish later subscriptions
+			// in registration order and propagate the first critical error afterwards.
+			for (const registration of this.criticalListeners) {
+				if (!this.matchesFilter(registration, event)) continue;
+				try {
+					await registration.listener(event);
+					this.delivered++;
+				} catch (error) {
+					if (!failed) firstError = error;
+					failed = true;
+				}
+			}
+		} else await this.publishAwaited(event);
 		for (const observer of this.observers) {
 			if (!this.matchesFilter(observer, event)) continue;
 			await this.deliverObserver(observer, event);
 			observer.lastDeliveredAt = this.scheduler.now();
 		}
+		if (failed) throw firstError;
 	}
 
 	async flushLatest(key: K): Promise<void> {

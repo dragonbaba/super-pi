@@ -213,7 +213,7 @@ The last message in context must be `user` or `toolResult` (not `assistant`).
 | `tool_execution_update` | Tool streams progress |
 | `tool_execution_end` | Tool completes |
 
-`Agent.subscribe()` listeners are awaited in registration order. `agent_end` means no more loop events will be emitted, but `await agent.waitForIdle()` and `await agent.prompt(...)` only settle after awaited `agent_end` listeners finish.
+`Agent.subscribe()` listeners are awaited in registration order. `agent_end` means no more loop events will be emitted, but `await agent.waitForIdle()` and `await agent.prompt(...)` only settle after awaited `agent_end` listeners finish. If a terminal listener rejects, remaining subscribers still receive the event once and the prompt rejects with the first critical error. No extra assistant turn is appended. If a critical listener fails during parallel tool execution, the Agent cancels the batch and waits for started calls to settle before accepting another run. Tools that ignore cancellation can delay settlement.
 
 ## Agent Options
 
