@@ -29,7 +29,7 @@ function withFs(patch: Partial<typeof fs>, run: () => void): void {
 
 function snapshot(manager: SessionManager) {
 	return {
-		entries: manager.getEntries(), count: manager.getEntryCount(), leaf: manager.getLeafId(),
+		entries: manager.getEntries(), count: manager.getEntryCount(), leaf: manager.getLeafId(), name: manager.getSessionName(),
 		index: [...(manager as unknown as { byId: Map<string, unknown> }).byId],
 		context: manager.buildSessionContext(),
 	};
@@ -95,7 +95,18 @@ for (const [name, append] of Object.entries(appenders)) {
 		assert.deepEqual(fs.readFileSync(file), bytes);
 		const id = append(manager, target);
 		assert.equal(manager.getLeafId(), id);
-		assert.deepEqual(SessionManager.open(file).getEntries(), JSON.parse(JSON.stringify(manager.getEntries())));
+		const reopened = SessionManager.open(file);
+		assert.deepEqual(reopened.getEntries(), JSON.parse(JSON.stringify(manager.getEntries())));
+		if (name === "info") {
+			assert.equal(reopened.getSessionName(), "failed name");
+			reopened.branch(target);
+			assert.equal(reopened.getSessionName(), "failed name");
+			reopened.appendSessionInfo("");
+			assert.equal(reopened.getSessionName(), undefined);
+			reopened.appendSessionInfo("another");
+			reopened.newSession();
+			assert.equal(reopened.getSessionName(), undefined);
+		}
 	}));
 }
 

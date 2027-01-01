@@ -715,7 +715,7 @@ function hasPendingPaidCompactionBoundary(entries: SessionEntry[], model: Model<
 	return false;
 }
 
-// Display queries need only the current epoch. Keep positions, never a branch
+// Usage and threshold checks need only the current epoch. Keep positions, never a branch
 // array or an estimate: messages, model, usage and settings can change in place.
 class ContextUsageCursor {
 	private readonly manager: SessionManager;
@@ -723,7 +723,12 @@ class ContextUsageCursor {
 	private leaf: string | null = null;
 	private assistantId?: string;
 	private ledgerId?: string;
-	hasCheckpoint = false;
+	private checkpointId?: string;
+
+	get checkpoint(): CompactionEntry | undefined {
+		const entry = this.checkpointId ? this.manager.getEntry(this.checkpointId) : undefined;
+		return entry?.type === "compaction" ? entry : undefined;
+	}
 
 	constructor(manager: SessionManager) {
 		this.manager = manager;
@@ -744,7 +749,7 @@ class ContextUsageCursor {
 			if (entry.type === "custom" && entry.customType === "compaction-usage-ledger-v2") ledgerId ??= entry.id;
 			entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
 		}
-		if (rebuild) this.hasCheckpoint = entry?.type === "compaction";
+		if (rebuild) this.checkpointId = entry?.type === "compaction" ? entry.id : undefined;
 		this.assistantId = assistantId ?? (rebuild ? undefined : this.assistantId);
 		this.ledgerId = ledgerId ?? (rebuild ? undefined : this.ledgerId);
 		this.generation = generation;
@@ -826,7 +831,7 @@ function estimateCompactionAwareContextTokens(
 	entries: SessionEntry[] | ContextUsageCursor, messages: AgentMessage[], model: Model<any> | undefined, policyThreshold?: number,
 ): CompactionAwareEstimate {
 	let paidBoundaryPending: boolean;
-	let hasCheckpoint: boolean;
+	let checkpoint: CompactionEntry | undefined;
 	let latestCompactionIndex = -1;
 	if (Array.isArray(entries)) {
 		paidBoundaryPending = hasPendingPaidCompactionBoundary(entries, model);
@@ -836,13 +841,12 @@ function estimateCompactionAwareContextTokens(
 				break;
 			}
 		}
-		hasCheckpoint = latestCompactionIndex >= 0;
+		checkpoint = latestCompactionIndex >= 0 ? entries[latestCompactionIndex] as CompactionEntry : undefined;
 	} else {
-		entries.refresh();
 		paidBoundaryPending = entries.hasPendingBoundary(model);
-		hasCheckpoint = entries.hasCheckpoint;
+		checkpoint = entries.checkpoint;
 	}
-	if (!hasCheckpoint) {
+	if (!checkpoint) {
 		return {
 			...estimateContextTokens(messages), source: "provider", epochVerified: true,
 			materializedBaselineTokens: null, paidBoundaryPending,
@@ -869,9 +873,8 @@ function estimateCompactionAwareContextTokens(
 	return {
 		tokens: trailingTokens, usageTokens: 0, trailingTokens, lastUsageIndex: null,
 		source: "materialized", epochVerified: false,
-		// Only policy decisions consume the persisted baseline. They always pass the full branch.
-		materializedBaselineTokens: Array.isArray(entries)
-			? getPersistedMaterializedBaseline(entries[latestCompactionIndex] as CompactionEntry, model, policyThreshold) : null,
+		materializedBaselineTokens: policyThreshold === undefined ? null :
+			getPersistedMaterializedBaseline(checkpoint, model, policyThreshold),
 		paidBoundaryPending,
 	};
 }
@@ -1560,7 +1563,7 @@ export class AgentSession {
 				const settings = this.settingsManager.getCompactionSettings(this.model);
 				const contextWindow = this.model?.contextWindow ?? 0;
 				if (settings.enabled && contextWindow > 0) {
-					const branch = this.sessionManager.getBranch();
+					const branch = this._compactionHistory();
 					const estimate = estimateCompactionAwareContextTokens(
 						branch, turn.context.messages, this.model, getAutoCompactionThreshold(contextWindow, settings.autoCompactPercentage),
 					);
@@ -5050,10 +5053,10 @@ export class AgentSession {
 		// Skip compaction checks if this assistant message is older than the latest
 		// compaction boundary. This prevents a stale pre-compaction usage/error
 		// from retriggering compaction on the first prompt after compaction.
-		const compactionBranch = this.sessionManager.getBranch();
-		const compactionEntry = getLatestCompactionEntry(compactionBranch);
-		const assistantIsFromBeforeCompaction =
-			compactionEntry !== null && !isPostCompactionMessage(compactionBranch, compactionBranch.indexOf(compactionEntry), assistantMessage);
+		const compactionBranch = this._compactionHistory();
+		const compactionEntry = Array.isArray(compactionBranch) ? getLatestCompactionEntry(compactionBranch) : compactionBranch.checkpoint;
+		const assistantIsFromBeforeCompaction = compactionEntry && !isPostCompactionMessage(compactionBranch,
+			Array.isArray(compactionBranch) ? compactionBranch.indexOf(compactionEntry) : -1, assistantMessage);
 		if (assistantIsFromBeforeCompaction) {
 			return false;
 		}
@@ -5128,13 +5131,22 @@ export class AgentSession {
 		return false;
 	}
 
-	private _thresholdAction(branch: SessionEntry[], estimate: CompactionAwareEstimate, window: number,
+	private _compactionHistory(): SessionEntry[] | ContextUsageCursor {
+		const cursor = this._contextUsageCursor;
+		if (!cursor || !this.sessionManager.isHistoryConsistent()) return this.sessionManager.getBranch();
+		cursor.refresh();
+		return cursor;
+	}
+
+	private _thresholdAction(history: SessionEntry[] | ContextUsageCursor, estimate: CompactionAwareEstimate, window: number,
 		settings: ReturnType<SettingsManager["getCompactionSettings"]>): "compact" | "summarize" | undefined {
 		if (!shouldAutoThresholdCompact(estimate, window, settings)) return undefined;
 		const model = this.model;
 		if (estimate.source !== "provider" || !model) return "compact";
-		const checkpoint = getLatestCompactionEntry(branch);
+		// Only a threshold crossing needs the full history for progress validation.
+		const checkpoint = Array.isArray(history) ? getLatestCompactionEntry(history) : history.checkpoint;
 		if (!checkpoint) return "compact";
+		const branch = Array.isArray(history) ? history : this.sessionManager.getBranch();
 		const threshold = getAutoCompactionThreshold(window, settings.autoCompactPercentage);
 		const prefix = estimateContextTokensFromParts(this.systemPrompt, [], this.agent.state.modelTools ?? this.agent.state.tools).tokens;
 		const action = thresholdProgress(branch, model, threshold, prefix);
@@ -6988,8 +7000,7 @@ export class AgentSession {
 		const contextWindow = model.contextWindow ?? 0;
 		if (contextWindow <= 0) return undefined;
 
-		const cursor = this._contextUsageCursor && this.sessionManager.isHistoryConsistent() ? this._contextUsageCursor : undefined;
-		const estimate = estimateCompactionAwareContextTokens(cursor ?? this.sessionManager.getBranch(), this.messages, model);
+		const estimate = estimateCompactionAwareContextTokens(this._compactionHistory(), this.messages, model);
 		const percent = (estimate.tokens / contextWindow) * 100;
 		const autoCompactionPercentage = this.settingsManager.getAutoCompactionPercentage(model.provider, model.id);
 

@@ -975,6 +975,8 @@ export class SessionManager {
 	private fileEntries: FileEntry[] = [];
 	private byId: Map<string, SessionEntry> = new Map();
 	private entryCount = 0;
+	// Like the file, the latest title spans all branches, including an explicit clear.
+	private latestInfo?: SessionInfoEntry;
 	private historyGeneration = 0;
 	private contextGeneration = 0;
 	private labelsById: Map<string, string> = new Map();
@@ -1088,6 +1090,7 @@ export class SessionManager {
 		this.leafId = null;
 		this.flushed = false;
 		this.entryCount = 0;
+		this.latestInfo = undefined;
 		this.historyGeneration++;
 		this.contextGeneration++;
 
@@ -1099,6 +1102,7 @@ export class SessionManager {
 
 	private _buildIndex(): void {
 		this.entryCount = 0;
+		this.latestInfo = undefined;
 		this.historyGeneration++;
 		this.contextGeneration++;
 		this.byId.clear();
@@ -1109,6 +1113,7 @@ export class SessionManager {
 			if (entry.type === "session") continue;
 			this.entryCount++;
 			this.byId.set(entry.id, entry);
+			if (entry.type === "session_info") this.latestInfo = entry;
 			this.leafId = entry.id;
 			if (entry.type === "label") {
 				if (entry.label) {
@@ -1234,6 +1239,7 @@ export class SessionManager {
 			this.leafId = previousLeaf;
 			throw error;
 		}
+		if (entry.type === "session_info") this.latestInfo = entry;
 		if (entry.type === "compaction" || entry.type === "branch_summary") this.contextGeneration++;
 	}
 
@@ -1388,9 +1394,9 @@ export class SessionManager {
 
 	/** Get the current session name from the latest session_info entry, if any. */
 	getSessionName(): string | undefined {
-		// Walk entries in reverse to find the latest session_info entry.
-		// Empty names explicitly clear the session title.
-		const entries = this.getEntries();
+		if (this.isHistoryConsistent()) return this.latestInfo?.name?.trim() || undefined;
+		// A failed reload can replace fileEntries before the index has been rebuilt.
+		const entries = this.fileEntries;
 		for (let i = entries.length - 1; i >= 0; i--) {
 			const entry = entries[i];
 			if (entry.type === "session_info") {
