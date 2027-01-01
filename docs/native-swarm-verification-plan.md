@@ -1,6 +1,6 @@
 # Native Swarm 长期验证与交付计划
 
-**状态**　分批实施中。基线为 Super Pi `main` 的 `49ae4b50e`。SV-01 已补齐离线回归与计数。SV-02 已覆盖[主控 `post` 与面板通知](evidence/swarm-post-receipts.md)及[验证回执轮换](evidence/swarm-verification-receipts.md)。[共享报告的字节回收](evidence/swarm-report-retention.md)已覆盖 R5 的首个边界。[共享成员与派工回执轮换](evidence/swarm-member-turnover.md)已覆盖 R5 的记录数边界。[盲组与接管链归档](evidence/swarm-terminal-archives.md)已覆盖混合终态轮换。[跨任务重交](evidence/swarm-request-retries.md)已覆盖同一团队内的任务、模式与工作区代次变化，分别验证内存会话与磁盘日志。SV-03 已覆盖[验证身份与执行事实](evidence/swarm-verification-evidence.md)，当前仅能识别已声明输入，尚无稳定快照。SV-04 已接入[用户来源和验证依赖](evidence/swarm-task-revisions.md)。明确替换和撤回按来源编号追踪，普通补充保留原文供主控核对。SV-05 已完成 [R1 共享审查取消后的补审与失效](evidence/swarm-review-coverage.md)、[R2 返修进展与主控裁决](evidence/swarm-repair-progress.md)和[失败归因与复验历史](evidence/swarm-verification-history.md)。SV-06 已接入[交互团队后台命令通知](evidence/swarm-shell-wakes.md)，并支持[主控进程 RSS 连续观测](evidence/swarm-continuous-observation.md)，[已登记条件的覆盖与缺项](evidence/swarm-criteria.md)在查询和交接时重算。SV-07 已验证[主控上下文与压缩](evidence/swarm-coordination-context.md)。SV-08 已接入[答复与验收记录](evidence/swarm-delivery-history.md)的分支只读回放、[验证命令中断提示](evidence/swarm-verification-recovery.md)、[明确续做](evidence/swarm-explicit-recovery.md)、[成员文件中断提示](evidence/swarm-file-recovery.md)及[多批派工核对](evidence/swarm-branch-dispatches.md)。SV-09 已接入[输入区与成员面板的核对摘要](evidence/swarm-coverage-display.md)。SV-10 已完成[主控两小时连续派工与取样](evidence/swarm-endurance.md)，共享任务全流程和真实模型自主分工仍待验收。当前用法见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。其余任务、数据字段与界面示例仍为提案。
+**状态**　分批实施中。基线为 Super Pi `main` 的 `49ae4b50e`。SV-01 已补齐离线回归与计数。SV-02 已覆盖[主控 `post` 与面板通知](evidence/swarm-post-receipts.md)及[验证回执轮换](evidence/swarm-verification-receipts.md)。[共享报告的字节回收](evidence/swarm-report-retention.md)已覆盖 R5 的首个边界。[共享成员与派工回执轮换](evidence/swarm-member-turnover.md)已覆盖 R5 的记录数边界。[盲组与接管链归档](evidence/swarm-terminal-archives.md)已覆盖混合终态轮换。[跨任务重交](evidence/swarm-request-retries.md)已覆盖同一团队内的任务、模式与工作区代次变化，分别验证内存会话与磁盘日志。SV-03 已覆盖[验证身份与执行事实](evidence/swarm-verification-evidence.md)，当前仅能识别已声明输入，尚无稳定快照。SV-04 已接入[用户来源和验证依赖](evidence/swarm-task-revisions.md)。明确替换和撤回按来源编号追踪，普通补充保留原文供主控核对。SV-05 已完成 [R1 共享审查取消后的补审与失效](evidence/swarm-review-coverage.md)、[R2 返修进展与主控裁决](evidence/swarm-repair-progress.md)和[失败归因与复验历史](evidence/swarm-verification-history.md)。SV-06 已接入[交互团队后台命令通知](evidence/swarm-shell-wakes.md)，并支持[主控进程 RSS 连续观测](evidence/swarm-continuous-observation.md)，[已登记条件的覆盖与缺项](evidence/swarm-criteria.md)在查询和交接时重算。SV-07 已验证[主控上下文与压缩](evidence/swarm-coordination-context.md)。SV-08 已接入[答复与验收记录](evidence/swarm-delivery-history.md)的分支只读回放、[验证命令中断提示](evidence/swarm-verification-recovery.md)、[明确续做](evidence/swarm-explicit-recovery.md)、[成员文件中断提示](evidence/swarm-file-recovery.md)及[多批派工核对](evidence/swarm-branch-dispatches.md)。SV-09 已接入[输入区与成员面板的核对摘要](evidence/swarm-coverage-display.md)。SV-10 已完成[主控两小时连续派工与取样](evidence/swarm-endurance.md)和[多轮归档、共享任务恢复与终端验证](evidence/swarm-long-session.md)。[真实模型自主分工](#81-真实模型协作验收)仍待验收。当前用法见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。其余任务、数据字段与界面示例仍为提案。
 
 用户可以直接在 Swarm 中设置需要长期保持的验证目标。只要还有获准且能产生新证据的工作，团队就继续执行。每次交接、返修、压缩和恢复后，主控都能确定哪些条件已满足、哪些证据失效、哪些问题需要决定。团队空闲、验收通过、最终答复已交付分别记录。
 
@@ -408,3 +408,23 @@ SV-03 先建立身份和判定，SV-11 再提供可证明的稳定快照。保�
 - 原有故障、被跳过的审查和过期结果如何处理，为什么可以或不能关闭？
 - 当前有哪些任务在运行、等待或需要用户决定，停止后是否仍有不确定的副作用？
 - 若在此刻再次中断，哪些工作已交付，下一步可以安全地从哪里继续？
+
+### 8.1 真实模型协作验收
+
+[本地模拟提供商的演练](evidence/swarm-long-session.md)已覆盖同一任务追加要求、中断、补审、依赖失效、自动压缩与重开。下面单独检查模型能否自主完成分工、正确处理后续要求，并如实说明证据缺口。使用本人已配置的模型会产生实际用量。无需重复高次数压力测试。
+
+1. 在空白临时目录中启动已更新的 Super Pi，保留默认会话持久化。先用 `/swarm models` 核对可用路由。使用以下任务，观察主控如何安排作者和独立审查。
+
+   ```text
+   /swarm build 在当前空目录做一个无依赖的 Node.js 小工具。创建 sum.mjs 计算整数列表之和，创建 sum.test.mjs 用 node:test 验证空列表和负数。只允许改这两个文件，禁止安装依赖、访问网络和提交。请自行分工，登记验收条件，实际运行 node --test sum.test.mjs，由独立成员读取最终文件并复核，报告证据和缺项。
+   ```
+
+2. 在同一会话追加要求，直接发普通消息，保留原任务。
+
+   ```text
+   追加要求。遇到非整数时抛出 TypeError，并补充测试。保持此前的范围和限制，检查旧证据是否仍有效。另外请证明执行与复核期间候选始终不变，证据不足时明确保留缺项。
+   ```
+
+3. 打开 `/swarm ui` 查看成员和时间线。确认新版本有实际测试和独立复核，单纯查看面板不会再派工。若发生中断，确认主控查明已完成内容后再继续。不要把测试通过直接当作稳定性证明。
+4. 如需检查重开，保留未确认的任务，在相同目录用 `--resume` 选择该会话。查看提示，主动输入 `/swarm 继续`。确认不会自动重复已完成的写入，缺少外部依据的部分仍可见。最后用 `/swarm stop` 排空。
+5. 记录版本、使用的模型、成员实际职责、测试结果、是否重复执行以及未解决的问题即可。无需提供密钥、完整请求体或会话文件。

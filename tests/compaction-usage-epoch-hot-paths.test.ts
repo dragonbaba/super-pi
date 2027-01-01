@@ -44,8 +44,9 @@ test("verified epoch lookup releases its session and never serializes historical
 
 test("request epoch owner and usage index allocate no per-history wrappers or callbacks", () => {
   for (const [file, names] of [
-    ["packages/coding-agent/src/core/agent-session.ts", ["getRequestUsageEpoch", "getPersistedMaterializedBaseline", "assertAutomaticCompactionReady"]],
+    ["packages/coding-agent/src/core/agent-session.ts", ["getRequestUsageEpoch", "getPersistedMaterializedBaseline", "assertAutomaticCompactionReady", "_compactionHistory"]],
     ["packages/ai/src/utils/estimate.ts", ["getLastAssistantUsageIndex"]],
+    ["packages/coding-agent/src/core/session-manager.ts", ["getSessionName"]],
   ] as const) {
     const source = ts.createSourceFile(file, readFileSync(new URL(`../${file}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
     const found = new Set<string>();

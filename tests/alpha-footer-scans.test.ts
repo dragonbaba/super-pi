@@ -63,6 +63,7 @@ test('footer consumes appended session names without historical entry copies', a
     for (const name of ['first-name', ' latest-name ', '']) {
       f.sessionManager.appendSessionInfo(name);
       entryCopies = 0;
+      assert.equal(f.sessionManager.getSessionName(), name.trim() || undefined);
       const rendered = f.internal.footer.render(width).join('\n');
       assert.equal(entryCopies, 0, 'session names and usage share the append cursor without copying history');
       assert.ok(rendered.includes('$2.000'));

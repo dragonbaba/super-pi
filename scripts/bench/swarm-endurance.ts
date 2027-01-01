@@ -13,7 +13,10 @@ import { alphaMessage, finalStream } from "../../tests/helpers/alpha-stream.ts";
 import { currentCommit } from "./benchmark.ts";
 
 if (!globalThis.gc) throw Error("Run with --expose-gc");
-const pairs = Math.ceil(BOARD_RECORDS / 2) + 8;
+// Five fills of the board plus eight more batches. Only this mode forces GC at milestones.
+const turnover = process.argv.includes("--turnover");
+const batchesPerBoard = Math.ceil(BOARD_RECORDS / 2);
+const pairs = batchesPerBoard * (turnover ? 5 : 1) + 8;
 const soak = process.argv.includes("--two-hours");
 const sampling = { source: "coordinator_rss", durationMs: soak ? 7_200_000 : 15_000,
 	intervalMs: soak ? 1000 : 100, maxGapMs: 3000, warmupMs: soak ? 15_000 : 500 };
@@ -58,7 +61,7 @@ type Action = Record<string, unknown>;
 type Reply = { rootSourceId: number; nextObservationId: string; nextSpawnId?: string; workerId: string;
 	reason: string; exit: string; text: string; accepted: { workerId: string; name: string }[] };
 let firstAccepted: Reply["accepted"] | undefined;
-function* scenario(): Generator<Action, void, Reply> {
+function* scenario(recordTurnover: () => void): Generator<Action, void, Reply> {
 	const initial = yield { action: "status" };
 	observationId = initial.nextObservationId;
 	const sourceId = initial.rootSourceId;
@@ -84,11 +87,13 @@ function* scenario(): Generator<Action, void, Reply> {
 			assert.equal(report.exit, "completed");
 			assert.equal(report.text, "read complete");
 		}
+		if (turnover && batch % batchesPerBoard === 0) recordTurnover();
 		next = retry.nextSpawnId;
 	}
 }
 
-const steps = scenario();
+let steps: ReturnType<typeof scenario> | undefined;
+let journal: Awaited<ReturnType<typeof alphaSession>>["sessionManager"] | undefined;
 let waiting = false, finished = false;
 function reply(action?: Action) {
 	const message = alphaMessage(action ? [{ type: "toolCall", id: "control-" + ++invocation, name: "swarm", arguments: action }]
@@ -137,6 +142,7 @@ const runtime = alphaModelRuntime((_, context) => {
 			}
 		}
 		if (last.role === "toolResult") assert.ok(!last.isError, text.slice(0, 160));
+		assert.ok(steps);
 		const step = steps.next(last.role === "toolResult" ? JSON.parse(text) : undefined!);
 		if (step.done) {
 			finished = true;
@@ -156,16 +162,33 @@ async function run() {
 	assert.ok(address && typeof address === "object");
 	const model = { ...ALPHA_MODEL, api: "openai-completions" as const, id: "worker", provider: "openai",
 		baseUrl: "http://127.0.0.1:" + address.port + "/v1" };
+	const available = runtime.getAvailableSnapshot;
 	runtime.getAvailableSnapshot = () => [ALPHA_MODEL, model];
 	const f = await alphaSession({ runtime, permissionMode: "host-write", mediaReader: true,
 		settings: { compaction: { enabled: true, keepRecentTokens: 512 }, retry: { enabled: false } } });
-	const timer = setTimeout(() => fail(Error("Missing handoff at batch " + batch)), sampling.durationMs + 180_000);
+	const timer = setTimeout(() => fail(Error("Missing handoff at batch " + batch)), sampling.durationMs + (turnover ? 900_000 : 180_000));
 	try {
 		writeFileSync(join(f.root, "proof.txt"), proof);
 		saveSwarmPool(join(f.root, "agent"), [{ id: "local", identity: modelIdentity(model), allowedUses: ["observer"],
 			allowedThinking: ["off"], maxConcurrent: 2 }]);
 		await f.mode.init();
 		const team = await f.session.enableInteractiveSwarm();
+		if (turnover) journal = f.sessionManager;
+		const rotations: object[] = [];
+		steps = scenario(() => {
+			const archived = team.summary().archived ?? 0;
+			const retained = team.names().length;
+			const entries = f.sessionManager.getEntryCount();
+			assert.equal(retained, BOARD_RECORDS);
+			assert.equal(archived, batch * 2 - retained);
+			assert.equal(reads, batch * 2);
+			assert.equal(team.resident, 0);
+			globalThis.gc!();
+			const { heapUsed, rss } = process.memoryUsage();
+			const point = { batch, reads, retained, archived, entries, heapUsed, rss, cpu: process.cpuUsage() };
+			rotations.push(point);
+			console.error(JSON.stringify(point));
+		});
 		retired.push(new WeakRef(team), new WeakRef(team.observations));
 		f.session.subscribe(event => {
 			if (waiting && event.type === "message_end" && event.message.role === "toolResult" &&
@@ -217,15 +240,30 @@ async function run() {
 			handoffs, compactions, restores, notices, samples: report.samples, elapsedMs: report.elapsedMs,
 			largestGapMs: report.largestGapMs, firstBytes: report.firstBytes, lastBytes: report.lastBytes,
 			peakBytes: report.peakBytes, writes: f.sink.writes, archived,
-			heapBeforeRelease: process.memoryUsage().heapUsed, checkpoints };
-	} finally { clearTimeout(timer); await f.release(); }
+			heapBeforeRelease: process.memoryUsage().heapUsed, checkpoints, rotations };
+	} finally {
+		clearTimeout(timer);
+		// Even an exhausted generator retains its parameters, including the sampling callback.
+		steps = undefined;
+		firstAccepted = undefined;
+		await f.release();
+		runtime.getAvailableSnapshot = available;
+	}
 }
 
 try {
 	const report = await run();
 	for (let i = 0; i < 4; i++) { await delay(0); globalThis.gc(); }
+	for (const ref of retired) assert.ok(!ref.deref(), "Stopped team retained");
+	// Separate the session's append-only history from the stopped team's retention.
+	const heapWithJournal = journal ? process.memoryUsage().heapUsed : undefined;
+	if (journal) {
+		const history = new WeakRef(journal);
+		journal = undefined;
+		for (let i = 0; i < 4; i++) { await delay(0); globalThis.gc(); }
+		assert.ok(!history.deref(), "Session journal retained");
+	}
 	if (failure) throw failure;
 	assert.equal(notices, 1);
-	for (const ref of retired) assert.ok(!ref.deref(), "Stopped team retained");
-	console.log("\n" + JSON.stringify({ ...report, heapAfterRelease: process.memoryUsage().heapUsed }));
+	console.log("\n" + JSON.stringify({ ...report, heapWithJournal, heapAfterRelease: process.memoryUsage().heapUsed }));
 } finally { server.close(); server.closeAllConnections(); }

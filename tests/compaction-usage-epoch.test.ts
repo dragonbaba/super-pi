@@ -26,6 +26,25 @@ test("retained pre-checkpoint usage stays unverified until a current-epoch respo
   assert.equal(f.session.getContextUsage()!.epochVerified, false);
 });
 
+test("ordinary tool continuations and completion checks avoid branch copies and follow the selected checkpoint", async t => {
+  const f = await compactionEpochFixture(); t.after(() => f.release());
+  const checkpoint = f.sessionManager.getLeafId()!;
+  const message = epochAssistant(256, 2);
+  const id = f.sessionManager.appendMessage(message);
+  const messages = f.sessionManager.buildSessionContext().messages;
+  f.session.agent.state.messages = messages;
+  const branch = t.mock.method(f.sessionManager, "getBranch");
+  try {
+    await (f.session.agent as any).prepareNextTurnWithContext({ context: { messages }, toolResults: [{}] });
+    assert.equal(await (f.session as any)._checkCompaction(message), false);
+    f.sessionManager.branch(checkpoint);
+    assert.equal(f.session.getContextUsage()!.source, "materialized");
+    f.sessionManager.branch(id);
+    assert.equal(f.session.getContextUsage()!.tokens, 256);
+    assert.equal(branch.mock.callCount(), 0);
+  } finally { branch.mock.restore(); }
+});
+
 test("disabled automatic compaction remains disabled after a local budget block", async t => {
   const f = await compactionEpochFixture({ settings: { compaction: { enabled: false } } }); t.after(() => f.release());
   f.sessionManager.appendMessage(epochAssistant(512307, Date.now() + 1000));
@@ -113,5 +132,8 @@ test("wrong-model, failed and uncommitted usage cannot trigger threshold compact
     status: "provider_completed", model: `${current.provider}/${current.model}`, operationId: "uncommitted-fixture" });
   f.session.agent.state.messages = f.sessionManager.buildSessionContext().messages;
   assert.equal(f.session.getContextUsage()!.automaticCompactionBlocked, "paid-boundary-uncommitted");
+  const branch = t.mock.method(f.sessionManager, "getBranch");
   assert.equal(await (f.session as any)._checkCompaction(current), false);
+  assert.equal(branch.mock.callCount(), 1, "overflow recovery still checks the full branch for an unsettled paid operation");
+  branch.mock.restore();
 });
