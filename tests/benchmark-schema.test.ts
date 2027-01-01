@@ -84,3 +84,26 @@ test("benchmark comparison rejects machine, runtime, terminal, and run-option mi
 	candidate.environment.measuredAt = "2026-08-26T00:01:00.000Z";
 	assert.equal(compareBenchmarkResults(baseline, candidate).metrics.p50Ms?.changePercent, 0);
 });
+
+test("benchmark gate requires coverage and enforces explicit count and cost rules", () => {
+	const baseline = sampleResult(), candidate = sampleResult();
+	const gate = { same: ["updates"], maxIncrease: { p95Ms: 10, leaks: 0 } };
+	baseline.metrics = { updates: 100, p95Ms: 5, leaks: 0 };
+	candidate.metrics = { ...baseline.metrics, p95Ms: 15 };
+	assert.equal(compareBenchmarkResults(baseline, candidate).metrics.p95Ms.changePercent, 200);
+	assert.throws(() => compareBenchmarkResults(baseline, candidate, gate), /p95Ms/);
+	candidate.metrics.p95Ms = 5.5;
+	compareBenchmarkResults(baseline, candidate, gate);
+	candidate.metrics.leaks = 1;
+	assert.throws(() => compareBenchmarkResults(baseline, candidate, gate), /leaks/);
+	candidate.metrics = { ...baseline.metrics, updates: 99 };
+	assert.throws(() => compareBenchmarkResults(baseline, candidate, gate), /updates/);
+	candidate.metrics = { updates: 100 };
+	assert.throws(() => compareBenchmarkResults(baseline, candidate, {}), /missing.*p95Ms/i);
+	candidate.metrics = { other: 1 };
+	assert.throws(() => compareBenchmarkResults(baseline, candidate, {}), /missing/i);
+	assert.throws(() => compareBenchmarkResults(baseline, baseline, { same: ["absent"] }), /absent/);
+	assert.throws(() => compareBenchmarkResults(baseline, baseline, { maxIncrease: { p95Ms: -1 } }), /p95Ms/);
+	baseline.metrics = {};
+	assert.throws(() => compareBenchmarkResults(baseline, candidate, {}), /empty/i);
+});

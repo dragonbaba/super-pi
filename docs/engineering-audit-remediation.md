@@ -27,6 +27,8 @@
 
 各批的验证记录随对应实现一同更新。
 
+7 · [性能比较器](performance/README.md)增加可选门禁，`tests/benchmark-schema.test.ts` 的 +200% 反例已转绿。CLI 验证同值和报告模式通过，增幅超标、无效阈值、参数拼错、缺指标、无交集和环境差异均非零退出。2 万次增量用 `--gate --same updates --same snapshots --same eventsDelivered --same maxPendingKeys` 对比第二批，计数相同，P95 6.35→6.40 ms。类型检查、离线构建、定向 50 项和热路径 143 项通过。10,000 个事件先入队与先等待分别注册 0 / 10,000 次，两组总和 49,995,000。`anthropicArgumentsFixture` 离线 65,536 字符输入、32 字符分片，2,053 次等待共享注册函数，仍各自拥有 Promise。10 次采样中 event-stream.ts 15.35→14.37 MB，主要在异步迭代，CPU 均约 5.5 ms/次。采样峰值堆 18.81→24.80 MB，GC 后 18.50→18.48 MB。未宣称零 Promise。PR 使用确定性 AST 与行为测试，定时墙钟阈值尚需固定机器校准。
+
 6 · `tests/compaction-request-epoch.test.ts` 的全量复制反例已转绿，720 组分支和检查点与旧版输出一致。定向 100 项、热路径 143 项、类型检查和离线构建通过。单条旧式保留消息、末尾一个检查点，100 / 1,000 / 10,000 / 50,000 条历史的提交后恢复与定位均为 0 份全表复制、3 次索引查询，原为各 2N。50,000 条中位耗时 4.467→0.0008 ms，CPU 4,486 µs→低于分辨率。30 次采样分配 146.01→0.058 MB（路径构造和 filter 消失），采样峰值 49.69→22.46 MB、回收后堆 21.34→22.32 MB。包含设置的完整恢复在无设置历史中仍须 N 次查询。缺失旧锚点时也可能遍历至根。`node --expose-gc --experimental-strip-types scripts/bench/session-append.ts` 三组各追加 4,096 条，额外历史读取均为 0。万条起始历史 P95 0.0666→0.0627 ms，CPU 34.42→38.09 µs，采样 2,217→2,206 B/次。
 
 5 · 六块交替内容只更新尾块时，`tests/tui-real-hot-paths.test.ts` 的实例计数反例已转绿。定向 203 项通过，跳过真实 MXC 1 项，热路径 143 项、类型检查和离线构建通过。另做 2,400 次可见、隐藏、分组、工具、错误及窄屏混合更新，和新组件逐行相同，间隔采样峰值堆 37.59 MB。`node --expose-gc --experimental-strip-types scripts/bench/tui-real-leaf-allocations.ts --assistant-fixture alternating-tail --updates 2000 --warmup 300 --structural-updates 1000 --instrument-components` 的 2,000 次渲染请求不变，扫描 8,000→2,000，新增 Markdown 4,000→0，保留四个增量槽。CPU P50 / P95 53.75 / 66.45→14.11 / 23.26 µs，采样 35,545→9,278 B/次（主要从 push、render、inlineTokens 转到视口渲染），末次堆 53.16→52.19 MB，受控回收后 51.68→51.11 MB，结束后占用的间隔组件归零。覆盖离线组件到帧队列，未测物理终端。

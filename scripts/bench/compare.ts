@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { parseBenchmarkResult, type BenchmarkEnvironment, type BenchmarkResult } from "./benchmark.ts";
 
@@ -23,7 +24,30 @@ function requireEqual(label: string, baseline: unknown, candidate: unknown): voi
 	if (baseline !== candidate) throw new Error(`${label} differs: ${String(baseline)} vs ${String(candidate)}`);
 }
 
-export function compareBenchmarkResults(baseline: BenchmarkResult, candidate: BenchmarkResult): BenchmarkComparison {
+export interface BenchmarkGate {
+	same?: readonly string[];
+	/** Maximum percent growth for non-negative, lower-is-better measurements. */
+	maxIncrease?: Readonly<Record<string, number>>;
+}
+
+function checkGate(metrics: BenchmarkComparison["metrics"], gate: BenchmarkGate): void {
+	if (Object.keys(metrics).length === 0) throw new Error("Empty benchmark baseline");
+	for (const key of gate.same ?? []) {
+		if (!Object.hasOwn(metrics, key)) throw new Error(`Missing required metric ${key}`);
+		requireEqual(`Metric ${key}`, metrics[key].baseline, metrics[key].candidate);
+	}
+	for (const [key, percent] of Object.entries(gate.maxIncrease ?? {})) {
+		if (!Object.hasOwn(metrics, key)) throw new Error(`Missing required metric ${key}`);
+		const { baseline, candidate } = metrics[key];
+		if (!Number.isFinite(percent) || percent < 0 || baseline < 0 || candidate < 0)
+			throw new Error(`Invalid increase rule or negative measurement for ${key}`);
+		if (candidate > baseline + baseline * (percent / 100))
+			throw new Error(`Metric ${key} exceeded +${percent}% (${baseline} to ${candidate})`);
+	}
+}
+
+export function compareBenchmarkResults(baseline: BenchmarkResult, candidate: BenchmarkResult, gate?: BenchmarkGate): BenchmarkComparison {
+	requireEqual("Benchmark schema", baseline.schemaVersion, candidate.schemaVersion);
 	requireEqual("Benchmark name", baseline.name, candidate.name);
 	requireEqual("Benchmark fixture", baseline.fixture, candidate.fixture);
 	requireEqual("Node version", baseline.node, candidate.node);
@@ -35,30 +59,47 @@ export function compareBenchmarkResults(baseline: BenchmarkResult, candidate: Be
 		requireEqual(`Environment ${key}`, baseline.environment[key], candidate.environment[key]);
 	}
 
-	const metrics: BenchmarkComparison["metrics"] = {};
+	if (gate && baseline.measuredRuns === 0) throw new Error("No measured runs for benchmark gate");
+	const metrics: BenchmarkComparison["metrics"] = Object.create(null);
 	for (const [name, baselineValue] of Object.entries(baseline.metrics)) {
+		if (!Object.hasOwn(candidate.metrics, name)) {
+			if (gate) throw new Error(`Missing candidate metric ${name}`);
+			continue;
+		}
 		const candidateValue = candidate.metrics[name];
-		if (candidateValue === undefined) continue;
+		if (!Number.isFinite(baselineValue) || !Number.isFinite(candidateValue)) throw new Error(`Invalid metric ${name}`);
 		metrics[name] = {
 			baseline: baselineValue,
 			candidate: candidateValue,
 			changePercent: baselineValue === 0 ? null : ((candidateValue - baselineValue) / baselineValue) * 100,
 		};
 	}
+	if (gate) checkGate(metrics, gate);
 	return { name: baseline.name, fixture: baseline.fixture, metrics };
 }
 
 function main(): void {
-	const [baselinePath, candidatePath] = process.argv.slice(2);
-	if (!baselinePath || !candidatePath) {
-		console.error("Usage: compare.ts <baseline.json> <candidate.json>");
-		process.exitCode = 1;
-		return;
-	}
 	try {
+		const { values, positionals } = parseArgs({
+			allowPositionals: true,
+			options: {
+				gate: { type: "boolean" },
+				same: { type: "string", multiple: true },
+				"max-increase": { type: "string", multiple: true },
+			},
+		});
+		if (positionals.length !== 2) throw new Error("Usage: compare.ts baseline.json candidate.json [--gate] [--same name] [--max-increase name=percent]");
+		const [baselinePath, candidatePath] = positionals;
+		const maxIncrease: Record<string, number> = Object.create(null);
+		for (const rule of values["max-increase"] ?? []) {
+			const match = /^([^=\s]+)=(\d+(?:\.\d+)?)$/.exec(rule);
+			if (!match || Object.hasOwn(maxIncrease, match[1])) throw new Error(`Invalid or duplicate --max-increase ${rule}`);
+			maxIncrease[match[1]] = Number(match[2]);
+		}
+		const gate = values.gate || values.same || values["max-increase"] ? { same: values.same, maxIncrease } : undefined;
 		const baseline = parseBenchmarkResult(readFileSync(baselinePath, "utf8"));
 		const candidate = parseBenchmarkResult(readFileSync(candidatePath, "utf8"));
-		process.stdout.write(`${JSON.stringify(compareBenchmarkResults(baseline, candidate), null, 2)}\n`);
+		process.stdout.write(`${JSON.stringify(compareBenchmarkResults(baseline, candidate, gate), null, 2)}\n`);
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exitCode = 1;

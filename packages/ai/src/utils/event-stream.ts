@@ -21,6 +21,11 @@ function notifyResultObserver<R>(observer: StreamResultObserver<R>, result: R | 
 export class EventStream<T, R = T> implements AsyncIterable<T> {
 	private queue = new FifoQueue<T>();
 	private waiting = new FifoQueue<(value: IteratorResult<T>) => void>();
+	// A blocked iterator needs an independent resolution. Share its executor
+	// across waits without changing FIFO admission or allocating on push.
+	private readonly registerWaiter = (resolve: (value: IteratorResult<T>) => void): void => {
+		this.waiting.enqueue(resolve);
+	};
 	private done = false;
 	// Capture at creation for plain SDK streams as well as the assistant subclass.
 	private readonly startedAt = Date.now();
@@ -90,7 +95,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 			} else if (this.done) {
 				return;
 			} else {
-				const result = await new Promise<IteratorResult<T>>((resolve) => this.waiting.enqueue(resolve));
+				const result = await new Promise<IteratorResult<T>>(this.registerWaiter);
 				if (result.done) return;
 				yield result.value;
 			}
