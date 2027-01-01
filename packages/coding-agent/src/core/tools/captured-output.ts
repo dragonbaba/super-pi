@@ -28,12 +28,20 @@ export function capturedOutput(content: object): CapturedOutput | undefined {
 export async function readCapturedOutput(source: CapturedOutput, signal?: AbortSignal): Promise<string> {
 	signal?.throwIfAborted();
 	if (source.kind === "text") return source.text;
+	return (await readVerifiedFile(source, signal)).toString("utf8");
+}
+
+/** A warm page may reuse its own buffer, but never a previous verification. */
+export async function readVerifiedFile(
+	source: Extract<CapturedOutput, { kind: "file" }>, signal?: AbortSignal, scratch?: Buffer,
+): Promise<Buffer> {
+	signal?.throwIfAborted();
 	if (source.capped) throw new Error("[OUTPUT_INCOMPLETE] The saved output is capped; it is not a complete document. Do not repeat completed commands.");
 	const file = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
 	try {
 		const before = await file.stat();
 		if (!before.isFile() || before.dev !== source.dev || before.ino !== source.ino || before.size !== source.bytes) throw new Error("[OUTPUT_CHANGED] The captured output file changed or was replaced.");
-		const buffer = Buffer.allocUnsafe(source.bytes + 1);
+		const buffer = scratch?.length === source.bytes + 1 ? scratch : Buffer.allocUnsafe(source.bytes + 1);
 		let offset = 0;
 		while (offset < buffer.length) {
 			signal?.throwIfAborted();
@@ -43,8 +51,9 @@ export async function readCapturedOutput(source: CapturedOutput, signal?: AbortS
 		}
 		const after = await file.stat();
 		signal?.throwIfAborted();
+		const data = buffer.subarray(0, offset);
 		if (offset !== source.bytes || after.size !== before.size || after.mtimeMs !== before.mtimeMs
-			|| createHash("sha256").update(buffer.subarray(0, offset)).digest("hex") !== source.sha256) throw new Error("[OUTPUT_CHANGED] The captured output contents changed.");
-		return buffer.toString("utf8", 0, offset);
+			|| createHash("sha256").update(data).digest("hex") !== source.sha256) throw new Error("[OUTPUT_CHANGED] The captured output contents changed.");
+		return data;
 	} finally { await file.close(); }
 }

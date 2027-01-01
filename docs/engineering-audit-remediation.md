@@ -27,6 +27,8 @@
 
 各批的验证记录随对应实现一同更新。
 
+4 · `node --experimental-strip-types --test tests/codemode-data-output.test.ts` 的零长度和解析计数从失败转为通过，8 项单元、5 项桥接、142 项热路径、类型检查和离线构建通过。对 16,384 条 `String(i).padEnd(125,'x')` 的 JSON 捕获文件按页读取并逐条比对，首轮预热后 5 轮，4 / 16 / 64 页中位数 16.23→14.06、47.59→24.86、186.11→78.31 ms。新首轮 15.91、25.94、78.38 ms，4 页有一次 25.03 ms。逻辑读取与校验仍约 8 / 32 / 128 MiB，各解码 2,097,153 B、解析 1 次。64 页 CPU 中位数 250→78 ms，采样分配 165.42→9.38 MB（JSON.parse 158.54→2.49 MB），采样峰值堆 31.77→22.82 MB。保留分页中间结果时堆增加约 2.5 MB，第二页起另留 2 MiB 校验缓冲。末页后 19 个缓存弱引用均释放，驱逐另验缓冲释放，关闭后 GC 堆 13.76→13.78 MB。同尺寸内容替换被拒绝。
+
 3 · `tests/alpha-session-replacement.test.ts` 和 `tests/stream-hot-paths.test.ts` 的两个反例先失败后通过。不兼容候选在旧会话关闭前拒绝，旧执行信号和配置仍有效，随后请求、合法重载及再请求均成功。默认加载器复用同一配置并复查项目身份。关闭开始后发生的任意扩展故障无通用回滚。模拟 Anthropic SSE 在异常和取消时各取消 1 次，正常 EOF 0 次，锁和监听均释放。定向 45 项、热路径 142 项、类型检查和离线构建通过。`node --expose-gc --experimental-strip-types scripts/bench/provider-tool-args.ts` 三档 Promise 数不变，解析器残留均为 0。65,550 B / 128 字符分片采样 36.61→36.55 B/B（主要为 decodeSseLine），CPU 1,875→1,875 µs，峰值与 GC 后堆 31.03→30.94、21.84→21.73 MB。32 字符分片采样 136.72→139.27 B/B，小样本 CPU 出现计时精度下的零值。未测云端长连接。
 
 2 · Agent 并行失败与终态投递已通过离线验证。`tests/agent-stream-coalescing.test.ts` 中两个反例从失败转为通过，同 ID 新请求获得独立信号，终态拒绝后下一轮成功。定向 160 项、热路径 141 项、类型检查和离线构建通过。用 `node --expose-gc --experimental-strip-types scripts/bench/stream-events.ts --updates 20000` 复测，快照均为 1，合并 20,001 次，P95 6.38→6.35 ms，峰值堆 40.0→45.7 MB，末值 32.4→31.1 MB。换用 `tui-session-event-allocations.ts --updates 20000 --warmup 2000`，消息和工具的内建监听 Promise 均为 0，采样（含探针 post 和 wrappedFn）1.43→1.11、0.52→0.58 B/次，CPU P95 29→21、37→46 ns，受控回收后堆增量分别为 −31,448 和 +11,312 B。单次采样存在波动，未据此判定提速。取消后仍需等待不响应信号的工具返回。
