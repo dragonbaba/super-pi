@@ -190,6 +190,7 @@
 - [Swarm 成员文件中断恢复](evidence/swarm-file-recovery.md)记录进度答复后的写入、缺失结果与显式停止时的分支回放。
 - [Swarm 分支内的多批派工](evidence/swarm-branch-dispatches.md)验证后续派工、只读重开和切树对未收尾写入的影响。
 - [Swarm 验证覆盖摘要](evidence/swarm-coverage-display.md)记录输入区、成员页和时间线的显示规则、窄屏核对和刷新成本。
+- [Swarm 两小时派工与恢复验证](evidence/swarm-endurance.md)记录连续派工、重交去重、自动压缩、回执轮换和团队释放的实测结果与复验命令。
 - [Swarm 失败归因与复验历史](evidence/swarm-verification-history.md)记录混合退出、主控归因、回执轮换、返修保护和面板性能。
 - [Swarm 返修进展与主控裁决](evidence/swarm-repair-progress.md)记录反例、验证回执、重复路径、独立工作和长时间运行的开销。
 - [Swarm 补审与失效](evidence/swarm-review-coverage.md)记录作者中断后的独立补审、报告可用性和成员面板开销。
