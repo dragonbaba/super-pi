@@ -81,11 +81,28 @@ test("AgentSession isolates the session event and pairs release with a stable ow
 	assert.equal(source.includes("event.toolResultPresentation ="), false);
 	assert.equal(source.includes("presentationOwner.create(event.message.content, event.message.toolCallId, undefined, event.message.toolName)"), true);
 	assert.equal(source.includes("return owner.readArtifact(id, this.agent.state.messages);"), true);
-	assert.equal(
-		source.match(/this\._toolResultPresentation\?\.clearProjectionRecords\(\);/g)?.length,
-		3,
-		"sourceInvariantPermanentSessionContextReplacementsClearProjectionRecords",
-	);
+	// Both compaction paths share the reset. Check ordering at each caller
+	// instead of counting textual copies of the cleanup expression.
+	const ast = ts.createSourceFile(AGENT_SESSION_SOURCE_PATH, source, ts.ScriptTarget.Latest, true);
+	const session = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === "AgentSession");
+	assert.ok(session && ts.isClassDeclaration(session));
+	const members = session.members;
+	function assertOrder(method: string, ...steps: string[]): void {
+		const declaration = members.find(member => ts.isMethodDeclaration(member) && member.name.getText(ast) === method);
+		assert.ok(declaration && ts.isMethodDeclaration(declaration) && declaration.body, method);
+		const body = declaration.body.getText(ast);
+		let offset = 0;
+		for (const step of steps) {
+			const index = body.indexOf(step, offset);
+			assert.ok(index >= 0, `${method} must call ${step} in order`);
+			offset = index + step.length;
+		}
+	}
+	for (const method of ["_compact", "_runAutoCompaction"])
+		assertOrder(method, "this.sessionManager.appendCompaction(", "this._restoreSavedCompaction(", 'type: "session_compact"');
+	const clear = "this._toolResultPresentation?.clearProjectionRecords()";
+	assertOrder("_restoreSavedCompaction", "this.sessionManager.buildContextMessages()", clear, "this._installCompactedMessages(");
+	assertOrder("navigateTree", "this.sessionManager.buildSessionContext()", clear, "this.agent.state.messages = sessionContext.messages");
 });
 
 test("SDK binds projection to full source before applying image policy without exposing UI sidecars", () => {
