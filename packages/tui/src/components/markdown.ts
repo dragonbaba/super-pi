@@ -685,7 +685,8 @@ export class Markdown implements Component {
 		this.incrementalMetrics = incrementalMetrics;
 	}
 
-	setText(text: string): void {
+	setText(text: string, reuseUnchanged = false): void {
+		if (reuseUnchanged && text === this.text) return;
 		// Oversized plain checkpoints have no separate source snapshot. Prove
 		// continuity against the current input before replacing it, including
 		// intermediate updates coalesced before the next render.

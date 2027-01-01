@@ -322,6 +322,7 @@ async function measureAssistantFixture(
 		const message = {
 			role: "assistant",
 			content: contentForUpdate(index),
+			stopReason: "pending",
 			timestamp: index,
 		} as AssistantMessage;
 		session._emit({
@@ -353,6 +354,7 @@ async function measureAssistantFixture(
 		const message = {
 			role: "assistant",
 			content: contentForUpdate(index + updates + warmup),
+			stopReason: "pending",
 			timestamp: index,
 		} as AssistantMessage;
 		observerAgent.delivery.publishLatest("message", {
@@ -393,6 +395,7 @@ const validAssistantFixtures = new Set([
 	"cjk-emoji",
 	"thinking-block",
 	"text-toolcall-mixed",
+	"alternating-tail",
 ]);
 if (selectedAssistantFixture && !validAssistantFixtures.has(selectedAssistantFixture)) {
 	throw new Error(`Unknown --assistant-fixture: ${selectedAssistantFixture}`);
@@ -423,6 +426,13 @@ if (!selectedAssistantFixture || selectedAssistantFixture === "cjk-emoji") {
 if (!selectedAssistantFixture || selectedAssistantFixture === "thinking-block") {
 	assistantResults.push(await measureAssistantFixture("thinking-block", updates, warmup, (index) => [
 		{ type: "thinking", thinking: `thinking-${index & 7}` },
+	]));
+}
+if (selectedAssistantFixture === "alternating-tail") {
+	assistantResults.push(await measureAssistantFixture("alternating-tail", updates, warmup, (index) => [
+		{ type: "thinking", thinking: "first" }, { type: "text", text: "**one**" },
+		{ type: "thinking", thinking: "second" }, { type: "text", text: "two" },
+		{ type: "thinking", thinking: "third" }, { type: "text", text: `尾部-${index & 7}` },
 	]));
 }
 if (!selectedAssistantFixture || selectedAssistantFixture === "text-toolcall-mixed") {

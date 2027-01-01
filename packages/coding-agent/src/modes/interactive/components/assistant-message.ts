@@ -15,8 +15,14 @@ function canPaintCompletion(message: AssistantMessage | undefined, streaming: bo
 	return !streaming && !!message && message.stopReason !== "aborted" && message.stopReason !== "error";
 }
 
+// Keep the original block position and kind on the visible child itself.
+// This adds no secondary collection or extra incremental render caches.
+class AssistantMarkdown extends Markdown {
+	streamingSlot = -1;
+}
+
 type StreamingMarkdownSlot = {
-	markdown: Markdown;
+	markdown: AssistantMarkdown;
 	theme: MarkdownTheme;
 	transformers: readonly MarkdownTransformer[];
 };
@@ -165,32 +171,36 @@ export class AssistantMessageComponent extends Container {
 		return lines;
 	}
 
+	private updateVisibleBlocks(message: AssistantMessage): boolean {
+		const children = this.contentContainer.children;
+		const reuseUnchanged = this.markdownTransformers.length === 0;
+		let childIndex = 0;
+		if (this.allocationMetrics) this.allocationMetrics.contentScans++;
+		for (let i = 0; i < message.content.length; i++) {
+			const block = message.content[i];
+			if (block.type !== "text" && (block.type !== "thinking" || this.hideThinkingBlock)) return false;
+			if (children[childIndex] instanceof Spacer) childIndex++;
+			const child = children[childIndex++];
+			const slot = i * 2 + (block.type === "thinking" ? 1 : 0);
+			if (!(child instanceof AssistantMarkdown) || child.streamingSlot !== slot) return false;
+			const text = (block.type === "text" ? block.text : block.thinking).trim();
+			if (!text) return false;
+			child.setText(text, reuseUnchanged);
+		}
+		return childIndex === children.length;
+	}
+
 	updateContent(message: AssistantMessage, isStreaming = this.isStreaming): void {
 		if (this.codePaint && (isStreaming !== this.isStreaming || (!isStreaming && message !== this.lastMessage))) {
 			this.codePaint.reset(canPaintCompletion(message, isStreaming), this.markdownTheme);
 		}
 		if (this.allocationMetrics) this.allocationMetrics.updateContentCalls++;
 		if (
-			isStreaming && this.isStreaming && !this.hasToolCalls &&
-			message.stopReason === "stop" && message.content.length === 1 &&
-			this.streamingMarkdownSlots.size === 1 && this.contentContainer.children.length === 2
+			isStreaming && this.isStreaming && !this.hasToolCalls && this.streamingMarkdownSlots.size > 0 &&
+			(message.stopReason === "stop" || message.stopReason === "pending") && this.updateVisibleBlocks(message)
 		) {
-			const block = message.content[0];
-			const slot = this.streamingMarkdownSlots.get(0);
-			if (
-				block.type === "text" && slot && this.contentContainer.children[1] === slot.markdown &&
-				slot.theme === this.markdownTheme && slot.transformers === this.markdownTransformers
-			) {
-				const text = block.text.trim();
-				if (text) {
-					// Markdown owns append/replacement safety. With the same sole visible
-					// text slot, the spacer and child structure cannot change.
-					if (this.allocationMetrics) this.allocationMetrics.contentScans++;
-					this.lastMessage = message;
-					slot.markdown.setText(text);
-					return;
-				}
-			}
+			this.lastMessage = message;
+			return;
 		}
 		const reusableMarkdownSlots = isStreaming && this.isStreaming
 			? this.streamingMarkdownSlots
@@ -208,34 +218,28 @@ export class AssistantMessageComponent extends Container {
 		let hasToolCalls = false;
 		const suppressThinking = this.swarmThinking && this.hideThinkingBlock;
 		if (this.allocationMetrics) this.allocationMetrics.contentScans++;
-		for (let contentIndex = 0; contentIndex < message.content.length; contentIndex++) {
-			const content = message.content[contentIndex];
-			if ((content.type === "text" && content.text.trim()) || (!suppressThinking && content.type === "thinking" && content.thinking.trim())) {
-				hasVisibleContent = true;
-			}
-			if (content.type === "toolCall") hasToolCalls = true;
-		}
-
-		if (hasVisibleContent) {
-			this.contentContainer.addChild(this.acquireStreamingSpacer());
-		}
-
-		// Render content in order
+		let spacerBeforeNext = true;
+		// Defer spacing until the next visible block. Hidden tools and whitespace
+		// never require a look-ahead scan or a trailing blank line.
 		for (let i = 0; i < message.content.length; i++) {
 			const content = message.content[i];
-			if (content.type === "text" && content.text.trim()) {
-				// Assistant text messages with no background - trim the text
-				// Set paddingY=0 to avoid extra spacing before tool executions
+			if (content.type === "toolCall") {
+				hasToolCalls = true;
+			} else if (content.type === "text") {
 				const text = content.text.trim();
+				if (!text) continue;
+				if (spacerBeforeNext) this.contentContainer.addChild(this.acquireStreamingSpacer());
+				spacerBeforeNext = false;
+				hasVisibleContent = true;
 				const slot = i * 2;
 				const reusable = reusableMarkdownSlots.get(slot);
-				let markdown: Markdown;
+				let markdown: AssistantMarkdown;
 				if (reusable && reusable.theme === this.markdownTheme && reusable.transformers === this.markdownTransformers) {
 					markdown = reusable.markdown;
 					markdown.setText(text);
 				} else {
 					if (this.allocationMetrics) this.allocationMetrics.markdownInstances++;
-					markdown = new Markdown(text, this.outputPad, 0, this.markdownTheme, undefined, {
+					markdown = new AssistantMarkdown(text, this.outputPad, 0, this.markdownTheme, undefined, {
 						transform: createMarkdownTransform("assistant", this.isStreaming, this.markdownTransformers),
 						highlightCode: this.codePaint?.highlight,
 						incrementalRenderCache: this.isStreaming && nextMarkdownSlots.size < this.maxStreamingMarkdownSlots,
@@ -253,6 +257,7 @@ export class AssistantMessageComponent extends Container {
 						});
 					}
 				}
+				markdown.streamingSlot = slot;
 				this.contentContainer.addChild(markdown);
 			} else if (!suppressThinking && content.type === "thinking") {
 				let thinkingText = "";
@@ -273,21 +278,9 @@ export class AssistantMessageComponent extends Container {
 					continue;
 				}
 
-				// Add spacing only when another visible assistant content block follows.
-				// This avoids a superfluous blank line before separately-rendered tool execution blocks.
-				let hasVisibleContentAfter = false;
-				if (this.allocationMetrics) this.allocationMetrics.contentScans++;
-				for (let nextIndex = i + 1; nextIndex < message.content.length; nextIndex++) {
-					const nextContent = message.content[nextIndex];
-					if (
-						(nextContent.type === "text" && nextContent.text.trim()) ||
-						(nextContent.type === "thinking" && nextContent.thinking.trim())
-					) {
-						hasVisibleContentAfter = true;
-						break;
-					}
-				}
-
+				if (spacerBeforeNext) this.contentContainer.addChild(this.acquireStreamingSpacer());
+				spacerBeforeNext = true;
+				hasVisibleContent = true;
 				if (this.hideThinkingBlock) {
 					// Show one static label for each run of thinking blocks when hidden.
 					if (this.allocationMetrics) this.allocationMetrics.textInstances++;
@@ -298,13 +291,13 @@ export class AssistantMessageComponent extends Container {
 					// Render each run of thinking blocks as one Markdown section.
 					const slot = i * 2 + 1;
 					const reusable = reusableMarkdownSlots.get(slot);
-					let markdown: Markdown;
+					let markdown: AssistantMarkdown;
 					if (reusable && reusable.theme === this.markdownTheme && reusable.transformers === this.markdownTransformers) {
 						markdown = reusable.markdown;
 						markdown.setText(thinkingText);
 					} else {
 						if (this.allocationMetrics) this.allocationMetrics.markdownInstances++;
-						markdown = new Markdown(
+						markdown = new AssistantMarkdown(
 							thinkingText,
 							this.outputPad,
 							0,
@@ -337,10 +330,8 @@ export class AssistantMessageComponent extends Container {
 							});
 						}
 					}
+					markdown.streamingSlot = slot;
 					this.contentContainer.addChild(markdown);
-				}
-				if (hasVisibleContentAfter) {
-					this.contentContainer.addChild(this.acquireStreamingSpacer());
 				}
 			}
 		}
