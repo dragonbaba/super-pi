@@ -25,7 +25,11 @@
 
 ## 交付记录
 
-各批的验证记录随对应实现一同更新。
+前七批已依次合入主线（#678 至 #684）。第八批完成独立模块整理与同版本持续验证。下列计数来自各批定向运行，重叠用例不累加。
+
+8 · [压缩使用量与游标](../packages/coding-agent/src/core/compaction/context-usage.ts)维护当前分支检查点、模型使用量及未提交的付费边界。AgentSession 负责检查点提交、证据与投影失效、消息安装、Swarm 恢复及界面索引刷新。长度恢复保留磁盘回退，终结时复用消息安装逻辑。状态查询没有新增常驻集合。第 5 批已将增量复用限制在消息组件内，未另拆交互模式。
+
+`tests/compaction-usage-epoch-hot-paths.test.ts` 的两处源码检查随实现迁移。定向 90 项、热路径 143 项、类型检查和离线构建通过。`node --expose-gc --experimental-strip-types scripts/bench/compaction-usage-epoch.ts --footer` 首次 256 次采样 2.79→3.80 MB。交替五轮中位数 3.34→3.77 MB。将同一夹具的迭代数单独提高至 16,384，五轮中位数 149.85→149.32 MB，CPU 125→109 ms，峰值堆约 84.04 MB，释放后约 48.70 MB。主要分配点为 truncateToWidth 和 resolve。每轮渲染 32,768 行、5,406,720 字符，历史正文序列化和会话、设置、页脚残留均为 0。两小时和高频派工结果见[同版本持续验证](evidence/swarm-endurance.md#审计整改后复验)。
 
 7 · [性能比较器](performance/README.md)增加可选门禁，`tests/benchmark-schema.test.ts` 的 +200% 反例已转绿。CLI 验证同值和报告模式通过，增幅超标、无效阈值、参数拼错、缺指标、无交集和环境差异均非零退出。2 万次增量用 `--gate --same updates --same snapshots --same eventsDelivered --same maxPendingKeys` 对比第二批，计数相同，P95 6.35→6.40 ms。类型检查、离线构建、定向 50 项和热路径 143 项通过。10,000 个事件先入队与先等待分别注册 0 / 10,000 次，两组总和 49,995,000。`anthropicArgumentsFixture` 离线 65,536 字符输入、32 字符分片，2,053 次等待共享注册函数，仍各自拥有 Promise。10 次采样中 event-stream.ts 15.35→14.37 MB，主要在异步迭代，CPU 均约 5.5 ms/次。采样峰值堆 18.81→24.80 MB，GC 后 18.50→18.48 MB。未宣称零 Promise。PR 使用确定性 AST 与行为测试，定时墙钟阈值尚需固定机器校准。
 

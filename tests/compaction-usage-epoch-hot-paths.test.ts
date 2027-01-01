@@ -9,7 +9,7 @@ import { createOwnedTaskFixture } from "./helpers/owned-task-fixture.ts";
 const MATERIALIZING_CALL = /\.map$|\.filter$|\.reduce$|\.sort$|JSON\.stringify$/;
 
 test("compaction epoch lookup adds no callbacks, promises, controllers or history materialization", () => {
-  const source = ts.createSourceFile("agent-session.ts", readFileSync(new URL("../packages/coding-agent/src/core/agent-session.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+  const source = ts.createSourceFile("context-usage.ts", readFileSync(new URL("../packages/coding-agent/src/core/compaction/context-usage.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
   function visit(node: ts.Node): void {
     assert.ok(!ts.isArrowFunction(node) && !ts.isFunctionExpression(node) && !ts.isNewExpression(node));
     assert.ok(!ts.isArrayLiteralExpression(node));
@@ -44,7 +44,8 @@ test("verified epoch lookup releases its session and never serializes historical
 
 test("request epoch owner and usage index allocate no per-history wrappers or callbacks", () => {
   for (const [file, names] of [
-    ["packages/coding-agent/src/core/agent-session.ts", ["getRequestUsageEpoch", "getPersistedMaterializedBaseline", "assertAutomaticCompactionReady", "_compactionHistory"]],
+    ["packages/coding-agent/src/core/agent-session.ts", ["getRequestUsageEpoch", "assertAutomaticCompactionReady", "_compactionHistory"]],
+    ["packages/coding-agent/src/core/compaction/context-usage.ts", ["getPersistedMaterializedBaseline", "estimateMessagesTokens"]],
     ["packages/ai/src/utils/estimate.ts", ["getLastAssistantUsageIndex"]],
     ["packages/coding-agent/src/core/session-manager.ts", ["getSessionName"]],
   ] as const) {
