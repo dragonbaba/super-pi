@@ -12,6 +12,7 @@ import { conclusion, excerpt, reportPage, revealPage } from "../packages/coding-
 import { REPORT_BYTES } from "../packages/coding-agent/src/core/swarm/protocol.ts";
 import { WakeGate, type Deliver, type Wake } from "../packages/coding-agent/src/core/swarm/wake.ts";
 import { HARD_MAX_TASKS } from "../packages/coding-agent/src/core/tasks/assignment-limits.ts";
+import { SubagentTasks } from "../packages/coding-agent/src/core/tasks/tasks.ts";
 import { sendShellCompletion } from "../packages/coding-agent/src/core/tasks/managed-tasks.ts";
 import { RssWindow } from "../packages/coding-agent/src/core/swarm/observations.ts";
 import { observation, requestFor, type VerificationChannel } from "../packages/coding-agent/src/core/swarm/verification.ts";
@@ -1926,6 +1927,29 @@ test("an unread resume for a previous blocker cannot consume a later decision in
 	assert.equal(prompts.length, 2);
 });
 
+test("directed work retires only the answered approval or dispute", async t => {
+	const { team, accept, finish } = fixture();
+	t.after(() => team.drain());
+	team.wake.setBusy(true);
+	accept(member("ask"), member("peer"));
+	await tick();
+	const approval = team.board("id-ask", { op: "post", post: { ...blockedPost.post, kind: "approval" } });
+	const dispute = team.board("id-peer", { op: "post", post: { ...blockedPost.post, kind: "dispute" } });
+	for (const name of ["ask", "peer"]) finish(name, { status: "blocked", text: "decision required" });
+	await tick();
+	team.read(JSON.parse(team.read()).cursor);
+	team.post({ to: "ask", kind: "note", text: "received" });
+	const pending = () => team.wake.snapshot().filter(item => item.kind === "escalation").map(item => item.id);
+	assert.deepEqual(pending(), [approval, dispute]);
+	team.post({ to: "ask", kind: "work", text: "use local data" });
+	assert.deepEqual(pending(), [dispute]);
+	team.post({ to: "peer", kind: "work", text: "check the caller" });
+	await tick();
+	for (const name of ["ask", "peer"]) finish(name);
+	await team.waitForIdle();
+	assert.deepEqual(pending(), []);
+});
+
 test("self resolution cannot discard approvals, disputes or verification", async t => {
 	const { team, accept } = fixture();
 	t.after(() => team.drain());
@@ -3292,6 +3316,33 @@ test("observation identity, interruptions, expiry and revocation stay local to t
 	assert.equal(obs.active, false);
 	assert.throws(() => obs.read(current), /expired/);
 	assert.equal(team.wake.hasPending, false);
+});
+
+test("evicted shell notices follow actual history turnover including unrelated completions", async t => {
+	const { team } = fixture();
+	const tasks = new SubagentTasks(2, "Background shell");
+	t.after(() => { tasks.dispose(); return team.drain(); });
+	const gate = team.wake, branch = new AbortController();
+	gate.pause();
+	const host = { sendMessage() { assert.fail("unexpected ordinary completion"); } };
+	const ids: string[] = [];
+	for (let i = 0; i < 3; i++) {
+		const origin = team.beginShell(branch.signal);
+		const task = tasks.create("bash");
+		tasks.finish(task, "ok", false, undefined, gate.shellExpiry);
+		sendShellCompletion(host, task, "call", origin);
+		ids.push(task.id);
+		gate.endShell(origin);
+	}
+	assert.throws(() => tasks.get(ids[0]), /expired/);
+	const old = gate.snapshot();
+	assert.deepEqual(old.filter(x => x.kind === "shell").map(x => x.id), ids.slice(1));
+	assert.ok(old.some(x => x.kind === "shell_history"));
+	tasks.finish(tasks.create("ordinary"), "ok", false);
+	gate.acknowledge(old);
+	assert.deepEqual(gate.snapshot().map(x => x.kind), ["shell_history"]);
+	branch.abort();
+	assert.equal(gate.hasPending, false);
 });
 
 test("shell completions follow the launch task through acknowledgement, revision, pause and turnover", async t => {

@@ -230,7 +230,7 @@ export class BackgroundShellTasks {
 		} finally { try { release(); } finally { reservation.release(); } }
 		// Revocation caused by this command's cleanup failure must not mask the failure as cancellation.
 		if (signal.aborted && !family?.unconfirmed) task.controller?.abort();
-		this.tasks.finish(task, retainedShellText(text, details), failed, readShellExecution(details));
+		this.tasks.finish(task, retainedShellText(text, details), failed, readShellExecution(details), origin?.gate.shellExpiry);
 		// Keep numeric truncation facts without retaining a second 50 KiB text tail.
 		details = { ...details, truncation: details?.truncation ? { ...details.truncation, content: "" } : undefined,
 			backgroundTask: { id: task.id, state: task.state as "completed" | "failed" | "cancelled", kind: "shell" } };
