@@ -145,6 +145,40 @@ test("AssistantMessageComponent releases historical streaming Spacer references 
 	assert.equal(metrics.spacerHwm, 1_000);
 });
 
+test("AssistantMessageComponent reuses visible alternating blocks with mutable input and bounded render slots", () => {
+	const metrics: AssistantMessageAllocationMetrics = {
+		updateContentCalls: 0, contentScans: 0, slotRecordObjects: 0, markdownInstances: 0,
+		spacerInstances: 0, textInstances: 0, currentSpacers: 0, spacerHwm: 0,
+	};
+	const component = new AssistantMessageComponent(undefined, false, getMarkdownTheme(), "Thinking...", 1, [], metrics);
+	const tail = { type: "text" as const, text: "tail" };
+	const message = { role: "assistant", stopReason: "pending", timestamp: 0, content: [
+		{ type: "thinking", thinking: "A" }, { type: "text", text: "one" },
+		{ type: "thinking", thinking: "B" }, { type: "text", text: "**two**" },
+		{ type: "thinking", thinking: "C" }, tail,
+	] } as AssistantMessage;
+	const compare = () => {
+		component.updateContent(message, true);
+		const fresh = new AssistantMessageComponent();
+		fresh.updateContent(message, true);
+		for (const width of [13, 58]) assert.deepEqual(component.render(width), fresh.render(width));
+	};
+	compare();
+	metrics.contentScans = 0;
+	tail.text += "🙂 中文";
+	compare();
+	assert.equal(metrics.markdownInstances, 6);
+	assert.equal(metrics.contentScans, 1);
+	assert.equal((component as any).streamingMarkdownSlots.size, 4);
+	message.content[0] = { type: "thinking", thinking: "edited" };
+	message.content[3] = { type: "thinking", thinking: "merge" };
+	compare();
+	tail.text = " ";
+	compare();
+	message.stopReason = "length";
+	compare();
+});
+
 test("AssistantMessageComponent remains golden for many thinking runs and newline boundaries", () => {
 	const alternatingContent: AssistantMessage["content"] = [];
 	for (let index = 0; index < 10_000; index++) {
