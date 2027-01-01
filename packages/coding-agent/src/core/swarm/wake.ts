@@ -59,6 +59,7 @@ export class WakeGate {
 	private deliveringShell = false;
 	private deliveringThrough = 0;
 	private shellKeys?: Set<string>;
+	readonly shellExpiry = new WeakRef(this);
 	constructor(deliver?: Deliver, onHandoff?: (name: string) => void) {
 		this.deliver = deliver;
 		this.onHandoff = onHandoff;
@@ -78,7 +79,12 @@ export class WakeGate {
 	withdrawSlow(id: string): void { this.pending.delete("slow/" + id); }
 	withdrawInterruption(id: string): void { this.pending.delete("interrupted/" + id); }
 	withdrawEscalation(id: string): void {
-		if (this.pending.delete("escalation/" + id)) this.escalations--;
+		const key = wakeKey("escalation", id);
+		const item = this.pending.get(key);
+		if (!item) return;
+		this.pending.delete(key);
+		this.escalations--;
+		if (item.version <= this.deliveringThrough) this.current?.abort();
 	}
 	get hasActiveShells(): boolean { return this.runningShells > 0; }
 	beginShell(authority: AbortSignal, taskId: string, taskRevision: number, epoch: number): ShellOrigin {
@@ -103,20 +109,26 @@ export class WakeGate {
 			this.shellsDrained = undefined;
 		}
 	}
+	/** Called on actual history eviction, even if the replacing task belongs elsewhere. */
+	expireTask(id: string): void {
+		this.expireShellKey(wakeKey("shell", id));
+	}
+	private expireShellKey(key: string): void {
+		if (!this.shellKeys?.delete(key)) return;
+		const item = this.pending.get(key)!;
+		this.pending.delete(key);
+		this.pending.set("shell_history/expired", Object.freeze({ kind: "shell_history", id: "expired", version: ++this.seq }));
+		if (item.version <= this.deliveringThrough) this.current?.abort();
+		this.schedule();
+	}
 	/** Store only terminal identity and status. The task manager retains the actual report. */
 	shellCompleted(origin: ShellOrigin, task: TaskObservation, callId: string): void {
 		if (this.stopped || origin.authority !== this.shellAuthority || origin.taskId !== this.shellTask) return;
 		const key = wakeKey("shell", task.id);
 		if (this.pending.has(key)) return;
 		const keys = this.shellKeys ??= new Set<string>();
-		// The task manager cannot retain more than HARD_MAX_TASKS completed shell records.
-		// Keep the newest IDs and signal turnover if a paused coordinator outlives the history.
-		if (keys.size >= HARD_MAX_TASKS) {
-			const oldest = keys.values().next().value!;
-			keys.delete(oldest);
-			this.pending.delete(oldest);
-			this.pending.set("shell_history/expired", Object.freeze({ kind: "shell_history", id: "expired", version: ++this.seq }));
-		}
+		// Fallback for external completion producers without a history owner.
+		if (keys.size >= HARD_MAX_TASKS) this.expireShellKey(keys.values().next().value!);
 		keys.add(key);
 		this.pending.set(key, Object.freeze({ kind: "shell", id: task.id, version: ++this.seq,
 			callId, branchId: task.branchId, taskId: origin.taskId, taskRevision: origin.taskRevision,
@@ -176,7 +188,7 @@ export class WakeGate {
 				if (controller.signal.aborted || this.busy || !this.pending.size) return;
 				const items = this.snapshot();
 				this.deliveringThrough = this.seq;
-				this.deliveringShell = !!this.shellKeys?.size;
+				this.deliveringShell = !!this.shellKeys?.size || this.pending.has("shell_history/expired");
 				accepted = await this.deliver!(items, controller.signal);
 				// A pause after synchronous admission cannot undo it. Keep only unaccepted or newer events.
 				if (accepted) this.acknowledge(items);

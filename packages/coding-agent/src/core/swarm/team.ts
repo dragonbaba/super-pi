@@ -112,6 +112,7 @@ interface Slot {
 	reason?: Reason;
 	blocker?: WorkerBlocker;
 	blockId?: string;
+	decisionNotice?: string;
 	blockSummary?: string;
 	blockReceived?: boolean;
 	blockedThrough?: number;
@@ -576,6 +577,13 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.progress(slot, slot.resume ? "sleeping" : "waiting");
 		this.#revision++;
 		this.#view?.changed(slot.member.name);
+	}
+	// A decision is answered only by accepted coordinator work. Mail receipts and
+	// notes alone grant no authority, and this notice is never a blockerId.
+	private answerDecision(slot: Slot): void {
+		if (!slot.decisionNotice) return;
+		this.wake.withdrawEscalation(slot.decisionNotice);
+		slot.decisionNotice = undefined;
 	}
 	private clearBlocker(slot: Slot): void {
 		if (slot.blockId) {
@@ -1675,7 +1683,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 				source.blockId = id;
 				source.blockSummary = excerpt(post.text, 192);
 				this.#issues.add(source);
-			}
+			} else source.decisionNotice = id;
 			this.#view?.changed(source.member.name);
 		}
 		this.#revision++;
@@ -1683,6 +1691,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 			if (post.kind !== "note") this.wake.raise("escalation", id);
 		} else if (post.kind === "work") {
 			if (sender === coordinator) {
+				this.answerDecision(slot);
 				if (slot.repairDecision) this.#board.redirectRepair(slot.member.workerId, slot.repairDecision.prior.authorId);
 				// A running turn retains its identity until a new assignment actually takes over.
 				slot.nextTaskId = this.#taskId;
@@ -1841,6 +1850,7 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		this.#wakeWhenQuiet = true;
 		const build = this.#ordered && authors ? { taskId: this.#taskId, remaining: authors } : undefined;
 		for (const slot of slots) {
+			this.answerDecision(slot);
 			slot.nextTaskId = this.#taskId;
 			slot.nextTaskRevision = this.coordination.revisions.revision;
 			this.queue(slot, build);

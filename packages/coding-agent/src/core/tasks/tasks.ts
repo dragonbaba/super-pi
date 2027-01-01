@@ -56,6 +56,9 @@ class TaskWaiter {
 export class SubagentTasks {
 	private readonly records = new Map<string, ManagedSubagentTask>();
 	private readonly prefix = randomUUID();
+	// History can outlive a team. Neither the stored result nor its public
+	// observation should retain a session or expose a live notification owner.
+	private expiryOwners?: WeakMap<ManagedSubagentTask, WeakRef<{ expireTask(id: string): void }>>;
 	private nextId = 1;
 	private completed = 0;
 	private readonly capacity: number;
@@ -103,7 +106,7 @@ export class SubagentTasks {
 		if (this.closed) throw new Error(`${this.label} task history is closed.`);
 		if (this.historySession?.file === session.file && this.historySession?.id === session.id && this.historySession?.cwd === session.cwd) return;
 		if (this.records.size !== this.completed) throw new Error("Drain active tasks before changing their history session.");
-		this.closeHistory(); this.records.clear(); this.completed = 0;
+		this.closeHistory(); this.records.clear(); this.completed = 0; this.expiryOwners = undefined;
 		this.historySession = session; this.historyError = undefined;
 		try {
 			const history = this.history = new TaskHistory(session, kind, this.capacity, this.liveCapacity);
@@ -205,7 +208,8 @@ export class SubagentTasks {
 		this.activity?.update(task.id, task.agent, "working");
 	}
 
-	finish(task: ManagedSubagentTask, result: string, failed: boolean, shellExecution?: ShellExecutionFacts): void {
+	finish(task: ManagedSubagentTask, result: string, failed: boolean, shellExecution?: ShellExecutionFacts,
+		expiryOwner?: WeakRef<{ expireTask(id: string): void }>): void {
 		if (isTerminal(task)) return;
 		task.state = task.controller?.signal.aborted ? "cancelled" : failed ? "failed" : "completed";
 		task.completedAt = Date.now();
@@ -227,6 +231,7 @@ export class SubagentTasks {
 		if (!this.closed) this.persist(task, false);
 		for (const waiter of task.waiters) waiter.finish();
 		if (this.closed) return;
+		if (expiryOwner) (this.expiryOwners ??= new WeakMap()).set(task, expiryOwner);
 		// Completion order, rather than launch order, determines history eviction.
 		this.records.delete(task.id);
 		this.records.set(task.id, task);
@@ -267,7 +272,13 @@ export class SubagentTasks {
 			task.result = undefined;
 			task.shellExecution = undefined;
 			this.records.delete(id);
-			if (--this.completed <= this.capacity) break;
+			this.completed--;
+			const owner = this.expiryOwners?.get(task);
+			if (owner) {
+				this.expiryOwners!.delete(task);
+				owner.deref()?.expireTask(id);
+			}
+			if (this.completed <= this.capacity) break;
 		}
 	}
 
@@ -284,6 +295,7 @@ export class SubagentTasks {
 		this.closeHistory();
 		this.historySession = undefined;
 		this.records.clear();
+		this.expiryOwners = undefined;
 		this.completed = 0;
 		this.backgroundRunning = this.backgroundQueued = 0;
 		this.onBackgroundChange?.();

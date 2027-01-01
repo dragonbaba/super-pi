@@ -339,7 +339,7 @@ Windows 下统计日志优先用原生 `grep` 的 `glob` 和 `limit`。Git Bash 
 
 主控只剩[团队后台命令](background-tasks.md)在排队或运行时，也能用 `wait` 交还回合。收到 `shell` 后，用事件的 `id` 调用顶层 `tasks` 的 `status` 查询原始结果。`taskId`、`taskRevision` 和 `epoch` 对应启动时的团队任务、要求版本与工作区代次。后续要求变化时重新核对适用范围。通知只带执行摘要，完成不能证明验收通过。原结果事件带完整工具调用 ID，投递的 `callId` 预览沿用 128 字符上限。
 
-[团队通知队列](evidence/swarm-shell-wakes.md)最多保留最近 256 个后台完成编号，与任务历史的配置上限一致。超过时用 `shell_history` 提示历史轮换，实际可查数量取决于管理器配置。显式切换团队任务清除旧命令待办，历史仍归任务管理器。切树、会话或授权变化撤销旧通知。停止团队时连同前一项团队任务仍在清理的命令一起等待结束。
+[团队通知队列](evidence/swarm-shell-wakes.md)按实际后台记录驱逐撤销未投递的完成编号，合并为 `shell_history` 轮换提示。未关联历史所有者的通知仍有 256 条上限。已接纳的消息可能早于驱逐，取结果时仍须核对。主控接纳针对成员的后续工作时撤销同一决定的审批或争议唤醒，收件及备注不表示处理完成。详见[通知失效验证](evidence/swarm-notification-expiry.md)。显式切换团队任务清除旧命令待办，历史仍归任务管理器。切树、会话或授权变化撤销旧通知。停止团队时连同前一项团队任务仍在清理的命令一起等待结束。
 
 交互主控可以[连续观测本进程的常驻内存](evidence/swarm-continuous-observation.md)。先取 `status.nextObservationId`，把该值填入 `observationId`。下例假定验收条件已经指定两小时、预热一分钟、每秒采样和两秒最大间隔。所有时长均为毫秒。
 
