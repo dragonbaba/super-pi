@@ -39,6 +39,8 @@ export interface ResourceExtensionPaths {
 }
 
 export interface ResourceLoaderReloadOptions {
+	/** Reuse settings already validated for this live session's execution boundary. */
+	sessionSettings?: SettingsManager;
 	resolveProjectTrust?: (input: { extensionsResult: LoadExtensionsResult }) => Promise<boolean>;
 }
 
@@ -439,8 +441,13 @@ export class DefaultResourceLoader implements ResourceLoader {
 			this.settingsManager.setProjectTrusted(projectTrusted);
 		}
 
-		// reload() preserves SettingsManager.projectTrusted and reloads settings for that trust state.
-		await this.settingsManager.reload();
+		// Never substitute a second disk snapshot after session validation. Trust
+		// resolution and loaders with a different settings owner still need a reload.
+		if (!options?.resolveProjectTrust && options?.sessionSettings === this.settingsManager) {
+			this.settingsManager.assertProjectIdentity();
+		} else {
+			await this.settingsManager.reload();
+		}
 		const resolvedPaths = await this.packageManager.resolve();
 		const cliExtensionPaths = await this.packageManager.resolveExtensionSources(this.additionalExtensionPaths, {
 			temporary: true,

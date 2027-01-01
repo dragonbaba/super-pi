@@ -408,6 +408,8 @@ function consumeLine(text: string): { line: string; rest: string } | null {
 	};
 }
 
+function ignoreReaderCancellation(): void {}
+
 async function* iterateSseMessages(
 	body: ReadableStream<Uint8Array>,
 	signal?: AbortSignal,
@@ -416,7 +418,14 @@ async function* iterateSseMessages(
 	const decoder = new TextDecoder();
 	const state: SseDecoderState = { event: null, data: [], raw: [] };
 	let buffer = "";
-
+	let finished = false;
+	// One listener per response. An aborted read can otherwise wait indefinitely.
+	const cancelReader = () => {
+		if (finished) return;
+		finished = true;
+		void reader.cancel().catch(ignoreReaderCancellation);
+	};
+	signal?.addEventListener("abort", cancelReader, { once: true });
 	try {
 		while (true) {
 			if (signal?.aborted) {
@@ -424,7 +433,9 @@ async function* iterateSseMessages(
 			}
 
 			const { value, done } = await reader.read();
+			if (signal?.aborted) throw new Error("Request was aborted");
 			if (done) {
+				finished = true;
 				break;
 			}
 
@@ -463,6 +474,8 @@ async function* iterateSseMessages(
 			yield trailingEvent;
 		}
 	} finally {
+		signal?.removeEventListener("abort", cancelReader);
+		cancelReader();
 		reader.releaseLock();
 	}
 }

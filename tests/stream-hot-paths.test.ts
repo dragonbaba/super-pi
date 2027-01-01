@@ -6,6 +6,35 @@ import { stream as streamPiMessages } from "../packages/ai/src/api/pi-messages.t
 import { retryAssistantCall } from "../packages/ai/src/utils/retry.ts";
 import { streamProxy } from "../packages/agent/src/proxy.ts";
 
+test("Anthropic cancels open SSE on failure and abort, then completes normally at EOF", async () => {
+	const model = { id: "test", name: "test", api: "anthropic-messages", provider: "anthropic",
+		baseUrl: "https://example.invalid", reasoning: false, input: ["text"], contextWindow: 8192, maxTokens: 100,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+	for (const phase of ["error", "aborted", "stop"]) {
+		const controller = new AbortController();
+		let cancellations = 0;
+		const body = new ReadableStream<Uint8Array>({
+			pull(sink) {
+				if (phase === "aborted") {
+					controller.abort();
+					return;
+				}
+				const event = phase === "error" ? { type: "error", error: { message: "early failure" } } : { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } };
+				sink.enqueue(new TextEncoder().encode(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`));
+				if (phase === "stop") sink.close();
+			},
+			cancel() { cancellations++; throw new Error("cleanup failure"); },
+		}, { highWaterMark: 0 });
+		const client = { messages: { create: () => ({ asResponse: async () => new Response(body) }) } };
+		const result = await streamAnthropic(model as never, { messages: [], tools: [] }, { client, signal: controller.signal } as never).result();
+		assert.equal(result.stopReason, phase);
+		if (phase === "error") assert.match(result.errorMessage!, /early failure/);
+		assert.equal(cancellations, phase === "stop" ? 0 : 1);
+		assert.equal(body.locked, false);
+		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+	}
+});
+
 test("Anthropic stream routes sparse provider block indexes without linear lookup", async () => {
 	const rawEvents: Array<[string, Record<string, unknown>]> = [
 		["message_start", { type: "message_start", message: { id: "m1", usage: { input_tokens: 1, output_tokens: 0 } } }],

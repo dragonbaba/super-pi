@@ -5,11 +5,38 @@ import { existsSync, readFileSync } from 'node:fs';
 import { ENV_AGENT_DIR } from '../packages/coding-agent/src/config.ts';
 import { formatResumeCommand } from '../packages/coding-agent/src/modes/interactive/interactive-mode.ts';
 import { SessionManager } from '../packages/coding-agent/src/core/session-manager.ts';
-import { alphaSession } from './helpers/alpha-session.ts';
+import type { SettingsStorage } from '../packages/coding-agent/src/core/settings-manager.ts';
+import { alphaHeadless, alphaModelRuntime, alphaSession } from './helpers/alpha-session.ts';
 import { alphaMessage, finalStream } from './helpers/alpha-stream.ts';
 import { g2_raw_result_probe } from './fixtures/g2-raw-result-probe.ts';
 import { createJiti } from 'jiti';
 const { default: planMode } = await createJiti(import.meta.url).import<typeof import('../packages/plan-mode/src/plan-mode.ts')>('../packages/plan-mode/src/plan-mode.ts');
+
+test('incompatible reload leaves the current settings, runner and next prompt usable', async t => {
+  const f = await alphaHeadless(alphaModelRuntime(() => finalStream(alphaMessage([{ type: 'text', text: 'ok' }]))));
+  t.after(() => f.release());
+  const { session } = f;
+  const runner = session.extensionRunner;
+  const signal = session.resourceLoader.getExtensions().runtime.executionBoundary.signal;
+  const storage = (session.settingsManager as unknown as { storage: SettingsStorage }).storage;
+  storage.withLock('global', () => JSON.stringify({ executionEnvironment: 'sandbox', theme: 'bad' }));
+  await assert.rejects(session.reload(), /require a new session runtime/);
+  assert.equal(session.extensionRunner, runner);
+  assert.equal(signal.aborted, false);
+  assert.notEqual(session.settingsManager.getTheme(), 'bad');
+  assert.equal(session.settingsManager.getExecutionEnvironment(), undefined);
+  await session.prompt('continue');
+  assert.equal((session.agent.state.messages.at(-1) as { stopReason: string }).stopReason, 'stop');
+
+  storage.withLock('global', () => JSON.stringify({ executionEnvironment: 'trusted-host', theme: 'light' }));
+  const reads = t.mock.method(session.settingsManager, 'reload');
+  await session.reload();
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(signal.aborted, true);
+  assert.equal(session.settingsManager.getTheme(), 'light');
+  await session.prompt('after reload');
+  assert.equal((session.agent.state.messages.at(-1) as { stopReason: string }).stopReason, 'stop');
+});
 
 test('resuming a moved project keeps its source and forks and creates sessions in the effective cwd', async t => {
   const f = await alphaSession({ allowReplacements: true });
