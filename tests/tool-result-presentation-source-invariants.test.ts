@@ -79,7 +79,7 @@ test("AgentSession isolates the session event and pairs release with a stable ow
 	assert.equal(source.includes("Object.assign(event"), false);
 	assert.equal(source.includes("Object.defineProperty(event"), false);
 	assert.equal(source.includes("event.toolResultPresentation ="), false);
-	assert.equal(source.includes("presentationOwner.create(event.message.content, event.message.toolCallId)"), true);
+	assert.equal(source.includes("presentationOwner.create(event.message.content, event.message.toolCallId, undefined, event.message.toolName)"), true);
 	assert.equal(source.includes("return owner.readArtifact(id, this.agent.state.messages);"), true);
 	assert.equal(
 		source.match(/this\._toolResultPresentation\?\.clearProjectionRecords\(\);/g)?.length,

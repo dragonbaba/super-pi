@@ -1133,7 +1133,8 @@ test("Swarm controls explain action-specific fields and cursor recovery at the m
 	const inputs = [{ action: "read", name: "a", cursor: "0" }, { action: "read", cursor: "0" },
 		{ action: "reveal", name: "a" }, { action: "status", name: "a" }, { action: "status" },
 		{ action: "wait", continueTurn: true }, { action: "wait" },
-		{ action: "read", sourceId: 1 }, { action: "read", sourceId: 1, requestId: "bad" }];
+		{ action: "read", sourceId: 1 }, { action: "read", sourceId: 1, requestId: "bad" },
+		{ action: "read", cursor: "tr1." + "x".repeat(62) + "." }];
 	const results: string[] = [];
 	let turn = 0;
 	const runtime = alphaModelRuntime((_model, context) => {
@@ -1155,6 +1156,7 @@ test("Swarm controls explain action-specific fields and cursor recovery at the m
 	assert.equal(JSON.parse(results[4]).latestSourceId, 1);
 	assert.equal(JSON.parse(results[7]).text, "/swarm explore fields");
 	assert.match(results[8], /sourceId/);
+	assert.match(results[9], /TOOL_ARGS_INVALID.*cursor.*maxLength/s);
 });
 
 const assignment = { action: "spawn", members: [{ name: "logic", capability: "observer", visibility: "shared",

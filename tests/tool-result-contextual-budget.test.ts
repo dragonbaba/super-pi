@@ -5,6 +5,7 @@ import type { Message, ToolResultMessage } from "@super-pi/ai/compat";
 import { estimateToolOutputTokens } from "../packages/coding-agent/src/core/tool-output-budget.ts";
 import {
 	createToolResultPresentationOwner,
+	getToolResultModelContent,
 	type ToolResultPresentationContent,
 	type ToolResultPresentationOwner,
 } from "../packages/coding-agent/src/core/tool-result-presentation.ts";
@@ -84,6 +85,34 @@ function continuationCursor(message: ToolResultMessage): string | undefined {
 	}
 	return undefined;
 }
+
+test("truncated Swarm reports direct the model to smaller pages without exposing an SDK cursor", () => {
+	const owner = createToolResultPresentationOwner({ enabled: true, budgetTokens: 1_024 }, SESSION_ID)!;
+	const report = { ...toolResult("member"), toolName: "swarm",
+		content: [{ type: "text" as const, text: JSON.stringify({ name: "review", text: "检查报告🧪".repeat(450) }) }] };
+	const other = { ...report, toolName: "fixture" };
+	const context = { contextWindow: 32_768, maxOutputTokens: 4_096 };
+	const source = [assistantToolTurn(["member"]), report];
+	// A UI admission can precede provider projection. Do not reuse the wrong tool's notice.
+	owner.create(other.content, other.toolCallId);
+	owner.release();
+	for (const view of [owner.projectMessagesForModel(source.slice()), projectContextually(owner, source.slice(), context)]) {
+		const message = view[1] as ToolResultMessage;
+		assert.equal(continuationCursor(message), undefined);
+		assert.match(JSON.stringify(message.content), /read.*name.*offset.*limit/i);
+		assert.doesNotMatch(JSON.stringify(message.content), /tr1\./);
+		assert.ok(totalToolResultTokens(view) <= 1_024);
+	}
+	const sdk = owner.create(report.content, report.toolCallId, undefined, report.toolName);
+	assert.ok(sdk?.version === 2);
+	assert.ok(owner.readContinuation(sdk.continuation.cursor, source).content.length);
+	assert.equal(sdk.uiContent?.[0], report.content[0]);
+	const copy = structuredClone(sdk);
+	assert.equal(getToolResultModelContent(copy, report.content), copy.modelContent);
+	owner.release();
+	assert.ok(continuationCursor(owner.projectMessagesForModel([other])[0] as ToolResultMessage));
+	owner.dispose();
+});
 
 test("per-turn budget deterministically bounds 2/4/8 source-ordered results and retries", () => {
 	for (const resultCount of [2, 4, 8]) {

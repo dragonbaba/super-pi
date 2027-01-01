@@ -1904,7 +1904,7 @@ export class AgentSession {
 			if (presentationOwner) {
 				let presentation;
 				try {
-					presentation = presentationOwner.create(event.message.content, event.message.toolCallId);
+					presentation = presentationOwner.create(event.message.content, event.message.toolCallId, undefined, event.message.toolName);
 				} catch (error) {
 					if (!mcpTool) {
 						if (!(error instanceof ToolResultContinuationError) || (error.code !== "budget-too-small" && error.code !== "invalid-read-layout")) throw error;
@@ -1917,7 +1917,7 @@ export class AgentSession {
 					event.message.content = [];
 					event.message.isError = true;
 					event.message.details = { mcpError: "input-admission-failed", configurationReason: "MCP final output requires a valid source and a configured sufficient recovery budget." };
-					presentation = presentationOwner.create(event.message.content, event.message.toolCallId);
+					presentation = presentationOwner.create(event.message.content, event.message.toolCallId, undefined, event.message.toolName);
 					}
 				}
 				if (presentation) {
@@ -2935,7 +2935,7 @@ export class AgentSession {
 			canonical = true;
 		}
 		if (!canonical) return undefined;
-		const presentation = owner.create(message.content, message.toolCallId);
+		const presentation = owner.create(message.content, message.toolCallId, undefined, message.toolName);
 		if (!presentation) return undefined;
 		try {
 			return presentation;
@@ -2984,7 +2984,7 @@ export class AgentSession {
 					if (source?.toolCallId !== toolCallId) continue;
 					this._toolResultUiPresentationCandidatesEvaluated++;
 					this._toolResultUiSourceScans++;
-					const presentation = owner.create(candidate.content, toolCallId, source);
+					const presentation = owner.create(candidate.content, toolCallId, source, candidate.toolName);
 					try {
 						if (presentation?.version === 2) {
 							owner.touchExactResidentProjectionRecord(candidate.content, toolCallId);
@@ -3034,7 +3034,7 @@ export class AgentSession {
 		for (let index = selectedCandidates.length - 1; index >= 0; index--) {
 			const candidate = selectedCandidates[index]!;
 			this._toolResultUiSourceScans++;
-			const presentation = owner.create(candidate.content, candidate.toolCallId);
+			const presentation = owner.create(candidate.content, candidate.toolCallId, undefined, candidate.toolName);
 			if (!presentation) continue;
 			try {
 				if (presentation.version === 2) {

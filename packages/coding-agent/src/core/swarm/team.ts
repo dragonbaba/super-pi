@@ -1853,9 +1853,9 @@ export class SwarmTeam implements SwarmScheduler, WorkerEvents {
 		return page;
 	}
 	blindGroups() { return this.#board.blindGroups(); }
-	readReport(name: string, offset?: number): string {
+	readReport(name: string, offset?: number, limit?: number): string {
 		const item = this.readMember(name);
-		return "exit" in item ? reportPage(item, offset, this.#board) : JSON.stringify(item);
+		return "exit" in item ? reportPage(item, offset, this.#board, limit) : JSON.stringify(item);
 	}
 	readMember(name: string) {
 		const slot = this.lookup(name);

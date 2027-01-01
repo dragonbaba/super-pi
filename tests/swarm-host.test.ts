@@ -143,7 +143,7 @@ test("native review coverage binds a cancelled check to a later independent repo
 	await f.mode.init();
 	const team = new SwarmTeam({ maxConcurrent: 2, maxTasks: 2 }, undefined, (_grant, info) => ({
 		async start() {}, async close() {}, cancel() {},
-		async submit() { return info.name === "author" ? { status: "failed" } : { status: "done", text: "No findings in TUI" }; },
+		async submit() { return info.name === "author" ? { status: "failed" } : { status: "done", text: "T🧪I findings" }; },
 	}));
 	await f.session.startSwarm(team);
 	team.selectTask("build a change");
@@ -157,7 +157,20 @@ test("native review coverage binds a cancelled check to a later independent repo
 	await call({ action: "recover", name: "author", text: "Integrated locally" });
 	await call({ action: "spawn", members: [{ ...verifier, name: "audit" }] });
 	await team.waitForIdle();
-	const report = await call({ action: "read", name: "audit" });
+	const read = { action: "read", name: "audit" };
+	const report = await call({ ...read, limit: 2 });
+	assert.equal(report.text, "T");
+	assert.equal(report.nextOffset, 1);
+	const second = await call({ ...read, offset: report.nextOffset, limit: 1 });
+	assert.equal(second.text, "🧪");
+	assert.equal(second.nextOffset, 3);
+	const tail = await call({ ...read, offset: second.nextOffset });
+	assert.equal(tail.nextOffset, undefined);
+	assert.equal(report.text + second.text + tail.text, (await call(read)).text);
+	await assert.rejects(call({ ...read, offset: 2, limit: 2 }), /offset/);
+	await assert.rejects(call({ action: "read", limit: 1 }), /limit/);
+	await assert.rejects(call({ action: "read", cursor: "x", limit: 1 }), /limit/);
+	await assert.rejects(call({ action: "read", sourceId: 1, limit: 2 }), /limit/);
 	const record = { action: "record_review", reviewId: gap.reviewId, reviewerId: report.workerId, evidence: "TUI checked. No findings." };
 	await assert.rejects(call({ ...record, epoch: report.epoch }), /record_review/);
 	assert.equal((await call(record)).state, "reviewed");
