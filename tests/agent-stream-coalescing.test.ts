@@ -201,6 +201,95 @@ test("a rejecting terminal subscriber does not replay agent_end or append a fail
 	assert.equal(agent.state.messages.length, 4);
 });
 
+test("failed lifecycle notifications always offer one terminal event and preserve the first error", async () => {
+	for (const point of ["message_start", "message_end", "turn_end"] as const) {
+		const agent = new Agent({ streamFn: () => new AssistantFixtureStream(1) as never });
+		const original = new Error(point);
+		let failed = false, ends = 0, turns = 0;
+		const stopFailing = agent.subscribe(event => {
+			if (event.type === "turn_end") turns++;
+			if (event.type === point) {
+				if (failed) throw Error("secondary failure");
+				failed = true;
+				throw original;
+			}
+			if (event.type === "agent_end") throw Error("terminal cleanup failure");
+		});
+		agent.subscribe(event => { if (event.type === "agent_end") ends++; });
+		await assert.rejects(agent.prompt("first"), error => error === original);
+		assert.equal(ends, 1);
+		assert.equal(agent.state.isStreaming, false);
+		if (point === "turn_end") {
+			assert.equal(turns, 1);
+			assert.equal(agent.state.messages.length, 2);
+		}
+		stopFailing();
+		await agent.prompt("next");
+		assert.equal(ends, 2);
+		assert.equal(agent.state.isStreaming, false);
+	}
+});
+
+test("failure notification cannot mask a provider error or strand the next request", async () => {
+	const original = new Error("provider failure");
+	let first = true, ends = 0;
+	const agent = new Agent({ streamFn: () => {
+		if (first) throw original;
+		return new AssistantFixtureStream(1) as never;
+	} });
+	agent.subscribe(event => {
+		if (first && event.type === "message_end" && event.message.role === "assistant") throw Error("error reporting failed");
+	});
+	agent.subscribe(event => { if (event.type === "agent_end") ends++; });
+	await assert.rejects(agent.prompt("first"), error => error === original);
+	assert.equal(ends, 1);
+	first = false;
+	await agent.prompt("second");
+	assert.equal(ends, 2);
+	assert.equal(agent.state.isStreaming, false);
+});
+
+test("cancellation keeps unadmitted steering and follow-ups for explicit continuation", async () => {
+	for (const phase of ["tool", "turn", "followUp"] as const) {
+		let requests = 0, executed = 0, starts = 0;
+		const queued = { role: "user" as const, content: "queued", timestamp: 2 };
+		const agent = new Agent({
+			initialState: { tools: [{
+				name: "probe", label: "probe", description: "probe", parameters: { type: "object", properties: {} } as never,
+				async execute() { executed++; return { content: [{ type: "text", text: "ok" }], details: {} }; },
+			}] },
+			streamFn: () => {
+				if (++requests > 1 || phase !== "tool") return new AssistantFixtureStream(1) as never;
+				return {
+					async *[Symbol.asyncIterator]() { yield { type: "done" }; },
+					result: () => ({ role: "assistant", stopReason: "toolUse",
+						content: ["one", "two"].map(id => ({ type: "toolCall", id, name: "probe", arguments: {} })) }),
+				} as never;
+			},
+		});
+		agent.subscribe(event => {
+			if (event.type === "turn_start" && ++starts === 2 && phase !== "tool") agent.abort();
+			if (requests !== 1) return;
+			if (phase === "tool" && event.type === "tool_execution_start" && event.toolCallId === "one") {
+				agent.steer(queued);
+				agent.abort();
+			} else if (phase !== "tool" && event.type === "turn_end" && starts === 1) {
+				if (phase === "turn") agent.steer(queued);
+				else agent.followUp(queued);
+			}
+		});
+		await agent.prompt("first");
+		assert.equal(executed, 0);
+		assert.equal(requests, 1);
+		assert.equal(agent.hasQueuedMessages(), true, phase);
+		assert.equal(agent.state.messages.includes(queued), false);
+		await agent.continue(true);
+		assert.equal(requests, 2);
+		assert.equal(agent.hasQueuedMessages(), false);
+		assert.equal(agent.state.messages.filter(message => message === queued).length, 1);
+	}
+});
+
 test("observer delivery coalesces repeated assistant updates and preserves the final boundary", async () => {
 	// One pending slot must be overwritten repeatedly; throughput is measured by bench:stream.
 	let snapshots = 0;

@@ -244,21 +244,29 @@ async function runLoop(
 		await emit({ type: "agent_end", messages: newMessages, requiresUserInput: true }); return;
 	}
 	// Check for steering messages at start (user may have typed while waiting)
-	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];
+	let pendingMessages: AgentMessage[] = signal?.aborted ? [] : (await config.getSteeringMessages?.()) || [];
+	let queuedInput: "steering" | "followUp" | undefined;
 
 	// Outer loop: continues when queued follow-up messages arrive after agent would stop
-	while (true) {
-		let hasMoreToolCalls = true;
+	turns: while (true) {
+		let hasMoreToolCalls = !isFollowUp;
 
 		// Inner loop: process tool calls and steering messages
-		while (hasMoreToolCalls || pendingMessages.length > 0) {
-			if (config.runControl?.requiresUserInput) {
-				await emit({ type: "agent_end", messages: newMessages, requiresUserInput: true }); return;
-			}
+		while (hasMoreToolCalls || pendingMessages.length > 0 || queuedInput) {
+			if (config.runControl?.requiresUserInput) break turns;
 			if (!firstTurn) {
 				await emit({ type: "turn_start" });
 			} else {
 				firstTurn = false;
+			}
+
+			// Agent queues transfer ownership only after the next turn is admitted.
+			// Direct loop callers without a peek hook keep their existing poll contract.
+			if (queuedInput) {
+				if (signal?.aborted || config.runControl?.requiresUserInput) break turns;
+				pendingMessages = (await (queuedInput === "steering" ? config.getSteeringMessages?.() : config.getFollowUpMessages?.())) || [];
+				queuedInput = undefined;
+				if (!hasMoreToolCalls && pendingMessages.length === 0) break turns;
 			}
 
 			// Process pending messages (inject before next assistant response)
@@ -328,6 +336,8 @@ async function runLoop(
 				return;
 			}
 
+			if (signal?.aborted) break turns;
+
 			const nextTurnContext = {
 				message,
 				toolResults,
@@ -353,16 +363,22 @@ async function runLoop(
 					context: currentContext,
 					newMessages,
 				})
-			) {
-				await emit({ type: "agent_end", messages: newMessages, requiresUserInput: config.runControl?.requiresUserInput });
-				return;
-			}
-
+			) break turns;
+			if (signal?.aborted || config.runControl?.requiresUserInput) break turns;
 			isFollowUp = false;
-			pendingMessages = (await config.getSteeringMessages?.()) || [];
+			if (config.hasQueuedInput) {
+				if (config.hasQueuedInput("steering")) queuedInput = "steering";
+			} else pendingMessages = (await config.getSteeringMessages?.()) || [];
 		}
 
 		// Agent would stop here. Check for follow-up messages.
+		if (signal?.aborted) break;
+		if (config.hasQueuedInput) {
+			if (!config.hasQueuedInput("followUp")) break;
+			isFollowUp = true;
+			queuedInput = "followUp";
+			continue;
+		}
 		const followUpMessages = (await config.getFollowUpMessages?.()) || [];
 		if (followUpMessages.length > 0) {
 			// Set as pending so inner loop processes them

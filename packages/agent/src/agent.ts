@@ -231,7 +231,9 @@ type ActiveRun = {
 	resolve: () => void;
 	abortController: AbortController;
 	failedBatch: boolean;
+	started: boolean;
 	ending: boolean;
+	rejectedBoundary?: AgentMessage[];
 };
 
 type MessageUpdateEvent = Extract<AgentEvent, { type: "message_update" }>;
@@ -711,6 +713,7 @@ export class Agent {
 			prepareModelRequest: this.prepareModelRequest,
 			transformContext: this.transformContext,
 			getApiKey: this.getApiKey,
+			hasQueuedInput: queue => (queue === "steering" ? this.steeringQueue : this.followUpQueue).hasItems(),
 			getSteeringMessages: async () => {
 				if (skipInitialSteeringPoll) {
 					skipInitialSteeringPoll = false;
@@ -759,7 +762,7 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		this.activeRun = { promise, resolve: resolvePromise, abortController, failedBatch: false, ending: false };
+		this.activeRun = { promise, resolve: resolvePromise, abortController, failedBatch: false, started: false, ending: false };
 		this._abortRequested = false;
 
 		this._state.isStreaming = true;
@@ -773,8 +776,18 @@ export class Agent {
 			const aborted = abortController.signal.aborted && !this.activeRun.failedBatch;
 			// A failed consumer can abandon a still-running provider producer.
 			abortRun(abortController);
-			if (hostOnly || this.activeRun.ending) throw error;
-			await this.handleRunFailure(error, aborted);
+			const run = this.activeRun;
+			if (run.ending) throw error;
+			if (hostOnly || run.rejectedBoundary) {
+				// Listener failure does not create another turn in the transcript.
+				if (run.started) {
+					try { await this.processEvents({ type: "agent_end", messages: run.rejectedBoundary ?? [], requiresUserInput: this.runControl?.requiresUserInput }); }
+					catch { /* The original failure owns the rejection. */ }
+				}
+				throw error;
+			}
+			try { await this.handleRunFailure(error, aborted); }
+			catch { throw error; }
 		} finally {
 			this.finishRun();
 		}
@@ -792,10 +805,13 @@ export class Agent {
 			errorMessage: error instanceof Error ? error.message : String(error),
 			timestamp: Date.now(),
 		} satisfies AgentMessage;
-		await this.processEvents({ type: "message_start", message: failureMessage });
-		await this.processEvents({ type: "message_end", message: failureMessage });
-		await this.processEvents({ type: "turn_end", message: failureMessage, toolResults: [] });
-		await this.processEvents({ type: "agent_end", messages: [failureMessage], requiresUserInput: this.runControl?.requiresUserInput });
+		try {
+			await this.processEvents({ type: "message_start", message: failureMessage });
+			await this.processEvents({ type: "message_end", message: failureMessage });
+			await this.processEvents({ type: "turn_end", message: failureMessage, toolResults: [] });
+		} finally {
+			await this.processEvents({ type: "agent_end", messages: [failureMessage], requiresUserInput: this.runControl?.requiresUserInput });
+		}
 	}
 
 	private finishRun(): void {
@@ -803,7 +819,10 @@ export class Agent {
 		this._state.streamingMessage = undefined;
 		this._state.pendingToolCalls = new Set<string>();
 		this.clearPendingMessageUpdate();
-		this.activeRun?.resolve();
+		if (this.activeRun) {
+			this.activeRun.rejectedBoundary = undefined;
+			this.activeRun.resolve();
+		}
 		this.activeRun = undefined;
 	}
 
@@ -816,6 +835,9 @@ export class Agent {
 	 */
 	private async processEvents(event: AgentEvent, admitMessage = true): Promise<void> {
 		switch (event.type) {
+			case "agent_start":
+				if (this.activeRun) this.activeRun.started = true;
+				break;
 			case "message_start":
 				this._state.streamingMessage = event.message;
 				break;
@@ -876,6 +898,12 @@ export class Agent {
 			if (this.activeRun?.abortController.signal.aborted) this.revokeToolObservation(event);
 			if (event.type === "message_end" && event.message.role === "toolResult") this.onToolResultObserved?.(event.message.toolCallId, event.message.isError);
 		} catch (error) {
+			const run = this.activeRun;
+			if (run && !run.ending) {
+				if (event.type === "turn_end") run.rejectedBoundary = [event.message, ...event.toolResults];
+				else if (event.type === "message_end") run.rejectedBoundary = [event.message];
+				else if (event.type === "message_start") run.rejectedBoundary = [];
+			}
 			this.revokeToolObservation(event);
 			throw error;
 		}

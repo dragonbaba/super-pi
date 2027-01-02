@@ -215,6 +215,8 @@ The last message in context must be `user` or `toolResult` (not `assistant`).
 
 `Agent.subscribe()` listeners are awaited in registration order. `agent_end` means no more loop events will be emitted, but `await agent.waitForIdle()` and `await agent.prompt(...)` only settle after awaited `agent_end` listeners finish. If a terminal listener rejects, remaining subscribers still receive the event once and the prompt rejects with the first critical error. No extra assistant turn is appended. If a critical listener fails during parallel tool execution, the Agent cancels the batch and waits for started calls to settle before accepting another run. Tools that ignore cancellation can delay settlement.
 
+After `agent_start`, even a failure in error reporting gets one `agent_end` delivery attempt before settlement. A rejected message boundary or `turn_end` propagates the original error without synthesizing another assistant turn. If a provider failure is followed by a reporting failure, the caller receives the provider failure.
+
 ## Agent Options
 
 ```typescript
@@ -407,6 +409,8 @@ agent.clearAllQueues();
 ```
 
 Use clearSteeringQueue, clearFollowUpQueue, or clearAllQueues to drop queued messages.
+
+`agent.abort()` preserves unadmitted steering and follow-up batches. For an automatically scheduled turn, the Agent checks cancellation after `turn_start` subscribers settle and before taking the batch. Dequeue transfers the batch to that turn. An explicit `agent.continue(true)` accepts queued input at the call boundary. Already admitted input stays in history. Direct loop clients can provide `hasQueuedInput` to defer their own queue reads until turn admission.
 
 When steering messages are detected after a turn completes:
 1. All tool calls from the current assistant message have already finished
