@@ -319,6 +319,9 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 */
 	getSteeringMessages?: () => Promise<AgentMessage[]>;
 
+	/** A queue owner can defer taking a batch until turn_start subscribers have settled. */
+	hasQueuedInput?: (queue: "steering" | "followUp") => boolean;
+
 	/** Refresh request-only instructions when a queued user message is admitted, never on tool continuations. */
 	queuedUserSystemPrompt?: () => string | undefined;
 
