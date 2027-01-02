@@ -312,6 +312,14 @@ npm run --silent -- bench:compare -- baseline.json candidate.json --gate --same 
 
 `--gate` requires a nonempty baseline, measured runs and every baseline metric in the candidate. Each repeatable `--same name` requires an unchanged value. Each `--max-increase name=percent` checks a nonnegative cost, with zero baselines requiring zero. Either rule enables the gate and requires the named metric on both sides. A violation exits nonzero. Keep deterministic output and allocation checks in the normal PR tests. Calibrate timing rules from repeated samples on a fixed runner. The example threshold is illustrative.
 
+### Portable performance gate
+
+After the offline build, run `npm run test:bench-gate`. Linux and Windows shard 1 run this command on pull requests and main pushes. The [driver](../../scripts/bench/ci-gate.ts) uses the same metric comparison and equality rules as `bench:compare --same`, with fixed expected counts independent of the measured candidate.
+
+- The Agent processes 20,000 deltas in one measured burst after one warmup. The driver checks complete observer and final text, one delivery and snapshot, 20,001 coalesced updates and one pending key.
+- The interactive fixture streams 500 six-block updates with the built-in Mermaid transformer. It verifies the last tail, one scan and render request per update, two mode reads per update and zero new Markdown instances. An additional 1,000 structural updates check stable maps and child storage. Shrinking and finishing must release obsolete spacers.
+- Missing work or counts, changed output and extra tracked allocations fail the job. Timing and sampled bytes appear in logs for diagnosis. Fixed-host trends need repeated samples on an identified machine. A hosted PR runner is unsuitable for setting those thresholds.
+
 Comparison is rejected unless benchmark/fixture, Node version, platform, architecture, warm-up and measured run counts, CPU identity/core count, total memory, terminal dimensions/type, Kitty mode, and exposed-GC mode match. Commit and measurement timestamp are expected to differ and are not comparability keys.
 
 The committed `phase0-v1` fixture identities are locked by `tests/benchmark-fixtures.test.ts`:

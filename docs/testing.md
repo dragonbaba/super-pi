@@ -2,7 +2,8 @@
 
 Default Linux and Windows CI runs `npm ci`, `npm run build:offline`, then
 `npm test -- --keep-going`, within the unchanged 30-minute job limit. The shared TypeScript
-check runs once, on Linux shard 1. Both operating systems still compile and
+check runs once, on Linux shard 1. After the build, shard 1 on each OS runs
+`npm run test:bench-gate` for deterministic stream, render and release counts. Both operating systems still compile and
 exercise their actual runtime paths. Use `npm.cmd` on PowerShell 7 when
 required by execution policy.
 
@@ -30,8 +31,9 @@ to a runner-owned log file, replayed to stdout with its END line. Parallel
 output never interleaves, and the runner does not hold child output in memory.
 `test:unit`, `test:hot` and `test:contract` partition that discovery for
 focused work; they are not an additional validation chain before `npm test`.
-Native MXC acceptance and allocation
-benchmarks are opt-in and run separately from ordinary CI. The CI workflow uses
+Native MXC acceptance and longer allocation measurements remain opt-in.
+The [portable performance gate](performance/README.md#portable-performance-gate)
+checks real workloads without enforcing machine-dependent timings. The CI workflow uses
 `--keep-going` to collect failures across the complete shard; local runs without
 that option stop scheduling after the first failing file.
 

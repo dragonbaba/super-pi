@@ -297,8 +297,9 @@ async function measureAssistantFixture(
 ): Promise<unknown> {
 	const { renderer, reference, transcript } = createRenderer();
 	const metrics = createAssistantMetrics();
+	let modeReads = 0;
 	const transformers = assistantTransform === "none" ? [] : [createMermaidMarkdownTransformer({
-		getMode: () => assistantTransform === "off" ? "off" : "streaming", theme,
+		getMode: () => { modeReads++; return assistantTransform === "off" ? "off" : "streaming"; }, theme,
 	})];
 	let extensionCalls = 0;
 	if (assistantTransform === "dynamic") transformers.push(markdown => { extensionCalls++; return markdown; });
@@ -347,10 +348,12 @@ async function measureAssistantFixture(
 	for (let index = 0; index < warmup; index++) update(index);
 	const allocationMetricsAvailable = metrics.updateContentCalls > 0;
 	resetAssistantMetrics(metrics);
+	modeReads = 0;
 	extensionCalls = 0;
 	renderer.requestRenderCalls = 0;
 	const result = await profileUpdates(name, updates, 0, update, () => ({
 		assistantTransform,
+		modeReads,
 		extensionCalls,
 		updateContentCalls: metrics.updateContentCalls,
 		contentScans: metrics.contentScans,
@@ -364,6 +367,12 @@ async function measureAssistantFixture(
 		allocationMetricsAvailable,
 		...getMarkdownStats(component),
 	}));
+	if (name === "alternating-tail") {
+		const tail = contentForUpdate(updates - 1).at(-1);
+		if (tail?.type !== "text" || !component.render(120).join("\n").includes(tail.text)) {
+			throw new Error("Missing final assistant tail");
+		}
+	}
 	const observerStatsBefore = observerAgent.delivery.stats;
 	for (let index = 0; index < updates; index++) {
 		const message = {

@@ -10,6 +10,7 @@ const deltaCount = readIntegerOption("--updates", process.argv.includes("--remot
 const legacyDelivery = process.argv.includes("--legacy-delivery");
 const deliveryMode = legacyDelivery ? "legacy" : "latest";
 const deltas = createAssistantDeltas(deltaCount);
+const expectedText = process.argv.includes("--verify-output") ? deltas.join("") : undefined;
 
 function createStream(): AssistantMessageEventStream {
 	const stream = createAssistantMessageEventStream();
@@ -46,19 +47,33 @@ else await runBenchmarkMain({
 	fixture: `${BENCHMARK_FIXTURE_VERSION}:assistant-deltas:${deltaCount}:delivery-${deliveryMode}:${paced16ms ? "paced-16ms" : "burst"}`,
 	run: async () => {
 		let deliveredUpdates = 0;
+		let observedText: string | undefined;
 		let snapshots = 0;
 		const agent = new Agent({
 			streamFn: () => createStream(),
 			eventInstrumentation: { onAssistantSnapshot: () => { snapshots++; } },
 		});
 		const countUpdate = (event: AgentEvent) => {
-			if (event.type === "message_update") deliveredUpdates++;
+			if (event.type !== "message_update") return;
+			deliveredUpdates++;
+			if (expectedText !== undefined && event.message.role === "assistant") {
+				const block = event.message.content[0];
+				observedText = block?.type === "text" ? block.text : undefined;
+			}
 		};
 		if (legacyDelivery) agent.subscribe(countUpdate);
 		else agent.subscribeObserver(countUpdate, { minIntervalMs: paced16ms ? 16 : 60_000 });
 		await agent.prompt("benchmark");
+		if (expectedText !== undefined) {
+			const final = agent.state.messages.at(-1);
+			const block = final?.role === "assistant" && final.stopReason === "stop" ? final.content[0] : undefined;
+			if (block?.type !== "text" || block.text !== expectedText || observedText !== expectedText) {
+				throw new Error("Incomplete stream or observer output");
+			}
+		}
 		return {
-			updates: deltaCount,
+			updates: deltas.length,
+			verifiedOutput: expectedText === undefined ? 0 : 1,
 			eventsDelivered: deliveredUpdates,
 			snapshots,
 			coalesced: agent.eventDeliveryStats.coalesced,

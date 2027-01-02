@@ -18,6 +18,7 @@
 		"superpi": "node ./scripts/superpi.mjs",
 		"test:unit": "node ./scripts/test.mjs --suite unit",
 		"test:hot": "node ./scripts/test.mjs --suite hot",
+		"test:bench-gate": "node --experimental-strip-types ./scripts/bench/ci-gate.ts",
 		"test:contract": "node ./scripts/test.mjs --suite contract",
 		"bench:file-mutations": "node --expose-gc --experimental-strip-types --test scripts/bench/file-mutations-v3.ts",
 		"bench:file-tree": "node --expose-gc --experimental-strip-types --test scripts/bench/file-tree-v3.ts",

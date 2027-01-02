@@ -5,7 +5,7 @@ import {
 	parseBenchmarkResult,
 	type BenchmarkResult,
 } from "../scripts/bench/benchmark.ts";
-import { compareBenchmarkResults } from "../scripts/bench/compare.ts";
+import { compareBenchmarkResults, verifyBenchmarkCounts } from "../scripts/bench/compare.ts";
 
 function sampleResult(): BenchmarkResult {
 	return {
@@ -83,6 +83,15 @@ test("benchmark comparison rejects machine, runtime, terminal, and run-option mi
 	candidate.commit = "fedcba9876543210";
 	candidate.environment.measuredAt = "2026-08-26T00:01:00.000Z";
 	assert.equal(compareBenchmarkResults(baseline, candidate).metrics.p50Ms?.changePercent, 0);
+});
+
+test("portable counts reject missing work, malformed measurements and excess allocation", () => {
+	const counts = { updates: 500, markdownInstancesCreated: 0 };
+	verifyBenchmarkCounts(counts, { ...counts, p95Ms: 42 });
+	assert.throws(() => verifyBenchmarkCounts(counts, { updates: 500 }), /missing.*markdownInstancesCreated/i);
+	assert.throws(() => verifyBenchmarkCounts(counts, { ...counts, updates: 499 }), /updates/);
+	assert.throws(() => verifyBenchmarkCounts(counts, { ...counts, updates: "500" }), /invalid/i);
+	assert.throws(() => verifyBenchmarkCounts(counts, { ...counts, markdownInstancesCreated: 1 }), /markdownInstancesCreated/);
 });
 
 test("benchmark gate requires coverage and enforces explicit count and cost rules", () => {

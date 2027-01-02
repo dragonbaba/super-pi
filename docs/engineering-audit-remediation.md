@@ -37,6 +37,8 @@
 
 ## 第二轮复验记录
 
+12 · `npm run test:bench-gate` 复用比较器，在 Linux 和 Windows 第一个分片运行。两次本地执行均完成 20,000 个增量、500 次带内置 Mermaid 的渲染更新及 1,000 次结构检查。分别注入缺少 maxPendingKeys、少 1 次更新、错误正文、关闭稳定块复用和多建 1 个 Markdown，五次均以非零状态退出。定向 32 项、类型检查通过。未改生产热路径。共享机器只强制[确定性计数和完整输出](performance/README.md#portable-performance-gate)，固定机时序、每日趋势和自动告警仍需运行环境。
+
 11 · 引用定义块的首次和后续渲染都保留空行。内置 Mermaid 以模式作为版本，主题和宽度仍由组件失效。每种模式 100 次尾部更新保留全部 500 个前缀块缓存。2,400 次普通与 Swarm 混合输入同新建组件逐行一致，间隔采样峰值 40.08 MB。定向 205 项通过，真实 MXC 跳过，类型检查、离线构建、145 项热路径检查通过。
 
 在 `de3316d00` 的交互组件和本批组件上运行相同的 `node --expose-gc --experimental-strip-types scripts/bench/tui-real-leaf-allocations.ts --assistant-fixture alternating-tail --updates 2000 --warmup 300 --structural-updates 1000 --instrument-components --assistant-transform streaming`。末项可改为下表各值。每组均有 2,000 次更新和渲染请求，无新增 Markdown 实例。P95 按每 100 次更新的平均耗时统计，进程 CPU 含采样。堆为每批采样最大值及受控回收后的值，单位 MB。
