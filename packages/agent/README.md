@@ -410,7 +410,7 @@ agent.clearAllQueues();
 
 Use clearSteeringQueue, clearFollowUpQueue, or clearAllQueues to drop queued messages.
 
-`agent.abort()` preserves unadmitted steering and follow-up batches. For an automatically scheduled turn, the Agent checks cancellation after `turn_start` subscribers settle and before taking the batch. Dequeue transfers the batch to that turn. An explicit `agent.continue(true)` accepts queued input at the call boundary. Already admitted input stays in history. Direct loop clients can provide `hasQueuedInput` to defer their own queue reads until turn admission.
+`agent.abort()` preserves unadmitted steering and follow-up batches. For an automatically scheduled turn, the Agent checks cancellation after `turn_start` subscribers settle and before taking the batch. Dequeue transfers the batch to that turn. Both `agent.continue(true)` and `agent.continue()` after an assistant message accept the selected batch at the call boundary. If a critical start or accepted-input listener rejects, the Agent finishes the batch's remaining `message_start` and `message_end` notifications once, in order, before `agent_end`. These input notifications reach later subscribers even after a rejection; a failed persistence operation itself is not retried. The batch stays in history without a model request or synthetic assistant turn. The call rejects with the first error; resume from history rather than requeueing the input. Direct loop clients can provide `hasQueuedInput` to defer their own queue reads until turn admission.
 
 When steering messages are detected after a turn completes:
 1. All tool calls from the current assistant message have already finished
@@ -562,6 +562,12 @@ for await (const event of agentLoopContinue(context, config, undefined, streamFn
 ```
 
 These low-level streams are observational. They preserve event order, but they do not wait for your async event handling to settle before later producer phases continue. If you need message processing to act as a barrier before tool preflight, use the `Agent` class instead of raw `agentLoop()` or `agentLoopContinue()`.
+
+### Cancellation and failures in low-level streams
+
+For `agentLoop()` and `agentLoopContinue()` (not `Agent`), signal cancellation or an uncaught run failure ends iteration normally after one `agent_end` with `messages: []`, `error` (the original cause), and `aborted` (`true` for cancellation, `false` for failure). `result()` rejects with that cause; `observeResult({ onResult })` calls `onResult(undefined)`. A provider returning an assistant message with `stopReason: "error"` is instead a normal stream result: inspect the message.
+
+`agentLoop()` uses a separate message array. `agentLoopContinue()` appends to the caller's `context.messages`, keeping finalized messages but not streaming drafts. On interruption it pairs outstanding tool calls from this run with known results or error placeholders in that history, even if no corresponding result event reached you. Neither API automatically replays calls. An unknown outcome does not mean the tool stopped or had no effect; verify external state before retrying.
 
 ## License
 

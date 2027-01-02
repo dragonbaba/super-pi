@@ -18,6 +18,7 @@ import {
 	type TextContent,
 	validateToolArguments,
 } from "@super-pi/ai";
+import { addAbortListener } from "node:events";
 import { resolve as resolvePath, sep } from "node:path";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import { toolResultFromError } from "./tool-result-error.ts";
@@ -97,6 +98,8 @@ export async function runHostToolDispatch(
 /**
  * Start an agent loop with a new prompt message.
  * The prompt is added to the context and events are emitted for it.
+ * On cancellation or an uncaught run failure, iteration ends after one
+ * `agent_end` with the original cause, and `result()` rejects with that cause.
  */
 export function agentLoop(
 	prompts: AgentMessage[],
@@ -104,28 +107,14 @@ export function agentLoop(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
-): EventStream<AgentEvent, AgentMessage[]> {
-	const stream = createAgentStream();
-
-	void runAgentLoop(
-		prompts,
-		context,
-		config,
-		async (event) => {
-			stream.push(event);
-		},
-		signal,
-		streamFn,
-	).then((messages) => {
-		stream.end(messages);
-	});
-
-	return stream;
+): EventStream<AgentStreamEvent, AgentMessage[]> {
+	return streamAgentRun(signal, (emit) => runAgentLoop(prompts, context, config, emit, signal, streamFn));
 }
 
 /**
  * Continue an agent loop from the current context without adding a new message.
  * Used for retries - context already has user message or tool results.
+ * Stream settlement follows the same contract as {@link agentLoop}.
  *
  * **Important:** The last message in context must convert to a `user` or `toolResult` message
  * via `convertToLlm`. If it doesn't, the LLM provider will reject the request.
@@ -136,7 +125,7 @@ export function agentLoopContinue(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
-): EventStream<AgentEvent, AgentMessage[]> {
+): EventStream<AgentStreamEvent, AgentMessage[]> {
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
 	}
@@ -145,21 +134,7 @@ export function agentLoopContinue(
 		throw new Error("Cannot continue from message role: assistant");
 	}
 
-	const stream = createAgentStream();
-
-	void runAgentLoopContinue(
-		context,
-		config,
-		async (event) => {
-			stream.push(event);
-		},
-		signal,
-		streamFn,
-	).then((messages) => {
-		stream.end(messages);
-	});
-
-	return stream;
+	return streamAgentRun(signal, (emit) => continueAgentRun(context, config, emit, signal, streamFn, undefined, false), context.messages);
 }
 
 export async function runAgentLoop(
@@ -189,13 +164,25 @@ export async function runAgentLoop(
 	return newMessages;
 }
 
-export async function runAgentLoopContinue(
+export function runAgentLoopContinue(
 	context: AgentContext,
 	config: AgentLoopConfig,
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
 	recovery?: AgentTurnRecovery,
+): Promise<AgentMessage[]> {
+	return continueAgentRun(context, config, emit, signal, streamFn, recovery, true);
+}
+
+async function continueAgentRun(
+	context: AgentContext,
+	config: AgentLoopConfig,
+	emit: AgentEventSink,
+	signal: AbortSignal | undefined,
+	streamFn: StreamFn,
+	recovery: AgentTurnRecovery | undefined,
+	publishPartial: boolean,
 ): Promise<AgentMessage[]> {
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
@@ -211,15 +198,131 @@ export async function runAgentLoopContinue(
 	await emit({ type: "agent_start" });
 	await emit({ type: "turn_start" });
 
-	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), recovery);
+	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), recovery, publishPartial);
 	return newMessages;
 }
 
-function createAgentStream(): EventStream<AgentEvent, AgentMessage[]> {
-	return new EventStream<AgentEvent, AgentMessage[]>(
-		(event: AgentEvent) => event.type === "agent_end",
-		(event: AgentEvent) => (event.type === "agent_end" ? event.messages : []),
-	);
+/** SDK wrapper failures use the existing terminal event shape, with the original cause. */
+export type AgentStreamEvent = Exclude<AgentEvent, { type: "agent_end" }> | (
+	Extract<AgentEvent, { type: "agent_end" }> & (
+		{ aborted?: undefined; error?: undefined } | { aborted: boolean; error: unknown }
+	)
+);
+
+class AgentRunStream extends EventStream<AgentStreamEvent, AgentMessage[]> {
+	private failure?: { error: unknown };
+	private runResult?: Promise<AgentMessage[]>;
+
+	constructor() {
+		super((event) => event.type === "agent_end", (event) => event.type === "agent_end" ? event.messages : []);
+	}
+
+	fail(error: unknown, aborted: boolean): void {
+		this.failure = { error };
+		this.push({ type: "agent_end", messages: [], aborted, error });
+	}
+
+	override result(): Promise<AgentMessage[]> {
+		if (!this.runResult) {
+			this.runResult = super.result().then((messages) => {
+				if (this.failure) throw this.failure.error;
+				return messages;
+			});
+			// Iteration and observers do not require the caller to consume result().
+			void this.runResult.catch(ignoreRunResultRejection);
+		}
+		return this.runResult;
+	}
+
+	override observeResult(observer: Parameters<EventStream<AgentStreamEvent, AgentMessage[]>["observeResult"]>[0]): void {
+		super.observeResult({ onResult: (messages) => observer.onResult(this.failure ? undefined : messages) });
+	}
+}
+
+function ignoreRunResultRejection(): void {}
+
+type ToolExecutionEnd = Extract<AgentEvent, { type: "tool_execution_end" }>;
+
+/** SDK failure only: close the outstanding tool batch already in the caller's history. */
+function pairInterruptedSdkTools(
+	history: AgentMessage[],
+	start: number,
+	completed: Map<string, ToolResultMessage | ToolExecutionEnd> | undefined,
+): void {
+	let index = history.length - 1;
+	while (index >= start && history[index].role === "toolResult") index--;
+	if (index < start) return;
+	const assistant = history[index];
+	if (assistant.role !== "assistant") return;
+	const paired = new Set<string>();
+	for (let i = index + 1; i < history.length; i++) {
+		const item = history[i];
+		if (item.role === "toolResult") paired.add(item.toolCallId);
+	}
+	for (const call of assistant.content) {
+		if (call.type !== "toolCall" || paired.has(call.id)) continue;
+		const known = completed?.get(call.id);
+		history.push(known && "role" in known ? known : createToolResultMessage({
+			toolCall: call,
+			result: known?.result ?? {
+				content: [{ type: "text", text: "Tool execution was interrupted. Execution effects are unknown; do not replay this call." }],
+				details: {},
+			},
+			isError: known?.isError ?? true,
+			durationMs: known?.durationMs,
+		}));
+		paired.add(call.id);
+	}
+}
+
+function streamAgentRun(
+	signal: AbortSignal | undefined,
+	run: (emit: AgentEventSink) => Promise<AgentMessage[]>,
+	continuationHistory?: AgentMessage[],
+): EventStream<AgentStreamEvent, AgentMessage[]> {
+	const stream = new AgentRunStream();
+	let settled = false;
+	const historyStart = continuationHistory?.length ?? 0;
+	let completed: Map<string, ToolResultMessage | ToolExecutionEnd> | undefined;
+	let abortListener: ReturnType<typeof addAbortListener> | undefined;
+	const finish = () => {
+		settled = true;
+		abortListener?.[Symbol.dispose]();
+		abortListener = undefined;
+	};
+	const fail = (error: unknown, aborted: boolean) => {
+		if (settled) return;
+		finish();
+		if (continuationHistory) pairInterruptedSdkTools(continuationHistory, historyStart, completed);
+		completed = undefined;
+		stream.fail(error, aborted);
+	};
+	const abort = () => fail(signal?.reason, true);
+	if (signal?.aborted) {
+		abort();
+		return stream;
+	}
+	if (signal) abortListener = addAbortListener(signal, abort);
+	void run((event) => {
+		signal?.throwIfAborted();
+		if (continuationHistory) {
+			if (event.type === "tool_execution_end" && event.parentToolCallId === undefined) {
+				(completed ??= new Map()).set(event.toolCallId, event);
+			} else if (event.type === "message_end" && event.message.role === "toolResult") {
+				const result = event.message as ToolResultMessage;
+				if (completed?.has(result.toolCallId)) completed.set(result.toolCallId, result);
+			} else if (event.type === "turn_end" || event.type === "agent_end") {
+				completed = undefined;
+			}
+		}
+		if (event.type === "agent_end") finish();
+		stream.push(event);
+	}).then((messages) => {
+		if (settled) return;
+		finish();
+		stream.end(messages);
+	}, (error: unknown) => fail(error, false));
+	return stream;
 }
 
 /**
@@ -233,6 +336,7 @@ async function runLoop(
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 	recovery?: AgentTurnRecovery,
+	publishPartial = true,
 ): Promise<void> {
 	let currentContext = initialContext;
 	let config = initialConfig;
@@ -290,7 +394,7 @@ async function runLoop(
 			}
 
 			// Stream assistant response
-			const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction, codexTurnScope);
+			const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction, codexTurnScope, publishPartial);
 			newMessages.push(message);
 
 			if (message.stopReason === "error" || message.stopReason === "aborted") {
@@ -321,6 +425,7 @@ async function runLoop(
 					message.stopReason === "length"
 						? await failToolCallsFromTruncatedMessage(toolCalls, emit)
 						: await executeToolCalls(currentContext, message, config, signal, emit);
+				if (!publishPartial) signal?.throwIfAborted();
 				toolResults.push(...executedToolBatch.messages);
 				hasMoreToolCalls = !executedToolBatch.terminate;
 				interactionPaused = executedToolBatch.terminate && toolCalls.some(tc => currentContext.tools?.find(t => t.name === tc.name)?.interactionBoundary === true);
@@ -412,7 +517,9 @@ async function streamAssistantResponse(
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
 	codexTurnScope: { startedAt: number },
+	publishPartial: boolean,
 ): Promise<AssistantMessage> {
+	signal?.throwIfAborted();
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
 	const projection = config.prepareModelRequest ? { source: messages, projected: messages } : undefined;
@@ -425,6 +532,7 @@ async function streamAssistantResponse(
 	const modelTools = isModelToolSelection(context.tools, context.modelTools) ? context.modelTools : selectModelTools(context.tools);
 	signal?.throwIfAborted();
 	const resolvedApiKey = (config.prepareModelRequest && config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
+	signal?.throwIfAborted();
 	const options = { ...config, apiKey: resolvedApiKey, codexTurnScope, codexTurnStartedAt: codexTurnScope.startedAt, signal };
 	const prepared = await config.prepareModelRequest?.(messages, config.model, options, streamFunction, projection);
 	signal?.throwIfAborted();
@@ -437,7 +545,10 @@ async function streamAssistantResponse(
 		...(prepared?.history && { responsesHistory: prepared.history }),
 	};
 	signal?.throwIfAborted();
-	if (!config.prepareModelRequest && config.getApiKey) options.apiKey = await config.getApiKey(config.model.provider) || config.apiKey;
+	if (!config.prepareModelRequest && config.getApiKey) {
+		options.apiKey = await config.getApiKey(config.model.provider) || config.apiKey;
+		signal?.throwIfAborted();
+	}
 	const response = await (prepared?.stream ?? streamFunction)(config.model, llmContext, options);
 
 	let partialMessage: AssistantMessage | null = null;
@@ -447,8 +558,12 @@ async function streamAssistantResponse(
 		switch (event.type) {
 			case "start":
 				partialMessage = event.partial;
-				context.messages.push(partialMessage);
-				addedPartial = true;
+				// SDK continuation shares the caller's history. Only publish committed
+				// assistant messages there; partials still flow to stream consumers.
+				if (publishPartial) {
+					context.messages.push(partialMessage);
+					addedPartial = true;
+				}
 				await emit({ type: "message_start", message: { ...partialMessage } });
 				break;
 
@@ -463,7 +578,7 @@ async function streamAssistantResponse(
 			case "toolcall_end":
 				if (partialMessage) {
 					partialMessage = event.partial;
-					context.messages[context.messages.length - 1] = partialMessage;
+					if (addedPartial) context.messages[context.messages.length - 1] = partialMessage;
 					await emit({
 						type: "message_update",
 						assistantMessageEvent: event,
@@ -475,13 +590,14 @@ async function streamAssistantResponse(
 			case "done":
 			case "error": {
 				const finalMessage = await response.result();
+				if (!publishPartial) signal?.throwIfAborted();
 				if (prepared?.history) finalMessage.responsesScope = prepared.history.scope;
 				if (addedPartial) {
 					context.messages[context.messages.length - 1] = finalMessage;
 				} else {
 					context.messages.push(finalMessage);
 				}
-				if (!addedPartial) {
+				if (!partialMessage) {
 					await emit({ type: "message_start", message: { ...finalMessage } });
 				}
 				await emit({ type: "message_end", message: finalMessage });
@@ -491,13 +607,14 @@ async function streamAssistantResponse(
 	}
 
 	const finalMessage = await response.result();
+	if (!publishPartial) signal?.throwIfAborted();
 	if (prepared?.history) finalMessage.responsesScope = prepared.history.scope;
 	if (addedPartial) {
 		context.messages[context.messages.length - 1] = finalMessage;
 	} else {
 		context.messages.push(finalMessage);
-		await emit({ type: "message_start", message: { ...finalMessage } });
 	}
+	if (!partialMessage) await emit({ type: "message_start", message: { ...finalMessage } });
 	await emit({ type: "message_end", message: finalMessage });
 	return finalMessage;
 }
