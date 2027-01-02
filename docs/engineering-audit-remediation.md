@@ -37,6 +37,19 @@
 
 ## 第二轮复验记录
 
+11 · 引用定义块的首次和后续渲染都保留空行。内置 Mermaid 以模式作为版本，主题和宽度仍由组件失效。每种模式 100 次尾部更新保留全部 500 个前缀块缓存。2,400 次普通与 Swarm 混合输入同新建组件逐行一致，间隔采样峰值 40.08 MB。定向 205 项通过，真实 MXC 跳过，类型检查、离线构建、145 项热路径检查通过。
+
+在 `de3316d00` 的交互组件和本批组件上运行相同的 `node --expose-gc --experimental-strip-types scripts/bench/tui-real-leaf-allocations.ts --assistant-fixture alternating-tail --updates 2000 --warmup 300 --structural-updates 1000 --instrument-components --assistant-transform streaming`。末项可改为下表各值。每组均有 2,000 次更新和渲染请求，无新增 Markdown 实例。P95 按每 100 次更新的平均耗时统计，进程 CPU 含采样。堆为每批采样最大值及受控回收后的值，单位 MB。
+
+| 转换器 | P95（µs） | 进程 CPU（ms） | 采样 B/次 | 峰值堆 | 回收后堆 |
+|---|---:|---:|---:|---:|---:|
+| none | 23.84→23.80 | 47→32 | 9,529→9,373 | 69.79→69.63 | 51.19→51.08 |
+| off | 66.63→26.96 | 140→78 | 33,014→10,095 | 84.54→69.86 | 51.69→51.15 |
+| streaming | 58.61→25.82 | 109→79 | 33,282→9,456 | 84.48→69.81 | 51.65→51.10 |
+| dynamic | 58.87→60.71 | 172→157 | 31,882→33,115 | 84.32→83.59 | 51.62→51.55 |
+
+内置路径主要采样点由 push、render 变为视口渲染。动态扩展两次均调用 12,000 次，P95 和分配样本有上浮。首次未加入批间内存采样时，流式 P95 为 65.34→24.24 µs，动态为 63.25→49.10 µs，无转换器为 25.89→27.27 µs。不以单次样本推断动态扩展收益。该基准覆盖真实转换器与离线渲染链，未测物理终端。
+
 10 · `tests/compaction-usage-epoch.test.ts` 复现旧格式恢复后 490,965 被误判为 517、无检查点信任异模型以及旧 API 超窗触发压缩。修复视图通过不可枚举的来源关联到原条目，普通复制不继承。状态、请求和阈值按 provider、API 和模型核验，首次超限仍压缩。零用量工具响应原样通过。含十种 API 消息转换的定向 184 项、热路径 143 项、类型检查和离线构建通过。用 `node --expose-gc --experimental-strip-types scripts/bench/` 下的 `compaction-usage-epoch.ts --footer` 与 `compaction-request-epoch.ts` 分别加 `--output <文件>` 复验。页脚 256 次渲染 512 行，采样 3.25→3.67 MB（next），峰值/释放后堆 53.32/48.63→53.42/48.60 MB，CPU 基线记为 0、首次 48 ms，复测 0、0、16 ms，采样 2.79～4.39 MB，不能据此判断速度。请求 2,048 次各一个元数据视图，采样 22.32→21.75 MB（filter），峰值/释放后堆 70.94/48.57→70.89/48.44 MB，CPU 31→15 ms。两组历史序列化和会话残留均为 0，采样有波动。
 
 9 · `tests/agent-stream-coalescing.test.ts` 的连续拒绝、故障回报失败和取消队列用例从失败转为通过。`tests/operation-host-dispatch.test.ts` 另验宿主收尾。工具结果监听或存储失败仍经普通错误轮次回滚，工具取消仍产生 aborted 消息。含 CodeMode 和 shell 中止的定向 377 项通过、2 项环境相关跳过，类型检查、离线构建和热路径 143 项通过。`stream-events.ts --updates 20000` 的快照均为 1，合并 20,001 次，P95 6.29→5.75 ms，峰值和末次堆 40.05→44.90、32.41→26.00 MB。`tui-session-event-allocations.ts --updates 20000 --warmup 2000` 的消息与工具内建监听 Promise 均为 0，主要采样点为 post 和 wrappedFn，分别为 1.36→1.37、0.58→0.62 B/次，CPU P95 28→24、36→36 ns，受控 GC 堆增量 −31,360 和 12,480 B。两条命令均用 `node --expose-gc --experimental-strip-types scripts/bench/<脚本>` 执行，单次波动不作提速依据。

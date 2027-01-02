@@ -2,6 +2,7 @@ import { Marked, type Token } from "@super-pi/tui";
 import { type MermaidArt, render, type Span } from "grok-mermaid";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import type { MermaidRenderingMode } from "../../../core/settings-manager.ts";
+import { streamingRevision } from "./markdown-transform.ts";
 import type { Theme } from "../theme/theme.ts";
 
 const markdownParser = new Marked();
@@ -59,7 +60,7 @@ function themedLines(art: MermaidArt, theme: Theme): string[] {
 
 /** Create a transformer that replaces top-level Mermaid code blocks with Unicode terminal diagrams. */
 export function createMermaidMarkdownTransformer(options: MermaidTransformerOptions): MarkdownTransformer {
-	return (markdown, context) => {
+	const transform: MarkdownTransformer = (markdown, context) => {
 		const mode = options.getMode();
 		if (
 			mode === "off" ||
@@ -88,4 +89,5 @@ export function createMermaidMarkdownTransformer(options: MermaidTransformerOpti
 			})
 			.join("");
 	};
+	return Object.assign(transform, { [streamingRevision]: () => options.getMode() });
 }

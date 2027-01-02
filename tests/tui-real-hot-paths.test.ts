@@ -6,7 +6,9 @@ import {
 	AssistantMessageComponent,
 	type AssistantMessageAllocationMetrics,
 } from "../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
-import { getMarkdownTheme, initTheme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { Markdown } from "@super-pi/tui";
+import { createMermaidMarkdownTransformer } from "../packages/coding-agent/src/modes/interactive/components/mermaid.ts";
+import { getMarkdownTheme, initTheme, theme } from "../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import type { MarkdownTransformer } from "../packages/coding-agent/src/core/extensions/types.ts";
 import type { Component } from "../packages/tui/src/tui.ts";
 
@@ -143,6 +145,54 @@ test("AssistantMessageComponent releases historical streaming Spacer references 
 	assert.equal(state.contentContainer.children.includes(releasedTail), false);
 	assert.equal(metrics.currentSpacers, 0);
 	assert.equal(metrics.spacerHwm, 1_000);
+});
+
+test("reference-only Markdown keeps the same blank row on cache hits", () => {
+	const markdown = new Markdown("[ref]: /path", 0, 0, getMarkdownTheme());
+	assert.deepEqual(markdown.render(36), [""]);
+	assert.deepEqual(markdown.render(36), [""]);
+});
+
+test("built-in Mermaid preserves stable blocks and still refreshes mode, width and extension output", () => {
+	let mode: "off" | "streaming" = "off";
+	const builtin = createMermaidMarkdownTransformer({ getMode: () => mode, theme });
+	const component = new AssistantMessageComponent(undefined, false, getMarkdownTheme(), "Thinking...", 1, [builtin]);
+	const tail = { type: "text" as const, text: "tail" };
+	const message = { role: "assistant", stopReason: "pending", timestamp: 0, content: [
+		{ type: "thinking", thinking: "A" }, { type: "text", text: "[ref]: /path" },
+		{ type: "thinking", thinking: "B" }, { type: "text", text: "```mermaid\ngraph TD\nA-->B\n```" },
+		{ type: "thinking", thinking: "C" }, tail,
+	] } as AssistantMessage;
+	const update = (width = 80) => {
+		component.updateContent(message, true);
+		return component.render(width);
+	};
+	const before = update();
+	const children = (component as any).contentContainer.children.filter((child: Markdown) => child instanceof Markdown) as Markdown[];
+	assert.equal(children.length, 6);
+	for (mode of ["off", "streaming"] as const) {
+		const rows = update();
+		if (mode === "streaming") assert.notDeepEqual(rows, before);
+		const stable = children.slice(0, 5).map(child => child.render(80));
+		for (let i = 0; i < 100; i++) {
+			tail.text = "tail-" + i;
+			update();
+			for (let j = 0; j < stable.length; j++) assert.equal(children[j].render(80), stable[j]);
+		}
+		for (const width of [80, 10, 80]) {
+			const fresh = new AssistantMessageComponent(undefined, false, getMarkdownTheme(), "Thinking...", 1, [builtin]);
+			fresh.updateContent(message, true);
+			assert.deepEqual(update(width), fresh.render(width));
+		}
+		tail.text = "tail";
+	}
+	let version = 0, calls = 0;
+	component.setMarkdownTransformers([builtin, text => { calls++; return text === "A" ? "state" + version : text; }]);
+	assert.match(update().join("\n"), /state0/);
+	version++;
+	calls = 0;
+	assert.match(update().join("\n"), /state1/);
+	assert.equal(calls, 6);
 });
 
 test("AssistantMessageComponent reuses visible alternating blocks with mutable input and bounded render slots", () => {
