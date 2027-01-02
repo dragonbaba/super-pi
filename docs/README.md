@@ -179,7 +179,7 @@
 
 ## 历史、来源和评估
 
-- [工程审计整改与复验计划](engineering-audit-remediation.md)汇总前八批实施记录、[第二轮专项整改](engineering-audit-remediation.md#第二轮复核与整改)、性能对照和[整改后两小时连续验证](evidence/swarm-endurance.md#审计整改后复验)。
+- [工程审计整改与复验计划](engineering-audit-remediation.md)汇总前八批实施记录、[第二轮专项整改](engineering-audit-remediation.md#第二轮复核与整改)、[会话历史与 Swarm 驻留审计](evidence/session-history-residency.md)、性能对照和[整改后两小时连续验证](evidence/swarm-endurance.md#审计整改后复验)。
 - [Native Swarm 长期验证与交付计划](native-swarm-verification-plan.md)说明候选与证据、回执回收、依赖失效、持续观测、唤醒、补审、恢复和工作区隔离。查看[实施顺序](native-swarm-verification-plan.md#6-实施顺序与阶段出口)和[长期压力测试](native-swarm-verification-plan.md#74-长期压力测试)。当前能力见[团队模式使用方法](native-swarm-design.md#在交互式会话中使用)。
 - [Swarm 后台命令通知归属](evidence/swarm-shell-wakes.md)记录暂停时的额外请求、交接合并、任务切换和通知队列的性能。
 - [Swarm 主控进程连续观测](evidence/swarm-continuous-observation.md)记录 RSS 取样、断流与失效判断、计时器清理和性能验证。
