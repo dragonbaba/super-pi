@@ -30,7 +30,7 @@ const updates = 500, structuralUpdates = 1_000;
 const tui = JSON.parse(measure("./tui-real-leaf-allocations.ts", [
 	"--assistant-fixture", "alternating-tail", "--assistant-transform", "streaming",
 	"--updates", String(updates), "--warmup", "50", "--structural-updates", String(structuralUpdates),
-	"--instrument-components",
+	"--instrument-components", "--verify-output",
 ]));
 assert.equal(tui.schemaVersion, 1);
 assert.equal(tui.benchmark, "tui-assistant-leaf-allocations");
@@ -40,6 +40,7 @@ assert.equal(result.name, "alternating-tail");
 assert.equal(result.metrics.assistantTransform, "streaming");
 assert.equal(result.metrics.allocationMetricsAvailable, true);
 assert.equal(result.warmup, 50);
+assert.equal(result.framesReceived, result.warmup + updates, "terminal frame count");
 assert.equal(result.updates, updates);
 const allocations = { slotRecordObjects: 0, markdownInstancesCreated: 0, spacerInstancesCreated: 0, textInstancesCreated: 0 };
 // One revision check and one transformed tail per update.
@@ -52,4 +53,4 @@ verifyBenchmarkCounts({
 	...allocations, updates: structuralUpdates, updateContentCalls: structuralUpdates, mapIdentityCount: 2,
 }, tui.structuralGate);
 verifyBenchmarkCounts({ spacerHwm: 1000, spacersAfterShrink: 2, spacersAfterFinal: 0, currentSpacers: 0 }, tui.spacerLifecycle);
-console.log(JSON.stringify({ commit: stream.commit, stream: stream.metrics, tui: result.metrics, observer: result.fullObserverChain }));
+console.log(JSON.stringify({ commit: stream.commit, stream: stream.metrics, tui: result.metrics, framesReceived: result.framesReceived, observer: result.fullObserverChain }));

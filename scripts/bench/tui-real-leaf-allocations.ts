@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
-import { stripVTControlCharacters } from "node:util";
+import type { HeadlessCaptureTerminal } from "../../tests/helpers/headless-capture-terminal.ts";
 import { writeFileSync } from "node:fs";
 import { constants, performance, PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
 import type { AssistantMessage } from "@super-pi/ai/compat";
@@ -90,8 +90,7 @@ class NoopTerminal implements Terminal {
 }
 
 class InstrumentedAltScreen extends TuiAltScreen {
-	/** Inspect the actual viewport without triggering another render. */
-	paintedRows(): readonly string[] { return (this as unknown as { previousScreen: string[] }).previousScreen; }
+	paintedRows(): number { return (this as unknown as { previousScreen: string[] }).previousScreen.length; }
 	requestRenderCalls = 0;
 	override requestRender(force = false): void {
 		this.requestRenderCalls++;
@@ -268,8 +267,8 @@ function createSpacerLifecycleMessage(count: number, stopReason: AssistantMessag
 	return { role: "assistant", content, stopReason, timestamp: 0 } as AssistantMessage;
 }
 
-function createRenderer(): { renderer: InstrumentedAltScreen; reference: TUI; transcript: RetainedContainer } {
-	const renderer = new InstrumentedAltScreen(new NoopTerminal(), false, undefined, { mouse: false });
+function createRenderer(terminal: Terminal): { renderer: InstrumentedAltScreen; reference: TUI; transcript: RetainedContainer } {
+	const renderer = new InstrumentedAltScreen(terminal, false, undefined, { mouse: false });
 	renderer.start();
 	const transcript = new RetainedContainer();
 	renderer.addChild(transcript);
@@ -297,7 +296,25 @@ async function measureAssistantFixture(
 	warmup: number,
 	contentForUpdate: (index: number) => AssistantMessage["content"],
 ): Promise<unknown> {
-	const { renderer, reference, transcript } = createRenderer();
+	// Keep emulator work out of ordinary allocation measurements.
+	const capture = process.argv.includes("--verify-output")
+		? new (await import("../../tests/helpers/headless-capture-terminal.ts")).HeadlessCaptureTerminal(120, 40)
+		: undefined;
+	try {
+		return await runAssistantFixture(name, updates, warmup, contentForUpdate, capture);
+	} finally {
+		capture?.dispose();
+	}
+}
+
+async function runAssistantFixture(
+	name: string,
+	updates: number,
+	warmup: number,
+	contentForUpdate: (index: number) => AssistantMessage["content"],
+	capture: HeadlessCaptureTerminal | undefined,
+): Promise<unknown> {
+	const { renderer, reference, transcript } = createRenderer(capture ?? new NoopTerminal());
 	const metrics = createAssistantMetrics();
 	let modeReads = 0;
 	const transformers = assistantTransform === "none" ? [] : [createMermaidMarkdownTransformer({
@@ -369,15 +386,12 @@ async function measureAssistantFixture(
 		allocationMetricsAvailable,
 		...getMarkdownStats(component),
 	}));
-	if (name === "alternating-tail") {
-		// Independent of component rendering and its cache. Ignore theme escape
-		// sequences and horizontal padding, but keep row positions and order.
+	const framesReceived = capture?.framesReceived;
+	if (capture && name === "alternating-tail") {
+		await capture.flush();
 		const expected = ["", "first", "", "one", "second", "", "two", "third", "", `尾部-${(updates - 1) & 7}`];
-		const screen = renderer.paintedRows();
-		assert.equal(screen.length, 40);
-		for (let row = 0; row < screen.length; row++) {
-			assert.equal(stripVTControlCharacters(screen[row]).trim(), expected[row] ?? "", `assistant viewport row ${row}`);
-		}
+		// HeadlessCaptureTerminal retains any extra nonblank rows and trims trailing empties.
+		assert.deepEqual(capture.logicalLines().map(line => line.trim()), expected, "terminal frame output");
 	}
 	const observerStatsBefore = observerAgent.delivery.stats;
 	for (let index = 0; index < updates; index++) {
@@ -396,11 +410,12 @@ async function measureAssistantFixture(
 	await observerAgent.delivery.flushLatest("message");
 	const observerStatsAfter = observerAgent.delivery.stats;
 	observerAgent.unsubscribe();
-	if (renderer.paintedRows().length === 0) throw new Error("benchmark renderer never painted a frame");
+	if (renderer.paintedRows() === 0) throw new Error("benchmark renderer never painted a frame");
 	await renderer.dispose({ preserveScreen: true });
 	return {
 		...(result as Record<string, unknown>),
 		warmup,
+		framesReceived,
 		fullObserverChain: {
 			rawUpdates: observerStatsAfter.received - observerStatsBefore.received,
 			coalescedUpdates: observerStatsAfter.coalesced - observerStatsBefore.coalesced,
