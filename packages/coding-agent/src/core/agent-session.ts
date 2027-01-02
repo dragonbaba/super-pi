@@ -5,6 +5,7 @@ import { compactionEndpoint, thresholdProgress } from "./compaction/threshold-pr
 import {
 	type CompactionAwareEstimate,
 	ContextUsageCursor,
+	applicableUsageTokens,
 	estimateCompactionAwareContextTokens,
 	estimateMessagesTokens,
 	hasPendingPaidCompactionBoundary,
@@ -115,7 +116,6 @@ import {
 	getSummarizationFailure,
 	computeFileLists,
 	formatFileOperations,
-	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
 	generateBranchSummary,
@@ -187,7 +187,7 @@ import { assertResponsesSuffix, selectResponsesSuffix } from "./responses-histor
 import { mergeProviderAttributionHeaders } from "./provider-attribution.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionManager } from "./session-manager.ts";
 import { collectSkillUsage } from "./skill-usage.ts";
-import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, sessionEntryToContextMessages, treeNavigationLeafId, type SessionHeader } from "./session-manager.ts";
+import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, ownsContextMessage, sessionEntryToContextMessages, treeNavigationLeafId, type SessionHeader } from "./session-manager.ts";
 import type { SettingsManager } from "./settings-manager.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { createSyntheticSourceInfo } from "./source-info.ts";
@@ -4882,7 +4882,8 @@ export class AgentSession {
 		// to a larger-context model (e.g. codex) - the overflow error from the old model
 		// shouldn't trigger compaction for the new model.
 		const sameModel =
-			this.model && assistantMessage.provider === this.model.provider && assistantMessage.model === this.model.id;
+			this.model && assistantMessage.provider === this.model.provider && assistantMessage.model === this.model.id &&
+			assistantMessage.api === this.model.api;
 
 		// Skip compaction checks if this assistant message is older than the latest
 		// compaction boundary. This prevents a stale pre-compaction usage/error
@@ -6839,28 +6840,33 @@ export class AgentSession {
 
 	/** Request setup after extension transforms: only the exact current-epoch response
 	 * can supply usage. Foreign/copied history is estimated, never trusted by timestamp.
-	 * No checkpoint returns undefined; unavailable/foreign usage returns null.
+	 * Unavailable or foreign usage returns null, including on a fresh branch.
 	 * No array, payload or callback is materialized or cached.
 	 */
 	getRequestUsageEpoch(messages: AgentMessage[], selectedSuffix = false): AssistantMessage | null | undefined {
 		const model = this.model;
-		let checkpoint = false, current: AssistantMessage | undefined;
 		let entry = this.sessionManager.getLeafEntry();
-		while (entry) {
-			if (entry.type === "compaction") { checkpoint = true; break; }
-			if (!current && entry.type === "message" && entry.message.role === "assistant" && entry.message.usage) {
-				const message = entry.message;
-				const tokens = calculateContextTokens(message.usage, message.api);
-				if (model && message.provider === model.provider && message.model === model.id && message.api === model.api && message.stopReason !== "error" && message.stopReason !== "aborted" && Number.isFinite(tokens) && tokens > 0) current = message;
-			}
+		while (entry && entry.type !== "compaction") {
+			if (entry.type === "message" && applicableUsageTokens(entry.message, model)) break;
 			entry = entry.parentId ? this.sessionManager.getEntry(entry.parentId) : undefined;
 		}
-		if (!checkpoint) return undefined;
-		if (!current) return null;
+		if (entry?.type !== "message" || entry.message.role !== "assistant") return null;
+		let current = entry.message;
+		if (current.content == null) {
+			for (let index = messages.length - 1; index >= 0; index--) {
+				const candidate = messages[index];
+				if (candidate.role === "assistant" && ownsContextMessage(entry, candidate)) {
+					current = candidate;
+					break;
+				}
+			}
+			if (!applicableUsageTokens(current, model)) return null;
+		}
 		const currentIndex = messages.indexOf(current);
 		const canonical = this.agent.state.messages;
-		const offset = selectedSuffix ? canonical.indexOf(current) - currentIndex : 0;
-		if (currentIndex < 0 || offset < 0 || canonical.indexOf(current) !== currentIndex + offset) return null;
+		const canonicalIndex = canonical.indexOf(current);
+		const offset = selectedSuffix ? canonicalIndex - currentIndex : 0;
+		if (currentIndex < 0 || offset < 0 || canonicalIndex !== currentIndex + offset) return null;
 		for (let index = 0; index < currentIndex; index++) if (messages[index] !== canonical[index + offset]) return null;
 		return current;
 	}

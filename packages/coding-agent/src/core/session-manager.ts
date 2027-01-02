@@ -454,6 +454,17 @@ function contextFromEntries(
 	return collectContextPath(index, leaf, restoreSettings);
 }
 
+// Only recovery owns this non-enumerable link. A spread or a serialized
+// copy must not inherit authority to supply usage for the active branch.
+const recoveredFrom = Symbol("recoveredFrom");
+type RecoveredAssistant = AgentMessage & { [recoveredFrom]?: SessionMessageEntry };
+
+export function ownsContextMessage(entry: SessionMessageEntry, message: AgentMessage): boolean {
+	return entry.message === message || (entry.message.role === "assistant" && entry.message.content == null &&
+		message.role === "assistant" && (message as RecoveredAssistant)[recoveredFrom] === entry &&
+		message.usage === entry.message.usage);
+}
+
 /**
  * Project one selected session entry into LLM/runtime messages.
  * Plain custom entries are display/state entries and do not participate in context.
@@ -467,7 +478,9 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
 			(message.role === "user" || message.role === "assistant" || message.role === "toolResult") &&
 			message.content == null
 		) {
-			return [{ ...message, content: [] }];
+			const recovered = { ...message, content: [] };
+			if (message.role === "assistant") Object.defineProperty(recovered, recoveredFrom, { value: entry });
+			return [recovered];
 		}
 		return [message];
 	}

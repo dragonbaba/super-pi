@@ -26,6 +26,53 @@ test("retained pre-checkpoint usage stays unverified until a current-epoch respo
   assert.equal(f.session.getContextUsage()!.epochVerified, false);
 });
 
+test("empty legacy content keeps committed usage without authenticating copies", async t => {
+  const f = await compactionEpochFixture(); t.after(() => f.release());
+  const original = epochAssistant(490965, 2);
+  original.content = null as never;
+  f.sessionManager.appendMessage(original);
+  f.session.agent.state.messages = f.sessionManager.buildSessionContext().messages;
+  const messages = f.session.messages, current = messages.at(-1)!;
+  assert.equal(original.content, null);
+  assert.equal(current.role, "assistant");
+  assert.deepEqual(current.content, []);
+  assert.equal(f.session.getContextUsage()!.tokens, 490965);
+  assert.equal(f.session.getRequestUsageEpoch(messages), current);
+  const compact = t.mock.method(f.session as any, "_runAutoCompaction", async () => ({ committed: true, continue: true }));
+  await (f.session as any)._checkCompaction(current);
+  assert.equal(compact.mock.callCount(), 1);
+  messages[messages.length - 1] = { ...current };
+  assert.equal(f.session.getContextUsage()!.epochVerified, false);
+  assert.equal(f.session.getRequestUsageEpoch(messages), null);
+});
+
+test("a fresh branch rejects foreign usage but still compacts large materialized input", async t => {
+  const f = await compactionEpochFixture(); t.after(() => f.release());
+  f.sessionManager.resetLeaf();
+  const compact = t.mock.method(f.session as any, "_runAutoCompaction", async () => ({ committed: true, continue: true }));
+  for (const key of ["model", "provider", "api"] as const) {
+    const foreign = epochAssistant(key === "api" ? 512307 : 490965, 3);
+    foreign[key] = "other" as never;
+    f.sessionManager.appendMessage(foreign);
+  }
+  f.session.agent.state.messages = f.sessionManager.buildSessionContext().messages;
+  const messages = f.session.messages;
+  const usage = f.session.getContextUsage()!;
+  assert.equal(usage.source, "materialized");
+  assert.equal(usage.epochVerified, false);
+  assert.equal(f.session.getRequestUsageEpoch(messages), null);
+  await (f.session as any)._checkCompaction(messages.at(-1));
+  assert.equal(compact.mock.callCount(), 0);
+  messages.push({ role: "user", content: "x".repeat(2000000), timestamp: 4 });
+  await (f.session as any)._checkCompaction(messages.at(-2));
+  assert.equal(compact.mock.callCount(), 1);
+  const fresh = epochAssistant(123, 5);
+  f.sessionManager.appendMessage(fresh);
+  f.session.agent.state.messages = f.sessionManager.buildSessionContext().messages;
+  assert.equal(f.session.getContextUsage()!.tokens, 123);
+  assert.equal(f.session.getRequestUsageEpoch(f.session.messages), fresh);
+});
+
 test("ordinary tool continuations and completion checks avoid branch copies and follow the selected checkpoint", async t => {
   const f = await compactionEpochFixture(); t.after(() => f.release());
   const checkpoint = f.sessionManager.getLeafId()!;

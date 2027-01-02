@@ -1,7 +1,7 @@
 import { type AgentMessage, COMPACTION_CHARS_PER_TOKEN } from "@super-pi/agent-core";
 import type { Model } from "@super-pi/ai/compat";
-import type { CompactionEntry, SessionEntry, SessionManager } from "../session-manager.ts";
-import { calculateContextTokens, estimateContextTokens, estimateTokens } from "./compaction.ts";
+import { type CompactionEntry, type SessionEntry, type SessionManager, ownsContextMessage } from "../session-manager.ts";
+import { calculateContextTokens, estimateTokens } from "./compaction.ts";
 
 export function estimateMessagesTokens(messages: AgentMessage[]): number {
 	let tokens = 0;
@@ -85,7 +85,7 @@ export class ContextUsageCursor {
 		if (!this.assistantId) return false;
 		let entry = this.manager.getEntry(this.assistantId);
 		while (entry && entry.type !== "compaction") {
-			if (entry.type === "message" && entry.message === message) return true;
+			if (entry.type === "message" && ownsContextMessage(entry, message)) return true;
 			entry = entry.parentId ? this.manager.getEntry(entry.parentId) : undefined;
 		}
 		return false;
@@ -123,9 +123,17 @@ export function isPostCompactionMessage(entries: SessionEntry[] | ContextUsageCu
 	if (!Array.isArray(entries)) return entries.contains(message);
 	for (let index = entries.length - 1; index > checkpointIndex; index--) {
 		const entry = entries[index];
-		if (entry.type === "message" && entry.message === message) return true;
+		if (entry.type === "message" && ownsContextMessage(entry, message)) return true;
 	}
 	return false;
+}
+
+export function applicableUsageTokens(message: AgentMessage, model: Model<any> | undefined): number {
+	if (message.role !== "assistant" || !model || message.api !== model.api ||
+		message.provider !== model.provider || message.model !== model.id ||
+		message.stopReason === "error" || message.stopReason === "aborted" || !message.usage) return 0;
+	const tokens = calculateContextTokens(message.usage, message.api);
+	return Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
 }
 
 export function estimateCompactionAwareContextTokens(
@@ -147,34 +155,23 @@ export function estimateCompactionAwareContextTokens(
 		paidBoundaryPending = entries.hasPendingBoundary(model);
 		checkpoint = entries.checkpoint;
 	}
-	if (!checkpoint) {
-		return {
-			...estimateContextTokens(messages), source: "provider", epochVerified: true,
-			materializedBaselineTokens: null, paidBoundaryPending,
-		};
-	}
 	let trailingTokens = 0;
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index];
-		if (message.role === "assistant" && model && message.api === model.api &&
-			message.provider === model.provider && message.model === model.id &&
-			message.stopReason !== "error" && message.stopReason !== "aborted" && message.usage) {
-			const usageTokens = calculateContextTokens(message.usage, message.api);
-			if (Number.isFinite(usageTokens) && usageTokens > 0) {
-				// Retained tails carry usage from the old epoch. Trust only a response
-				// actually present in this context and committed after the checkpoint.
-				if (isPostCompactionMessage(entries, latestCompactionIndex, message)) return {
-					tokens: usageTokens + trailingTokens, usageTokens, trailingTokens, lastUsageIndex: index,
-					source: "provider", epochVerified: true, materializedBaselineTokens: null, paidBoundaryPending,
-				};
-			}
+		const usageTokens = applicableUsageTokens(message, model);
+		if (usageTokens && isPostCompactionMessage(entries, latestCompactionIndex, message)) {
+			return {
+				tokens: usageTokens + trailingTokens, usageTokens, trailingTokens, lastUsageIndex: index,
+				source: "provider", epochVerified: true, materializedBaselineTokens: null, paidBoundaryPending,
+			};
 		}
 		trailingTokens += estimateTokens(message);
 	}
 	return {
 		tokens: trailingTokens, usageTokens: 0, trailingTokens, lastUsageIndex: null,
 		source: "materialized", epochVerified: false,
-		materializedBaselineTokens: policyThreshold === undefined ? null :
+		// A fresh branch has no previous compaction to suppress a first attempt.
+		materializedBaselineTokens: !checkpoint ? 0 : policyThreshold === undefined ? null :
 			getPersistedMaterializedBaseline(checkpoint, model, policyThreshold),
 		paidBoundaryPending,
 	};
