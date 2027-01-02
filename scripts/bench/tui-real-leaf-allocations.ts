@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
+import { stripVTControlCharacters } from "node:util";
 import { writeFileSync } from "node:fs";
 import { constants, performance, PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
 import type { AssistantMessage } from "@super-pi/ai/compat";
@@ -88,8 +90,8 @@ class NoopTerminal implements Terminal {
 }
 
 class InstrumentedAltScreen extends TuiAltScreen {
-	/** Rows in the last painted frame; 0 means the renderer never painted. */
-	paintedRows(): number { return (this as unknown as { previousScreen: string[] }).previousScreen.length; }
+	/** Inspect the actual viewport without triggering another render. */
+	paintedRows(): readonly string[] { return (this as unknown as { previousScreen: string[] }).previousScreen; }
 	requestRenderCalls = 0;
 	override requestRender(force = false): void {
 		this.requestRenderCalls++;
@@ -368,9 +370,13 @@ async function measureAssistantFixture(
 		...getMarkdownStats(component),
 	}));
 	if (name === "alternating-tail") {
-		const tail = contentForUpdate(updates - 1).at(-1);
-		if (tail?.type !== "text" || !component.render(120).join("\n").includes(tail.text)) {
-			throw new Error("Missing final assistant tail");
+		// Independent of component rendering and its cache. Ignore theme escape
+		// sequences and horizontal padding, but keep row positions and order.
+		const expected = ["", "first", "", "one", "second", "", "two", "third", "", `尾部-${(updates - 1) & 7}`];
+		const screen = renderer.paintedRows();
+		assert.equal(screen.length, 40);
+		for (let row = 0; row < screen.length; row++) {
+			assert.equal(stripVTControlCharacters(screen[row]).trim(), expected[row] ?? "", `assistant viewport row ${row}`);
 		}
 	}
 	const observerStatsBefore = observerAgent.delivery.stats;
@@ -390,7 +396,7 @@ async function measureAssistantFixture(
 	await observerAgent.delivery.flushLatest("message");
 	const observerStatsAfter = observerAgent.delivery.stats;
 	observerAgent.unsubscribe();
-	if (renderer.paintedRows() === 0) throw new Error("benchmark renderer never painted a frame");
+	if (renderer.paintedRows().length === 0) throw new Error("benchmark renderer never painted a frame");
 	await renderer.dispose({ preserveScreen: true });
 	return {
 		...(result as Record<string, unknown>),
