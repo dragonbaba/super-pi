@@ -256,6 +256,7 @@ async function runLoop(
 			if (config.runControl?.requiresUserInput) break turns;
 			if (!firstTurn) {
 				await emit({ type: "turn_start" });
+				signal?.throwIfAborted();
 			} else {
 				firstTurn = false;
 			}
@@ -263,7 +264,7 @@ async function runLoop(
 			// Agent queues transfer ownership only after the next turn is admitted.
 			// Direct loop callers without a peek hook keep their existing poll contract.
 			if (queuedInput) {
-				if (signal?.aborted || config.runControl?.requiresUserInput) break turns;
+				if (config.runControl?.requiresUserInput) break turns;
 				pendingMessages = (await (queuedInput === "steering" ? config.getSteeringMessages?.() : config.getFollowUpMessages?.())) || [];
 				queuedInput = undefined;
 				if (!hasMoreToolCalls && pendingMessages.length === 0) break turns;
@@ -336,7 +337,12 @@ async function runLoop(
 				return;
 			}
 
-			if (signal?.aborted) break turns;
+			// A tool continuation still owns an aborted assistant turn. Let the
+			// next turn report cancellation before polling queues or preparing a request.
+			if (signal?.aborted) {
+				if (hasMoreToolCalls) continue;
+				break turns;
+			}
 
 			const nextTurnContext = {
 				message,
@@ -364,7 +370,8 @@ async function runLoop(
 					newMessages,
 				})
 			) break turns;
-			if (signal?.aborted || config.runControl?.requiresUserInput) break turns;
+			if (config.runControl?.requiresUserInput) break turns;
+			if (signal?.aborted) continue;
 			isFollowUp = false;
 			if (config.hasQueuedInput) {
 				if (config.hasQueuedInput("steering")) queuedInput = "steering";

@@ -901,8 +901,9 @@ export class Agent {
 			const run = this.activeRun;
 			if (run && !run.ending) {
 				if (event.type === "turn_end") run.rejectedBoundary = [event.message, ...event.toolResults];
-				else if (event.type === "message_end") run.rejectedBoundary = [event.message];
-				else if (event.type === "message_start") run.rejectedBoundary = [];
+				// Tool observation failures still need the ordinary error turn and rollback.
+				else if (event.type === "message_end" && event.message.role !== "toolResult") run.rejectedBoundary = [event.message];
+				else if (event.type === "message_start" && event.message.role !== "toolResult") run.rejectedBoundary = [];
 			}
 			this.revokeToolObservation(event);
 			throw error;

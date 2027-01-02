@@ -208,7 +208,7 @@ test("failed lifecycle notifications always offer one terminal event and preserv
 		let failed = false, ends = 0, turns = 0;
 		const stopFailing = agent.subscribe(event => {
 			if (event.type === "turn_end") turns++;
-			if (event.type === point) {
+			if (event.type === point && event.message.role === "assistant") {
 				if (failed) throw Error("secondary failure");
 				failed = true;
 				throw original;
@@ -282,6 +282,8 @@ test("cancellation keeps unadmitted steering and follow-ups for explicit continu
 		assert.equal(executed, 0);
 		assert.equal(requests, 1);
 		assert.equal(agent.hasQueuedMessages(), true, phase);
+		const last = agent.state.messages.at(-1);
+		assert.equal(last?.role === "assistant" && last.stopReason, "aborted");
 		assert.equal(agent.state.messages.includes(queued), false);
 		await agent.continue(true);
 		assert.equal(requests, 2);

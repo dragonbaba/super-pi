@@ -37,7 +37,7 @@
 
 ## 第二轮复验记录
 
-9 · `tests/agent-stream-coalescing.test.ts` 的连续拒绝、故障回报失败和取消队列用例从失败转为通过。`tests/operation-host-dispatch.test.ts` 另验宿主收尾。定向 204 项通过、1 项跳过，类型检查、离线构建和热路径 143 项通过。`stream-events.ts --updates 20000` 的快照均为 1，合并 20,001 次，P95 6.29→5.80 ms，峰值和末次堆 40.05→38.95、32.41→20.73 MB。`tui-session-event-allocations.ts --updates 20000 --warmup 2000` 的消息与工具内建监听 Promise 均为 0，主要采样点为 post 和 wrappedFn，分别为 1.36→1.11、0.58→0.63 B/次，CPU P95 28→44、36→36 ns，受控 GC 堆增量 −31,696 和 11,368 B。两条命令均用 `node --expose-gc --experimental-strip-types scripts/bench/<脚本>` 执行，单次波动不作提速依据。
+9 · `tests/agent-stream-coalescing.test.ts` 的连续拒绝、故障回报失败和取消队列用例从失败转为通过。`tests/operation-host-dispatch.test.ts` 另验宿主收尾。工具结果监听或存储失败仍经普通错误轮次回滚，工具取消仍产生 aborted 消息。含 CodeMode 和 shell 中止的定向 377 项通过、2 项环境相关跳过，类型检查、离线构建和热路径 143 项通过。`stream-events.ts --updates 20000` 的快照均为 1，合并 20,001 次，P95 6.29→5.75 ms，峰值和末次堆 40.05→44.90、32.41→26.00 MB。`tui-session-event-allocations.ts --updates 20000 --warmup 2000` 的消息与工具内建监听 Promise 均为 0，主要采样点为 post 和 wrappedFn，分别为 1.36→1.37、0.58→0.62 B/次，CPU P95 28→24、36→36 ns，受控 GC 堆增量 −31,360 和 12,480 B。两条命令均用 `node --expose-gc --experimental-strip-types scripts/bench/<脚本>` 执行，单次波动不作提速依据。
 
 ## 交付记录
 
