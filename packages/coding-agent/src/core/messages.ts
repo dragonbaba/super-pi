@@ -6,7 +6,7 @@
  */
 
 import type { AgentMessage } from "@super-pi/agent-core";
-import { withCurrentContextUsage, withHistoricalContextUsage, type AssistantMessage, type ImageContent, type Message, type TextContent } from "@super-pi/ai";
+import { calculateContextTokens, withCurrentContextUsage, withHistoricalContextUsage, type AssistantMessage, type ImageContent, type Message, type TextContent } from "@super-pi/ai";
 
 export const COMPACTION_SUMMARY_PREFIX = `The conversation history before this point was compacted into the following summary:
 
@@ -192,7 +192,9 @@ export function convertToLlmWithUsageEpoch(messages: AgentMessage[], current: As
 					return { role: "user", content: m.content, timestamp: m.timestamp };
 				case "assistant":
 					if (m.role === "assistant" && m.api === "host-operation") throw new Error("Unsupported legacy experimental host history; preserve session and journal for explicit migration");
-					if (current === null) return withHistoricalContextUsage(m);
+					// Only positive usage can become an estimate anchor. Leave zero-usage
+					// tool turns untouched when the session has no trusted response.
+					if (current === null && m.usage && calculateContextTokens(m.usage, m.api) > 0) return withHistoricalContextUsage(m);
 					if (m === current) return withCurrentContextUsage(m);
 				case "toolResult":
 					return m;
