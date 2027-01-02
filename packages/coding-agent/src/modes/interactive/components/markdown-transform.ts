@@ -1,5 +1,16 @@
 import type { MarkdownTransformContext, MarkdownTransformer } from "../../../core/extensions/types.ts";
 
+// Only built-ins whose other inputs invalidate Markdown (width and theme)
+// may opt in. Extension chains can consult arbitrary mutable state.
+export const streamingRevision = Symbol("streamingRevision");
+type VersionedTransformer = MarkdownTransformer & { [streamingRevision]?: () => string };
+
+export function streamingTransformRevision(transformers: readonly MarkdownTransformer[]): string | undefined {
+	if (transformers.length === 0) return "";
+	if (transformers.length !== 1) return undefined;
+	return (transformers[0] as VersionedTransformer)[streamingRevision]?.();
+}
+
 export function createMarkdownTransform(
 	messageType: MarkdownTransformContext["messageType"],
 	isStreaming: boolean,

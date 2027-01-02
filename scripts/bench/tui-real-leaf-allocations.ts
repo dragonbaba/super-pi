@@ -13,7 +13,8 @@ import {
 	type AssistantMessageAllocationMetrics,
 } from "../../packages/coding-agent/src/modes/interactive/components/assistant-message.ts";
 import { ToolExecutionComponent } from "../../packages/coding-agent/src/modes/interactive/components/tool-execution.ts";
-import { getMarkdownTheme, initTheme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
+import { createMermaidMarkdownTransformer } from "../../packages/coding-agent/src/modes/interactive/components/mermaid.ts";
+import { getMarkdownTheme, initTheme, theme } from "../../packages/coding-agent/src/modes/interactive/theme/theme.ts";
 import { RetainedContainer } from "../../packages/tui/src/components/retained-item.ts";
 import type { Terminal } from "../../packages/tui/src/terminal.ts";
 import type { TUI } from "../../packages/tui/src/tui.ts";
@@ -183,13 +184,17 @@ async function profileUpdates(
 	const batchSize = 100;
 	const durations = new Array<number>(Math.ceil(updates / batchSize));
 	let completed = 0;
+	let sampledPeakHeap = heapBefore;
+	const startCpu = process.cpuUsage();
 	for (let batch = 0; completed < updates; batch++) {
 		const count = Math.min(batchSize, updates - completed);
 		const started = performance.now();
 		for (let offset = 0; offset < count; offset++) update(completed + offset + warmup);
 		durations[batch] = (performance.now() - started) / count;
 		completed += count;
+		sampledPeakHeap = Math.max(sampledPeakHeap, process.memoryUsage().heapUsed);
 	}
+	const cpu = process.cpuUsage(startCpu);
 	const stopped = await inspector.post("HeapProfiler.stopSampling");
 	await inspector.post("HeapProfiler.disable");
 	inspector.disconnect();
@@ -206,6 +211,8 @@ async function profileUpdates(
 		updates,
 		warmup,
 		metrics: {
+			processCpuMicros: cpu.user + cpu.system,
+			sampledPeakHeap,
 			cpuP50MsPerUpdate: percentile(sortedDurations, 0.5),
 			cpuP95MsPerUpdate: percentile(sortedDurations, 0.95),
 			sampledAllocationBytes: sampled.sampledBytes,
@@ -290,13 +297,18 @@ async function measureAssistantFixture(
 ): Promise<unknown> {
 	const { renderer, reference, transcript } = createRenderer();
 	const metrics = createAssistantMetrics();
+	const transformers = assistantTransform === "none" ? [] : [createMermaidMarkdownTransformer({
+		getMode: () => assistantTransform === "off" ? "off" : "streaming", theme,
+	})];
+	let extensionCalls = 0;
+	if (assistantTransform === "dynamic") transformers.push(markdown => { extensionCalls++; return markdown; });
 	const component = new AssistantMessageComponent(
 		undefined,
 		false,
 		getMarkdownTheme(),
 		"Thinking...",
 		1,
-		[],
+		transformers,
 		instrumentComponents ? metrics : undefined,
 	);
 	const retained = transcript.addRetainedChild(component, { id: "assistant", version: 0 });
@@ -335,8 +347,11 @@ async function measureAssistantFixture(
 	for (let index = 0; index < warmup; index++) update(index);
 	const allocationMetricsAvailable = metrics.updateContentCalls > 0;
 	resetAssistantMetrics(metrics);
+	extensionCalls = 0;
 	renderer.requestRenderCalls = 0;
 	const result = await profileUpdates(name, updates, 0, update, () => ({
+		assistantTransform,
+		extensionCalls,
 		updateContentCalls: metrics.updateContentCalls,
 		contentScans: metrics.contentScans,
 		slotRecordObjects: metrics.slotRecordObjects,
@@ -388,6 +403,10 @@ const updates = readIntegerOption("--updates", 20_000);
 const warmup = readIntegerOption("--warmup", 5_000);
 const structuralUpdates = readIntegerOption("--structural-updates", 100_000);
 const selectedAssistantFixture = readStringOption("--assistant-fixture");
+const assistantTransform = readStringOption("--assistant-transform") ?? "none";
+if (!["none", "off", "streaming", "dynamic"].includes(assistantTransform)) {
+	throw new Error("Choose --assistant-transform none, off, streaming or dynamic");
+}
 const validAssistantFixtures = new Set([
 	"plain-streaming-text",
 	"append-growing-markdown",

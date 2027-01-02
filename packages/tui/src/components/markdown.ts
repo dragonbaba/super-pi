@@ -1035,13 +1035,13 @@ export class Markdown implements Component {
 		if (tree || (saveTree && this.resizeCodeBudget >= 0)) this.resizeTokens = tokens;
 		this.cachedText = this.text;
 		this.cachedWidth = width;
-		this.cachedLines = result;
+		this.cachedLines = result.length > 0 ? result : [""];
 		this.incrementalAppendCandidate = false;
 		if (syntaxTransitionFallback && this.incrementalMetrics) {
 			this.incrementalMetrics.lastFallbackReason = "syntax-transition";
 		}
 
-		return result.length > 0 ? result : [""];
+		return this.cachedLines;
 	}
 
 	private renderIncrementalPlainAppend(text: string, width: number, contentWidth: number): string[] | undefined {
@@ -1182,7 +1182,7 @@ export class Markdown implements Component {
 
 		this.cachedText = this.text;
 		this.cachedWidth = width;
-		this.cachedLines = result;
+		this.cachedLines = result.length > 0 ? result : [""];
 		if (metrics) {
 			metrics.incrementalUpdates++;
 			metrics.sourceCharactersReparsed += text.length - previousLength;
@@ -1193,7 +1193,7 @@ export class Markdown implements Component {
 			metrics.lastFallbackReason = "none";
 		}
 		this.updateIncrementalCacheMetrics();
-		return result.length > 0 ? result : [""];
+		return this.cachedLines;
 	}
 
 	private getIncrementalPlainKind(source: string, tokens: readonly Token[]): number {

@@ -3,7 +3,7 @@ import { Container, Markdown, type MarkdownTheme, RELEASE_COMPONENT_RENDER_CACHE
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { getMarkdownTheme, markdownItalic, theme } from "../theme/theme.ts";
 import { MessageCodePaint, type CodePaintQueue } from "./code-paint.ts";
-import { createMarkdownTransform } from "./markdown-transform.ts";
+import { createMarkdownTransform, streamingTransformRevision } from "./markdown-transform.ts";
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
@@ -50,6 +50,7 @@ export class AssistantMessageComponent extends Container {
 	private hiddenThinkingLabel: string;
 	private outputPad: number;
 	private markdownTransformers: readonly MarkdownTransformer[];
+	private lastTransformRevision?: string;
 	private lastMessage?: AssistantMessage;
 	private hasToolCalls = false;
 	private isStreaming = false;
@@ -171,9 +172,8 @@ export class AssistantMessageComponent extends Container {
 		return lines;
 	}
 
-	private updateVisibleBlocks(message: AssistantMessage): boolean {
+	private updateVisibleBlocks(message: AssistantMessage, reuseUnchanged: boolean): boolean {
 		const children = this.contentContainer.children;
-		const reuseUnchanged = this.markdownTransformers.length === 0;
 		let childIndex = 0;
 		if (this.allocationMetrics) this.allocationMetrics.contentScans++;
 		for (let i = 0; i < message.content.length; i++) {
@@ -195,9 +195,12 @@ export class AssistantMessageComponent extends Container {
 			this.codePaint.reset(canPaintCompletion(message, isStreaming), this.markdownTheme);
 		}
 		if (this.allocationMetrics) this.allocationMetrics.updateContentCalls++;
+		const revision = isStreaming ? streamingTransformRevision(this.markdownTransformers) : undefined;
+		const reuseUnchanged = revision !== undefined && revision === this.lastTransformRevision;
+		this.lastTransformRevision = revision;
 		if (
 			isStreaming && this.isStreaming && !this.hasToolCalls && this.streamingMarkdownSlots.size > 0 &&
-			(message.stopReason === "stop" || message.stopReason === "pending") && this.updateVisibleBlocks(message)
+			(message.stopReason === "stop" || message.stopReason === "pending") && this.updateVisibleBlocks(message, reuseUnchanged)
 		) {
 			this.lastMessage = message;
 			return;
