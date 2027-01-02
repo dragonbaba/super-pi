@@ -153,6 +153,68 @@ test("reference-only Markdown keeps the same blank row on cache hits", () => {
 	assert.deepEqual(markdown.render(36), [""]);
 });
 
+test("streaming Mermaid followed by toolCall argument updates retains rendered Markdown", () => {
+	let mode: "off" | "streaming" = "streaming";
+	const builtin = createMermaidMarkdownTransformer({ getMode: () => mode, theme });
+	const metrics = { updateContentCalls: 0, contentScans: 0, slotRecordObjects: 0, markdownInstances: 0,
+		spacerInstances: 0, textInstances: 0, currentSpacers: 0, spacerHwm: 0 };
+	const mdTheme = getMarkdownTheme();
+	const component = new AssistantMessageComponent(undefined, false, mdTheme, "Thinking...", 1, [builtin], metrics);
+	const graph = { type: "text" as const, text: "```mermaid\ngraph TD\nA-->B\n```" };
+	const tool = { type: "toolCall" as const, id: "1", name: "read", arguments: { path: "" } };
+	const thought = { type: "thinking" as const, thinking: "plan" };
+	const message = { role: "assistant", stopReason: "pending", timestamp: 0, content: [thought, graph] } as AssistantMessage;
+	const check = (width = 80, streaming = true, hide = false) => {
+		const fresh = new AssistantMessageComponent(undefined, hide, mdTheme, "Thinking...", 1, [builtin]);
+		fresh.updateContent(message, streaming);
+		component.updateContent(message, streaming);
+		assert.deepEqual(component.render(width), fresh.render(width));
+	};
+	check();
+	const children = (component as any).contentContainer.children as Component[];
+	const diagram = children[3];
+	const rows = diagram.render(80);
+	message.content.push(tool);
+	let misses = 0;
+	for (let i = 0; i < 32; i++) {
+		tool.arguments.path = `file-${i}`;
+		check();
+		if (children[3] !== diagram || diagram.render(80) !== rows) misses++;
+	}
+	assert.equal(misses, 0);
+	assert.deepEqual(metrics, { updateContentCalls: 33, contentScans: 33, slotRecordObjects: 2, markdownInstances: 2,
+		spacerInstances: 2, textInstances: 0, currentSpacers: 2, spacerHwm: 2 });
+	message.content.pop();
+	check(); // Removing only the tool restores OSC zones without changing visible slots.
+	message.content.push(tool);
+	component.setHideThinkingBlock(true);
+	check(80, true, true);
+	assert.equal(children[3].render(80) === rows, true);
+	component.setHideThinkingBlock(false);
+	check(32);
+	mode = "off";
+	check(32);
+	mode = "streaming";
+	check(32);
+	graph.text = graph.text.replace("B", "C");
+	check(32);
+	message.content = [tool, graph, thought];
+	check();
+	message.content = [graph];
+	check();
+	message.content.push(tool);
+	let version = 0;
+	component.setMarkdownTransformers([builtin, text => `${text}\n\nversion${version}`]);
+	for (version of [1, 2]) {
+		component.updateContent(message, true);
+		assert.match(component.render(80).join("\n"), new RegExp(`version${version}`));
+	}
+	component.setMarkdownTransformers([builtin]);
+	message.stopReason = "length";
+	check(80, false);
+	assert.equal((component as any).streamingMarkdownSlots.size, 0);
+});
+
 test("built-in Mermaid preserves stable blocks and still refreshes mode, width and extension output", () => {
 	let mode: "off" | "streaming" = "off";
 	const builtin = createMermaidMarkdownTransformer({ getMode: () => mode, theme });

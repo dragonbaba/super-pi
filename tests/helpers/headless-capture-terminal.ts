@@ -7,7 +7,7 @@ const { Terminal: HeadlessTerminal } = require("@xterm/headless") as {
 	Terminal: new (options: Record<string, unknown>) => {
 		write(data: string, callback?: () => void): void;
 		dispose(): void;
-		buffer: { active: { length: number; getLine(index: number): { translateToString(trimRight: boolean): string } | undefined } };
+		buffer: { active: { length: number; viewportY: number; getLine(index: number): { translateToString(trimRight: boolean): string } | undefined } };
 	};
 };
 
@@ -62,9 +62,18 @@ export class HeadlessCaptureTerminal implements Terminal {
 	}
 
 	logicalLines(): string[] {
+		return this.readLines(0, this.emulator.buffer.active.length);
+	}
+
+	viewportLines(): string[] {
+		const start = this.emulator.buffer.active.viewportY;
+		return this.readLines(start, start + this.rows);
+	}
+
+	private readLines(start: number, end: number): string[] {
 		const result: string[] = [];
 		const buffer = this.emulator.buffer.active;
-		for (let index = 0; index < buffer.length; index++) result.push(buffer.getLine(index)?.translateToString(true) ?? "");
+		for (let index = start; index < end; index++) result.push(buffer.getLine(index)?.translateToString(true) ?? "");
 		while (result.length > 0 && result.at(-1) === "") result.pop();
 		return result;
 	}

@@ -175,9 +175,15 @@ export class AssistantMessageComponent extends Container {
 	private updateVisibleBlocks(message: AssistantMessage, reuseUnchanged: boolean): boolean {
 		const children = this.contentContainer.children;
 		let childIndex = 0;
+		let hasToolCalls = false;
 		if (this.allocationMetrics) this.allocationMetrics.contentScans++;
 		for (let i = 0; i < message.content.length; i++) {
 			const block = message.content[i];
+			// Tools own no rows here, but their presence controls OSC zones.
+			if (block.type === "toolCall") {
+				hasToolCalls = true;
+				continue;
+			}
 			if (block.type !== "text" && (block.type !== "thinking" || this.hideThinkingBlock)) return false;
 			if (children[childIndex] instanceof Spacer) childIndex++;
 			const child = children[childIndex++];
@@ -187,7 +193,9 @@ export class AssistantMessageComponent extends Container {
 			if (!text) return false;
 			child.setText(text, reuseUnchanged);
 		}
-		return childIndex === children.length;
+		if (childIndex !== children.length) return false;
+		this.hasToolCalls = hasToolCalls;
+		return true;
 	}
 
 	updateContent(message: AssistantMessage, isStreaming = this.isStreaming): void {
@@ -199,7 +207,7 @@ export class AssistantMessageComponent extends Container {
 		const reuseUnchanged = revision !== undefined && revision === this.lastTransformRevision;
 		this.lastTransformRevision = revision;
 		if (
-			isStreaming && this.isStreaming && !this.hasToolCalls && this.streamingMarkdownSlots.size > 0 &&
+			isStreaming && this.isStreaming && this.streamingMarkdownSlots.size > 0 &&
 			(message.stopReason === "stop" || message.stopReason === "pending") && this.updateVisibleBlocks(message, reuseUnchanged)
 		) {
 			this.lastMessage = message;
@@ -239,7 +247,7 @@ export class AssistantMessageComponent extends Container {
 				let markdown: AssistantMarkdown;
 				if (reusable && reusable.theme === this.markdownTheme && reusable.transformers === this.markdownTransformers) {
 					markdown = reusable.markdown;
-					markdown.setText(text);
+					markdown.setText(text, reuseUnchanged);
 				} else {
 					if (this.allocationMetrics) this.allocationMetrics.markdownInstances++;
 					markdown = new AssistantMarkdown(text, this.outputPad, 0, this.markdownTheme, undefined, {
@@ -297,7 +305,7 @@ export class AssistantMessageComponent extends Container {
 					let markdown: AssistantMarkdown;
 					if (reusable && reusable.theme === this.markdownTheme && reusable.transformers === this.markdownTransformers) {
 						markdown = reusable.markdown;
-						markdown.setText(thinkingText);
+						markdown.setText(thinkingText, reuseUnchanged);
 					} else {
 						if (this.allocationMetrics) this.allocationMetrics.markdownInstances++;
 						markdown = new AssistantMarkdown(
