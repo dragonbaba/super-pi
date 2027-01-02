@@ -57,9 +57,9 @@ type AgentHarness = {
 	};
 };
 
-let activeMode: ModeHarness;
+let activeMode: ModeHarness | undefined;
 let activeObserverSession: SessionHarness;
-function deliverSessionEvent(event: BenchEvent): void | Promise<void> { return activeMode.handleEvent(event); }
+function deliverSessionEvent(event: BenchEvent): void | Promise<void> { return activeMode!.handleEvent(event); }
 function deliverObserverEvent(event: BenchEvent): void { activeObserverSession._handleAgentObserverEvent(event); }
 function publishNoopExtensionObserver(): void {}
 function failOnListenerRejection(error: unknown): never { throw error; }
@@ -295,24 +295,7 @@ async function measureAssistantFixture(
 	updates: number,
 	warmup: number,
 	contentForUpdate: (index: number) => AssistantMessage["content"],
-): Promise<unknown> {
-	// Keep emulator work out of ordinary allocation measurements.
-	const capture = process.argv.includes("--verify-output")
-		? new (await import("../../tests/helpers/headless-capture-terminal.ts")).HeadlessCaptureTerminal(120, 40)
-		: undefined;
-	try {
-		return await runAssistantFixture(name, updates, warmup, contentForUpdate, capture);
-	} finally {
-		capture?.dispose();
-	}
-}
-
-async function runAssistantFixture(
-	name: string,
-	updates: number,
-	warmup: number,
-	contentForUpdate: (index: number) => AssistantMessage["content"],
-	capture: HeadlessCaptureTerminal | undefined,
+	capture?: HeadlessCaptureTerminal,
 ): Promise<unknown> {
 	const { renderer, reference, transcript } = createRenderer(capture ?? new NoopTerminal());
 	const metrics = createAssistantMetrics();
@@ -349,7 +332,6 @@ async function runAssistantFixture(
 		ui: reference,
 	});
 	const session = createSession(interactive);
-	const observerAgent = createObserverAgent(session);
 	const update = (index: number): void => {
 		const message = {
 			role: "assistant",
@@ -364,6 +346,15 @@ async function runAssistantFixture(
 		});
 		renderer.renderNow();
 	};
+	if (capture) {
+		try {
+			return await verifyFrameSequence(capture, update, warmup, updates);
+		} finally {
+			activeMode = undefined;
+			await renderer.dispose({ preserveScreen: true });
+		}
+	}
+	const observerAgent = createObserverAgent(session);
 	for (let index = 0; index < warmup; index++) update(index);
 	const allocationMetricsAvailable = metrics.updateContentCalls > 0;
 	resetAssistantMetrics(metrics);
@@ -386,13 +377,6 @@ async function runAssistantFixture(
 		allocationMetricsAvailable,
 		...getMarkdownStats(component),
 	}));
-	const framesReceived = capture?.framesReceived;
-	if (capture && name === "alternating-tail") {
-		await capture.flush();
-		const expected = ["", "first", "", "one", "second", "", "two", "third", "", `尾部-${(updates - 1) & 7}`];
-		// HeadlessCaptureTerminal retains any extra nonblank rows and trims trailing empties.
-		assert.deepEqual(capture.logicalLines().map(line => line.trim()), expected, "terminal frame output");
-	}
 	const observerStatsBefore = observerAgent.delivery.stats;
 	for (let index = 0; index < updates; index++) {
 		const message = {
@@ -415,7 +399,6 @@ async function runAssistantFixture(
 	return {
 		...(result as Record<string, unknown>),
 		warmup,
-		framesReceived,
 		fullObserverChain: {
 			rawUpdates: observerStatsAfter.received - observerStatsBefore.received,
 			coalescedUpdates: observerStatsAfter.coalesced - observerStatsBefore.coalesced,
@@ -425,6 +408,31 @@ async function runAssistantFixture(
 			productionInteractiveModeHandler: true,
 		},
 	};
+}
+
+async function verifyFrameSequence(
+	capture: HeadlessCaptureTerminal,
+	update: (index: number) => void,
+	warmup: number,
+	updates: number,
+): Promise<{ framesReceived: number; framesVerified: number }> {
+	const expected = ["", " first", "", " one", " second", "", " two", " third", "", ""];
+	let framesVerified = 0;
+	for (let frame = 0; frame < warmup + updates; frame++) {
+		const warming = frame < warmup;
+		const index = warming ? frame : frame - warmup;
+		const label = `${warming ? "warmup" : "measured"} frame ${index + 1} (terminal frame ${frame + 1})`;
+		update(index);
+		// Apply the incremental write to the same terminal before issuing the next update.
+		await capture.flush();
+		assert.equal(capture.framesReceived, frame + 1, `${label}: frame count`);
+		expected[9] = ` 尾部-${index & 7}`;
+		const visible = capture.viewportLines().map(line => line.trimEnd());
+		while (visible.at(-1) === "") visible.pop();
+		assert.deepEqual(visible, expected, `${label}: visible output`);
+		framesVerified++;
+	}
+	return { framesReceived: capture.framesReceived, framesVerified };
 }
 
 if (typeof globalThis.gc !== "function") throw new Error("tui-real-leaf-allocations requires --expose-gc");
@@ -477,12 +485,15 @@ if (!selectedAssistantFixture || selectedAssistantFixture === "thinking-block") 
 		{ type: "thinking", thinking: `thinking-${index & 7}` },
 	]));
 }
-if (selectedAssistantFixture === "alternating-tail") {
-	assistantResults.push(await measureAssistantFixture("alternating-tail", updates, warmup, (index) => [
+function alternatingTail(index: number): AssistantMessage["content"] {
+	return [
 		{ type: "thinking", thinking: "first" }, { type: "text", text: "**one**" },
 		{ type: "thinking", thinking: "second" }, { type: "text", text: "two" },
 		{ type: "thinking", thinking: "third" }, { type: "text", text: `尾部-${index & 7}` },
-	]));
+	];
+}
+if (selectedAssistantFixture === "alternating-tail") {
+	assistantResults.push(await measureAssistantFixture("alternating-tail", updates, warmup, alternatingTail));
 }
 if (!selectedAssistantFixture || selectedAssistantFixture === "text-toolcall-mixed") {
 	assistantResults.push(await measureAssistantFixture("text-toolcall-mixed", updates, warmup, (index) => [
@@ -546,6 +557,19 @@ spacerLifecycleAssistant.updateContent(createSpacerLifecycleMessage(1_000), true
 spacerLifecycleAssistant.updateContent(createSpacerLifecycleMessage(2), true);
 const spacersAfterShrink = spacerLifecycleMetrics.currentSpacers;
 spacerLifecycleAssistant.updateContent(createSpacerLifecycleMessage(0, "stop"), false);
+
+// Run the exact update sequence again on a fresh emulator only after all performance measurements.
+if (process.argv.includes("--verify-output")) {
+	assert.equal(selectedAssistantFixture, "alternating-tail", "--verify-output requires --assistant-fixture alternating-tail");
+	const { HeadlessCaptureTerminal } = await import("../../tests/helpers/headless-capture-terminal.ts");
+	const capture = new HeadlessCaptureTerminal(120, 40);
+	try {
+		Object.assign(assistantResults[0] as object,
+			await measureAssistantFixture("alternating-tail", updates, warmup, alternatingTail, capture));
+	} finally {
+		capture.dispose();
+	}
+}
 
 const output = `${JSON.stringify({
 	schemaVersion: 1,
