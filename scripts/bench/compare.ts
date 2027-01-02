@@ -60,14 +60,18 @@ export function compareBenchmarkResults(baseline: BenchmarkResult, candidate: Be
 	}
 
 	if (gate && baseline.measuredRuns === 0) throw new Error("No measured runs for benchmark gate");
+	return { name: baseline.name, fixture: baseline.fixture, metrics: compareMetrics(baseline.metrics, candidate.metrics, gate) };
+}
+
+function compareMetrics(baseline: Record<string, number>, candidate: Record<string, unknown>, gate?: BenchmarkGate): BenchmarkComparison["metrics"] {
 	const metrics: BenchmarkComparison["metrics"] = Object.create(null);
-	for (const [name, baselineValue] of Object.entries(baseline.metrics)) {
-		if (!Object.hasOwn(candidate.metrics, name)) {
+	for (const [name, baselineValue] of Object.entries(baseline)) {
+		if (!Object.hasOwn(candidate, name)) {
 			if (gate) throw new Error(`Missing candidate metric ${name}`);
 			continue;
 		}
-		const candidateValue = candidate.metrics[name];
-		if (!Number.isFinite(baselineValue) || !Number.isFinite(candidateValue)) throw new Error(`Invalid metric ${name}`);
+		const candidateValue = candidate[name];
+		if (typeof candidateValue !== "number" || !Number.isFinite(baselineValue) || !Number.isFinite(candidateValue)) throw new Error(`Invalid metric ${name}`);
 		metrics[name] = {
 			baseline: baselineValue,
 			candidate: candidateValue,
@@ -75,7 +79,12 @@ export function compareBenchmarkResults(baseline: BenchmarkResult, candidate: Be
 		};
 	}
 	if (gate) checkGate(metrics, gate);
-	return { name: baseline.name, fixture: baseline.fixture, metrics };
+	return metrics;
+}
+
+/** Machine-independent work and ownership counts use the same rules as --same. */
+export function verifyBenchmarkCounts(expected: Record<string, number>, actual: Record<string, unknown>): void {
+	compareMetrics(expected, actual, { same: Object.keys(expected) });
 }
 
 function main(): void {

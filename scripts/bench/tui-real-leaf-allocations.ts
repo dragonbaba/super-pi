@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
+import type { HeadlessCaptureTerminal } from "../../tests/helpers/headless-capture-terminal.ts";
 import { writeFileSync } from "node:fs";
 import { constants, performance, PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
 import type { AssistantMessage } from "@super-pi/ai/compat";
@@ -88,7 +90,6 @@ class NoopTerminal implements Terminal {
 }
 
 class InstrumentedAltScreen extends TuiAltScreen {
-	/** Rows in the last painted frame; 0 means the renderer never painted. */
 	paintedRows(): number { return (this as unknown as { previousScreen: string[] }).previousScreen.length; }
 	requestRenderCalls = 0;
 	override requestRender(force = false): void {
@@ -266,8 +267,8 @@ function createSpacerLifecycleMessage(count: number, stopReason: AssistantMessag
 	return { role: "assistant", content, stopReason, timestamp: 0 } as AssistantMessage;
 }
 
-function createRenderer(): { renderer: InstrumentedAltScreen; reference: TUI; transcript: RetainedContainer } {
-	const renderer = new InstrumentedAltScreen(new NoopTerminal(), false, undefined, { mouse: false });
+function createRenderer(terminal: Terminal): { renderer: InstrumentedAltScreen; reference: TUI; transcript: RetainedContainer } {
+	const renderer = new InstrumentedAltScreen(terminal, false, undefined, { mouse: false });
 	renderer.start();
 	const transcript = new RetainedContainer();
 	renderer.addChild(transcript);
@@ -295,10 +296,29 @@ async function measureAssistantFixture(
 	warmup: number,
 	contentForUpdate: (index: number) => AssistantMessage["content"],
 ): Promise<unknown> {
-	const { renderer, reference, transcript } = createRenderer();
+	// Keep emulator work out of ordinary allocation measurements.
+	const capture = process.argv.includes("--verify-output")
+		? new (await import("../../tests/helpers/headless-capture-terminal.ts")).HeadlessCaptureTerminal(120, 40)
+		: undefined;
+	try {
+		return await runAssistantFixture(name, updates, warmup, contentForUpdate, capture);
+	} finally {
+		capture?.dispose();
+	}
+}
+
+async function runAssistantFixture(
+	name: string,
+	updates: number,
+	warmup: number,
+	contentForUpdate: (index: number) => AssistantMessage["content"],
+	capture: HeadlessCaptureTerminal | undefined,
+): Promise<unknown> {
+	const { renderer, reference, transcript } = createRenderer(capture ?? new NoopTerminal());
 	const metrics = createAssistantMetrics();
+	let modeReads = 0;
 	const transformers = assistantTransform === "none" ? [] : [createMermaidMarkdownTransformer({
-		getMode: () => assistantTransform === "off" ? "off" : "streaming", theme,
+		getMode: () => { modeReads++; return assistantTransform === "off" ? "off" : "streaming"; }, theme,
 	})];
 	let extensionCalls = 0;
 	if (assistantTransform === "dynamic") transformers.push(markdown => { extensionCalls++; return markdown; });
@@ -347,10 +367,12 @@ async function measureAssistantFixture(
 	for (let index = 0; index < warmup; index++) update(index);
 	const allocationMetricsAvailable = metrics.updateContentCalls > 0;
 	resetAssistantMetrics(metrics);
+	modeReads = 0;
 	extensionCalls = 0;
 	renderer.requestRenderCalls = 0;
 	const result = await profileUpdates(name, updates, 0, update, () => ({
 		assistantTransform,
+		modeReads,
 		extensionCalls,
 		updateContentCalls: metrics.updateContentCalls,
 		contentScans: metrics.contentScans,
@@ -364,6 +386,13 @@ async function measureAssistantFixture(
 		allocationMetricsAvailable,
 		...getMarkdownStats(component),
 	}));
+	const framesReceived = capture?.framesReceived;
+	if (capture && name === "alternating-tail") {
+		await capture.flush();
+		const expected = ["", "first", "", "one", "second", "", "two", "third", "", `尾部-${(updates - 1) & 7}`];
+		// HeadlessCaptureTerminal retains any extra nonblank rows and trims trailing empties.
+		assert.deepEqual(capture.logicalLines().map(line => line.trim()), expected, "terminal frame output");
+	}
 	const observerStatsBefore = observerAgent.delivery.stats;
 	for (let index = 0; index < updates; index++) {
 		const message = {
@@ -386,6 +415,7 @@ async function measureAssistantFixture(
 	return {
 		...(result as Record<string, unknown>),
 		warmup,
+		framesReceived,
 		fullObserverChain: {
 			rawUpdates: observerStatsAfter.received - observerStatsBefore.received,
 			coalescedUpdates: observerStatsAfter.coalesced - observerStatsBefore.coalesced,
