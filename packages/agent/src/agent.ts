@@ -234,6 +234,7 @@ type ActiveRun = {
 	started: boolean;
 	ending: boolean;
 	rejectedBoundary?: AgentMessage[];
+	acceptedInput?: { messages: AgentMessage[]; next: number; opened: boolean };
 };
 
 type MessageUpdateEvent = Extract<AgentEvent, { type: "message_update" }>;
@@ -627,8 +628,12 @@ export class Agent {
 		queuedAtStart = false,
 	): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
+			const run = this.activeRun!;
+			if (queuedAtStart) run.acceptedInput = { messages, next: 0, opened: false };
+			const prompts = this.withUserObservation(messages, queuedAtStart);
+			if (run.acceptedInput) run.acceptedInput.messages = prompts;
 			await runAgentLoop(
-				this.withUserObservation(messages, queuedAtStart),
+				prompts,
 				this.createContextSnapshot(),
 				this.createLoopConfig(options),
 				this.createRunSink(),
@@ -778,6 +783,22 @@ export class Agent {
 			abortRun(abortController);
 			const run = this.activeRun;
 			if (run.ending) throw error;
+			const input = run.acceptedInput;
+			if (input) {
+				// Session queue removal and persistence depend on start and end respectively.
+				// Finish only unattempted boundaries, even if another subscriber fails.
+				for (let i = input.next; i < input.messages.length; i++) {
+					const message = input.messages[i];
+					if (!input.opened) {
+						try { await this.processEvents({ type: "message_start", message }); }
+						catch { /* Preserve the first error. */ }
+					}
+					try { await this.processEvents({ type: "message_end", message }); }
+					catch { /* Preserve the first error. */ }
+				}
+				run.acceptedInput = undefined;
+				run.rejectedBoundary = input.messages;
+			}
 			if (hostOnly || run.rejectedBoundary) {
 				// Listener failure does not create another turn in the transcript.
 				if (run.started) {
@@ -894,7 +915,15 @@ export class Agent {
 				}
 				return;
 			}
-			await this.eventDelivery.publishCritical(event, event.type === "agent_end");
+			const input = this.activeRun?.acceptedInput;
+			const acceptedBoundary = input !== undefined && (event.type === "message_start" || event.type === "message_end");
+			if (acceptedBoundary) {
+				// State reduction already committed this boundary. Never replay it on rejection.
+				input.opened = event.type === "message_start";
+				if (!input.opened) input.next++;
+			}
+			await this.eventDelivery.publishCritical(event, acceptedBoundary || event.type === "agent_end");
+			if (input && input.next === input.messages.length) this.activeRun!.acceptedInput = undefined;
 			if (this.activeRun?.abortController.signal.aborted) this.revokeToolObservation(event);
 			if (event.type === "message_end" && event.message.role === "toolResult") this.onToolResultObserved?.(event.message.toolCallId, event.message.isError);
 		} catch (error) {

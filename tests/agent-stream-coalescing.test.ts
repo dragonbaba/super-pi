@@ -249,6 +249,67 @@ test("failure notification cannot mask a provider error or strand the next reque
 	assert.equal(agent.state.isStreaming, false);
 });
 
+for (const point of ["agent_start", "turn_start", "message_start", "message_end", "success"] as const) {
+	test(`continued input is delivered once across ${point}`, async () => {
+		for (const queue of ["steer", "followUp"] as const) {
+			const requests: unknown[][] = [];
+			const agent = new Agent({
+				steeringMode: "all", followUpMode: "all",
+				streamFn: (_model, context) => {
+					requests.push(context.messages.slice());
+					return new AssistantFixtureStream(1) as never;
+				},
+			});
+			await agent.prompt("seed");
+			const explicit = queue === "steer";
+			if (explicit) agent.state.messages.push({ role: "user", content: "prior", timestamp: 1 });
+			const before = agent.state.messages.length;
+			const batch = [2, 3, 4].map(timestamp => ({ role: "user" as const, content: String(timestamp), timestamp }));
+			for (const message of batch) agent[queue](message);
+			const first = Error(point);
+			const order: string[] = [], persisted: unknown[] = [];
+			let ends = 0;
+			const remove = agent.subscribe(event => {
+				if (event.type === point && (!("message" in event) || event.message === batch[1])) throw first;
+				if (point !== "success" && !explicit && event.type === "agent_end") throw Error("secondary");
+			});
+			agent.subscribe(event => {
+				order.push(event.type);
+				if (event.type === "message_end" && event.message.role === "user") persisted.push(event.message);
+				if (event.type === "agent_end") ends++;
+			});
+			const run = explicit ? agent.continue(true) : agent.continue();
+			if (point === "success") await run;
+			else await assert.rejects(run, error => error === first);
+			await agent.waitForIdle();
+			assert.equal(agent.state.isStreaming, false);
+			assert.equal(agent.state.streamingMessage, undefined);
+			assert.equal(ends, 1);
+			assert.equal(agent.hasQueuedMessages(), false);
+			assert.equal(agent.state.messages.length, before + batch.length + Number(point === "success"));
+			assert.equal(persisted.length, batch.length);
+			for (const [i, message] of batch.entries()) {
+				assert.equal(agent.state.messages[before + i], message);
+				assert.equal(persisted[i], message);
+			}
+			remove();
+			if (point !== "success") {
+				assert.deepEqual(order.slice(-7), ["message_start", "message_end", "message_start", "message_end", "message_start", "message_end", "agent_end"]);
+			}
+			if (point === "success") {
+				assert.deepEqual(order.slice(0, 8), ["agent_start", "turn_start", "message_start", "message_end", "message_start", "message_end", "message_start", "message_end"]);
+			} else {
+				assert.equal(requests.length, 1);
+				await agent.continue();
+				assert.equal(ends, 2);
+			}
+			assert.equal(requests.length, 2);
+			assert.deepEqual(requests[1].slice(before), batch);
+			assert.equal(persisted.length, batch.length);
+		}
+	});
+}
+
 test("cancellation keeps unadmitted steering and follow-ups for explicit continuation", async () => {
 	for (const phase of ["tool", "turn", "followUp"] as const) {
 		let requests = 0, executed = 0, starts = 0;
